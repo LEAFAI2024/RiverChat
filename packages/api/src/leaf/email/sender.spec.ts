@@ -540,11 +540,8 @@ async function setup(
       const baseInput = {
         action: 'send' as const,
         to: ['customer@example.test'],
-        cc: [],
-        bcc: [],
         subject: req.body.subject,
         text: 'Synthetic test only.',
-        attachments: [],
       };
       const toolInput =
         req.body.action === 'forward'
@@ -580,6 +577,9 @@ async function setup(
           expect(review).toMatchObject({ decision: 'ask' });
           if (req.body.reviewReason) {
             expect(review.reason).toContain(req.body.reviewReason);
+          }
+          if (req.body.highRisk === true) {
+            expect(delivered).toBe(0);
           }
           await bindConsumedActionApprovals(
             res,
@@ -906,6 +906,25 @@ it('holds an explicitly requested high-risk email for user review', async () => 
   expect(f.count()).toBe(0);
 });
 
+it.each([undefined, 'edited@example.test'])(
+  'dispatches a high-risk proposal once after native approval (edited recipient: %s)',
+  async (editRecipient) => {
+    const f = await setup(false, false, 'project', undefined, undefined, false, false);
+    const result = await request(f.app).post('/send').send({
+      subject: 'Synthetic sensitive terms',
+      callId: 'high-risk-native-review',
+      highRisk: true,
+      approve: true,
+      editRecipient,
+      reviewReason: 'CRS_SCORE_ABOVE_THRESHOLD',
+    });
+    if (f.error()) throw f.error();
+    expect(result.body).toMatchObject({ ok: true, status: 'sent' });
+    expect(f.assessedRecipients).toEqual([['customer@example.test']]);
+    expect(f.count()).toBe(1);
+  },
+);
+
 it('does not automatically send a low-risk message when the mailbox owner requires review', async () => {
   const f = await setup();
   await runAsOwner(owner, () => mailboxes.writeReviewMode(owner, mailboxId, 'manual_review'));
@@ -981,7 +1000,11 @@ it('denies another account or tenant and respects the mailbox review preference'
   await runAsOwner(owner, () => mailboxes.writeReviewMode(owner, mailboxId, 'manual_review'));
   const quote = await request(f.app).post('/send').send({ subject: 'Quotation', callId: 'quote' });
   if (f.error()) throw f.error();
-  expect(quote.body).toEqual({ ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' });
+  expect(quote.body).toEqual({
+    ok: false,
+    code: 'EMAIL_SEND_APPROVAL_REQUIRED',
+    report: { reasonCode: 'CRS_USER_APPROVAL_REQUIRED', score: 0, threshold: 16 },
+  });
   expect(f.count()).toBe(0);
   expect(f.fetchProvider).not.toHaveBeenCalled();
 });
@@ -1055,7 +1078,11 @@ it.each([
       callId: 'unscored-pending',
       unscorable: true,
     });
-    expect(pending.body).toEqual({ ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' });
+    expect(pending.body).toEqual({
+      ok: false,
+      code: 'EMAIL_SEND_APPROVAL_REQUIRED',
+      report: { reasonCode, ...(!missingPolicy && { threshold: 16 }) },
+    });
     expect(f.fetchProvider).not.toHaveBeenCalled();
     const approved = await request(f.app)
       .post('/send')
@@ -1112,7 +1139,11 @@ it('does not dispatch an unscored approval under a newly saved policy', async ()
     reviewReason: 'CRS could not score this email · CRS_POLICY_REQUIRED',
   });
   if (f.error()) throw f.error();
-  expect(result.body).toEqual({ ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' });
+  expect(result.body).toEqual({
+    ok: false,
+    code: 'EMAIL_SEND_APPROVAL_REQUIRED',
+    report: { reasonCode: 'CRS_POLICY_REQUIRED' },
+  });
   expect(f.fetchProvider).not.toHaveBeenCalled();
   expect(f.count()).toBe(0);
 });
@@ -1138,7 +1169,10 @@ it('uses Hub-discovered MCP send for greetings and rejects another account witho
     .post('/send')
     .set('x-test-user', 'another-user')
     .send({ subject: 'Hello', callId: 'mcp-other', viaMcp: true });
-  expect(other.body).toEqual({ content: 'EMAIL_SEND_ACCESS_DENIED', status: 'error' });
+  expect(other.body).toEqual({
+    content: 'EMAIL_SEND_ACCESS_DENIED\nCRS result unavailable',
+    status: 'error',
+  });
   expect(f.count()).toBe(0);
   for (const callId of ['mcp-greeting', 'mcp-greeting-retry']) {
     const result = await request(f.app)
@@ -1161,7 +1195,10 @@ it('keeps native quotation approval and durable no-resend through Hub-discovered
     .post('/send')
     .send({ subject: 'Quotation', callId: 'mcp-quote', viaMcp: true });
   if (f.error()) throw f.error();
-  expect(pending.body).toEqual({ content: 'EMAIL_SEND_APPROVAL_REQUIRED', status: 'error' });
+  expect(pending.body).toEqual({
+    content: 'EMAIL_SEND_APPROVAL_REQUIRED\nCRS result: approval required · score 0 · review threshold 16',
+    status: 'error',
+  });
   expect(f.count()).toBe(0);
   const approved = await request(f.app)
     .post('/send')
@@ -1192,7 +1229,10 @@ it('carries a reviewed quotation through Hub send to a private sent preview with
     .post('/send')
     .send({ subject: 'Quotation', callId: 'preview-pending', viaMcp: true });
   if (f.error()) throw f.error();
-  expect(pending.body).toEqual({ content: 'EMAIL_SEND_APPROVAL_REQUIRED', status: 'error' });
+  expect(pending.body).toEqual({
+    content: 'EMAIL_SEND_APPROVAL_REQUIRED\nCRS result: approval required · score 0 · review threshold 16',
+    status: 'error',
+  });
   expect(f.count()).toBe(0);
 
   const approved = await request(f.app)
@@ -1218,7 +1258,10 @@ it('carries a reviewed quotation through Hub send to a private sent preview with
     .post('/send')
     .set('x-test-user', 'another-user')
     .send({ subject: 'Quotation', callId: 'preview-other', viaMcp: true });
-  expect(other.body).toEqual({ content: 'EMAIL_SEND_ACCESS_DENIED', status: 'error' });
+  expect(other.body).toEqual({
+    content: 'EMAIL_SEND_ACCESS_DENIED\nCRS result unavailable',
+    status: 'error',
+  });
   expect(f.count()).toBe(1);
 });
 
@@ -1244,7 +1287,11 @@ it('supports no-chat-folder draft create/update and approved send with durable s
     .post('/send')
     .send({ subject: 'Quotation', callId: 'no-folder-quote' });
   if (f.error()) throw f.error();
-  expect(unapproved.body).toEqual({ ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' });
+  expect(unapproved.body).toEqual({
+    ok: false,
+    code: 'EMAIL_SEND_APPROVAL_REQUIRED',
+    report: { reasonCode: 'CRS_USER_APPROVAL_REQUIRED', score: 0, threshold: 16 },
+  });
   expect(f.count()).toBe(0);
   const approved = await request(f.app)
     .post('/send')
