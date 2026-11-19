@@ -87,6 +87,7 @@ export * from './mcp/capabilityHub';
 export * from './mcp/capabilityHubRuntime';
 export * from './mcp/browserTransportScheduler';
 export * from './mcp/browserRun';
+export * from './mcp/browserOwnerAuthorization';
 export * from './mcp/capabilityHubBootstrap';
 export * from './mcp/capabilityHubMCP';
 export * from './mcp/capabilityHubLocalProvider';

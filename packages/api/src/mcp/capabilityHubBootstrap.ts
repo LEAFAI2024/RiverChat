@@ -49,6 +49,7 @@ export function createCapabilityHubLocalBootstrap({
   appConfig,
   mode,
   browserRunLeaseMs,
+  reauthorizeBrowserOwner,
 }: {
   app: {
     locals: Record<string, unknown>;
@@ -71,6 +72,11 @@ export function createCapabilityHubLocalBootstrap({
   mode?: string;
   /** Trusted process configuration for local acceptance; omitted keeps the one-hour default. */
   browserRunLeaseMs?: number;
+  reauthorizeBrowserOwner?: (
+    userId: string,
+    tenantId: string,
+    conversationId?: string,
+  ) => Promise<boolean>;
 }): Bootstrap {
   const hubSettings = appConfig?.config?.capabilityHub;
   const localTest = hubSettings?.localTest;
@@ -149,6 +155,7 @@ export function createCapabilityHubLocalBootstrap({
       }
       app.locals.capabilityHubMCPComposition = createCapabilityHubMCPComposition({
         port: provider.port,
+        reauthorizeBrowserOwner,
         resolveSourceRevision: provider.resolveSourceRevision,
         createCleanupSignal: () => AbortSignal.timeout(settings.cleanupTimeoutMs),
         browserSchedulerOptions: resolveBrowserTransportSchedulerOptions(

@@ -1571,6 +1571,17 @@ function createCapabilityHubProvider(
         (outcome.decision !== 'allow' && outcome.decision !== 'deny') ||
         !['success', 'failure', 'cancelled', 'cleanup_failure'].includes(outcome.outcome) ||
         (outcome.decision === 'deny' && outcome.outcome === 'success') ||
+        (outcome.openedSessionId != null &&
+          (typeof outcome.openedSessionId !== 'string' ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+              outcome.openedSessionId,
+            ) ||
+            outcome.capabilityId !== 'rc.browser.session.open' ||
+            outcome.action !== 'open' ||
+            outcome.decision !== 'allow' ||
+            outcome.outcome !== 'success' ||
+            !outcome.sourceRef ||
+            !outcome.authorizationId)) ||
         (outcome.authorizationId != null &&
           (typeof outcome.authorizationId !== 'string' || !outcome.authorizationId.trim())) ||
         (outcome.safeCode != null && !CAPABILITY_ERROR_CODES.includes(outcome.safeCode)) ||
@@ -1628,6 +1639,20 @@ function createCapabilityHubProvider(
           throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
         }
         const matching = matchingIndexes[0];
+        const candidate = queue?.[matching.index];
+        if (outcome.openedSessionId != null) {
+          const state =
+            candidate?.sourceRef && browserRuns.get(runSourceKey(context, candidate.sourceRef));
+          if (
+            !state ||
+            state.closed ||
+            state.ended ||
+            !state.openAuthorized ||
+            (state.sessionId != null && state.sessionId !== outcome.openedSessionId)
+          ) {
+            throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+          }
+        }
         pending = queue?.splice(matching.index, 1)[0];
         if (!pending) {
           throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
@@ -1668,6 +1693,7 @@ function createCapabilityHubProvider(
       if (pending?.sourceRef != null) {
         const state = browserRuns.get(runSourceKey(context, pending.sourceRef));
         if (state && outcome.action === 'open') {
+          if (outcome.openedSessionId != null) state.sessionId = outcome.openedSessionId;
           if (state.source !== 'browser_ui' || state.openOutcome !== 'success') {
             state.openOutcome = resolveOpenOutcome(outcome.outcome);
           }

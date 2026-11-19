@@ -272,6 +272,27 @@ async function createBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
   } as BrowserUiRun;
   run.unregisterViewer = registerBrowserViewerRuntime(runtime, controller.signal);
   runs.set(runtime.runId, run);
+  if (composition.reauthorizeBrowserOwner) {
+    const authorizeOwner = composition.reauthorizeBrowserOwner;
+    runtime.observeBrowserSessionOpened(() => {
+      if (runs.get(runtime.runId) !== run || run.controller.signal.aborted) return;
+      const session = runtime.getActiveViewerSession();
+      const policy = session && runtime.getBrowserRenewalPolicy(session.sourceRef);
+      if (!session || !policy) return;
+      activateBrowserUiRenewal({
+        runId: runtime.runId,
+        tenantId: run.tenantId,
+        actorId: run.actorId,
+        ...policy,
+        reauthorize: async (signal, conversationId) => {
+          signal.throwIfAborted();
+          const allowed = await authorizeOwner(run.actorId, run.tenantId, conversationId);
+          signal.throwIfAborted();
+          return allowed;
+        },
+      });
+    });
+  }
   return initializeBrowserUiRun(run, input.initialize);
 }
 
@@ -514,7 +535,7 @@ export function activateBrowserUiRenewal(
 ): void {
   const runtime = resolveBrowserUiRun(input);
   const run = runs.get(input.runId);
-  if (!runtime || !run) return;
+  if (!runtime || !run || run.renewalOptions) return;
   const session = runtime.getActiveViewerSession();
   if (!session) return;
   const config = runtime.getViewerSource(session);

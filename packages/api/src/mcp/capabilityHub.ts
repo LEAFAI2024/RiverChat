@@ -219,6 +219,8 @@ export type CapabilityCleanupEvidence = {
 };
 
 export type CapabilityOutcome = {
+  /** Server-observed session returned by the successful Browser open operation. */
+  openedSessionId?: string;
   authorizationId?: string;
   /** Opaque source identity for unambiguous outcome correlation when a run uses multiple sources. */
   sourceRef?: string;

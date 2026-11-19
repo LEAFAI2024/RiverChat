@@ -385,6 +385,7 @@ export async function callCapabilityHubMCPTool(input: {
   const recordAllowedOutcome = async (
     outcome: 'success' | 'failure' | 'cancelled',
     safeCode?: CapabilityHubError['code'],
+    openedSessionId?: string,
   ) => {
     outcomeRecorded = true;
     await input.runtime.recordOutcome({
@@ -396,6 +397,7 @@ export async function callCapabilityHubMCPTool(input: {
       action: authorization.request.action,
       decision: 'allow',
       outcome,
+      ...(openedSessionId && { openedSessionId }),
       ...(safeCode && { safeCode }),
     });
   };
@@ -416,6 +418,7 @@ export async function callCapabilityHubMCPTool(input: {
         serverConfig: input.serverConfig,
         binding: closeBinding,
         ...(lifecyclePolicy && {
+          renewalPolicy: lifecyclePolicy,
           lifecycleFactory: (sessionId: string) =>
             createBrowserLifecycleStop({
               config: lifecycleConfig,
@@ -451,8 +454,9 @@ export async function callCapabilityHubMCPTool(input: {
         input.runtime.releaseOpenSession(input.binding);
         await recordAllowedOutcome('failure');
       } else {
-        input.runtime.bindOpenedSession(input.binding, result);
-        await recordAllowedOutcome('success');
+        const openedSessionId = input.runtime.bindOpenedSession(input.binding, result);
+        await recordAllowedOutcome('success', undefined, openedSessionId);
+        input.runtime.notifyBrowserSessionOpened();
       }
     } else if (input.operation === 'browser_close') {
       outcomeRecorded = true;

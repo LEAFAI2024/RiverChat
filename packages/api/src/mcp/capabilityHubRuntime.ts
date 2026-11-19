@@ -246,6 +246,11 @@ export type CapabilityHubMCPComposition = Readonly<{
   resolveBrowserManifest?: CapabilityHubBrowserManifestResolver;
   listBrowserServers?: (tenantId: string) => string[];
   browserSchedulerOptions?: BrowserTransportSchedulerOptions;
+  reauthorizeBrowserOwner?: (
+    userId: string,
+    tenantId: string,
+    conversationId?: string,
+  ) => Promise<boolean>;
 }>;
 
 export type CapabilityHubMCPCompositionRequest = {
@@ -264,6 +269,11 @@ export function createCapabilityHubMCPComposition(input: {
   resolveBrowserManifest?: CapabilityHubBrowserManifestResolver;
   listBrowserServers?: (tenantId: string) => string[];
   browserSchedulerOptions?: BrowserTransportSchedulerOptions;
+  reauthorizeBrowserOwner?: (
+    userId: string,
+    tenantId: string,
+    conversationId?: string,
+  ) => Promise<boolean>;
 }): CapabilityHubMCPComposition {
   if (
     !input.port ||
@@ -283,6 +293,9 @@ export function createCapabilityHubMCPComposition(input: {
     port: input.port,
     resolveSourceRevision: input.resolveSourceRevision,
     createCleanupSignal: input.createCleanupSignal,
+    ...(input.reauthorizeBrowserOwner && {
+      reauthorizeBrowserOwner: input.reauthorizeBrowserOwner,
+    }),
     ...(input.resolveBrowserManifest && { resolveBrowserManifest: input.resolveBrowserManifest }),
     ...(input.listBrowserServers && { listBrowserServers: input.listBrowserServers }),
     ...(input.browserSchedulerOptions && {
@@ -568,6 +581,7 @@ export class CapabilityHubMCPRuntime {
   private readonly resolveSourceRevision: CapabilityHubSourceRevisionResolver;
   private availableBindings: CapabilityBinding[] | undefined;
   private readonly sessions = new Map<string, string>();
+  private sessionOpenedObserver?: () => void;
   private readonly openingSources = new Map<string, Promise<void>>();
   private readonly openCompletionResolvers = new Map<string, () => void>();
   private readonly closedSources = new Set<string>();
@@ -578,6 +592,7 @@ export class CapabilityHubMCPRuntime {
       serverConfig: ParsedServerConfig;
       binding: CapabilityBinding;
       close: CapabilityHubMCPCloseSession;
+      renewalPolicy?: { allowedDomains?: string[] | null; allowedAddresses?: string[] | null };
       lifecycleFactory?: (
         sessionId: string,
       ) => (grant: string, signal: AbortSignal) => Promise<unknown>;
@@ -1044,6 +1059,21 @@ export class CapabilityHubMCPRuntime {
     }
   }
 
+  public notifyBrowserSessionOpened(): void {
+    this.sessionOpenedObserver?.();
+  }
+
+  public observeBrowserSessionOpened(observer: () => void): void {
+    if (this.sessionOpenedObserver) throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+    this.sessionOpenedObserver = observer;
+  }
+
+  public getBrowserRenewalPolicy(
+    sourceRef: string,
+  ): { allowedDomains?: string[] | null; allowedAddresses?: string[] | null } | undefined {
+    return this.closeSessions.get(sourceRef)?.renewalPolicy;
+  }
+
   public getSessionId(sourceRef: string): string | undefined {
     return this.sessions.get(sourceRef);
   }
@@ -1316,6 +1346,7 @@ export class CapabilityHubMCPRuntime {
       serverConfig: ParsedServerConfig;
       binding: CapabilityBinding;
       close: CapabilityHubMCPCloseSession;
+      renewalPolicy?: { allowedDomains?: string[] | null; allowedAddresses?: string[] | null };
       lifecycleFactory?: (
         sessionId: string,
       ) => (grant: string, signal: AbortSignal) => Promise<unknown>;

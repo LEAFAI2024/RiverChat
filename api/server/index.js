@@ -99,6 +99,7 @@ const { startNotebookDailyLogScheduler } = require('./services/notebookDaily');
 const { checkMigrations } = require('./services/start/migration');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const initializeMCPs = require('./services/initializeMCPs');
+const { reauthorizeBrowserOwner } = require('./services/BrowserOwnerAuthorization');
 const { getMCPServersRegistry } = require('~/config');
 const { configureSubagentTaskRouting } = require('./services/Endpoints/agents/subagentThreadStore');
 const configureSocialLogins = require('./socialLogins');
@@ -262,6 +263,7 @@ const startServer = async () => {
     app,
     appConfig,
     mode: process.env.NODE_ENV,
+    reauthorizeBrowserOwner,
     browserRunLeaseMs:
       process.env.CAPABILITY_HUB_LOCAL_BROWSER_RUN_LEASE_MS == null
         ? undefined

@@ -210,6 +210,61 @@ describe('Capability Hub Browser UI runs', () => {
     ).toBeUndefined();
   });
 
+  it('binds only an authorized successful open result to its own Browser run', async () => {
+    const { provider, sourceRef, sourceRevision } = createProvider(() => 1_700_000_000_000);
+    const control = { signal: new AbortController().signal };
+    const context = {
+      requestId: 'request',
+      tenantId: 'tenant-1',
+      actor: { kind: 'user' as const, id: 'user-1' },
+      runId: 'run',
+      source: 'chat' as const,
+    };
+    const open = await provider.port.authorize(
+      context,
+      {
+        sourceRef,
+        sourceRevision,
+        runId: 'run',
+        capabilityId: 'rc.browser.session.open',
+        capabilityRevision: '1',
+        action: 'open',
+      },
+      control,
+    );
+    if (open.decision !== 'allow') throw new Error('Expected open');
+    const outcome = {
+      sourceRef,
+      authorizationId: open.authorizationId,
+      capabilityId: 'rc.browser.session.open',
+      action: 'open',
+      decision: 'allow' as const,
+      outcome: 'success' as const,
+      openedSessionId: 'b4f8d179-8ed2-4b14-9af9-dc5dd3cff321',
+    };
+    await expect(
+      provider.port.recordOutcome(
+        { ...context, actor: { kind: 'user', id: 'other' } },
+        outcome,
+        control,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      provider.port.recordOutcome(context, { ...outcome, openedSessionId: 'bad-id' }, control),
+    ).rejects.toThrow();
+    await expect(
+      provider.port.recordOutcome(context, { ...outcome, outcome: 'failure' }, control),
+    ).rejects.toThrow();
+    await provider.port.recordOutcome(context, outcome, control);
+    const end = await provider.port.endRun(
+      context,
+      { reason: 'completed', sourceRef, sessionId: outcome.openedSessionId },
+      control,
+    );
+    expect(end.cleanupRequired).toBe(true);
+    expect(end.cleanupLifecycleGrant).toEqual(expect.any(String));
+  });
+
   it('uses only a bounded process-configured authorization lease interval', async () => {
     const clock = 1_700_000_000_000;
     for (const interval of [0, -1, 999, 3600001, Number.NaN, Number.POSITIVE_INFINITY]) {

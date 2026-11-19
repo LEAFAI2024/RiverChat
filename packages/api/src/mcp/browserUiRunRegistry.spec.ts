@@ -18,6 +18,8 @@ jest.mock('./capabilityHubRuntime', () => ({
       .mockReturnValue({ sourceRef: 'source', sessionId: 'session' }),
     getViewerSource: jest.fn().mockReturnValue({ url: 'http://browser/mcp' }),
     registerBrowserLifecycleCloser: jest.fn(),
+    observeBrowserSessionOpened: jest.fn(),
+    getBrowserRenewalPolicy: jest.fn().mockReturnValue({ allowedDomains: ['browser.test'] }),
     endRun: jest.fn().mockResolvedValue(undefined),
     retryBrowserTerminalCleanup: jest.fn(),
     bindBrowserConversation: jest.fn().mockResolvedValue(true),
@@ -603,5 +605,71 @@ it('retries failed cleanup only for the original owner and records a verified re
     expect(closeBrowserUiRun({ ...owner, runId })).toBe(true);
   } finally {
     jest.useRealTimers();
+  }
+});
+
+it('renews an opened run without a Viewer and rechecks owner and conversation', async () => {
+  jest.useFakeTimers();
+  const owner = { tenantId: 'tenant-auto', actorId: 'user-auto', conversationId: 'chat-auto' };
+  const expiry = new Date(Date.now() + 60000).toISOString();
+  const next = new Date(Date.now() + 120000).toISOString();
+  const reauthorizeBrowserOwner = jest.fn().mockResolvedValue(true);
+  const composition = {
+    reauthorizeBrowserOwner,
+    port: {
+      beginRun: jest.fn().mockResolvedValue({
+        decision: 'allow',
+        source: 'browser_ui',
+        runId: 'auto-run',
+        policyRevision: 'policy',
+        leaseExpiresAt: expiry,
+      }),
+    },
+    createCleanupSignal: () => new AbortController().signal,
+  } as unknown as CapabilityHubMCPComposition;
+  try {
+    await beginBrowserUiRun({
+      ...owner,
+      composition,
+      requestId: 'request',
+      signal: new AbortController().signal,
+      initialize: async () => ({}),
+    });
+    const runtime = resolveBrowserUiRun({ ...owner, runId: 'auto-run' })!;
+    runtime.getBrowserLeaseSource = jest
+      .fn()
+      .mockReturnValue({ sourceRef: 'source', sourceRevision: 'v1', sessionId: 'session' });
+    runtime.commitBrowserLease = jest.fn().mockReturnValue(true);
+    runtime.issueBrowserLeaseRenewal = jest.fn(async (request) => ({
+      decision: 'allow' as const,
+      renewalId: request.renewalId,
+      leaseExpiresAt: next,
+      grant: request.renewalId,
+      policyRevision: 'policy',
+      sessionId: 'session',
+      runId: 'auto-run',
+      previousLeaseExpiresAt: expiry,
+      version: 1 as const,
+    }));
+    mockRenewLease.mockImplementation(async (_session, grant) => ({
+      version: 1,
+      run_id: 'auto-run',
+      session_id: 'session',
+      renewal_id: grant,
+      deadline_at: next,
+    }));
+    const observer = (runtime.observeBrowserSessionOpened as jest.Mock).mock.calls[0][0];
+    observer();
+    await jest.advanceTimersByTimeAsync(40000);
+    expect(reauthorizeBrowserOwner).toHaveBeenCalledWith(
+      owner.actorId,
+      owner.tenantId,
+      owner.conversationId,
+    );
+    expect(mockRenewLease).toHaveBeenCalled();
+  } finally {
+    closeBrowserUiRun({ ...owner, runId: 'auto-run' });
+    jest.useRealTimers();
+    mockRenewLease.mockReset();
   }
 });
