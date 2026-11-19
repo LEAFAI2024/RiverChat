@@ -9,10 +9,7 @@ import {
 } from 'react';
 import { Button } from '@librechat/client';
 import { ChevronDown, ChevronLeft, MessageCircle, Send } from 'lucide-react';
-import {
-  Constants,
-  OnlyOfficeForceSaveNoChangesError,
-} from 'librechat-data-provider';
+import { Constants, OnlyOfficeForceSaveNoChangesError } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { OfficeApplyCommand, OfficeSelectionTarget } from './officeAssistant';
 import type { OfficeChatRequest } from '~/hooks/Chat/OfficeChatHost';
@@ -762,7 +759,7 @@ export default function OfficeAssistantPanel({
         ? 'com_ui_onlyoffice_assistant_target_selection'
         : 'com_ui_onlyoffice_assistant_target_document';
     return (
-      <p className="text-text-secondary mt-1 text-xs" data-testid="office-message-target">
+      <p className="text-text-secondary mt-1 truncate text-xs" data-testid="office-message-target">
         {selection.kind === 'spreadsheet' ? (
           <>
             {localize('com_ui_onlyoffice_assistant_target_range')}:{' '}
@@ -794,7 +791,9 @@ export default function OfficeAssistantPanel({
             {localize('com_ui_onlyoffice_assistant_title')}
           </h2>
           <p className="text-text-secondary truncate text-xs">{fileName}</p>
-          {target && <div className="truncate">{renderTarget(target)}</div>}
+          <div className="h-8 min-w-0 truncate" data-testid="office-message-target-slot">
+            {renderTarget(target)}
+          </div>
         </div>
         <Button
           type="button"

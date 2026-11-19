@@ -130,7 +130,40 @@ it('shows the selected target once and uses the bound agent avatar with a generi
       onApply={jest.fn()}
     />,
   );
+  const targetSlot = screen.getByTestId('office-message-target-slot');
+  expect(targetSlot).toHaveClass('h-8');
   expect(screen.getAllByTestId('office-message-target')).toHaveLength(1);
+
+  selectedPanel.rerender(
+    <OfficeAssistantPanel
+      conversationId="conversation-avatar-selected"
+      fileName="report.docx"
+      agentAvatarUrl="/images/staff-agent.png"
+      context="Selected paragraph"
+      connected
+      target={null}
+      applyReady={false}
+      onApply={jest.fn()}
+    />,
+  );
+  expect(screen.getByTestId('office-message-target-slot')).toBe(targetSlot);
+  expect(targetSlot).toBeEmptyDOMElement();
+
+  selectedPanel.rerender(
+    <OfficeAssistantPanel
+      conversationId="conversation-avatar-selected"
+      fileName="report.docx"
+      agentAvatarUrl="/images/staff-agent.png"
+      context="Selected paragraph"
+      connected
+      target={target}
+      applyReady={false}
+      onApply={jest.fn()}
+    />,
+  );
+  expect(screen.getByTestId('office-message-target-slot')).toBe(targetSlot);
+  expect(screen.getAllByTestId('office-message-target')).toHaveLength(1);
+
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_minimize' }));
   expect(
     screen.getByRole('button', { name: 'com_ui_onlyoffice_assistant_title' }).querySelector('img'),
