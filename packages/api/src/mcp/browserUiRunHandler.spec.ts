@@ -117,6 +117,23 @@ describe('createBrowserUiRunHandler permission gate', () => {
     expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ runId: 'browser-run-1' }));
   });
 
+  it('returns the allocated run on an unconfirmed opening so the owner can close it', async () => {
+    jest.mocked(beginBrowserUiRun).mockImplementationOnce(async ({ onRunAllocated }) => {
+      onRunAllocated?.('unconfirmed-run');
+      throw new Error('BROWSER_OPEN_RESULT_UNCONFIRMED');
+    });
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+    });
+    const response = makeResponse();
+    await handler(makeRequest({ url: 'https://example.com' }), response);
+    expect(response.status).toHaveBeenCalledWith(503);
+    expect(response.json).toHaveBeenCalledWith({
+      code: 'BROWSER_RUN_UNAVAILABLE',
+      browserRunId: 'unconfirmed-run',
+    });
+  });
+
   it.each([true, false])(
     'closes the UI registration after cleanup (already verified=%s)',
     async (closed) => {

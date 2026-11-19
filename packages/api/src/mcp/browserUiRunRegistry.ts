@@ -38,6 +38,7 @@ type BrowserUiRunScope = Pick<BrowserUiRun, 'tenantId' | 'actorId' | 'conversati
 
 const runs = new Map<string, BrowserUiRun>();
 const bindings = new Map<string, Promise<BrowserUiRunReceipt>>();
+const allocationListeners = new Map<string, Set<(runId: string) => void>>();
 const reservedConversationScopes = new Set<string>();
 const pendingConversationBindings = new Map<
   string,
@@ -190,6 +191,7 @@ type BeginInput = {
   conversationId?: string;
   signal: AbortSignal;
   bindToConversation?: boolean;
+  onRunAllocated?: (runId: string) => void;
   initialize?: (
     runId: string,
     signal: AbortSignal,
@@ -211,16 +213,30 @@ export function beginBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
       expireIn(run, 'revoked', run.createCleanupSignal);
     }
   }
+  const current = [...runs.values()].find((run) => run.bound && scopeKey(run) === key);
+  if (current) input.onRunAllocated?.(current.runtime.runId);
+  if (input.onRunAllocated && !current) {
+    const listeners = allocationListeners.get(key) ?? new Set();
+    listeners.add(input.onRunAllocated);
+    allocationListeners.set(key, listeners);
+  }
   const existing = bindings.get(key);
-  if (existing) return existing;
-  const unconfirmed = [...runs.values()].find((run) => run.bound && scopeKey(run) === key);
-  const operation = unconfirmed
-    ? initializeBrowserUiRun(unconfirmed, input.initialize)
-    : createBrowserUiRun(input);
-  bindings.set(key, operation);
+  const operation =
+    existing ??
+    (current ? initializeBrowserUiRun(current, input.initialize) : createBrowserUiRun(input));
+  if (!existing) bindings.set(key, operation);
   void operation.catch(() => {
     if (bindings.get(key) === operation) bindings.delete(key);
   });
+  if (input.onRunAllocated) {
+    const listener = input.onRunAllocated;
+    const removeListener = () => {
+      const listeners = allocationListeners.get(key);
+      listeners?.delete(listener);
+      if (listeners?.size === 0) allocationListeners.delete(key);
+    };
+    void operation.then(removeListener, removeListener);
+  }
   return operation;
 }
 
@@ -276,6 +292,13 @@ async function createBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
   } as BrowserUiRun;
   run.unregisterViewer = registerBrowserViewerRuntime(runtime, controller.signal);
   runs.set(runtime.runId, run);
+  if (run.bound) {
+    const listeners = allocationListeners.get(scopeKey(run));
+    allocationListeners.delete(scopeKey(run));
+    for (const listener of listeners ?? []) listener(runtime.runId);
+  } else {
+    input.onRunAllocated?.(runtime.runId);
+  }
   if (composition.reauthorizeBrowserOwner) {
     const authorizeOwner = composition.reauthorizeBrowserOwner;
     runtime.observeBrowserSessionOpened(() => {

@@ -155,10 +155,11 @@ function ChatView({
     new Map<
       string,
       Promise<
-        Pick<
-          Awaited<ReturnType<typeof dataService.beginBrowserRun>>,
-          'runId' | 'initialNavigationFailed'
-        >
+        | Pick<
+            Awaited<ReturnType<typeof dataService.beginBrowserRun>>,
+            'runId' | 'initialNavigationFailed'
+          >
+        | { runId: string; initialNavigationFailed: true; openFailed: true }
       >
     >(),
   );
@@ -168,12 +169,19 @@ function ChatView({
     setBrowserWorkspaceOpen(false);
   }, [setBrowserViewerConversation, setBrowserWorkspaceOpen]);
   const endBrowserSession = useCallback(async () => {
-    const runId = browserViewerState?.browserRunId;
+    const activeConversation = conversationId ?? Constants.NEW_CONVO;
+    const opening = pendingBrowserOpens.current.get(activeConversation);
+    const runId = browserViewerState?.browserRunId ?? (opening && (await opening).runId);
     if (!runId) throw new Error('BROWSER_RUN_UNAVAILABLE');
     await dataService.closeBrowserRun(runId);
     setBrowserViewerState((current) => (current?.browserRunId === runId ? null : current));
     setBrowserWorkspaceOpen(false);
-  }, [browserViewerState?.browserRunId, setBrowserViewerState, setBrowserWorkspaceOpen]);
+  }, [
+    browserViewerState?.browserRunId,
+    conversationId,
+    setBrowserViewerState,
+    setBrowserWorkspaceOpen,
+  ]);
   const browserMessageSender = useRef<((text: string, browserRunId?: string) => boolean) | null>(
     null,
   );
@@ -222,7 +230,22 @@ function ChatView({
       const pending = pendingBrowserOpens.current;
       let opening = pending.get(activeConversation);
       if (!opening) {
-        opening = dataService.beginBrowserRun({ ...conversation, url });
+        opening = dataService.beginBrowserRun({ ...conversation, url }).catch((error: unknown) => {
+          const response = (
+            error as {
+              response?: { status?: number; data?: { code?: string; browserRunId?: unknown } };
+            }
+          )?.response;
+          const runId = response?.data?.browserRunId;
+          if (
+            response?.status !== 503 ||
+            response.data?.code !== 'BROWSER_RUN_UNAVAILABLE' ||
+            typeof runId !== 'string' ||
+            !runId.trim()
+          )
+            throw error;
+          return { runId, initialNavigationFailed: true as const, openFailed: true as const };
+        });
         pending.set(activeConversation, opening);
       }
       try {
@@ -236,7 +259,7 @@ function ChatView({
               }
             : current,
         );
-        return true;
+        return !('openFailed' in run && run.openFailed);
       } catch {
         return false;
       } finally {
@@ -629,9 +652,7 @@ function ChatView({
                                       : (browserCreatedAt ?? null)
                                   }
                                   onClose={closeBrowserViewer}
-                                  onEndSession={
-                                    browserViewerState?.browserRunId ? endBrowserSession : undefined
-                                  }
+                                  onEndSession={endBrowserSession}
                                   onStartBrowser={startBrowser}
                                   browserRunId={browserViewerState?.browserRunId}
                                   initialNavigationFailed={

@@ -76,6 +76,7 @@ export function createBrowserUiRunHandler(dependencies: {
       if (!res.writableEnded) controller.abort();
     };
     res.once('close', onClose);
+    let allocatedRunId: string | undefined;
     try {
       if (req.method === 'DELETE') {
         const parsedParams = closeSchema.safeParse(req.params);
@@ -182,6 +183,9 @@ export function createBrowserUiRunHandler(dependencies: {
         actorId: req.user.id,
         conversationId: parsed.data.conversationId,
         signal: controller.signal,
+        onRunAllocated: (runId) => {
+          allocatedRunId = runId;
+        },
         initialize: parsed.data.url
           ? async (runId, runSignal) => {
               if (!dependencies.openBrowser) throw new Error('BROWSER_RUN_UNAVAILABLE');
@@ -198,7 +202,11 @@ export function createBrowserUiRunHandler(dependencies: {
       });
       if (!controller.signal.aborted) res.status(201).json(run);
     } catch {
-      if (!controller.signal.aborted) res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+      if (!controller.signal.aborted)
+        res.status(503).json({
+          code: 'BROWSER_RUN_UNAVAILABLE',
+          ...(allocatedRunId && { browserRunId: allocatedRunId }),
+        });
     } finally {
       res.removeListener('close', onClose);
     }

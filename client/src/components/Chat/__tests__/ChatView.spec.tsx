@@ -103,11 +103,13 @@ jest.mock('../browser/Panel', () => ({
     browserRunId,
     onStartBrowser,
     onClose,
+    onEndSession,
   }: {
     conversationId: string;
     browserRunId?: string;
     onStartBrowser: (url: string) => boolean | Promise<boolean>;
     onClose: () => void;
+    onEndSession?: () => Promise<void>;
   }) => (
     <div
       data-testid="browser-panel"
@@ -119,6 +121,9 @@ jest.mock('../browser/Panel', () => ({
         onClick={() => void onStartBrowser('https://example.com')}
       />
       <button data-testid="close-browser" onClick={onClose} />
+      {onEndSession && (
+        <button data-testid="end-browser" onClick={() => void onEndSession().catch(() => {})} />
+      )}
     </div>
   ),
 }));
@@ -226,8 +231,75 @@ describe('ChatView Browser panel workspace', () => {
       expect(beginBrowserRun).toHaveBeenCalledWith({ url: 'https://example.com' }),
     );
     expect(screen.getByTestId('browser-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('end-browser')).toBeInTheDocument();
     expect(store.get(browserViewerStateAtom)).toEqual({ conversationId: 'new' });
     beginBrowserRun.mockRestore();
+  });
+
+  test('closing while an open is pending closes the run that was created', async () => {
+    let finishOpening!: (value: {
+      runId: string;
+      leaseExpiresAt: string;
+      policyRevision: string;
+    }) => void;
+    const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
+      new Promise((resolve) => {
+        finishOpening = resolve;
+      }),
+    );
+    const close = jest.spyOn(dataService, 'closeBrowserRun').mockResolvedValue(undefined);
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new' });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('start-browser'));
+    fireEvent.click(screen.getByTestId('end-browser'));
+    expect(close).not.toHaveBeenCalled();
+    finishOpening({
+      runId: 'run-pending',
+      leaseExpiresAt: '2099-01-01T00:00:00Z',
+      policyRevision: 'rev-1',
+    });
+    await waitFor(() => expect(close).toHaveBeenCalledWith('run-pending'));
+    await waitFor(() => expect(store.get(browserWorkspaceOpenAtom)).toBe(false));
+    begin.mockRestore();
+    close.mockRestore();
+  });
+
+  test('closing an unconfirmed opening uses the run returned by the failed request', async () => {
+    let failOpening!: (error: unknown) => void;
+    const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
+      new Promise((_resolve, reject) => {
+        failOpening = reject;
+      }),
+    );
+    const close = jest.spyOn(dataService, 'closeBrowserRun').mockResolvedValue(undefined);
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new' });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('start-browser'));
+    fireEvent.click(screen.getByTestId('end-browser'));
+    failOpening({
+      response: {
+        status: 503,
+        data: { code: 'BROWSER_RUN_UNAVAILABLE', browserRunId: 'run-unconfirmed' },
+      },
+    });
+    await waitFor(() => expect(close).toHaveBeenCalledWith('run-unconfirmed'));
+    await waitFor(() => expect(store.get(browserWorkspaceOpenAtom)).toBe(false));
+    begin.mockRestore();
+    close.mockRestore();
   });
 
   test('closing Browser hides the panel and keeps its session without changing the route', async () => {

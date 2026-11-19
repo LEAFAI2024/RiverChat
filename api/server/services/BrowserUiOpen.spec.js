@@ -7,7 +7,7 @@ const {
 } = require('@librechat/api');
 const { getMCPManager, getMCPServersRegistry } = require('~/config');
 const { resolveConfigServers } = require('./MCP');
-const { openBrowserUiRun } = require('./BrowserUiOpen');
+const { openBrowserUiRun, stopBrowserUiRun } = require('./BrowserUiOpen');
 
 jest.mock('@librechat/data-schemas', () => ({ logger: { error: jest.fn() } }));
 jest.mock('@librechat/api', () => ({
@@ -202,6 +202,13 @@ describe('openBrowserUiRun', () => {
       'BROWSER_RUN_UNAVAILABLE',
     );
     expect(callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not claim an unconfirmed browser was stopped without its session identity', async () => {
+    await expect(stopBrowserUiRun(req, runId, signal)).rejects.toThrow(
+      'BROWSER_OPEN_RESULT_UNCONFIRMED',
+    );
+    expect(callTool).not.toHaveBeenCalled();
   });
 
   it('rejects a source revision that does not match the registered manifest before dispatch', async () => {

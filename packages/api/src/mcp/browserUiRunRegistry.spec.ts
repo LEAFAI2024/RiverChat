@@ -104,6 +104,8 @@ it('shares one opening across repeated requests even when the first requester le
   } as unknown as CapabilityHubMCPComposition;
   const owner = { tenantId: 'tenant', actorId: 'user', conversationId: 'chat' };
   const firstRequest = new AbortController();
+  const firstAllocated = jest.fn();
+  const secondAllocated = jest.fn();
   let markStarted!: () => void;
   const started = new Promise<void>((resolve) => {
     markStarted = resolve;
@@ -125,6 +127,7 @@ it('shares one opening across repeated requests even when the first requester le
       initialize,
       requestId: 'first',
       signal: firstRequest.signal,
+      onRunAllocated: firstAllocated,
     });
     await started;
     firstRequest.abort();
@@ -134,11 +137,14 @@ it('shares one opening across repeated requests even when the first requester le
       initialize,
       requestId: 'second',
       signal: new AbortController().signal,
+      onRunAllocated: secondAllocated,
     });
     finishOpen();
     const [left, right] = await Promise.all([first, second]);
     expect(left).toEqual(right);
     expect(right.runId).toBe('shared-browser-run');
+    expect(firstAllocated).toHaveBeenCalledWith('shared-browser-run');
+    expect(secondAllocated).toHaveBeenCalledWith('shared-browser-run');
     expect(beginRun).toHaveBeenCalledTimes(1);
     expect(initialize).toHaveBeenCalledTimes(1);
   } finally {
