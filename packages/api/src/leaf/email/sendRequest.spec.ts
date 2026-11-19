@@ -93,6 +93,10 @@ function setup(
   const store = {
     recordReview: jest.fn().mockResolvedValue(undefined),
     readReview: jest.fn().mockResolvedValue(null),
+    claimCrsAssessment: jest.fn().mockResolvedValue({ state: 'claimed' }),
+    completeCrsAssessment: jest.fn().mockResolvedValue(undefined),
+    failCrsAssessment: jest.fn().mockResolvedValue(undefined),
+    readCrsAssessment: jest.fn().mockResolvedValue({ state: 'pending' }),
     finalizeReview: jest.fn().mockResolvedValue(undefined),
   };
   const context: PrivateEmailSendContext = {
@@ -137,7 +141,11 @@ test('authorizes and sends only for the current private owner and exact chat con
     ok: true,
     status: 'sent',
   });
-  expect(createSend).toHaveBeenCalledWith(context.assessContent, expect.any(Function));
+  expect(createSend).toHaveBeenCalledWith(
+    context.assessContent,
+    expect.any(Function),
+    expect.any(Function),
+  );
   expect(readPort.resolveContext).toHaveBeenCalledWith(actor.projectId, actor.conversationId);
   expect(send).toHaveBeenCalledWith(
     content,
@@ -191,6 +199,8 @@ test('native approval preparation persists the CRS decision with the trusted pro
     actor.sessionId,
     expect.objectContaining({ toolCall: { id: 'email-call-1' } }),
     expect.any(AbortSignal),
+    expect.any(Function),
+    expect.any(String),
   );
   expect(store.recordReview).toHaveBeenCalledWith(
     expect.objectContaining({

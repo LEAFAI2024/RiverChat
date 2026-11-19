@@ -182,6 +182,7 @@ async function setup(
   afterApproval?: () => Promise<void>,
   manual = false,
   background = true,
+  assessmentGate?: Promise<void>,
 ) {
   let delivered = 0;
   let switchModeBeforeRedeem = false;
@@ -519,6 +520,7 @@ async function setup(
         response: res,
         assessContent: async (candidate) => {
           assessedRecipients.push([...candidate.to]);
+          await assessmentGate;
           if (req.body.unscorable === true) throw new Error('Synthetic classifier unavailable');
           return {
             factors: {
@@ -540,8 +542,11 @@ async function setup(
       const baseInput = {
         action: 'send' as const,
         to: ['customer@example.test'],
+        cc: [],
+        bcc: [],
         subject: req.body.subject,
         text: 'Synthetic test only.',
+        attachments: [],
       };
       const toolInput =
         req.body.action === 'forward'
@@ -562,7 +567,7 @@ async function setup(
           assistantMessageId: 'response',
         };
         const hooks = mergeActionApprovalHooks(res, [], generation);
-        if (req.body.approve === true) {
+        if (req.body.approve === true || req.body.prepareReview === true) {
           if (!hooks?.[0]) throw new Error('Native review hook missing');
           const review = await hooks[0].hook(
             {
@@ -574,62 +579,69 @@ async function setup(
             },
             new AbortController().signal,
           );
-          expect(review).toMatchObject({ decision: 'ask' });
-          if (req.body.reviewReason) {
-            expect(review.reason).toContain(req.body.reviewReason);
+          if (req.body.prepareReview === true && req.body.dispatch !== true) {
+            res.json(review);
+            return;
           }
-          if (req.body.highRisk === true) {
-            expect(delivered).toBe(0);
+          if (req.body.prepareReview === true && review.decision !== 'allow') {
+            res.json(review);
+            return;
           }
-          await bindConsumedActionApprovals(
-            res,
-            {
-              ...generation,
-              claimWon: true,
-              providerExecutionId: 'native-provider-run',
-              pendingAction: {
-                actionId: 'native-review',
-                streamId: 'conversation',
-                conversationId: 'conversation',
-                responseMessageId: 'response',
-                createdAt: job.createdAt,
-                payload: {
-                  type: 'tool_approval',
-                  action_requests: [
-                    {
-                      tool_call_id: req.body.callId,
-                      name: privateEmailSendActionToolName,
-                      arguments: toolInput,
-                    },
-                  ],
-                  review_configs: [
-                    {
-                      tool_call_id: req.body.callId,
-                      action_name: privateEmailSendActionToolName,
-                      allowed_decisions: ['approve', 'reject', 'edit'],
-                    },
-                  ],
+          if (req.body.approve === true) {
+            expect(review).toMatchObject({ decision: 'ask' });
+            if (req.body.reviewReason) {
+              expect(review.reason).toContain(req.body.reviewReason);
+            }
+            await bindConsumedActionApprovals(
+              res,
+              {
+                ...generation,
+                claimWon: true,
+                providerExecutionId: 'native-provider-run',
+                pendingAction: {
+                  actionId: 'native-review',
+                  streamId: 'conversation',
+                  conversationId: 'conversation',
+                  responseMessageId: 'response',
+                  createdAt: job.createdAt,
+                  payload: {
+                    type: 'tool_approval',
+                    action_requests: [
+                      {
+                        tool_call_id: req.body.callId,
+                        name: privateEmailSendActionToolName,
+                        arguments: toolInput,
+                      },
+                    ],
+                    review_configs: [
+                      {
+                        tool_call_id: req.body.callId,
+                        action_name: privateEmailSendActionToolName,
+                        allowed_decisions: ['approve', 'reject', 'edit'],
+                      },
+                    ],
+                  },
+                },
+                decisions: {
+                  [req.body.callId]: req.body.editRecipient
+                    ? { type: 'edit', updatedInput: { ...toolInput, to: [req.body.editRecipient] } }
+                    : { type: 'approve' },
                 },
               },
-              decisions: {
-                [req.body.callId]: req.body.editRecipient
-                  ? { type: 'edit', updatedInput: { ...toolInput, to: [req.body.editRecipient] } }
-                  : { type: 'approve' },
-              },
-            },
-            async () => ({
-              userId,
-              tenantId: owner.tenantId,
-              streamId: 'conversation',
-              conversationId: 'conversation',
-              status: 'running',
-              createdAt: job.createdAt,
-              lastActiveAt: job.createdAt,
-              responseMessageId: 'response',
-              providerExecutionId: 'native-provider-run',
-            }),
-          );
-          await afterApproval?.();
+              async () => ({
+                userId,
+                tenantId: owner.tenantId,
+                streamId: 'conversation',
+                conversationId: 'conversation',
+                status: 'running',
+                createdAt: job.createdAt,
+                lastActiveAt: job.createdAt,
+                responseMessageId: 'response',
+                providerExecutionId: 'native-provider-run',
+              }),
+            );
+            await afterApproval?.();
+          }
         }
       }
       const execution = {
@@ -925,6 +937,116 @@ it.each([undefined, 'edited@example.test'])(
   },
 );
 
+it.each([false, true])(
+  'reuses a persisted CRS assessment across separate requests (high risk: %s)',
+  async (highRisk) => {
+    const f = await setup(false, false, 'project', undefined, undefined, false, false);
+    const input = {
+      subject: 'Synthetic follow-up',
+      callId: 'persisted-assessment-retry',
+      prepareReview: true,
+      highRisk,
+    };
+    const first = await request(f.app).post('/send').send(input);
+    if (f.error()) throw f.error();
+    expect(first.body).toMatchObject({ decision: highRisk ? 'ask' : 'allow' });
+    if (highRisk) expect(first.body.reason).toContain('review threshold 16');
+    expect(f.count()).toBe(0);
+
+    const replay = await request(f.app).post('/send').send(input);
+    if (f.error()) throw f.error();
+    expect(replay.body).toEqual(first.body);
+    expect(f.assessedRecipients).toHaveLength(1);
+    expect(f.count()).toBe(0);
+
+    const changed = await request(f.app)
+      .post('/send')
+      .send({ ...input, subject: 'A changed proposal' });
+    if (f.error()) throw f.error();
+    expect(changed.body).toMatchObject({
+      decision: 'deny',
+      reason: 'EMAIL_APPROVAL_REVIEW_CONFLICT',
+    });
+    expect(f.assessedRecipients).toHaveLength(1);
+
+    if (highRisk) {
+      const approved = await request(f.app)
+        .post('/send')
+        .send({ ...input, prepareReview: false, approve: true });
+      if (f.error()) throw f.error();
+      expect(approved.body).toMatchObject({
+        status: 'sent',
+        report: { reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD', threshold: 16 },
+      });
+    } else {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const sent = await request(f.app)
+          .post('/send')
+          .send({ ...input, dispatch: true });
+        if (f.error()) throw f.error();
+        expect(sent.body).toMatchObject({
+          status: 'sent',
+          report: { score: 0, threshold: 16 },
+        });
+      }
+    }
+    expect(f.count()).toBe(1);
+    expect(f.assessedRecipients).toHaveLength(1);
+  },
+);
+
+it.each([false, true])(
+  'scores concurrent cross-request retries once and returns the same %s-risk result',
+  async (highRisk) => {
+    let releaseAssessment!: () => void;
+    const assessmentGate = new Promise<void>((resolve) => {
+      releaseAssessment = resolve;
+    });
+    const f = await setup(
+      false,
+      false,
+      'project',
+      undefined,
+      undefined,
+      false,
+      false,
+      assessmentGate,
+    );
+    const input = {
+      subject: 'Synthetic concurrent proposal',
+      callId: `concurrent-score-${highRisk}`,
+      prepareReview: true,
+      highRisk,
+    };
+    const firstRequest = request(f.app)
+      .post('/send')
+      .send(input)
+      .then((response) => response);
+    try {
+      const deadline = Date.now() + 5_000;
+      while (f.assessedRecipients.length === 0 && Date.now() < deadline)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(f.assessedRecipients).toHaveLength(1);
+      const secondRequest = request(f.app)
+        .post('/send')
+        .send(input)
+        .then((response) => response);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(f.assessedRecipients).toHaveLength(1);
+      releaseAssessment();
+      const [first, second] = await Promise.all([firstRequest, secondRequest]);
+      if (f.error()) throw f.error();
+      expect(second.body).toEqual(first.body);
+      expect(first.body.decision).toBe(highRisk ? 'ask' : 'allow');
+      if (highRisk) expect(first.body.reason).toContain('review threshold 16');
+      expect(f.assessedRecipients).toHaveLength(1);
+      expect(f.count()).toBe(0);
+    } finally {
+      releaseAssessment();
+    }
+  },
+);
+
 it('does not automatically send a low-risk message when the mailbox owner requires review', async () => {
   const f = await setup();
   await runAsOwner(owner, () => mailboxes.writeReviewMode(owner, mailboxId, 'manual_review'));
@@ -1196,7 +1318,8 @@ it('keeps native quotation approval and durable no-resend through Hub-discovered
     .send({ subject: 'Quotation', callId: 'mcp-quote', viaMcp: true });
   if (f.error()) throw f.error();
   expect(pending.body).toEqual({
-    content: 'EMAIL_SEND_APPROVAL_REQUIRED\nCRS result: approval required · score 0 · review threshold 16',
+    content:
+      'EMAIL_SEND_APPROVAL_REQUIRED\nCRS result: approval required · score 0 · review threshold 16',
     status: 'error',
   });
   expect(f.count()).toBe(0);
@@ -1230,7 +1353,8 @@ it('carries a reviewed quotation through Hub send to a private sent preview with
     .send({ subject: 'Quotation', callId: 'preview-pending', viaMcp: true });
   if (f.error()) throw f.error();
   expect(pending.body).toEqual({
-    content: 'EMAIL_SEND_APPROVAL_REQUIRED\nCRS result: approval required · score 0 · review threshold 16',
+    content:
+      'EMAIL_SEND_APPROVAL_REQUIRED\nCRS result: approval required · score 0 · review threshold 16',
     status: 'error',
   });
   expect(f.count()).toBe(0);

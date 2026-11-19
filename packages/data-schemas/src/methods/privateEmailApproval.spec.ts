@@ -36,6 +36,7 @@ describe('private Email durable approval store', () => {
     await Promise.all([
       db.collection('private_email_send_approvals').deleteMany({}),
       db.collection('private_email_send_reviews').deleteMany({}),
+      db.collection('private_email_send_crs_assessments').deleteMany({}),
     ]);
   });
   afterAll(async () => {
@@ -101,6 +102,130 @@ describe('private Email durable approval store', () => {
       await expect(
         resumed.recordReview({ ...review, approvalDigest: 'd'.repeat(64) }),
       ).rejects.toThrow('EMAIL_APPROVAL_REVIEW_CONFLICT');
+    });
+  });
+
+  it('treats missing CRS score fields consistently when replaying an unscored review', async () => {
+    await tenantStorage.run(scope, async () => {
+      const review = {
+        ...scope,
+        toolCallId: 'unscored-review-replay',
+        argumentsDigest: 'c'.repeat(64),
+        crsAssessment: {
+          decision: 'unscorable' as const,
+          report: {
+            reasonCode: 'CRS_POLICY_REQUIRED',
+            score: undefined,
+            threshold: undefined,
+          },
+        },
+      };
+      await store.recordReview(review);
+      await expect(
+        store.recordReview({
+          ...review,
+          crsAssessment: {
+            decision: 'unscorable',
+            report: { reasonCode: 'CRS_POLICY_REQUIRED' },
+          },
+        }),
+      ).resolves.toBeUndefined();
+      await expect(
+        store.readReview({
+          tenantId: review.tenantId,
+          userId: review.userId,
+          responseMessageId: review.responseMessageId,
+          generationCreatedAt: review.generationCreatedAt,
+          toolCallId: review.toolCallId,
+        }),
+      ).resolves.toMatchObject({
+        crsAssessment: {
+          decision: 'unscorable',
+          report: { reasonCode: 'CRS_POLICY_REQUIRED' },
+        },
+      });
+    });
+  });
+
+  it('atomically grants one CRS assessment claim within the same approval identity', async () => {
+    await tenantStorage.run(scope, async () => {
+      const identity = {
+        tenantId: scope.tenantId,
+        userId: scope.userId,
+        responseMessageId: scope.responseMessageId,
+        generationCreatedAt: scope.generationCreatedAt,
+        toolCallId: 'single-score-call',
+      };
+      const proposal = {
+        assessmentDigest: 'c'.repeat(64),
+        projectId: scope.projectId,
+        conversationId: scope.conversationId,
+        mailboxId: scope.mailboxId,
+      };
+      const [first, competing] = await Promise.all([
+        store.claimCrsAssessment(identity, proposal),
+        createPrivateEmailApprovalStore(mongoose.connection).claimCrsAssessment(identity, proposal),
+      ]);
+      expect([first.state, competing.state].sort()).toEqual(['claimed', 'pending']);
+      await expect(
+        store.claimCrsAssessment(identity, { ...proposal, assessmentDigest: 'd'.repeat(64) }),
+      ).resolves.toEqual({ state: 'claimed' });
+      await store.failCrsAssessment(identity, { ...proposal, assessmentDigest: 'd'.repeat(64) });
+      const assessment = {
+        decision: 'auto_execute' as const,
+        report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 2, threshold: 16 },
+        policyVersion: 1,
+        policyGroupId: scope.policyGroupId,
+        policyDigest: scope.policyDigest,
+      };
+      await store.completeCrsAssessment(identity, proposal, assessment);
+      const resumed = createPrivateEmailApprovalStore(mongoose.connection);
+      await expect(resumed.claimCrsAssessment(identity, proposal)).resolves.toEqual({
+        state: 'completed',
+        assessment,
+      });
+      await expect(
+        resumed.claimCrsAssessment(
+          {
+            ...identity,
+            responseMessageId: 'retry-response',
+            generationCreatedAt: 2,
+            toolCallId: 'retry-call',
+          },
+          proposal,
+        ),
+      ).resolves.toEqual({ state: 'claimed' });
+      await expect(
+        resumed.completeCrsAssessment(identity, proposal, {
+          ...assessment,
+          report: { ...assessment.report, score: 3 },
+        }),
+      ).rejects.toThrow('EMAIL_APPROVAL_ASSESSMENT_STORE_CONFLICT');
+    });
+  });
+
+  it('permanently fails a claimed assessment without allowing a second classifier call', async () => {
+    await tenantStorage.run(scope, async () => {
+      const identity = {
+        tenantId: scope.tenantId,
+        userId: scope.userId,
+        responseMessageId: scope.responseMessageId,
+        generationCreatedAt: scope.generationCreatedAt,
+        toolCallId: 'failed-score-call',
+      };
+      const proposal = {
+        assessmentDigest: 'c'.repeat(64),
+        projectId: scope.projectId,
+        conversationId: scope.conversationId,
+        mailboxId: scope.mailboxId,
+      };
+      await expect(store.claimCrsAssessment(identity, proposal)).resolves.toEqual({
+        state: 'claimed',
+      });
+      await store.failCrsAssessment(identity, proposal);
+      await expect(store.claimCrsAssessment(identity, proposal)).resolves.toEqual({
+        state: 'failed',
+      });
     });
   });
 

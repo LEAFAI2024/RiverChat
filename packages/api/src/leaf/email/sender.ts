@@ -588,12 +588,22 @@ export function createPrivateEmailSender(
           deps.runAsOwner(review, () => deps.approvals.recordReview(review)),
         readReview: (identity) =>
           deps.runAsOwner(identity, () => deps.approvals.readReview(identity)),
+        claimCrsAssessment: (identity, proposal) =>
+          deps.runAsOwner(identity, () => deps.approvals.claimCrsAssessment(identity, proposal)),
+        completeCrsAssessment: (identity, proposal, assessment) =>
+          deps.runAsOwner(identity, () =>
+            deps.approvals.completeCrsAssessment(identity, proposal, assessment),
+          ),
+        failCrsAssessment: (identity, proposal) =>
+          deps.runAsOwner(identity, () => deps.approvals.failCrsAssessment(identity, proposal)),
+        readCrsAssessment: (identity, proposal) =>
+          deps.runAsOwner(identity, () => deps.approvals.readCrsAssessment(identity, proposal)),
         finalizeReview: (identity, receipt, originalDigest) =>
           deps.runAsOwner(identity, () =>
             deps.approvals.finalizeReview(identity, receipt, originalDigest),
           ),
       },
-      createSend: (assessContent, authorizeCapability) =>
+      createSend: (assessContent, authorizeCapability, resolveAssessment) =>
         createPrivateEmailSendService({
           operationKey: key,
           journal: scopedJournal,
@@ -627,6 +637,7 @@ export function createPrivateEmailSender(
             })(content);
             return applyPrivateEmailReviewMode(assessment, await reviewMode(content));
           },
+          resolveAssessment,
           hasApproval: approval.hasApproval,
           prepareMime: async (content, operationId) => {
             const scope = await currentScope(content);

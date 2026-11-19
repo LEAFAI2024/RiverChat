@@ -30,7 +30,10 @@ const crsAssessment = z.strictObject({
   decision: z.enum(['auto_execute', 'requires_approval', 'blocked', 'unscorable']),
   report: z
     .strictObject({
-      reasonCode: z.string().max(128).regex(/^CRS_[A-Z0-9_]+$/),
+      reasonCode: z
+        .string()
+        .max(128)
+        .regex(/^CRS_[A-Z0-9_]+$/),
       score: z.number().int().nonnegative().safe().optional(),
       threshold: z.number().int().nonnegative().safe().optional(),
     })
@@ -74,9 +77,65 @@ export type PrivateEmailReviewIdentity = Pick<
   PrivateEmailApprovalScope,
   'tenantId' | 'userId' | 'responseMessageId' | 'generationCreatedAt'
 > & { toolCallId: string };
+export type PrivateEmailCrsAssessmentProposal = Pick<
+  PrivateEmailApprovalScope,
+  'projectId' | 'conversationId' | 'mailboxId'
+> & { assessmentDigest: string };
+export type PrivateEmailStoredCrsAssessment = {
+  decision: 'auto_execute' | 'requires_approval' | 'blocked' | 'unscorable';
+  report?: { reasonCode: string; score?: number; threshold?: number };
+  policyVersion: number | null;
+  policyGroupId: string;
+  policyDigest: string | null;
+};
+export type PrivateEmailCrsAssessmentClaimResult =
+  | { state: 'claimed' | 'pending' | 'failed' }
+  | { state: 'completed'; assessment: PrivateEmailStoredCrsAssessment }
+  | { state: 'conflict' };
+const assessmentProposalSchema = z.strictObject({
+  assessmentDigest: hash,
+  projectId: id.nullable(),
+  conversationId: id,
+  mailboxId: id,
+});
+const storedCrsAssessmentSchema: z.ZodType<PrivateEmailStoredCrsAssessment> = z.strictObject({
+  decision: z.enum(['auto_execute', 'requires_approval', 'blocked', 'unscorable']),
+  report: crsAssessment.shape.report,
+  policyVersion: z.number().int().positive().safe().nullable(),
+  policyGroupId: id,
+  policyDigest: hash.nullable(),
+});
+const assessmentClaimSchema = z.strictObject({
+  tenantId: id,
+  userId: id,
+  responseMessageId: id,
+  generationCreatedAt: z.number().int().positive().safe(),
+  toolCallId: id,
+  ...assessmentProposalSchema.shape,
+  state: z.enum(['pending', 'completed', 'failed']),
+  assessment: storedCrsAssessmentSchema.optional(),
+});
+type AssessmentClaimRecord = z.infer<typeof assessmentClaimSchema> & { _id: string };
 type ApprovalStore = {
   recordReview: (input: PrivateEmailStoredReview) => Promise<void>;
   readReview: (input: PrivateEmailReviewIdentity) => Promise<PrivateEmailStoredReview | null>;
+  claimCrsAssessment: (
+    identity: PrivateEmailReviewIdentity,
+    proposal: PrivateEmailCrsAssessmentProposal,
+  ) => Promise<PrivateEmailCrsAssessmentClaimResult>;
+  completeCrsAssessment: (
+    identity: PrivateEmailReviewIdentity,
+    proposal: PrivateEmailCrsAssessmentProposal,
+    assessment: PrivateEmailStoredCrsAssessment,
+  ) => Promise<void>;
+  failCrsAssessment: (
+    identity: PrivateEmailReviewIdentity,
+    proposal: PrivateEmailCrsAssessmentProposal,
+  ) => Promise<void>;
+  readCrsAssessment: (
+    identity: PrivateEmailReviewIdentity,
+    proposal: PrivateEmailCrsAssessmentProposal,
+  ) => Promise<PrivateEmailCrsAssessmentClaimResult>;
   finalizeReview: (
     identity: PrivateEmailReviewIdentity,
     input: PrivateEmailStoredApproval,
@@ -86,6 +145,23 @@ type ApprovalStore = {
   read: (input: PrivateEmailApprovalScope) => Promise<PrivateEmailStoredApproval | null>;
   consume: (receiptId: string, input: PrivateEmailApprovalScope) => Promise<boolean>;
 };
+
+function normalizeStoredReview(input: PrivateEmailStoredReview): PrivateEmailStoredReview {
+  const assessment = input.crsAssessment;
+  const report = assessment?.report;
+  if (!assessment || !report) return input;
+  return {
+    ...input,
+    crsAssessment: {
+      decision: assessment.decision,
+      report: {
+        reasonCode: report.reasonCode,
+        ...(typeof report.score === 'number' && { score: report.score }),
+        ...(typeof report.threshold === 'number' && { threshold: report.threshold }),
+      },
+    },
+  };
+}
 type Record = PrivateEmailStoredApproval & { _id: string; consumed: boolean };
 
 /** Only the verified native approval producer may record receipts. No message bodies are stored here. */
@@ -102,9 +178,77 @@ export function createPrivateEmailApprovalStore(connection: Connection): Approva
     if (!connection.db) throw new Error('EMAIL_APPROVAL_STORE_UNAVAILABLE');
     return connection.db.collection<Record>('private_email_send_approvals');
   }
+  const assessmentKey = (
+    identity: PrivateEmailReviewIdentity,
+    proposal: PrivateEmailCrsAssessmentProposal,
+  ) =>
+    JSON.stringify([
+      identity.tenantId,
+      identity.userId,
+      identity.responseMessageId,
+      identity.generationCreatedAt,
+      identity.toolCallId,
+      proposal.projectId,
+      proposal.conversationId,
+      proposal.mailboxId,
+      proposal.assessmentDigest,
+    ]);
+  const assessmentClaims = () => {
+    const db = connection.db;
+    if (!db) throw new Error('EMAIL_APPROVAL_STORE_UNAVAILABLE');
+    return db.collection<AssessmentClaimRecord>('private_email_send_crs_assessments');
+  };
+  const readAssessmentClaim = async (
+    identity: PrivateEmailReviewIdentity,
+    proposal: PrivateEmailCrsAssessmentProposal,
+  ): Promise<PrivateEmailCrsAssessmentClaimResult> => {
+    const stored = await assessmentClaims().findOne(
+      { _id: assessmentKey(identity, proposal) },
+      { readPreference: 'primary', projection: { _id: 0 } },
+    );
+    if (!stored) return { state: 'conflict' };
+    const rawAssessment = stored.assessment as
+      | (PrivateEmailStoredCrsAssessment & {
+          report?: { reasonCode: string; score?: number | null; threshold?: number | null };
+        })
+      | undefined;
+    const parsed = assessmentClaimSchema.parse({
+      ...stored,
+      ...(rawAssessment && {
+        assessment: {
+          ...rawAssessment,
+          ...(rawAssessment.report && {
+            report: {
+              reasonCode: rawAssessment.report.reasonCode,
+              ...(typeof rawAssessment.report.score === 'number' && {
+                score: rawAssessment.report.score,
+              }),
+              ...(typeof rawAssessment.report.threshold === 'number' && {
+                threshold: rawAssessment.report.threshold,
+              }),
+            },
+          }),
+        },
+      }),
+    });
+    if (
+      parsed.tenantId !== identity.tenantId ||
+      parsed.userId !== identity.userId ||
+      parsed.assessmentDigest !== proposal.assessmentDigest ||
+      parsed.projectId !== proposal.projectId ||
+      parsed.conversationId !== proposal.conversationId ||
+      parsed.mailboxId !== proposal.mailboxId
+    )
+      return { state: 'conflict' };
+    if (parsed.state === 'completed') {
+      if (!parsed.assessment) throw new Error('EMAIL_APPROVAL_ASSESSMENT_STORE_UNAVAILABLE');
+      return { state: 'completed', assessment: parsed.assessment };
+    }
+    return { state: parsed.state };
+  };
   const store: ApprovalStore = {
     async recordReview(input) {
-      const value = reviewSchema.parse(input);
+      const value = reviewSchema.parse(normalizeStoredReview(input));
       collection(value);
       const db = connection.db;
       if (!db) throw new Error('EMAIL_APPROVAL_STORE_UNAVAILABLE');
@@ -149,7 +293,71 @@ export function createPrivateEmailApprovalStore(connection: Connection): Approva
           },
           { readPreference: 'primary', projection: { _id: 0, finalizedReceipt: 0 } },
         );
-      return stored ? reviewSchema.parse(stored) : null;
+      return stored ? reviewSchema.parse(normalizeStoredReview(stored)) : null;
+    },
+    async claimCrsAssessment(identityInput, proposalInput) {
+      const identity = reviewIdentitySchema.parse(identityInput);
+      const proposal = assessmentProposalSchema.parse(proposalInput);
+      collection(identity);
+      const claims = assessmentClaims();
+      try {
+        await claims.insertOne(
+          { ...identity, ...proposal, _id: assessmentKey(identity, proposal), state: 'pending' },
+          { writeConcern },
+        );
+        return { state: 'claimed' };
+      } catch (error) {
+        if (!(error instanceof Error) || !('code' in error) || error.code !== 11000) throw error;
+      }
+      return readAssessmentClaim(identity, proposal);
+    },
+    async completeCrsAssessment(identityInput, proposalInput, assessmentInput) {
+      const identity = reviewIdentitySchema.parse(identityInput);
+      const proposal = assessmentProposalSchema.parse(proposalInput);
+      const assessment = storedCrsAssessmentSchema.parse({
+        ...assessmentInput,
+        ...(assessmentInput.report && {
+          report: {
+            reasonCode: assessmentInput.report.reasonCode,
+            ...(typeof assessmentInput.report.score === 'number' && {
+              score: assessmentInput.report.score,
+            }),
+            ...(typeof assessmentInput.report.threshold === 'number' && {
+              threshold: assessmentInput.report.threshold,
+            }),
+          },
+        }),
+      });
+      collection(identity);
+      const claims = assessmentClaims();
+      const result = await claims.updateOne(
+        { _id: assessmentKey(identity, proposal), ...proposal, state: 'pending' },
+        { $set: { state: 'completed', assessment } },
+        { writeConcern },
+      );
+      if (result.modifiedCount === 1) return;
+      const current = await readAssessmentClaim(identity, proposal);
+      if (
+        current.state !== 'completed' ||
+        JSON.stringify(current.assessment) !== JSON.stringify(assessment)
+      )
+        throw new Error('EMAIL_APPROVAL_ASSESSMENT_STORE_CONFLICT');
+    },
+    async failCrsAssessment(identityInput, proposalInput) {
+      const identity = reviewIdentitySchema.parse(identityInput);
+      const proposal = assessmentProposalSchema.parse(proposalInput);
+      collection(identity);
+      await assessmentClaims().updateOne(
+        { _id: assessmentKey(identity, proposal), ...proposal, state: 'pending' },
+        { $set: { state: 'failed' } },
+        { writeConcern },
+      );
+    },
+    async readCrsAssessment(identityInput, proposalInput) {
+      const identity = reviewIdentitySchema.parse(identityInput);
+      const proposal = assessmentProposalSchema.parse(proposalInput);
+      collection(identity);
+      return readAssessmentClaim(identity, proposal);
     },
     async finalizeReview(identity, input, originalApprovalDigest) {
       const lookup = reviewIdentitySchema.parse(identity);

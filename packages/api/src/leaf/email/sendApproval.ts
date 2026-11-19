@@ -103,3 +103,11 @@ export function digestPrivateEmailSendApproval(input: unknown, mime: Buffer): st
     mimeSize: mime.length,
   });
 }
+
+/** Stable identity of the content given to CRS, independent of generated MIME headers. */
+export function digestPrivateEmailCrsProposal(input: unknown): string {
+  return digestActionApprovalArguments({
+    purpose: 'private-email-crs-proposal-v1',
+    content: parsePrivateEmailSendContent(input),
+  });
+}

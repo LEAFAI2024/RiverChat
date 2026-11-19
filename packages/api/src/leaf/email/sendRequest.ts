@@ -1,7 +1,9 @@
+import { logger } from '@librechat/data-schemas';
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import type { Request } from 'express';
 import type { PrivateEmailSendAssistantPort, PrivateEmailSendToolInput } from './sendMcp';
 import type { PrivateEmailApprovalExpectation } from './sendApprovalHost';
+import type { PrivateEmailSendAssessmentResolver } from './sendService';
 import type { PrivateEmailAssistantPort } from './assistantTools';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { PrivateEmailSendContext } from './hostTypes';
@@ -34,7 +36,13 @@ export function createPrivateEmailSendRequestPort(deps: {
   authorizeSend: (request: Request) => Promise<void>;
   store: Pick<
     ReturnType<typeof import('@librechat/data-schemas').createPrivateEmailApprovalStore>,
-    'recordReview' | 'readReview' | 'finalizeReview'
+    | 'recordReview'
+    | 'readReview'
+    | 'claimCrsAssessment'
+    | 'completeCrsAssessment'
+    | 'failCrsAssessment'
+    | 'readCrsAssessment'
+    | 'finalizeReview'
   >;
   /** Resolve sender, mailbox revision, envelope and attachment evidence from trusted server data. */
   resolveContent: (
@@ -45,6 +53,7 @@ export function createPrivateEmailSendRequestPort(deps: {
   createSend: (
     assessContent: PrivateEmailSendContext['assessContent'],
     authorizeCapability: () => Promise<void>,
+    resolveAssessment: PrivateEmailSendAssessmentResolver,
   ) => ReturnType<typeof createPrivateEmailSendService>;
 }): PrivateEmailSendAssistantPort {
   if (
@@ -56,7 +65,136 @@ export function createPrivateEmailSendRequestPort(deps: {
     throw new Error('CAPABILITY_HUB_NOT_AVAILABLE');
   };
   let capabilityAuthorizationBound = false;
-  const sendService = deps.createSend(deps.context.assessContent, () => authorizeCapability());
+  const resolveAssessment: PrivateEmailSendAssessmentResolver = async ({
+    content,
+    digest,
+    assessmentDigest,
+    toolInput,
+    argumentsDigest,
+    invocation,
+    signal,
+    assess,
+  }) => {
+    const snapshot = snapshotPrivateDraftInvocation(invocation);
+    if (!snapshot) throw new Error('EMAIL_SEND_EXECUTION_CONTEXT_INVALID');
+    const generation = resolveActionApprovalGeneration(deps.context.response, content.userId);
+    const reviewIdentity = {
+      tenantId: content.tenantId,
+      userId: content.userId,
+      responseMessageId: generation.assistantMessageId,
+      generationCreatedAt: generation.runEpoch,
+      toolCallId: snapshot.toolCall.id,
+    };
+    const reviewProposal = {
+      approvalDigest: digest,
+      argumentsDigest: argumentsDigest ?? digestActionApprovalArguments(toolInput),
+      projectId: content.projectId,
+      conversationId: content.conversationId,
+      mailboxId: content.mailboxId,
+    };
+    const proposal = {
+      assessmentDigest,
+      projectId: content.projectId,
+      conversationId: content.conversationId,
+      mailboxId: content.mailboxId,
+    };
+    const proposalFromReview = async () => {
+      const stored = await deps.store.readReview(reviewIdentity);
+      if (!stored) return undefined;
+      const changed = (Object.keys(reviewProposal) as (keyof typeof reviewProposal)[]).filter(
+        (field) => stored[field] !== reviewProposal[field],
+      );
+      if (changed.length > 0) {
+        logger.warn(
+          `[PrivateEmailApproval] Review conflict comparison: fields=${changed.join(',')}`,
+        );
+        throw new Error('EMAIL_APPROVAL_REVIEW_CONFLICT');
+      }
+      if (!stored.crsAssessment) throw new Error('EMAIL_SEND_POLICY_DENIED');
+      return privateEmailCrsAssessmentSchema.parse({
+        ...stored.crsAssessment,
+        policyVersion: stored.policyVersion,
+        policyGroupId: stored.policyGroupId,
+        policyDigest: stored.policyDigest,
+      });
+    };
+    const reviewed = await proposalFromReview();
+    if (reviewed) return reviewed;
+    let claim = await deps.store.claimCrsAssessment(reviewIdentity, proposal);
+    if (claim.state === 'conflict') throw new Error('EMAIL_APPROVAL_REVIEW_CONFLICT');
+    if (claim.state === 'completed') {
+      const assessment = privateEmailCrsAssessmentSchema.parse(claim.assessment);
+      await deps.store.recordReview({
+        ...reviewIdentity,
+        ...reviewProposal,
+        policyVersion: assessment.policyVersion,
+        policyGroupId: assessment.policyGroupId,
+        policyDigest: assessment.policyDigest,
+        crsAssessment: {
+          decision: assessment.decision,
+          ...(assessment.report && { report: assessment.report }),
+        },
+      });
+      return assessment;
+    }
+    if (claim.state === 'failed') throw new Error('EMAIL_SEND_POLICY_DENIED');
+    if (claim.state === 'pending') {
+      const deadline = Date.now() + 10_000;
+      do {
+        if (signal?.aborted) throw new Error('EMAIL_SEND_CANCELLED');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        claim = await deps.store.readCrsAssessment(reviewIdentity, proposal);
+        if (claim.state === 'completed') {
+          const assessment = privateEmailCrsAssessmentSchema.parse(claim.assessment);
+          await deps.store.recordReview({
+            ...reviewIdentity,
+            ...reviewProposal,
+            policyVersion: assessment.policyVersion,
+            policyGroupId: assessment.policyGroupId,
+            policyDigest: assessment.policyDigest,
+            crsAssessment: {
+              decision: assessment.decision,
+              ...(assessment.report && { report: assessment.report }),
+            },
+          });
+          return assessment;
+        }
+        if (claim.state === 'failed') throw new Error('EMAIL_SEND_POLICY_DENIED');
+        if (claim.state === 'conflict') throw new Error('EMAIL_APPROVAL_REVIEW_CONFLICT');
+      } while (claim.state === 'pending' && Date.now() < deadline);
+      if (claim.state === 'pending') throw new Error('EMAIL_SEND_ASSESSMENT_IN_PROGRESS');
+      if (claim.state !== 'claimed') throw new Error('EMAIL_SEND_POLICY_DENIED');
+    }
+    if (signal?.aborted) {
+      await deps.store.failCrsAssessment(reviewIdentity, proposal);
+      throw new Error('EMAIL_SEND_CANCELLED');
+    }
+    let assessment: PrivateEmailCrsAssessment;
+    try {
+      assessment = privateEmailCrsAssessmentSchema.parse(await assess());
+      await deps.store.completeCrsAssessment(reviewIdentity, proposal, assessment);
+    } catch (error) {
+      await deps.store.failCrsAssessment(reviewIdentity, proposal);
+      throw error;
+    }
+    await deps.store.recordReview({
+      ...reviewIdentity,
+      ...reviewProposal,
+      policyVersion: assessment.policyVersion,
+      policyGroupId: assessment.policyGroupId,
+      policyDigest: assessment.policyDigest,
+      crsAssessment: {
+        decision: assessment.decision,
+        ...(assessment.report && { report: assessment.report }),
+      },
+    });
+    return assessment;
+  };
+  const sendService = deps.createSend(
+    deps.context.assessContent,
+    () => authorizeCapability(),
+    resolveAssessment,
+  );
 
   const resolveCurrentContext = async () => {
     await deps.readPort.authorizeRead();
@@ -142,36 +280,80 @@ export function createPrivateEmailSendRequestPort(deps: {
             ]),
           },
         };
-        const plan = await sendService.prepareReviewPlan(
-          content,
-          current.actor.sessionId,
-          invocation,
-          signal,
-        );
+        const reviewIdentity = {
+          tenantId: content.tenantId,
+          userId: content.userId,
+          responseMessageId: generation.assistantMessageId,
+          generationCreatedAt: generation.runEpoch,
+          toolCallId: input.toolUseId,
+        };
+        let plan: Awaited<ReturnType<typeof sendService.prepareReviewPlan>>;
+        try {
+          plan = await sendService.prepareReviewPlan(
+            content,
+            current.actor.sessionId,
+            invocation,
+            signal,
+            async (digest) => {
+              const stored = await deps.store.readReview(reviewIdentity);
+              if (!stored) return undefined;
+              const proposal = {
+                approvalDigest: digest,
+                argumentsDigest: digestActionApprovalArguments(input.toolInput),
+                projectId: content.projectId,
+                conversationId: content.conversationId,
+                mailboxId: content.mailboxId,
+              };
+              const changed = (Object.keys(proposal) as (keyof typeof proposal)[]).filter(
+                (field) => stored[field] !== proposal[field],
+              );
+              if (changed.length > 0) {
+                logger.warn(
+                  `[PrivateEmailApproval] Review conflict comparison: fields=${changed.join(',')}`,
+                );
+                throw new Error('EMAIL_APPROVAL_REVIEW_CONFLICT');
+              }
+              if (!stored.crsAssessment) return undefined;
+              return privateEmailCrsAssessmentSchema.parse({
+                ...stored.crsAssessment,
+                policyVersion: stored.policyVersion,
+                policyGroupId: stored.policyGroupId,
+                policyDigest: stored.policyDigest,
+              });
+            },
+            digestActionApprovalArguments(input.toolInput),
+          );
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== 'EMAIL_APPROVAL_REVIEW_CONFLICT')
+            throw error;
+          return {
+            review: { decision: 'deny', reason: 'EMAIL_APPROVAL_REVIEW_CONFLICT' },
+            expectation: null,
+          };
+        }
         const assessment = plan.assessment;
         if (plan.approvalRequired && !assessment)
           return {
             review: { decision: 'deny', reason: 'EMAIL_SEND_POLICY_DENIED' },
             expectation: null,
           };
-        const expectation: PrivateEmailApprovalExpectation | null =
-          plan.approvalRequired && assessment
-            ? {
-                tenantId: current.actor.tenantId,
-                userId: current.actor.userId,
-                projectId: deps.context.projectId,
-                conversationId: deps.context.conversationId,
-                mailboxId: current.mailboxId,
-                approvalDigest: plan.digest,
-                generation: {
-                  responseMessageId: generation.assistantMessageId,
-                  generationCreatedAt: generation.runEpoch,
-                },
-                policyVersion: assessment.policyVersion,
-                policyGroupId: assessment.policyGroupId,
-                policyDigest: assessment.policyDigest,
-              }
-            : null;
+        const expectation: PrivateEmailApprovalExpectation | null = assessment
+          ? {
+              tenantId: current.actor.tenantId,
+              userId: current.actor.userId,
+              projectId: deps.context.projectId,
+              conversationId: deps.context.conversationId,
+              mailboxId: current.mailboxId,
+              approvalDigest: plan.digest,
+              generation: {
+                responseMessageId: generation.assistantMessageId,
+                generationCreatedAt: generation.runEpoch,
+              },
+              policyVersion: assessment.policyVersion,
+              policyGroupId: assessment.policyGroupId,
+              policyDigest: assessment.policyDigest,
+            }
+          : null;
         const reason = assessment
           ? (describePrivateEmailCrsReport(assessment.report) ?? 'EMAIL_SEND_APPROVAL_REQUIRED')
           : 'EMAIL_SEND_USER_INSTRUCTION_AUTHORIZED';
@@ -226,11 +408,14 @@ export function createPrivateEmailSendRequestPort(deps: {
       let mailboxId: string;
       let content: PrivateEmailSendContent;
       let toolInput: PrivateEmailSendToolInput;
+      let stage = 'resolve_actor_mailbox';
       try {
         const context = await resolveCurrentContext();
         actor = context.actor;
         mailboxId = context.mailboxId;
+        stage = 'parse_tool_input';
         toolInput = parsePrivateEmailSendToolInput(input);
+        stage = 'resolve_message_content';
         content = parsePrivateEmailSendContent(
           await deps.resolveContent(toolInput, actor, mailboxId),
         );
@@ -240,16 +425,20 @@ export function createPrivateEmailSendRequestPort(deps: {
           content.projectId !== deps.context.projectId ||
           content.conversationId !== deps.context.conversationId ||
           content.mailboxId !== mailboxId
-        )
+        ) {
+          logger.warn('[PrivateEmailSend] EMAIL_SEND_ACCESS_DENIED stage=message_scope_mismatch');
           return { ok: false, code: 'EMAIL_SEND_ACCESS_DENIED' };
+        }
       } catch (error) {
         if (error instanceof Error && error.message === 'EMAIL_SEND_FORWARD_UNAVAILABLE')
           return { ok: false, code: 'EMAIL_SEND_FORWARD_UNAVAILABLE' };
+        logger.warn(`[PrivateEmailSend] EMAIL_SEND_ACCESS_DENIED stage=${stage}`);
         return { ok: false, code: 'EMAIL_SEND_ACCESS_DENIED' };
       }
       try {
         await authorizeCapability();
       } catch {
+        logger.warn('[PrivateEmailSend] EMAIL_SEND_ACCESS_DENIED stage=capability_authorization');
         return { ok: false, code: 'EMAIL_SEND_ACCESS_DENIED' };
       }
       if (

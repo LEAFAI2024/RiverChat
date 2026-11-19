@@ -1,4 +1,4 @@
-import { digestPrivateEmailSendApproval } from './sendApproval';
+import { digestPrivateEmailCrsProposal, digestPrivateEmailSendApproval } from './sendApproval';
 
 const message = {
   tenantId: 'tenant',
@@ -46,6 +46,14 @@ it('binds approval to recipient, content, source, attachment and owner scope', (
     { ...message, attachments: [{ ...message.attachments[0], filename: 'other.pdf' }] },
   ])
     expect(digestPrivateEmailSendApproval(modified, mime)).not.toBe(digest);
+});
+
+it('uses a stable CRS proposal digest for identical content across separate generated MIME files', () => {
+  const first = digestPrivateEmailCrsProposal(message);
+  const retry = digestPrivateEmailCrsProposal({ ...message });
+  expect(retry).toBe(first);
+  expect(digestPrivateEmailCrsProposal({ ...message, text: 'Changed proposal' })).not.toBe(first);
+  expect(digestPrivateEmailCrsProposal({ ...message, attachments: [] })).not.toBe(first);
 });
 
 it('rejects missing scope, invalid source and unverifiable attachment evidence', () => {

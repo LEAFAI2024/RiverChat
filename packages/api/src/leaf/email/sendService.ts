@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { logger } from '@librechat/data-schemas';
 import { createHmac, randomUUID } from 'node:crypto';
 import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
 import type { PrivateEmailSentReference } from 'librechat-data-provider';
@@ -11,10 +12,14 @@ import type { PrivateEmailSendContent } from './sendApproval';
 import type { RoundcubeSendOutcome } from './sendTransport';
 import type { PrivateEmailCrsReport } from './report';
 import {
+  digestPrivateEmailCrsProposal,
+  digestPrivateEmailSendApproval,
+  parsePrivateEmailSendContent,
+} from './sendApproval';
+import {
   createPrivateDraftContextOperationResolver,
   snapshotPrivateDraftInvocation,
 } from './draftInvocation';
-import { digestPrivateEmailSendApproval, parsePrivateEmailSendContent } from './sendApproval';
 import { privateEmailCrsAssessmentSchema } from './sendCrs';
 
 type Journal = {
@@ -55,6 +60,16 @@ type Dependencies = {
   prepareMime: (content: PrivateEmailSendContent, operationId: string) => Promise<Buffer>;
   /** Uses the current Project CRS policy and a server-owned assessment. */
   assess: (content: PrivateEmailSendContent) => Promise<Assessment>;
+  resolveAssessment?: (input: {
+    content: PrivateEmailSendContent;
+    digest: string;
+    assessmentDigest: string;
+    toolInput: unknown;
+    argumentsDigest?: string;
+    invocation: unknown;
+    signal?: AbortSignal;
+    assess: () => Promise<Assessment>;
+  }) => Promise<Assessment>;
   /** Checks persisted human approval for the exact MIME and envelope digest. */
   hasApproval: (
     content: PrivateEmailSendContent,
@@ -81,6 +96,7 @@ type Dependencies = {
     signal?: AbortSignal,
   ) => Promise<RoundcubeSendOutcome>;
 };
+export type PrivateEmailSendAssessmentResolver = NonNullable<Dependencies['resolveAssessment']>;
 
 function freezeContent(content: PrivateEmailSendContent): PrivateEmailSendContent {
   Object.freeze(content.to);
@@ -145,7 +161,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       instruction,
     };
   };
-  const preparedAssessments = new Map<string, Assessment>();
+  const preparedAssessments = new Map<string, Promise<Assessment>>();
   const buildPlan = async (
     input: unknown,
     sessionId: string,
@@ -186,9 +202,45 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     assessment: Assessment;
     approvalRequired: boolean;
   };
-  const assessPlan = async (plan: Awaited<ReturnType<typeof buildPlan>>): Promise<AssessedPlan> => {
-    const assessment = Object.freeze(
-      privateEmailCrsAssessmentSchema.parse(await deps.assess(plan.content)),
+  const assessPlan = async (
+    plan: Awaited<ReturnType<typeof buildPlan>>,
+    toolInput: unknown,
+    invocation: unknown,
+    signal?: AbortSignal,
+    argumentsDigest?: string,
+  ): Promise<AssessedPlan> => {
+    const score = () => deps.assess(plan.content);
+    const assessmentDigest = digestPrivateEmailCrsProposal(plan.content);
+    const assessment = await (
+      deps.resolveAssessment
+        ? deps.resolveAssessment({
+            content: plan.content,
+            digest: plan.digest,
+            assessmentDigest,
+            toolInput,
+            argumentsDigest,
+            invocation,
+            signal,
+            assess: score,
+          })
+        : score()
+    ).then(
+      (result) => {
+        const parsed = privateEmailCrsAssessmentSchema.safeParse(result);
+        if (!parsed.success) {
+          logger.warn('[PrivateEmailSend] CRS_RESULT_INVALID stage=assessment_validation');
+          throw parsed.error;
+        }
+        return Object.freeze(parsed.data);
+      },
+      (error: unknown) => {
+        const code =
+          error instanceof Error && error.message === 'EMAIL_SEND_POLICY_CHANGED'
+            ? 'EMAIL_SEND_POLICY_CHANGED'
+            : 'EMAIL_SEND_POLICY_UNAVAILABLE';
+        logger.warn(`[PrivateEmailSend] ${code} stage=assessment`);
+        throw error;
+      },
     );
     return {
       ...plan,
@@ -282,11 +334,14 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     } else {
       const prepared = preparedAssessments.get(digest);
       if (prepared) {
-        preparedAssessments.delete(digest);
-        assessment = prepared;
+        try {
+          assessment = await prepared;
+        } catch {
+          return { ok: false as const, code: 'EMAIL_SEND_POLICY_DENIED' as const };
+        }
       } else {
         try {
-          assessment = (await assessPlan(plan)).assessment;
+          assessment = (await assessPlan(plan, input, invocation, signal)).assessment;
         } catch {
           return { ok: false as const, code: 'EMAIL_SEND_POLICY_DENIED' as const };
         }
@@ -451,14 +506,33 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       sessionId: string,
       invocation: unknown,
       signal?: AbortSignal,
+      readAssessment?: (digest: string) => Promise<Assessment | undefined>,
+      argumentsDigest?: string,
     ) {
-      const plan = await assessPlan(await buildPlan(input, sessionId, invocation, signal));
+      const plan = await buildPlan(input, sessionId, invocation, signal);
       if (signal?.aborted) throw new Error('EMAIL_SEND_CANCELLED');
-      if (plan.assessment) {
-        if (preparedAssessments.size >= 32) preparedAssessments.clear();
-        preparedAssessments.set(plan.digest, plan.assessment);
+      let pending = preparedAssessments.get(plan.digest);
+      if (!pending) {
+        pending = (async () => {
+          const stored = await readAssessment?.(plan.digest);
+          if (signal?.aborted) throw new Error('EMAIL_SEND_CANCELLED');
+          return (
+            stored ??
+            (await assessPlan(plan, input, invocation, signal, argumentsDigest)).assessment
+          );
+        })();
+        preparedAssessments.set(plan.digest, pending);
       }
-      return plan;
+      let assessment: Assessment;
+      try {
+        assessment = await pending;
+      } catch (error) {
+        if (preparedAssessments.get(plan.digest) === pending)
+          preparedAssessments.delete(plan.digest);
+        throw error;
+      }
+      if (signal?.aborted) throw new Error('EMAIL_SEND_CANCELLED');
+      return { ...plan, assessment, approvalRequired: assessment.decision !== 'auto_execute' };
     },
   });
 }
