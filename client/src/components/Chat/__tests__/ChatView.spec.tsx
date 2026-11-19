@@ -5,7 +5,7 @@ import { Provider as JotaiProvider, createStore, useSetAtom } from 'jotai';
 import type { TMessage } from 'librechat-data-provider';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { browserViewerStateAtom, browserWorkspaceOpenAtom } from '../browser/state';
-import { fireEvent, render, screen, waitFor } from 'test/layout-test-utils';
+import { act, fireEvent, render, screen, waitFor } from 'test/layout-test-utils';
 import { useResumeOnLoad } from '~/hooks';
 import ChatView from '../ChatView';
 
@@ -172,6 +172,47 @@ describe('ChatView Browser panel workspace', () => {
   beforeEach(() => {
     mockParams.mockReturnValue({ conversationId: 'new' });
     mockConversation.mockReturnValue(null);
+  });
+
+  test('moves the same Browser and composer between mobile and desktop layouts', async () => {
+    const previous = window.matchMedia;
+    let wide = false;
+    const listeners = new Set<() => void>();
+    window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+      get matches() {
+        return query === '(min-width: 1024px)' && wide;
+      },
+      addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    }));
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'run-1' });
+    store.set(browserWorkspaceOpenAtom, true);
+    const view = render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+    try {
+      const panel = await screen.findByTestId('browser-panel');
+      const composer = screen.getByTestId('focus-composer');
+      expect(
+        panel.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+
+      act(() => {
+        wide = true;
+        listeners.forEach((listener) => listener());
+      });
+      expect(screen.getByTestId('browser-panel')).toBe(panel);
+      expect(screen.getByTestId('focus-composer')).toBe(composer);
+      expect(
+        composer.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    } finally {
+      view.unmount();
+      window.matchMedia = previous;
+    }
   });
 
   test('keeps the Browser panel open when its first message creates a conversation', async () => {

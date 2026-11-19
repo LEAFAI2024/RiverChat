@@ -3,8 +3,8 @@ import { useRecoilValue } from 'recoil';
 import { useForm } from 'react-hook-form';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Button, Spinner } from '@librechat/client';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
+import { Button, Spinner, useMediaQuery } from '@librechat/client';
 import { Constants, buildTree, dataService } from 'librechat-data-provider';
 import {
   activeGenerationCreatedAtByConvoId,
@@ -145,6 +145,7 @@ function ChatView({
     () => dataService.resolveLeafMasterConversation(masterScope!),
     { enabled: !!lifecycle && !!masterScope && !!user, staleTime: 30000, retry: false },
   );
+  const isWideBrowserLayout = useMediaQuery('(min-width: 1024px)');
   const openBrowserConversation = useAtomValue(browserViewerConversationAtom);
   const browserViewerState = useAtomValue(browserViewerStateAtom);
   const browserStore = useStore();
@@ -552,6 +553,25 @@ function ChatView({
    * in-place mutation of this canonical child transcript. */
   const isSubagentThreadReadOnly = activeSubagentThread != null;
 
+  const browserPanel = browserViewerOpen ? (
+    <BrowserViewerPanel
+      key="browser"
+      conversationId={conversationId ?? Constants.NEW_CONVO}
+      createdAt={
+        pendingBrowserOpens.current.has(conversationId ?? Constants.NEW_CONVO)
+          ? null
+          : (browserCreatedAt ?? null)
+      }
+      onClose={closeBrowserViewer}
+      onEndSession={endBrowserSession}
+      onStartBrowser={startBrowser}
+      browserRunId={browserViewerState?.browserRunId}
+      initialNavigationFailed={browserViewerState?.initialNavigationFailed}
+      userId={user?.id}
+      onReplyToAssistant={(text) => sendBrowserMessage(text, browserViewerState?.browserRunId)}
+    />
+  ) : null;
+
   return (
     <InteractionHost key={`${user?.id ?? ''}:${conversationId ?? 'new'}`}>
       <WorkSelectionProvider
@@ -595,19 +615,22 @@ function ChatView({
                               <ProjectBadge projectId={chatProjectId} />
                             )}
                             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
-                              <div
-                                data-chat-pane={index}
-                                style={
-                                  isLandingPage && composerLift > 0
-                                    ? { transform: `translateY(-${composerLift}px)` }
-                                    : undefined
-                                }
-                                className={cn(
-                                  'flex min-h-0 min-w-0 flex-1 flex-col',
-                                  browserViewerOpen && 'lg:flex-[0_0_43%]',
-                                  isLandingPage && 'relative',
-                                  isLandingPage
-                                    ? /* The gutter is reserved once per state, wherever the
+                              {[
+                                !isWideBrowserLayout && browserPanel,
+                                <div
+                                  key="chat"
+                                  data-chat-pane={index}
+                                  style={
+                                    isLandingPage && composerLift > 0
+                                      ? { transform: `translateY(-${composerLift}px)` }
+                                      : undefined
+                                  }
+                                  className={cn(
+                                    'flex min-h-0 min-w-0 flex-1 flex-col',
+                                    browserViewerOpen && 'lg:flex-[0_0_43%]',
+                                    isLandingPage && 'relative',
+                                    isLandingPage
+                                      ? /* The gutter is reserved once per state, wherever the
                                centring happens. A conversation centres the composer
                                inside the band below, against a message column that
                                holds the scrollbar band back; the landing page centres
@@ -615,100 +638,79 @@ function ChatView({
                                together, so it holds the same band back here. Without
                                it the composer lands 4px right of where a conversation
                                puts it and slides sideways on the way in. */
-                                      'scrollbar-gutter-spacer flex-1 items-center justify-end sm:justify-center'
-                                    : 'overflow-hidden',
-                                  !isLandingPage && chatProjectId && 'pt-9',
-                                )}
-                              >
-                                <OwnerTextProvider
-                                  messages={messages ?? null}
-                                  conversationId={conversationId}
-                                  isSubmitting={isSubmitting}
+                                        'scrollbar-gutter-spacer flex-1 items-center justify-end sm:justify-center'
+                                      : 'overflow-hidden',
+                                    !isLandingPage && chatProjectId && 'pt-9',
+                                  )}
                                 >
-                                  {content}
-                                </OwnerTextProvider>
-                                {/* Named + opaque so a view transition (the ask_user_question
+                                  <OwnerTextProvider
+                                    messages={messages ?? null}
+                                    conversationId={conversationId}
+                                    isSubmitting={isSubmitting}
+                                  >
+                                    {content}
+                                  </OwnerTextProvider>
+                                  {/* Named + opaque so a view transition (the ask_user_question
                         popover ⇄ chat-card morph) paints the whole composer band
                         over the travelling card instead of letting it show
                         through below the composer. The background matches the
                         page, so normal rendering is unchanged. The named surface
                         is a stacking context; keep it above positioned tool glyphs
                         so they cannot paint through the approval preview. */}
-                                <div
-                                  ref={composerBandRef}
-                                  data-chat-composer-band={index}
-                                  className={cn(
-                                    'bg-surface-canvas relative z-10 w-full min-w-0 shrink-0 [view-transition-name:chat-form]',
-                                    !isLandingPage && 'scrollbar-gutter-spacer',
-                                    isLandingPage &&
-                                      'max-w-3xl transition-all duration-200 xl:max-w-4xl',
-                                  )}
-                                >
-                                  {isLandingPage && <ConversationStarters />}
-                                  {isSubagentThreadReadOnly ? (
-                                    <div
-                                      className="text-text-secondary mx-auto w-full max-w-3xl px-4 py-3 text-center text-sm xl:max-w-4xl"
-                                      role="note"
-                                    >
-                                      {localize('com_ui_subagent_thread_read_only')}
-                                    </div>
-                                  ) : (
-                                    <ChatForm
-                                      index={index}
-                                      routePending={routePending}
-                                      placeholder={chatFormPlaceholder}
-                                      project={isProjectLandingPage ? project : undefined}
-                                      isLandingPage={isLandingPage}
-                                      enterToSend={enterToSend}
-                                      autoSendText={autoSendText}
-                                      speechSettingsInitialized={speechSettingsInitialized}
-                                      footerBelow={footerBelow}
-                                      centerFormOnLanding={centerFormOnLanding}
-                                      onComposerFocusChange={setIsComposerFocused}
-                                      onBrowserMessageSenderChange={registerBrowserMessageSender}
-                                      browserRunId={
-                                        browserViewerState?.conversationId ===
-                                        (conversationId ?? Constants.NEW_CONVO)
-                                          ? browserViewerState.browserRunId
-                                          : undefined
-                                      }
-                                    />
-                                  )}
-                                  {/* The generic disclaimer and the policy links are the
+                                  <div
+                                    ref={composerBandRef}
+                                    data-chat-composer-band={index}
+                                    className={cn(
+                                      'bg-surface-canvas relative z-10 w-full min-w-0 shrink-0 [view-transition-name:chat-form]',
+                                      !isLandingPage && 'scrollbar-gutter-spacer',
+                                      isLandingPage &&
+                                        'max-w-3xl transition-all duration-200 xl:max-w-4xl',
+                                    )}
+                                  >
+                                    {isLandingPage && <ConversationStarters />}
+                                    {isSubagentThreadReadOnly ? (
+                                      <div
+                                        className="text-text-secondary mx-auto w-full max-w-3xl px-4 py-3 text-center text-sm xl:max-w-4xl"
+                                        role="note"
+                                      >
+                                        {localize('com_ui_subagent_thread_read_only')}
+                                      </div>
+                                    ) : (
+                                      <ChatForm
+                                        index={index}
+                                        routePending={routePending}
+                                        placeholder={chatFormPlaceholder}
+                                        project={isProjectLandingPage ? project : undefined}
+                                        isLandingPage={isLandingPage}
+                                        enterToSend={enterToSend}
+                                        autoSendText={autoSendText}
+                                        speechSettingsInitialized={speechSettingsInitialized}
+                                        footerBelow={footerBelow}
+                                        centerFormOnLanding={centerFormOnLanding}
+                                        onComposerFocusChange={setIsComposerFocused}
+                                        onBrowserMessageSenderChange={registerBrowserMessageSender}
+                                        browserRunId={
+                                          browserViewerState?.conversationId ===
+                                          (conversationId ?? Constants.NEW_CONVO)
+                                            ? browserViewerState.browserRunId
+                                            : undefined
+                                        }
+                                      />
+                                    )}
+                                    {/* The generic disclaimer and the policy links are the
                               welcome screen's; a deployment's own footer stays
                               with the conversation that always showed it. */}
-                                  {!fullFooter && configuredFooter && <Footer configuredOnly />}
-                                </div>
-                                <Lia
-                                  bandRef={composerBandRef}
-                                  landing={isLandingPage}
-                                  submission={rootSubmission}
-                                />
-                                {fullFooter && <Footer />}
-                              </div>
-                              {browserViewerOpen && (
-                                <BrowserViewerPanel
-                                  conversationId={conversationId ?? Constants.NEW_CONVO}
-                                  createdAt={
-                                    pendingBrowserOpens.current.has(
-                                      conversationId ?? Constants.NEW_CONVO,
-                                    )
-                                      ? null
-                                      : (browserCreatedAt ?? null)
-                                  }
-                                  onClose={closeBrowserViewer}
-                                  onEndSession={endBrowserSession}
-                                  onStartBrowser={startBrowser}
-                                  browserRunId={browserViewerState?.browserRunId}
-                                  initialNavigationFailed={
-                                    browserViewerState?.initialNavigationFailed
-                                  }
-                                  userId={user?.id}
-                                  onReplyToAssistant={(text) =>
-                                    sendBrowserMessage(text, browserViewerState?.browserRunId)
-                                  }
-                                />
-                              )}
+                                    {!fullFooter && configuredFooter && <Footer configuredOnly />}
+                                  </div>
+                                  <Lia
+                                    bandRef={composerBandRef}
+                                    landing={isLandingPage}
+                                    submission={rootSubmission}
+                                  />
+                                  {fullFooter && <Footer />}
+                                </div>,
+                                isWideBrowserLayout && browserPanel,
+                              ]}
                             </div>
                           </div>
                         </TraceSurface>

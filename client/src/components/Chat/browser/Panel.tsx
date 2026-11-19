@@ -665,7 +665,7 @@ export function BrowserViewerPanel({
 
   return (
     <section
-      className="border-border-light bg-surface-primary flex min-h-0 min-w-0 flex-1 flex-col border-l"
+      className="border-border-light bg-surface-primary flex min-h-0 min-w-0 flex-1 flex-col border-b lg:border-b-0 lg:border-l"
       aria-label={localize('com_ui_browser_viewer_title')}
       data-testid="browser-viewer-panel"
     >
@@ -864,8 +864,12 @@ export function BrowserViewerPanel({
         )}
       </div>
       <footer className="border-border-light bg-surface-primary flex shrink-0 flex-col items-center gap-1.5 border-t px-3 py-2">
-        <div className="grid w-full grid-cols-2 items-center gap-4 sm:grid-cols-3">
-          <div className="col-span-2 min-w-0 sm:col-span-1">
+        <div className="grid w-full grid-cols-[auto_1fr] items-center gap-2 sm:grid-cols-3 sm:gap-4">
+          <div
+            className={
+              status === 'connected' ? 'hidden sm:block' : 'col-span-2 min-w-0 sm:col-span-1'
+            }
+          >
             {status !== 'connected' && (
               <div
                 className="text-text-secondary flex min-w-0 flex-wrap items-center gap-2 text-left text-xs"
@@ -894,11 +898,11 @@ export function BrowserViewerPanel({
           </div>
           <Button
             variant="outline"
-            size="sm"
+            size="compact"
             disabled={status !== 'connected' || controlStatus === 'requesting'}
             onClick={requestControl}
             data-testid="browser-takeover-button"
-            className="min-h-11 justify-self-start sm:justify-self-center"
+            className="relative h-9 min-h-9 justify-self-start before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] sm:h-auto sm:min-h-11 sm:justify-self-center sm:before:inset-y-0"
           >
             {localize(
               controlStatus === 'human'
@@ -911,9 +915,9 @@ export function BrowserViewerPanel({
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="compact"
                 disabled={ending}
-                className="min-h-11"
+                className="relative h-9 min-h-9 before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] sm:h-auto sm:min-h-11 sm:before:inset-y-0"
                 onClick={() => setConfirmEnd(true)}
               >
                 {localize(
@@ -926,9 +930,9 @@ export function BrowserViewerPanel({
             <Button
               type="button"
               variant="outline"
-              size="sm"
+              size="compact"
               onClick={onClose}
-              className="min-h-11 justify-self-end"
+              className="relative h-9 min-h-9 justify-self-end before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] sm:h-auto sm:min-h-11 sm:before:inset-y-0"
             >
               {localize('com_ui_hide')}
             </Button>
