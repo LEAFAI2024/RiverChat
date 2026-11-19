@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { ZodError } from 'zod';
 import { logger } from '@librechat/data-schemas';
 import type {
   PrivateEmailReviewIdentity,
@@ -36,6 +37,20 @@ const approvalStoreErrorCodes = new Set([
 ]);
 
 function approvalFailureCode(error: unknown): string {
+  if (error instanceof ZodError) return 'EMAIL_APPROVAL_REVIEW_INVALID';
+  if (error instanceof Error && error.name === 'MongoServerError' && 'code' in error) {
+    switch (error.code) {
+      case 13:
+        return 'EMAIL_APPROVAL_DATABASE_UNAUTHORIZED';
+      case 64:
+        return 'EMAIL_APPROVAL_DATABASE_WRITE_CONCERN';
+      case 121:
+        return 'EMAIL_APPROVAL_DATABASE_DOCUMENT_INVALID';
+    }
+    return 'EMAIL_APPROVAL_DATABASE_WRITE_FAILED';
+  }
+  if (error instanceof Error && error.name === 'MongoServerSelectionError')
+    return 'EMAIL_APPROVAL_DATABASE_UNREACHABLE';
   return error instanceof Error && approvalStoreErrorCodes.has(error.message)
     ? error.message
     : 'UNCLASSIFIED_STORE_ERROR';
