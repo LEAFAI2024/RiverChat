@@ -233,6 +233,8 @@ export type CapabilityOutcome = {
   costEstimate?: number;
   costCurrency?: string;
   cleanup?: CapabilityCleanupEvidence;
+  /** Engine-confirmed fence proving this run was cancelled before any browser started. */
+  runCancellation?: { runId: string; status: 'cancelled_before_start' };
 };
 
 export interface CapabilityHubPort {
@@ -283,6 +285,8 @@ export interface CapabilityHubPort {
     cleanupGrant?: string;
     /** Close-only Engine lifecycle grant; never authorizes MCP operations. */
     cleanupLifecycleGrant?: string;
+    /** Close-only grant for an unconfirmed Browser UI opening, scoped to its run. */
+    cleanupRunLifecycleGrant?: string;
     cleanupAuthorizationId?: string;
     policyRevision: string;
   }>;

@@ -13,7 +13,7 @@ import {
   selectCapabilityHubBinding,
   isCapabilityHubBrowserConfig,
 } from './capabilityHubRuntime';
-import { createBrowserLifecycleStop } from './browserLifecycleStop';
+import { createBrowserLifecycleStop, createBrowserRunLifecycleStop } from './browserLifecycleStop';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from './zod';
 import { CapabilityHubError } from './capabilityHub';
 import { isMCPDomainAllowed } from '~/auth/domain';
@@ -428,6 +428,11 @@ async function callCapabilityHubMCPToolOnce(
         binding: closeBinding,
         ...(lifecyclePolicy && {
           renewalPolicy: lifecyclePolicy,
+          runLifecycleClose: createBrowserRunLifecycleStop({
+            config: lifecycleConfig,
+            ...lifecyclePolicy,
+            runId: input.runtime.runId,
+          }),
           lifecycleFactory: (sessionId: string) =>
             createBrowserLifecycleStop({
               config: lifecycleConfig,

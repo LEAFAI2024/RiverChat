@@ -4,6 +4,7 @@ import {
   activateBrowserUiRenewal,
   bindBrowserUiRunConversation,
   closeBrowserUiRun,
+  findBoundBrowserUiRun,
   resolveBrowserUiRun,
   renewBrowserUiRun,
   waitForBrowserUiCleanup,
@@ -21,6 +22,7 @@ jest.mock('./capabilityHubRuntime', () => ({
     observeBrowserSessionOpened: jest.fn(),
     getBrowserRenewalPolicy: jest.fn().mockReturnValue({ allowedDomains: ['browser.test'] }),
     endRun: jest.fn().mockResolvedValue(undefined),
+    cancelUnconfirmedBrowserOpen: jest.fn().mockResolvedValue(undefined),
     retryBrowserTerminalCleanup: jest.fn(),
     bindBrowserConversation: jest.fn().mockResolvedValue(true),
   }),
@@ -130,6 +132,9 @@ it('shares one opening across repeated requests even when the first requester le
       onRunAllocated: firstAllocated,
     });
     await started;
+    expect(findBoundBrowserUiRun(owner)).toBe('shared-browser-run');
+    expect(findBoundBrowserUiRun({ ...owner, actorId: 'other' })).toBeUndefined();
+    expect(findBoundBrowserUiRun({ ...owner, conversationId: 'other' })).toBeUndefined();
     firstRequest.abort();
     const second = beginBrowserUiRun({
       ...owner,

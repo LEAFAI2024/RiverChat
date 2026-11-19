@@ -43,6 +43,82 @@ describe('Capability Hub Browser UI runs', () => {
     return { provider, sourceRef, sourceRevision: 'browser-source-v1' };
   };
 
+  it('issues owner-bound run cancellation authority when opening has no session receipt', async () => {
+    const clock = 1_700_000_000_000;
+    const { provider, sourceRef, sourceRevision } = createProvider(() => clock);
+    const control = { signal: new AbortController().signal };
+    const owner = { tenantId: 'tenant-1', actor: { kind: 'user' as const, id: 'user-1' } };
+    const run = await provider.port.beginRun({ ...owner, requestId: 'begin-unconfirmed' }, control);
+    if (run.decision !== 'allow') throw Error('Expected run');
+    const context = {
+      ...owner,
+      requestId: 'unconfirmed-open',
+      runId: run.runId,
+      source: 'browser_ui' as const,
+    };
+    const open = await provider.port.authorize(
+      context,
+      {
+        sourceRef,
+        sourceRevision,
+        runId: run.runId,
+        capabilityId: 'rc.browser.session.open',
+        capabilityRevision: '1',
+        action: 'open',
+      },
+      control,
+    );
+    if (open.decision !== 'allow') throw Error('Expected open');
+    const end = await provider.port.endRun(context, { reason: 'revoked', sourceRef }, control);
+    expect(end.cleanupRequired).toBe(true);
+    const claims = JSON.parse(
+      Buffer.from(end.cleanupRunLifecycleGrant!.split('.')[1], 'base64url').toString(),
+    );
+    expect(claims).toMatchObject({
+      token_use: 'browser_run_cancel_v1',
+      run_source: 'browser_ui',
+      run_id: run.runId,
+      tid: owner.tenantId,
+      actor: owner.actor,
+      source_ref: sourceRef,
+      source_revision: sourceRevision,
+      action: 'close',
+    });
+    expect(claims.session_id).toBeUndefined();
+    await expect(
+      provider.port.recordOutcome(
+        context,
+        {
+          sourceRef,
+          authorizationId: end.cleanupAuthorizationId,
+          capabilityId: 'rc.browser.session.close',
+          action: 'close',
+          decision: 'allow',
+          outcome: 'success',
+          runCancellation: { runId: 'other-run', status: 'cancelled_before_start' },
+        },
+        control,
+      ),
+    ).rejects.toThrow();
+    await provider.port.recordOutcome(
+      context,
+      {
+        sourceRef,
+        authorizationId: end.cleanupAuthorizationId,
+        capabilityId: 'rc.browser.session.close',
+        action: 'close',
+        decision: 'allow',
+        outcome: 'success',
+        runCancellation: { runId: run.runId, status: 'cancelled_before_start' },
+      },
+      control,
+    );
+    expect(
+      (await provider.port.endRun(context, { reason: 'revoked', sourceRef }, control))
+        .cleanupRequired,
+    ).toBe(false);
+  });
+
   it('issues fresh close-only lifecycle authority after the ordinary run lease expires', async () => {
     let clock = 1_700_000_000_000;
     const { provider, sourceRef, sourceRevision } = createProvider(() => clock, 60_000);

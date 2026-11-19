@@ -204,10 +204,8 @@ describe('openBrowserUiRun', () => {
     expect(callTool).toHaveBeenCalledTimes(1);
   });
 
-  it('does not claim an unconfirmed browser was stopped without its session identity', async () => {
-    await expect(stopBrowserUiRun(req, runId, signal)).rejects.toThrow(
-      'BROWSER_OPEN_RESULT_UNCONFIRMED',
-    );
+  it('defers unconfirmed browser cleanup to the run terminal without guessing a session', async () => {
+    await expect(stopBrowserUiRun(req, runId, signal)).resolves.toBeUndefined();
     expect(callTool).not.toHaveBeenCalled();
   });
 

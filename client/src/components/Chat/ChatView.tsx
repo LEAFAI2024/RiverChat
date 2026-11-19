@@ -2,9 +2,9 @@ import { memo, useMemo, useEffect, useRef, useState, useCallback } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useForm } from 'react-hook-form';
 import { useParams } from 'react-router-dom';
-import { useAtomValue, useSetAtom } from 'jotai';
 import { useQuery } from '@tanstack/react-query';
 import { Button, Spinner } from '@librechat/client';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { Constants, buildTree, dataService } from 'librechat-data-provider';
 import {
   activeGenerationCreatedAtByConvoId,
@@ -147,6 +147,7 @@ function ChatView({
   );
   const openBrowserConversation = useAtomValue(browserViewerConversationAtom);
   const browserViewerState = useAtomValue(browserViewerStateAtom);
+  const browserStore = useStore();
   const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
   const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
   const setBrowserWorkspaceOpen = useSetAtom(browserWorkspaceOpenAtom);
@@ -171,13 +172,57 @@ function ChatView({
   const endBrowserSession = useCallback(async () => {
     const activeConversation = conversationId ?? Constants.NEW_CONVO;
     const opening = pendingBrowserOpens.current.get(activeConversation);
-    const runId = browserViewerState?.browserRunId ?? (opening && (await opening).runId);
+    const scope =
+      activeConversation === Constants.NEW_CONVO ? {} : { conversationId: activeConversation };
+    let runId =
+      browserViewerState?.conversationId === activeConversation
+        ? browserViewerState.browserRunId
+        : undefined;
+    if (!runId) {
+      for (let attempt = 0; attempt < (opening ? 20 : 1) && !runId; attempt++) {
+        try {
+          runId = (await dataService.lookupBrowserRun(scope)).runId;
+        } catch (error) {
+          if ((error as { response?: { status?: number } })?.response?.status !== 404) throw error;
+        }
+        if (!runId && opening) {
+          const settled = await Promise.race([
+            opening.then(
+              (run) => ({ done: true as const, runId: run.runId }),
+              () => ({ done: true as const, runId: undefined }),
+            ),
+            new Promise<{ done: false; runId: undefined }>((resolve) =>
+              window.setTimeout(() => resolve({ done: false, runId: undefined }), 250),
+            ),
+          ]);
+          if (settled.done) {
+            runId = settled.runId;
+            break;
+          }
+        }
+      }
+      if (!runId && opening) runId = (await opening).runId;
+    }
     if (!runId) throw new Error('BROWSER_RUN_UNAVAILABLE');
+    const closingRunId = runId;
+    setBrowserViewerState((current) =>
+      current?.conversationId === activeConversation && !current.browserRunId
+        ? { ...current, browserRunId: closingRunId }
+        : current,
+    );
     await dataService.closeBrowserRun(runId);
-    setBrowserViewerState((current) => (current?.browserRunId === runId ? null : current));
-    setBrowserWorkspaceOpen(false);
+    const current = browserStore.get(browserViewerStateAtom);
+    if (
+      current?.conversationId === activeConversation &&
+      (!current.browserRunId || current.browserRunId === runId)
+    ) {
+      setBrowserViewerState(null);
+      setBrowserWorkspaceOpen(false);
+    }
   }, [
     browserViewerState?.browserRunId,
+    browserViewerState?.conversationId,
+    browserStore,
     conversationId,
     setBrowserViewerState,
     setBrowserWorkspaceOpen,

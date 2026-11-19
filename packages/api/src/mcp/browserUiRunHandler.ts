@@ -9,6 +9,7 @@ import {
   beginBrowserUiRun,
   bindBrowserUiRunConversation,
   closeBrowserUiRun,
+  findBoundBrowserUiRun,
   resolveBrowserUiRun,
   waitForBrowserUiCleanup,
 } from './browserUiRunRegistry';
@@ -143,6 +144,23 @@ export function createBrowserUiRunHandler(dependencies: {
           !(await dependencies.getConversation(req.user.id, parsed.data.conversationId)))
       ) {
         res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+        return;
+      }
+      if (req.params && Object.prototype.hasOwnProperty.call(req.params, 'lookup')) {
+        if (req.params.lookup !== 'current' || parsed.data.attachRunId || parsed.data.url) {
+          res.status(400).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+          return;
+        }
+        const runId = findBoundBrowserUiRun({
+          tenantId: req.user.tenantId,
+          actorId: req.user.id,
+          conversationId: parsed.data.conversationId,
+        });
+        if (!runId) {
+          res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+          return;
+        }
+        res.status(200).json({ runId });
         return;
       }
       if (parsed.data.attachRunId) {

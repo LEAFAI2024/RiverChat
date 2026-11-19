@@ -2777,10 +2777,23 @@ export class MCPConnection extends EventEmitter {
         SESSION_TERMINATION_TIMEOUT,
         `Streamable HTTP session termination timed out after ${SESSION_TERMINATION_TIMEOUT}ms`,
       );
-    } catch {
+    } catch (error) {
       logger.debug(`${this.getLogPrefix()} Error terminating streamable HTTP session`);
       if (this.resolveRequestHeaders?.authorizeDelete === true) {
-        throw new Error('MCP_SESSION_TERMINATION_FAILED');
+        const status =
+          error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+        let code = 'MCP_SESSION_TERMINATION_FAILED';
+        if (typeof status === 'number' && [401, 403, 404, 405, 500, 503].includes(status)) {
+          code = `MCP_SESSION_TERMINATION_HTTP_${status}`;
+        } else if (error instanceof Error && error.name === 'AbortError') {
+          code = 'MCP_SESSION_TERMINATION_ABORTED';
+        } else if (
+          error instanceof Error &&
+          error.message.startsWith('Streamable HTTP session termination timed out')
+        ) {
+          code = 'MCP_SESSION_TERMINATION_TIMEOUT';
+        }
+        throw Object.assign(new Error(code, { cause: error }), { code });
       }
     }
   }

@@ -196,6 +196,108 @@ describe('terminal cleanup deadline', () => {
 });
 
 describe('terminal cleanup retry', () => {
+  it.each(['cancelled_before_start', 'closed'] as const)(
+    'closes an unconfirmed UI opening only after Engine returns %s evidence',
+    async (status) => {
+      const hub = createCapabilityHubLocalTestProvider({
+        enabled: true,
+        maxOutcomeRecords: 20,
+        runtimeMode: 'test',
+      });
+      const config = {
+        type: 'streamable-http' as const,
+        url: 'https://browser.example.test/mcp',
+        source: 'yaml' as const,
+      };
+      const revision = 'browser-revision';
+      const { sourceRevision: _revision, ...sourceIdentity } = createCapabilitySourceIdentity({
+        serverName: 'browser',
+        config,
+        sourceRevision: revision,
+      });
+      const sourceRef = createCapabilityHubSourceRef();
+      const bindings = createCapabilityHubBrowserBindings({
+        sourceRef,
+        sourceRevision: revision,
+        sourceIdentity,
+      });
+      hub.registerSource({
+        tenantId: 'tenant',
+        sourceRef,
+        sourceRevision: revision,
+        sourceIdentity,
+        enabled: true,
+        bindings,
+      });
+      const owner = { tenantId: 'tenant', actor: { kind: 'user' as const, id: 'user' } };
+      const signal = new AbortController().signal;
+      const run = await hub.port.beginRun({ ...owner, requestId: 'begin' }, { signal });
+      if (run.decision !== 'allow') throw new Error('Expected run');
+      const context = {
+        ...owner,
+        requestId: 'open',
+        runId: run.runId,
+        source: 'browser_ui' as const,
+      };
+      const runtime = new CapabilityHubMCPRuntime({
+        port: hub.port,
+        context,
+        control: { signal },
+        resolveSourceRevision: () => ({ sourceRevision: revision }),
+      });
+      const openBinding = bindings.find((binding) => binding.operation === 'browser_open')!;
+      const closeBinding = bindings.find((binding) => binding.operation === 'browser_close')!;
+      runtime.reserveOpenSession(openBinding);
+      await runtime.authorize({
+        serverName: 'browser',
+        config,
+        binding: openBinding,
+        operation: 'browser_open',
+        runId: run.runId,
+      });
+      const runLifecycleClose = jest.fn().mockResolvedValue(
+        status === 'closed'
+          ? {
+              structuredContent: {
+                cleanup: {
+                  verified: true,
+                  contextClosed: true,
+                  profileRemoved: true,
+                  processExitVerified: true,
+                  remainingPids: [],
+                },
+              },
+            }
+          : { structuredContent: { runCancellation: { status, runId: run.runId } } },
+      );
+      runtime.registerCloseSession(sourceRef, {
+        serverName: 'browser',
+        serverConfig: config,
+        binding: closeBinding,
+        close: jest.fn(),
+        runLifecycleClose,
+      });
+      runLifecycleClose.mockRejectedValueOnce(new Error('temporary cleanup failure'));
+      await expect(
+        runtime.cancelUnconfirmedBrowserOpen('revoked', AbortSignal.timeout(5000)),
+      ).rejects.toThrow();
+      expect(runtime.hasClosedBrowserSession()).toBe(false);
+      await runtime.cancelUnconfirmedBrowserOpen('revoked', AbortSignal.timeout(5000));
+      expect(runLifecycleClose).toHaveBeenCalledTimes(2);
+      expect(runtime.hasClosedBrowserSession()).toBe(false);
+      runtime.releaseOpenSession(openBinding);
+      await runtime.endRun('revoked', AbortSignal.timeout(5000));
+      expect(runLifecycleClose).toHaveBeenCalledTimes(2);
+      expect(runtime.hasClosedBrowserSession()).toBe(true);
+      const recorded = hub
+        .getOutcomes('tenant')
+        .find((item) => item.action === 'close' && item.outcome === 'success');
+      expect(recorded?.outcome).toBe('success');
+      if (status === 'cancelled_before_start')
+        expect(recorded?.runCancellation).toEqual({ status, runId: run.runId });
+      else expect(recorded?.cleanup?.verified).toBe(true);
+    },
+  );
   it.each(['chat', 'delegated'] as const)(
     'retries failed cleanup for %s without reviving the operation',
     async (source) => {

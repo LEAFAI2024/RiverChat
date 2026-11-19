@@ -129,8 +129,7 @@ async function executeBrowserUiOperation(req, runId, signal, { url, close = fals
   };
   let sessionId = runtime.getActiveViewerSession()?.sessionId;
   if (close) {
-    if (!sessionId) throw new Error('BROWSER_OPEN_RESULT_UNCONFIRMED');
-    await invoke('browser_close', { session_id: sessionId });
+    if (sessionId) await invoke('browser_close', { session_id: sessionId });
     return;
   }
   if (!sessionId) {

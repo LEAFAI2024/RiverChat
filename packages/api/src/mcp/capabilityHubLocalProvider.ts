@@ -512,6 +512,12 @@ function createEphemeralSigner(issuer: string): {
     policyRevision: string,
     now: number,
   ): string;
+  signRunCancelLifecycle(
+    context: CapabilityExecutionContext,
+    request: CapabilityAuthorizationRequest,
+    policyRevision: string,
+    now: number,
+  ): string;
   signLeaseRenewal(
     context: CapabilityExecutionContext,
     request: CapabilityHubBrowserRunRenewalRequest,
@@ -571,6 +577,31 @@ function createEphemeralSigner(issuer: string): {
 
   return {
     jwk,
+    signRunCancelLifecycle(context, request, policyRevision, now) {
+      const issuedAt = Math.floor(now / 1000);
+      return sign({
+        iss: issuer,
+        aud: 'riverchat-browser-session-lifecycle',
+        token_use: 'browser_run_cancel_v1',
+        sub: context.runId,
+        tid: context.tenantId,
+        actor: context.actor,
+        run_id: context.runId,
+        run_source: 'browser_ui',
+        source_ref: request.sourceRef,
+        source_revision: request.sourceRevision,
+        capability_id: request.capabilityId,
+        capability_revision: request.capabilityRevision,
+        action: 'close',
+        scope: request.capabilityId,
+        request_id: context.requestId,
+        policy_revision: policyRevision,
+        jti: randomUUID(),
+        iat: issuedAt,
+        nbf: issuedAt,
+        exp: issuedAt + CAPABILITY_GRANT_LIFETIME_SECONDS,
+      });
+    },
     signCleanupLifecycle(context, request, policyRevision, now) {
       const issuedAt = Math.floor(now / 1000);
       return sign({
@@ -1514,8 +1545,35 @@ function createCapabilityHubProvider(
       }
       const sessionId = state.sessionId;
       if (!sessionId) {
+        const closeBinding = state.registration.bindings.find(
+          (binding) =>
+            binding.operation === BROWSER_CLOSE_OPERATION &&
+            binding.id === BROWSER_CLOSE_CAPABILITY_ID,
+        );
+        if (context.source !== 'browser_ui' || context.actor.kind !== 'user' || !closeBinding) {
+          return { cleanupRequired: true, policyRevision: authority.policyRevision };
+        }
+        const cancelRequest: CapabilityAuthorizationRequest = {
+          sourceRef: state.registration.sourceRef,
+          sourceRevision: state.registration.sourceRevision,
+          capabilityId: closeBinding.id,
+          capabilityRevision: closeBinding.revision,
+          action: 'close',
+          runId: context.runId,
+        };
         return {
           cleanupRequired: true,
+          cleanupRunLifecycleGrant: signer.signRunCancelLifecycle(
+            context,
+            cancelRequest,
+            authority.policyRevision,
+            now(),
+          ),
+          cleanupAuthorizationId: recordPendingAuthorization(
+            context,
+            cancelRequest,
+            state.registration.sourceRef,
+          ),
           policyRevision: authority.policyRevision,
         };
       }
@@ -1614,11 +1672,22 @@ function createCapabilityHubProvider(
           throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
         }
       }
+      const cancelledBeforeStart =
+        outcome.runCancellation?.status === 'cancelled_before_start' &&
+        outcome.runCancellation.runId === context.runId &&
+        context.source === 'browser_ui' &&
+        outcome.action === 'close' &&
+        outcome.decision === 'allow' &&
+        outcome.outcome === 'success' &&
+        outcome.cleanup == null;
+      if (outcome.runCancellation != null && !cancelledBeforeStart)
+        throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
       if (
         outcome.decision === 'allow' &&
         outcome.action === 'close' &&
         outcome.outcome === 'success' &&
-        !isVerifiedCleanup(outcome.cleanup)
+        !isVerifiedCleanup(outcome.cleanup) &&
+        !cancelledBeforeStart
       ) {
         throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
       }
@@ -1653,6 +1722,12 @@ function createCapabilityHubProvider(
             throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
           }
         }
+        if (cancelledBeforeStart) {
+          const state =
+            candidate?.sourceRef && browserRuns.get(runSourceKey(context, candidate.sourceRef));
+          if (!state || state.source !== 'browser_ui' || !state.ended || state.sessionId)
+            throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+        }
         pending = queue?.splice(matching.index, 1)[0];
         if (!pending) {
           throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
@@ -1676,6 +1751,7 @@ function createCapabilityHubProvider(
         ...(outcome.durationMs != null && { durationMs: outcome.durationMs }),
         ...(outcome.costEstimate != null && { costEstimate: outcome.costEstimate }),
         ...(outcome.costCurrency != null && { costCurrency: outcome.costCurrency }),
+        ...(cancelledBeforeStart && { runCancellation: outcome.runCancellation }),
         ...(outcome.cleanup != null && {
           cleanup: {
             ...outcome.cleanup,
@@ -1699,7 +1775,10 @@ function createCapabilityHubProvider(
           }
         }
         if (state && outcome.action === 'close') {
-          if (outcome.outcome === 'success' && isVerifiedCleanup(outcome.cleanup)) {
+          if (
+            outcome.outcome === 'success' &&
+            (isVerifiedCleanup(outcome.cleanup) || cancelledBeforeStart)
+          ) {
             state.closed = true;
             browserRuns.delete(runSourceKey(context, pending.sourceRef));
           }

@@ -16,3 +16,14 @@ it('extracts only known error codes from nested terminal failures', () => {
   ]);
   expect(browserCleanupDiagnosticCodes(new Error('private token or URL'))).toEqual(['UNKNOWN']);
 });
+
+it('retains the safe transport termination category without exposing response text', () => {
+  const cause = Object.assign(new Error('private endpoint details'), {
+    code: 'MCP_SESSION_TERMINATION_HTTP_404',
+  });
+  expect(
+    browserCleanupDiagnosticCodes(
+      new BrowserTransportSchedulerError('BROWSER_TRANSPORT_CLEANUP_FAILED', cause),
+    ),
+  ).toEqual(['BROWSER_TRANSPORT_CLEANUP_FAILED', 'MCP_SESSION_TERMINATION_HTTP_404']);
+});

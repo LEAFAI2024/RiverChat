@@ -597,6 +597,7 @@ export class CapabilityHubMCPRuntime {
       lifecycleFactory?: (
         sessionId: string,
       ) => (grant: string, signal: AbortSignal) => Promise<unknown>;
+      runLifecycleClose?: (grant: string, signal: AbortSignal) => Promise<unknown>;
     }
   >();
 
@@ -1376,6 +1377,7 @@ export class CapabilityHubMCPRuntime {
       lifecycleFactory?: (
         sessionId: string,
       ) => (grant: string, signal: AbortSignal) => Promise<unknown>;
+      runLifecycleClose?: (grant: string, signal: AbortSignal) => Promise<unknown>;
     },
   ): void {
     if (input.binding.sourceRef !== sourceRef || input.binding.operation !== 'browser_close') {
@@ -1458,7 +1460,8 @@ export class CapabilityHubMCPRuntime {
             throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
           }
         }
-        if (this.sessions.size === 0) throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+        if (this.sessions.size === 0 && this.closeSessions.size === 0)
+          throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
         await this.endRunOnce(reason, signal);
         if (!this.hasClosedBrowserSession())
           throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
@@ -1577,6 +1580,76 @@ export class CapabilityHubMCPRuntime {
     return this.pendingTerminalWork.size;
   }
 
+  /** Fence an already-dispatched UI open before waiting for its transport to drain. */
+  public async cancelUnconfirmedBrowserOpen(
+    reason: CapabilityRunEndReason,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (this.context.source !== 'browser_ui') return;
+    for (const [sourceRef, source] of this.closeSessions) {
+      if (
+        this.sessions.has(sourceRef) ||
+        this.closedSources.has(sourceRef) ||
+        !source.runLifecycleClose
+      )
+        continue;
+      const ended = await this.port.endRun(
+        { ...this.context, deadlineAt: undefined },
+        { reason, sourceRef },
+        { signal },
+      );
+      if (!ended.cleanupRequired) continue;
+      try {
+        if (!ended.cleanupRunLifecycleGrant)
+          throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+        const result = await source.runLifecycleClose(ended.cleanupRunLifecycleGrant, signal);
+        const cleanup = parseCleanupEvidence(result);
+        const content =
+          isRecord(result) && isRecord(result.structuredContent)
+            ? result.structuredContent
+            : undefined;
+        const cancelled =
+          content &&
+          isRecord(content.runCancellation) &&
+          content.runCancellation.status === 'cancelled_before_start' &&
+          content.runCancellation.runId === this.runId;
+        if (!isVerifiedCleanup(cleanup) && !cancelled)
+          throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+        const outcome: CapabilityOutcome = {
+          sourceRef,
+          ...(ended.cleanupAuthorizationId && { authorizationId: ended.cleanupAuthorizationId }),
+          capabilityId: source.binding.id,
+          action: 'close',
+          decision: 'allow',
+          outcome: 'success',
+          ...(cancelled
+            ? { runCancellation: { status: 'cancelled_before_start', runId: this.runId } }
+            : { cleanup }),
+        };
+        await this.port.recordOutcome({ ...this.context, deadlineAt: undefined }, outcome, {
+          signal,
+        });
+        this.sessions.delete(sourceRef);
+        this.closedSources.add(sourceRef);
+      } catch (error) {
+        if (ended.cleanupAuthorizationId)
+          await this.recordCleanupOutcome(
+            {
+              sourceRef,
+              authorizationId: ended.cleanupAuthorizationId,
+              capabilityId: source.binding.id,
+              action: 'close',
+              decision: 'allow',
+              outcome: 'cleanup_failure',
+              safeCode: 'CAPABILITY_CLEANUP_FAILED',
+            },
+            signal,
+          );
+        throw error;
+      }
+    }
+  }
+
   private trackTerminalWork<T>(work: Promise<T>): Promise<T> {
     const settled = work.then(
       () => undefined,
@@ -1629,10 +1702,12 @@ export class CapabilityHubMCPRuntime {
         continue;
       }
       if (
-        !sessionId ||
         this.closedSources.has(sourceRef) ||
-        ((typeof ended.cleanupGrant !== 'string' || !ended.cleanupGrant.trim()) &&
-          (typeof ended.cleanupLifecycleGrant !== 'string' || !ended.cleanupLifecycleGrant.trim()))
+        (sessionId
+          ? (typeof ended.cleanupGrant !== 'string' || !ended.cleanupGrant.trim()) &&
+            (typeof ended.cleanupLifecycleGrant !== 'string' || !ended.cleanupLifecycleGrant.trim())
+          : typeof ended.cleanupRunLifecycleGrant !== 'string' ||
+            !ended.cleanupRunLifecycleGrant.trim())
       ) {
         failure ??= new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
         continue;
@@ -1644,31 +1719,42 @@ export class CapabilityHubMCPRuntime {
       }
       let result: unknown;
       try {
-        const lifecycle = this.lifecycleClosers.get(sourceRef);
-        const lifecycleGrant = ended.cleanupLifecycleGrant;
-        const closeLifecycle =
-          lifecycle?.sessionId === sessionId
-            ? lifecycle.close
-            : closeSession.lifecycleFactory?.(sessionId);
-        if (lifecycleGrant && !closeLifecycle)
-          throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
-        const useLifecycle =
-          closeLifecycle && typeof lifecycleGrant === 'string' && lifecycleGrant.trim();
-        result = await awaitOboOperation(
-          this.trackTerminalWork(
-            useLifecycle
-              ? closeLifecycle(lifecycleGrant, cleanupSignal)
-              : closeSession.close({
-                  serverName: closeSession.serverName,
-                  serverConfig: closeSession.serverConfig,
-                  binding: closeSession.binding,
-                  sessionId,
-                  cleanupGrant: ended.cleanupGrant ?? '',
-                  signal: cleanupSignal,
-                }),
-          ),
-          cleanupSignal,
-        );
+        if (!sessionId) {
+          if (!closeSession.runLifecycleClose || !ended.cleanupRunLifecycleGrant)
+            throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+          result = await awaitOboOperation(
+            this.trackTerminalWork(
+              closeSession.runLifecycleClose(ended.cleanupRunLifecycleGrant, cleanupSignal),
+            ),
+            cleanupSignal,
+          );
+        } else {
+          const lifecycle = this.lifecycleClosers.get(sourceRef);
+          const lifecycleGrant = ended.cleanupLifecycleGrant;
+          const closeLifecycle =
+            lifecycle?.sessionId === sessionId
+              ? lifecycle.close
+              : closeSession.lifecycleFactory?.(sessionId);
+          if (lifecycleGrant && !closeLifecycle)
+            throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+          const useLifecycle =
+            closeLifecycle && typeof lifecycleGrant === 'string' && lifecycleGrant.trim();
+          result = await awaitOboOperation(
+            this.trackTerminalWork(
+              useLifecycle
+                ? closeLifecycle(lifecycleGrant, cleanupSignal)
+                : closeSession.close({
+                    serverName: closeSession.serverName,
+                    serverConfig: closeSession.serverConfig,
+                    binding: closeSession.binding,
+                    sessionId,
+                    cleanupGrant: ended.cleanupGrant ?? '',
+                    signal: cleanupSignal,
+                  }),
+            ),
+            cleanupSignal,
+          );
+        }
       } catch {
         const recordFailure = await this.recordCleanupOutcome(
           {
@@ -1688,7 +1774,17 @@ export class CapabilityHubMCPRuntime {
         continue;
       }
       const cleanup = parseCleanupEvidence(result);
-      if (!isVerifiedCleanup(cleanup)) {
+      const structured =
+        isRecord(result) && isRecord(result.structuredContent)
+          ? result.structuredContent
+          : undefined;
+      const cancelled =
+        structured &&
+        isRecord(structured.runCancellation) &&
+        structured.runCancellation.status === 'cancelled_before_start' &&
+        structured.runCancellation.runId === this.runId &&
+        !sessionId;
+      if (!isVerifiedCleanup(cleanup) && !cancelled) {
         const recordFailure = await this.recordCleanupOutcome(
           {
             sourceRef,
@@ -1717,7 +1813,9 @@ export class CapabilityHubMCPRuntime {
           action: 'close',
           decision: 'allow',
           outcome: 'success',
-          cleanup,
+          ...(cancelled
+            ? { runCancellation: { status: 'cancelled_before_start' as const, runId: this.runId } }
+            : { cleanup }),
         },
         cleanupSignal,
       );

@@ -1,6 +1,6 @@
 import axios from 'axios';
 import type { ParsedServerConfig } from '~/mcp/types';
-import { createBrowserLifecycleStop } from './browserLifecycleStop';
+import { createBrowserLifecycleStop, createBrowserRunLifecycleStop } from './browserLifecycleStop';
 import { isMCPDomainAllowed } from '~/auth/domain';
 
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
@@ -61,4 +61,36 @@ it('rejects a close response for another run or an unverified endpoint', async (
     'BROWSER_CLEANUP_UNAVAILABLE',
   );
   expect(axios.post).toHaveBeenCalledTimes(1);
+});
+
+it('distinguishes a fenced unopened run from verified browser cleanup', async () => {
+  const cancel = createBrowserRunLifecycleStop({
+    config,
+    runId: 'run',
+    allowedAddresses: ['camoufox-mcp'],
+  });
+  jest.mocked(axios.post).mockResolvedValueOnce({
+    status: 200,
+    data: { status: 'cancelled_before_start', run_id: 'run' },
+  });
+  await expect(cancel('grant', signal())).resolves.toEqual({
+    structuredContent: { runCancellation: { status: 'cancelled_before_start', runId: 'run' } },
+  });
+  const cleanup = {
+    verified: true,
+    contextClosed: true,
+    profileRemoved: true,
+    processExitVerified: true,
+    remainingPids: [],
+  };
+  jest.mocked(axios.post).mockResolvedValueOnce({
+    status: 200,
+    data: { status: 'closed', run_id: 'run', session_id: sessionId, cleanup },
+  });
+  await expect(cancel('grant', signal())).resolves.toEqual({ structuredContent: { cleanup } });
+  jest.mocked(axios.post).mockResolvedValueOnce({
+    status: 200,
+    data: { status: 'cancelled_before_start', run_id: 'other' },
+  });
+  await expect(cancel('grant', signal())).rejects.toThrow('BROWSER_CLEANUP_UNVERIFIED');
 });

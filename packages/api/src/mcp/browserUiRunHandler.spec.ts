@@ -5,6 +5,7 @@ import {
   beginBrowserUiRun,
   bindBrowserUiRunConversation,
   closeBrowserUiRun,
+  findBoundBrowserUiRun,
   resolveBrowserUiRun,
   waitForBrowserUiCleanup,
 } from './browserUiRunRegistry';
@@ -14,6 +15,7 @@ jest.mock('./browserUiRunRegistry', () => ({
   beginBrowserUiRun: jest.fn(),
   bindBrowserUiRunConversation: jest.fn(),
   closeBrowserUiRun: jest.fn(),
+  findBoundBrowserUiRun: jest.fn(),
   resolveBrowserUiRun: jest.fn(),
   waitForBrowserUiCleanup: jest.fn(),
 }));
@@ -51,6 +53,26 @@ describe('createBrowserUiRunHandler permission gate', () => {
       policyRevision: 'policy-v1',
       ...(await initialize?.('browser-run-1', new AbortController().signal)),
     }));
+  });
+
+  it('finds only the authenticated owner and verified conversation during opening', async () => {
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getConversation: jest.fn().mockResolvedValue({}),
+    });
+    jest.mocked(findBoundBrowserUiRun).mockReturnValue('pending-run');
+    const req = makeRequest({ conversationId: 'owned-chat' });
+    req.params = { lookup: 'current' };
+    const response = makeResponse();
+    await handler(req, response);
+    expect(findBoundBrowserUiRun).toHaveBeenCalledWith({
+      tenantId: 'tenant-1',
+      actorId: 'user-1',
+      conversationId: 'owned-chat',
+    });
+    expect(response.status).toHaveBeenCalledWith(200);
+    expect(response.json).toHaveBeenCalledWith({ runId: 'pending-run' });
+    expect(beginBrowserUiRun).not.toHaveBeenCalled();
   });
 
   it('checks conversation ownership before binding the existing browser', async () => {

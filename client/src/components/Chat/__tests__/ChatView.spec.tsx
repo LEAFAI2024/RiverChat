@@ -237,6 +237,9 @@ describe('ChatView Browser panel workspace', () => {
   });
 
   test('closing while an open is pending closes the run that was created', async () => {
+    const lookup = jest
+      .spyOn(dataService, 'lookupBrowserRun')
+      .mockRejectedValue({ response: { status: 404 } });
     let finishOpening!: (value: {
       runId: string;
       leaseExpiresAt: string;
@@ -269,9 +272,13 @@ describe('ChatView Browser panel workspace', () => {
     await waitFor(() => expect(store.get(browserWorkspaceOpenAtom)).toBe(false));
     begin.mockRestore();
     close.mockRestore();
+    lookup.mockRestore();
   });
 
   test('closing an unconfirmed opening uses the run returned by the failed request', async () => {
+    const lookup = jest
+      .spyOn(dataService, 'lookupBrowserRun')
+      .mockRejectedValue({ response: { status: 404 } });
     let failOpening!: (error: unknown) => void;
     const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
       new Promise((_resolve, reject) => {
@@ -299,6 +306,88 @@ describe('ChatView Browser panel workspace', () => {
     await waitFor(() => expect(close).toHaveBeenCalledWith('run-unconfirmed'));
     await waitFor(() => expect(store.get(browserWorkspaceOpenAtom)).toBe(false));
     begin.mockRestore();
+    close.mockRestore();
+    lookup.mockRestore();
+  });
+
+  test('stops an allocated run before its open request returns and ignores a late response', async () => {
+    let finishOpening!: (value: {
+      runId: string;
+      leaseExpiresAt: string;
+      policyRevision: string;
+    }) => void;
+    const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
+      new Promise((resolve) => {
+        finishOpening = resolve;
+      }),
+    );
+    const lookup = jest
+      .spyOn(dataService, 'lookupBrowserRun')
+      .mockResolvedValue({ runId: 'pending-run' });
+    const close = jest.spyOn(dataService, 'closeBrowserRun').mockResolvedValue(undefined);
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new' });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('start-browser'));
+    fireEvent.click(screen.getByTestId('end-browser'));
+    await waitFor(() => expect(close).toHaveBeenCalledWith('pending-run'));
+    await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
+    finishOpening({
+      runId: 'pending-run',
+      leaseExpiresAt: '2099-01-01T00:00:00Z',
+      policyRevision: 'rev-1',
+    });
+    await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
+    begin.mockRestore();
+    lookup.mockRestore();
+    close.mockRestore();
+  });
+
+  test('retains the exact run for retry when closing during open fails', async () => {
+    let finishOpening!: (value: {
+      runId: string;
+      leaseExpiresAt: string;
+      policyRevision: string;
+    }) => void;
+    const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
+      new Promise((resolve) => {
+        finishOpening = resolve;
+      }),
+    );
+    const lookup = jest
+      .spyOn(dataService, 'lookupBrowserRun')
+      .mockResolvedValue({ runId: 'retry-run' });
+    const close = jest
+      .spyOn(dataService, 'closeBrowserRun')
+      .mockRejectedValueOnce(new Error('cleanup failed'))
+      .mockResolvedValueOnce(undefined);
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new' });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('start-browser'));
+    fireEvent.click(screen.getByTestId('end-browser'));
+    await waitFor(() => expect(store.get(browserViewerStateAtom)?.browserRunId).toBe('retry-run'));
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByTestId('end-browser'));
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+    expect(close).toHaveBeenLastCalledWith('retry-run');
+    finishOpening({
+      runId: 'retry-run',
+      leaseExpiresAt: '2099-01-01T00:00:00Z',
+      policyRevision: 'rev-1',
+    });
+    begin.mockRestore();
+    lookup.mockRestore();
     close.mockRestore();
   });
 

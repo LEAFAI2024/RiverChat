@@ -214,6 +214,7 @@ router.post('/chat/browser-viewer', chatConfigMiddleware, (req, res, next) => {
   return browserViewerHandler(req, res, next);
 });
 router.post('/chat/browser/run', chatConfigMiddleware, browserUiRunHandler);
+router.post('/chat/browser/run/lookup/:lookup', chatConfigMiddleware, browserUiRunHandler);
 router.post('/chat/browser/run/:runId/navigate', chatConfigMiddleware, browserUiRunHandler);
 router.delete('/chat/browser/run/:runId', chatConfigMiddleware, browserUiRunHandler);
 

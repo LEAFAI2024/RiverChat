@@ -130,6 +130,8 @@ export const beginBrowserRun = (
   initialNavigationFailed?: boolean;
 }> => request.post(endpoints.browserRun(), input, { signal });
 export const closeBrowserRun = (runId: string) => request.delete(endpoints.browserRun(runId));
+export const lookupBrowserRun = (input: { conversationId?: string }): Promise<{ runId: string }> =>
+  request.post(`${endpoints.browserRun()}/lookup/current`, input, { timeout: 5000 });
 export const attachBrowserRun = (runId: string, conversationId: string) =>
   request.post(endpoints.browserRun(), { attachRunId: runId, conversationId });
 export const navigateBrowserRun = (

@@ -82,6 +82,22 @@ function rememberVerifiedClose(run: BrowserUiRun): void {
 const scopeKey = ({ tenantId, actorId, conversationId }: BrowserUiRunScope) =>
   JSON.stringify([tenantId, actorId, conversationId ?? null]);
 
+/** Resolve only the authenticated conversation's bound opening; never select another run. */
+export function findBoundBrowserUiRun(input: {
+  tenantId: string;
+  actorId: string;
+  conversationId?: string;
+}): string | undefined {
+  const matches = [...runs.values()].filter(
+    (run) =>
+      run.bound &&
+      scopeKey(run) === scopeKey(input) &&
+      !run.controller.signal.aborted &&
+      Date.parse(run.leaseExpiresAt) > Date.now(),
+  );
+  return matches.length === 1 ? matches[0].runtime.runId : undefined;
+}
+
 function withRunMutation<T>(
   run: BrowserUiRun,
   signal: AbortSignal,
@@ -120,7 +136,22 @@ function expireIn(
   run.controller.abort();
   run.unregisterViewer();
   const cleanup = createCleanupSignal(reason);
-  const result = run.runtime.endRun(reason, cleanup).then(() => rememberVerifiedClose(run));
+  const result = (async () => {
+    let cancellationFailure: unknown;
+    try {
+      await run.runtime.cancelUnconfirmedBrowserOpen(reason, cleanup);
+    } catch (error) {
+      cancellationFailure = error;
+    }
+    try {
+      await run.runtime.endRun(reason, cleanup);
+    } catch (error) {
+      throw cancellationFailure
+        ? new AggregateError([cancellationFailure, error], 'BROWSER_CLEANUP_FAILED')
+        : error;
+    }
+    rememberVerifiedClose(run);
+  })();
   pendingCleanups.set(run.runtime.runId, { tenantId: run.tenantId, actorId: run.actorId, result });
   void result
     .catch((error: unknown) => {
