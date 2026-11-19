@@ -25,10 +25,7 @@ export function parsePrivateEmailCrsReport(value?: string): PrivateEmailCrsRepor
   if (value == null) return null;
 
   // A failed review can still carry the CRS result computed before persistence.
-  value = value.replace(
-    /^EMAIL_SEND_APPROVAL_(?:UNAVAILABLE|SCOPE_MISMATCH) · (?=CRS )/,
-    '',
-  );
+  value = value.replace(/^EMAIL_SEND_APPROVAL_(?:UNAVAILABLE|SCOPE_MISMATCH) · (?=CRS )/, '');
 
   if (value === 'CRS result unavailable' || value === 'CRS score unavailable') {
     return { outcome: 'unknown' };

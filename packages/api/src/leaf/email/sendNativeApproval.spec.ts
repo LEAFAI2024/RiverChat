@@ -215,9 +215,9 @@ test('approval persistence failure stays denied and exposes the computed CRS res
     'CRS score 20 · review threshold 16 · CRS_SCORE_ABOVE_THRESHOLD',
   );
   expect(result?.reason).not.toContain(args.text);
-  expect(log).toHaveBeenCalledWith('[PrivateEmailApproval] Review persistence failed', {
-    code: 'EMAIL_APPROVAL_STORE_UNAVAILABLE',
-  });
+  expect(log).toHaveBeenCalledWith(
+    '[PrivateEmailApproval] Review persistence failed: EMAIL_APPROVAL_STORE_UNAVAILABLE',
+  );
   expect(JSON.stringify(log.mock.calls)).not.toContain(args.text);
   log.mockRestore();
 });
