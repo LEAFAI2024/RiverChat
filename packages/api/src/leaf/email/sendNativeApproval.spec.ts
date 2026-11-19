@@ -322,6 +322,34 @@ test.each([
   }
 });
 
+test.each([false, true])(
+  'keeps only the original matching review on replay (changed: %s)',
+  async (changed) => {
+    const { response, prepareReview } = setup();
+    const [hook] = mergeActionApprovalHooks(response, [], scope)!;
+    const input = {
+      hook_event_name: 'PreToolUse' as const,
+      runId: 'synthetic-run',
+      toolName: privateEmailSendActionToolName,
+      toolInput: args,
+      toolUseId: 'email-call-1',
+    };
+    const signal = new AbortController().signal;
+    expect(await hook.hook(input, signal)).toMatchObject({ decision: 'ask' });
+    prepareReview.mockResolvedValueOnce({
+      review: { decision: 'ask' },
+      expectation: changed ? { ...expected, approvalDigest: 'c'.repeat(64) } : expected,
+      crsAssessment: {
+        decision: 'requires_approval',
+        report: { reasonCode: 'CRS_SCORE_ABOVE_THRESHOLD', score: 31, threshold: 16 },
+      },
+    });
+    const replay = await hook.hook(input, signal);
+    expect(replay).toMatchObject({ decision: changed ? 'deny' : 'ask' });
+    expect(replay?.reason).toContain(changed ? 'EMAIL_SEND_APPROVAL_UNAVAILABLE' : 'CRS score 20');
+  },
+);
+
 test('rejection is recorded but never becomes a consumable approval', async () => {
   const { response, store, stored } = setup();
   await createNativeApproval(response, store, 'reject');

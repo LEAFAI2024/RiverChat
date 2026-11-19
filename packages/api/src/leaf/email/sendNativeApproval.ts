@@ -284,6 +284,36 @@ export function bindPrivateEmailNativeApproval(
           ...(result.crsAssessment && { crsAssessment: result.crsAssessment }),
         });
       } catch (error) {
+        if (
+          result.review?.decision === 'ask' &&
+          approvalFailureCode(error) === 'EMAIL_APPROVAL_REVIEW_CONFLICT'
+        ) {
+          // Keep the first assessment for a replay of the same proposal. MIME, scope,
+          // policy and arguments must still match the persisted review.
+          const previous = await deps.store
+            .readReview({
+              tenantId: scope.tenantId,
+              userId: scope.userId,
+              responseMessageId: scope.responseMessageId,
+              generationCreatedAt: scope.generationCreatedAt,
+              toolCallId: input.toolUseId,
+            })
+            .catch(() => null);
+          if (
+            previous?.argumentsDigest === argumentsDigest &&
+            previous.toolCallId === input.toolUseId &&
+            (Object.keys(scope) as (keyof PrivateEmailApprovalScope)[]).every(
+              (key) => previous[key] === scope[key],
+            )
+          ) {
+            return {
+              decision: 'ask',
+              reason:
+                describePrivateEmailCrsReport(previous.crsAssessment?.report) ??
+                'EMAIL_SEND_APPROVAL_REQUIRED',
+            };
+          }
+        }
         logger.error(
           `[PrivateEmailApproval] Review persistence failed: ${approvalFailureCode(error)}`,
         );
