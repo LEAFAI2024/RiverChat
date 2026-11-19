@@ -106,11 +106,19 @@ export function createBrowserUiRunHandler(dependencies: {
           stop = (async () => {
             // A successful MCP close already verified cleanup. Retire its UI
             // registration without attempting another close on the ended source.
-            if (runtime.hasClosedBrowserSession()) return closeBrowserUiRun(owner);
-            if (!dependencies.stopBrowser) throw new Error('BROWSER_RUN_UNAVAILABLE');
-            const signal = AbortSignal.timeout(30_000);
-            await dependencies.stopBrowser(req, runId, signal);
-            return closeBrowserUiRun(owner);
+            if (!runtime.hasClosedBrowserSession()) {
+              if (!dependencies.stopBrowser) throw new Error('BROWSER_RUN_UNAVAILABLE');
+              const signal = AbortSignal.timeout(30_000);
+              await dependencies.stopBrowser(req, runId, signal);
+            }
+            const retired = closeBrowserUiRun(owner);
+            // Expiry can retire this exact run while stopBrowser is in flight.
+            const cleanup = waitForBrowserUiCleanup(owner);
+            if (cleanup) {
+              await cleanup;
+              return closeBrowserUiRun(owner);
+            }
+            return retired;
           })().finally(() => pendingStops.delete(runId));
           pendingStops.set(runId, stop);
         }

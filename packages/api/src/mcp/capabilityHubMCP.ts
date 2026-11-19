@@ -13,6 +13,7 @@ import {
   selectCapabilityHubBinding,
   isCapabilityHubBrowserConfig,
 } from './capabilityHubRuntime';
+import { createBrowserLifecycleStop } from './browserLifecycleStop';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from './zod';
 import { CapabilityHubError } from './capabilityHub';
 import { isMCPDomainAllowed } from '~/auth/domain';
@@ -289,6 +290,7 @@ export async function callCapabilityHubMCPTool(input: {
   binding: CapabilityBinding;
   bindings: readonly CapabilityBinding[];
   dispatch: CapabilityHubMCPDispatch;
+  lifecyclePolicy?: { allowedDomains?: string[] | null; allowedAddresses?: string[] | null };
 }): Promise<unknown> {
   let parsedArguments: Record<string, unknown>;
   try {
@@ -404,10 +406,24 @@ export async function callCapabilityHubMCPTool(input: {
     }
     const closeBinding = selectCapabilityHubBinding(input.bindings, 'browser_close');
     if (closeBinding) {
+      const lifecycleConfig = { ...input.serverConfig };
+      const lifecyclePolicy = input.lifecyclePolicy && {
+        allowedDomains: input.lifecyclePolicy.allowedDomains?.slice(),
+        allowedAddresses: input.lifecyclePolicy.allowedAddresses?.slice(),
+      };
       input.runtime.registerCloseSession(input.binding.sourceRef, {
         serverName: input.serverName,
         serverConfig: input.serverConfig,
         binding: closeBinding,
+        ...(lifecyclePolicy && {
+          lifecycleFactory: (sessionId: string) =>
+            createBrowserLifecycleStop({
+              config: lifecycleConfig,
+              ...lifecyclePolicy,
+              runId: input.runtime.runId,
+              sessionId,
+            }),
+        }),
         close: ({ sessionId: cleanupSessionId, cleanupGrant, signal }) =>
           input.dispatch({
             operation: 'browser_close',

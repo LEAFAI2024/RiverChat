@@ -1475,6 +1475,10 @@ function createToolInstance({
             signal: derivedSignal,
             binding: capabilityHubBinding,
             bindings: capabilityHubBindings,
+            lifecyclePolicy: await getMCPServersRegistry().resolveAllowlists({
+              userId: effectiveUser.id,
+              role: effectiveUser.role,
+            }),
             dispatch: createCapabilityHubBrowserDispatch({
               runtime: capabilityHubRuntime,
               serverName,

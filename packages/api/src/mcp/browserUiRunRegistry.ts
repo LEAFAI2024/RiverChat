@@ -42,7 +42,17 @@ const pendingConversationBindings = new Map<
   { conversationId: string; result: Promise<boolean> }
 >();
 const closedReceipts = new Map<string, { tenantId: string; actorId: string; expiresAt: number }>();
-const failedCleanups = new Map<string, { tenantId: string; actorId: string; expiresAt: number }>();
+const failedCleanups = new Map<
+  string,
+  {
+    tenantId: string;
+    actorId: string;
+    expiresAt: number;
+    runtime: CapabilityHubMCPRuntime;
+    reason: 'revoked' | 'lease_expired';
+    createCleanupSignal: CapabilityHubMCPComposition['createCleanupSignal'];
+  }
+>();
 const pendingCleanups = new Map<
   string,
   { tenantId: string; actorId: string; result: Promise<void> }
@@ -100,7 +110,6 @@ function expireIn(
   createCleanupSignal: CapabilityHubMCPComposition['createCleanupSignal'],
 ): void {
   if (runs.get(run.runtime.runId) !== run) return;
-  rememberVerifiedClose(run);
   runs.delete(run.runtime.runId);
   if (run.bound) bindings.delete(scopeKey(run));
   clearTimeout(run.timer);
@@ -118,6 +127,9 @@ function expireIn(
         tenantId: run.tenantId,
         actorId: run.actorId,
         expiresAt: Date.now() + CLOSED_RECEIPT_MS,
+        runtime: run.runtime,
+        reason,
+        createCleanupSignal,
       });
       console.error(`[MCP Capability Hub] Browser run cleanup failed: ${String(error)}`);
     })
@@ -139,7 +151,29 @@ export function waitForBrowserUiCleanup(input: {
   pruneClosedReceipts();
   const failed = failedCleanups.get(input.runId);
   if (failed?.tenantId === input.tenantId && failed.actorId === input.actorId) {
-    return Promise.reject(new Error('BROWSER_CLEANUP_UNVERIFIED'));
+    const result = failed.runtime
+      .retryBrowserTerminalCleanup(failed.createCleanupSignal(failed.reason))
+      .then(() => {
+        if (!failed.runtime.hasClosedBrowserSession())
+          throw new Error('BROWSER_CLEANUP_UNVERIFIED');
+        failedCleanups.delete(input.runId);
+        pruneClosedReceipts();
+        if (closedReceipts.size >= 10_000)
+          closedReceipts.delete(closedReceipts.keys().next().value!);
+        closedReceipts.set(input.runId, {
+          tenantId: input.tenantId,
+          actorId: input.actorId,
+          expiresAt: Date.now() + CLOSED_RECEIPT_MS,
+        });
+      });
+    pendingCleanups.set(input.runId, { tenantId: input.tenantId, actorId: input.actorId, result });
+    void result
+      .finally(() => {
+        if (pendingCleanups.get(input.runId)?.result === result)
+          pendingCleanups.delete(input.runId);
+      })
+      .catch(() => {});
+    return result;
   }
   return undefined;
 }

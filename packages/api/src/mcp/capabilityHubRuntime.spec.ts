@@ -168,6 +168,7 @@ describe('terminal cleanup deadline', () => {
         serverConfig: config,
         binding: closeBinding,
         close,
+        lifecycleFactory: () => close,
       });
       clock += 1001;
       const ordinary = await hub.port.authorize(
@@ -186,6 +187,308 @@ describe('terminal cleanup deadline', () => {
       expect(ordinary).toMatchObject({ decision: 'deny', code: 'CAPABILITY_RUN_REVOKED' });
       await runtime.endRun('lease_expired', AbortSignal.timeout(5000));
       expect(close).toHaveBeenCalledTimes(1);
+      expect(runtime.hasClosedBrowserSession()).toBe(true);
+      expect(hub.getOutcomes('tenant')).toEqual(
+        expect.arrayContaining([expect.objectContaining({ action: 'close', outcome: 'success' })]),
+      );
+    },
+  );
+});
+
+describe('terminal cleanup retry', () => {
+  it.each(['chat', 'delegated'] as const)(
+    'retries failed cleanup for %s without reviving the operation',
+    async (source) => {
+      let clock = 1_700_000_000_000;
+      const hub = createCapabilityHubLocalTestProvider(
+        { enabled: true, maxOutcomeRecords: 20, runtimeMode: 'test' },
+        { now: () => clock },
+      );
+      const config = {
+        type: 'streamable-http' as const,
+        url: 'https://browser.example.test/mcp',
+        source: 'yaml' as const,
+      };
+      const revision = 'browser-revision';
+      const { sourceRevision: _revision, ...sourceIdentity } = createCapabilitySourceIdentity({
+        serverName: 'browser',
+        config,
+        sourceRevision: revision,
+      });
+      const sourceRef = createCapabilityHubSourceRef();
+      const bindings = createCapabilityHubBrowserBindings({
+        sourceRef,
+        sourceRevision: revision,
+        sourceIdentity,
+      });
+      hub.registerSource({
+        tenantId: 'tenant',
+        sourceRef,
+        sourceRevision: revision,
+        sourceIdentity,
+        enabled: true,
+        bindings,
+      });
+      const openBinding = bindings.find((binding) => binding.operation === 'browser_open')!;
+      const closeBinding = bindings.find((binding) => binding.operation === 'browser_close')!;
+      const deadlineAt = new Date(clock + 1000).toISOString();
+      const controller = new AbortController();
+      const context = {
+        requestId: 'request',
+        tenantId: 'tenant',
+        actor: { kind: 'user' as const, id: 'user' },
+        runId: 'run',
+        source,
+        deadlineAt,
+      };
+      const runtime = new CapabilityHubMCPRuntime({
+        port: hub.port,
+        context,
+        control: { signal: controller.signal, deadlineAt },
+        resolveSourceRevision: () => ({ sourceRevision: revision }),
+      });
+      const request = {
+        serverName: 'browser',
+        config,
+        binding: openBinding,
+        operation: 'browser_open',
+        runId: 'run',
+      };
+      const authorized = await runtime.authorize(request);
+      await runtime.recordOutcome({
+        sourceRef,
+        authorizationId: authorized.authorizationId,
+        capabilityId: openBinding.id,
+        action: 'open',
+        decision: 'allow',
+        outcome: 'success',
+      });
+      const sessionId = 'b4f8d179-8ed2-4b14-9af9-dc5dd3cff321';
+      runtime.bindOpenedSession(openBinding, { session_id: sessionId });
+      const close = jest.fn().mockResolvedValue({
+        structuredContent: {
+          cleanup: {
+            verified: true,
+            contextClosed: true,
+            profileRemoved: true,
+            processExitVerified: true,
+            remainingPids: [],
+          },
+        },
+      });
+      runtime.registerCloseSession(sourceRef, {
+        serverName: 'browser',
+        serverConfig: config,
+        binding: closeBinding,
+        close,
+        lifecycleFactory: () => close,
+      });
+      const lifecycle = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('temporary failure'))
+        .mockResolvedValue({
+          structuredContent: {
+            cleanup: {
+              verified: true,
+              contextClosed: true,
+              profileRemoved: true,
+              processExitVerified: true,
+              remainingPids: [],
+            },
+          },
+        });
+      runtime.registerBrowserLifecycleCloser({ sourceRef, sessionId }, lifecycle);
+      clock += 1001;
+      const ordinary = await hub.port.authorize(
+        context,
+        {
+          sourceRef,
+          sourceRevision: revision,
+          runId: 'run',
+          sessionId,
+          capabilityId: closeBinding.id,
+          capabilityRevision: '1',
+          action: 'close',
+        },
+        { signal: controller.signal, deadlineAt },
+      );
+      expect(ordinary).toMatchObject({ decision: 'deny', code: 'CAPABILITY_RUN_REVOKED' });
+      await expect(runtime.endRun('lease_expired', AbortSignal.timeout(5000))).rejects.toThrow();
+      const retry1 = runtime.retryBrowserTerminalCleanup(AbortSignal.timeout(5000));
+      const retry2 = runtime.retryBrowserTerminalCleanup(AbortSignal.timeout(5000));
+      expect(retry2).toBe(retry1);
+      await retry1;
+      expect(lifecycle).toHaveBeenCalledTimes(2);
+      expect(lifecycle.mock.calls[0][0]).not.toBe(lifecycle.mock.calls[1][0]);
+      expect(close).not.toHaveBeenCalled();
+      expect(runtime.hasClosedBrowserSession()).toBe(true);
+      expect(hub.getOutcomes('tenant')).toEqual(
+        expect.arrayContaining([expect.objectContaining({ action: 'close', outcome: 'success' })]),
+      );
+    },
+  );
+});
+
+describe('terminal coordinator failure', () => {
+  it('retries preparation failures before a coordinated Hub attempt exists', async () => {
+    const runtime = new CapabilityHubMCPRuntime({
+      port: {} as CapabilityHubPort,
+      context: {
+        requestId: 'request',
+        tenantId: 'tenant',
+        actor: { kind: 'user', id: 'user' },
+        runId: 'run',
+        source: 'chat',
+      },
+      control: { signal: new AbortController().signal },
+      resolveSourceRevision: () => ({ sourceRevision: 'v1' }),
+    });
+    const terminal = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('prepare failed'))
+      .mockResolvedValueOnce(undefined);
+    runtime.registerBrowserTerminal(terminal);
+    await expect(runtime.endRun('failed', AbortSignal.timeout(5000))).rejects.toThrow(
+      'prepare failed',
+    );
+    await runtime.endRun('failed', AbortSignal.timeout(5000));
+    expect(terminal).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('terminal cleanup disposal recovery', () => {
+  it.each(['chat', 'delegated'] as const)(
+    'does not claim %s cleanup until scheduler disposal succeeds',
+    async (source) => {
+      let clock = 1_700_000_000_000;
+      const hub = createCapabilityHubLocalTestProvider(
+        { enabled: true, maxOutcomeRecords: 20, runtimeMode: 'test' },
+        { now: () => clock },
+      );
+      const config = {
+        type: 'streamable-http' as const,
+        url: 'https://browser.example.test/mcp',
+        source: 'yaml' as const,
+      };
+      const revision = 'browser-revision';
+      const { sourceRevision: _revision, ...sourceIdentity } = createCapabilitySourceIdentity({
+        serverName: 'browser',
+        config,
+        sourceRevision: revision,
+      });
+      const sourceRef = createCapabilityHubSourceRef();
+      const bindings = createCapabilityHubBrowserBindings({
+        sourceRef,
+        sourceRevision: revision,
+        sourceIdentity,
+      });
+      hub.registerSource({
+        tenantId: 'tenant',
+        sourceRef,
+        sourceRevision: revision,
+        sourceIdentity,
+        enabled: true,
+        bindings,
+      });
+      const openBinding = bindings.find((binding) => binding.operation === 'browser_open')!;
+      const closeBinding = bindings.find((binding) => binding.operation === 'browser_close')!;
+      const deadlineAt = new Date(clock + 1000).toISOString();
+      const controller = new AbortController();
+      const context = {
+        requestId: 'request',
+        tenantId: 'tenant',
+        actor: { kind: 'user' as const, id: 'user' },
+        runId: 'run',
+        source,
+        deadlineAt,
+      };
+      const runtime = new CapabilityHubMCPRuntime({
+        port: hub.port,
+        context,
+        control: { signal: controller.signal, deadlineAt },
+        resolveSourceRevision: () => ({ sourceRevision: revision }),
+      });
+      const request = {
+        serverName: 'browser',
+        config,
+        binding: openBinding,
+        operation: 'browser_open',
+        runId: 'run',
+      };
+      const authorized = await runtime.authorize(request);
+      await runtime.recordOutcome({
+        sourceRef,
+        authorizationId: authorized.authorizationId,
+        capabilityId: openBinding.id,
+        action: 'open',
+        decision: 'allow',
+        outcome: 'success',
+      });
+      const sessionId = 'b4f8d179-8ed2-4b14-9af9-dc5dd3cff321';
+      runtime.bindOpenedSession(openBinding, { session_id: sessionId });
+      const close = jest.fn().mockResolvedValue({
+        structuredContent: {
+          cleanup: {
+            verified: true,
+            contextClosed: true,
+            profileRemoved: true,
+            processExitVerified: true,
+            remainingPids: [],
+          },
+        },
+      });
+      runtime.registerCloseSession(sourceRef, {
+        serverName: 'browser',
+        serverConfig: config,
+        binding: closeBinding,
+        close,
+        lifecycleFactory: () => close,
+      });
+      const lifecycle = jest.fn().mockResolvedValue({
+        structuredContent: {
+          cleanup: {
+            verified: true,
+            contextClosed: true,
+            profileRemoved: true,
+            processExitVerified: true,
+            remainingPids: [],
+          },
+        },
+      });
+      runtime.registerBrowserLifecycleCloser({ sourceRef, sessionId }, lifecycle);
+      const recovery = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('scheduler disposal failed'))
+        .mockResolvedValueOnce(undefined);
+      runtime.registerBrowserTerminal(async (reason, signal) => {
+        const terminal = runtime.beginCoordinatedEnd(reason, signal);
+        await terminal.dispose(signal);
+        throw new Error('scheduler disposal failed');
+      }, recovery);
+      clock += 1001;
+      const ordinary = await hub.port.authorize(
+        context,
+        {
+          sourceRef,
+          sourceRevision: revision,
+          runId: 'run',
+          sessionId,
+          capabilityId: closeBinding.id,
+          capabilityRevision: '1',
+          action: 'close',
+        },
+        { signal: controller.signal, deadlineAt },
+      );
+      expect(ordinary).toMatchObject({ decision: 'deny', code: 'CAPABILITY_RUN_REVOKED' });
+      await expect(runtime.endRun('lease_expired', AbortSignal.timeout(5000))).rejects.toThrow(
+        'scheduler disposal failed',
+      );
+      await expect(runtime.retryBrowserTerminalCleanup(AbortSignal.timeout(5000))).rejects.toThrow(
+        'scheduler disposal failed',
+      );
+      await runtime.retryBrowserTerminalCleanup(AbortSignal.timeout(5000));
+      expect(recovery).toHaveBeenCalledTimes(2);
+      expect(lifecycle).toHaveBeenCalledTimes(1);
       expect(runtime.hasClosedBrowserSession()).toBe(true);
       expect(hub.getOutcomes('tenant')).toEqual(
         expect.arrayContaining([expect.objectContaining({ action: 'close', outcome: 'success' })]),

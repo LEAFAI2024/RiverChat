@@ -500,6 +500,25 @@ export class BrowserRunTransportScheduler<TConnection> {
     return disposal;
   }
 
+  /** Complete transport disposal after independently verified Browser cleanup. */
+  public async finishRecoveredCleanup(reason: CapabilityRunEndReason): Promise<void> {
+    if (this.endingReason !== reason || !this.terminalWorkSettled) {
+      throw new BrowserTransportSchedulerError('BROWSER_TRANSPORT_STATE_INVALID');
+    }
+    if (this.state === 'ended') return;
+    if (this.state !== 'failed')
+      throw new BrowserTransportSchedulerError('BROWSER_TRANSPORT_STATE_INVALID');
+    const errors: unknown[] = [];
+    await this.disposeAll('ended', errors);
+    if (errors.length > 0)
+      throw new BrowserTransportSchedulerError(
+        'BROWSER_TRANSPORT_CLEANUP_FAILED',
+        new AggregateError(errors),
+      );
+    this.current = undefined;
+    this.state = 'ended';
+  }
+
   /** Await timer-driven failure cleanup; the original failure is available via failureReason. */
   public async waitForFailureCleanup(): Promise<void> {
     if (this.state === 'failed' && !this.failureCleanup) {

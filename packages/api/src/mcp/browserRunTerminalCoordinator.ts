@@ -7,7 +7,10 @@ import type {
 import type { CapabilityRunEndReason } from './capabilityHub';
 import { BrowserTransportSchedulerError } from './browserTransportScheduler';
 
-type Scheduler = Pick<BrowserRunTransportScheduler<unknown>, 'prepareEnd' | 'disposeAfterHub'>;
+type Scheduler = Pick<
+  BrowserRunTransportScheduler<unknown>,
+  'prepareEnd' | 'disposeAfterHub' | 'finishRecoveredCleanup'
+>;
 
 /** Stable run terminal; each disposal attempt must honor its own cleanup signal. */
 type CoordinatedEnd = {
@@ -75,6 +78,23 @@ export class BrowserRunTerminalCoordinator {
       }
     });
     return finishPromise;
+  }
+
+  /** Recover disposal after a separately verified close using the same sealed run. */
+  public async finishRecoveredCleanup(
+    reason: CapabilityRunEndReason,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (this.endingReason !== reason)
+      throw new BrowserTransportSchedulerError('BROWSER_TRANSPORT_STATE_INVALID');
+    // Drain the original receipt first, including any operation that outlived its first timeout.
+    try {
+      await this.finish(reason, signal);
+      return;
+    } catch (error) {
+      if (signal.aborted) throw error;
+    }
+    await this.dependencies.scheduler.finishRecoveredCleanup(reason);
   }
 
   private async finishOnce(

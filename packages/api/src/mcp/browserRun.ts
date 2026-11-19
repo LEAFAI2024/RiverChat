@@ -106,9 +106,12 @@ export function createCoordinatedBrowserScheduler(
     runtime: input.runtime,
     failJob: input.failJob,
   });
-  input.runtime.registerBrowserTerminal(async (reason, signal) => {
-    await coordinator.finish(reason, signal);
-  });
+  input.runtime.registerBrowserTerminal(
+    async (reason, signal) => {
+      await coordinator.finish(reason, signal);
+    },
+    async (reason, signal) => coordinator.finishRecoveredCleanup(reason, signal),
+  );
   return scheduler;
 }
 

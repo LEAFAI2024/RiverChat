@@ -6,6 +6,7 @@ import {
   bindBrowserUiRunConversation,
   closeBrowserUiRun,
   resolveBrowserUiRun,
+  waitForBrowserUiCleanup,
 } from './browserUiRunRegistry';
 import { createBrowserUiRunHandler } from './browserUiRunHandler';
 
@@ -142,6 +143,54 @@ describe('createBrowserUiRunHandler permission gate', () => {
       expect(response.status).toHaveBeenCalledWith(204);
     },
   );
+
+  it('returns 503 if terminal disposal fails and confirms only after retry succeeds', async () => {
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      stopBrowser: jest.fn().mockResolvedValue(undefined),
+    });
+    jest
+      .mocked(resolveBrowserUiRun)
+      .mockReturnValueOnce({ hasClosedBrowserSession: () => false } as ReturnType<
+        typeof resolveBrowserUiRun
+      >)
+      .mockReturnValueOnce(undefined);
+    jest.mocked(closeBrowserUiRun).mockReturnValue(true);
+    jest
+      .mocked(waitForBrowserUiCleanup)
+      .mockRejectedValueOnce(new Error('cleanup failed'))
+      .mockResolvedValueOnce(undefined);
+    const request = makeRequest();
+    request.method = 'DELETE';
+    request.params = { runId: 'retry-run' };
+    const first = makeResponse();
+    await handler(request, first);
+    expect(first.status).toHaveBeenCalledWith(503);
+    const second = makeResponse();
+    await handler(request, second);
+    expect(second.status).toHaveBeenCalledWith(204);
+  });
+
+  it('waits for verified owner cleanup when expiry races the Close request', async () => {
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      stopBrowser: jest.fn().mockResolvedValue(undefined),
+    });
+    jest
+      .mocked(resolveBrowserUiRun)
+      .mockReturnValueOnce({ hasClosedBrowserSession: () => false } as ReturnType<
+        typeof resolveBrowserUiRun
+      >);
+    jest.mocked(closeBrowserUiRun).mockReturnValueOnce(false).mockReturnValueOnce(true);
+    jest.mocked(waitForBrowserUiCleanup).mockResolvedValueOnce(undefined);
+    const request = makeRequest();
+    request.method = 'DELETE';
+    request.params = { runId: 'race-run' };
+    const response = makeResponse();
+    await handler(request, response);
+    expect(response.status).toHaveBeenCalledWith(204);
+    expect(closeBrowserUiRun).toHaveBeenCalledTimes(2);
+  });
 
   it('keeps the run and reports failure when cleanup has not been verified', async () => {
     const handler = createBrowserUiRunHandler({

@@ -532,9 +532,12 @@ function parseCleanupEvidence(value: unknown): CapabilityCleanupEvidence | undef
   if (!cleanup) {
     return undefined;
   }
-  const remainingPids = Array.isArray(cleanup.remainingPids)
-    ? cleanup.remainingPids.filter((pid): pid is number => Number.isInteger(pid))
-    : undefined;
+  if (
+    !Array.isArray(cleanup.remainingPids) ||
+    cleanup.remainingPids.some((pid: unknown) => !Number.isSafeInteger(pid) || (pid as number) < 0)
+  )
+    return undefined;
+  const remainingPids = cleanup.remainingPids as number[];
   return {
     verified: cleanup.verified === true,
     contextClosed: cleanup.contextClosed === true,
@@ -575,6 +578,9 @@ export class CapabilityHubMCPRuntime {
       serverConfig: ParsedServerConfig;
       binding: CapabilityBinding;
       close: CapabilityHubMCPCloseSession;
+      lifecycleFactory?: (
+        sessionId: string,
+      ) => (grant: string, signal: AbortSignal) => Promise<unknown>;
     }
   >();
 
@@ -609,6 +615,15 @@ export class CapabilityHubMCPRuntime {
   private readonly claimedTransportJtis = new Set<string>();
 
   private ended: Promise<void> | undefined;
+  private terminalReason?: CapabilityRunEndReason;
+  private cleanupRetry?: Promise<void>;
+  private terminalAttempt?: Promise<void>;
+  private terminalFailed = false;
+  private browserTerminalRecovery?: (
+    reason: CapabilityRunEndReason,
+    signal: AbortSignal,
+  ) => Promise<void>;
+
   private browserTerminal?: (reason: CapabilityRunEndReason, signal: AbortSignal) => Promise<void>;
   private coordinatedEnd:
     | {
@@ -1301,8 +1316,25 @@ export class CapabilityHubMCPRuntime {
       serverConfig: ParsedServerConfig;
       binding: CapabilityBinding;
       close: CapabilityHubMCPCloseSession;
+      lifecycleFactory?: (
+        sessionId: string,
+      ) => (grant: string, signal: AbortSignal) => Promise<unknown>;
     },
   ): void {
+    if (input.binding.sourceRef !== sourceRef || input.binding.operation !== 'browser_close') {
+      throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+    }
+    this.assertBrowserBinding(input.serverName, input.serverConfig, input.binding);
+    const prior = this.closeSessions.get(sourceRef);
+    if (prior) {
+      if (
+        prior.serverName !== input.serverName ||
+        prior.binding.sourceRevision !== input.binding.sourceRevision ||
+        prior.serverConfig.url !== input.serverConfig.url
+      )
+        throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+      return;
+    }
     this.closeSessions.set(sourceRef, input);
   }
 
@@ -1322,21 +1354,82 @@ export class CapabilityHubMCPRuntime {
 
   /** Idempotent run finalization. Cleanup is successful only with Browser evidence. */
   public endRun(reason: CapabilityRunEndReason, cleanupSignal: AbortSignal): Promise<void> {
-    if (this.browserTerminal) return this.browserTerminal(reason, cleanupSignal);
-    this.ended ??= this.endRunOnce(reason, cleanupSignal).finally(() =>
-      this.disposeConnections(cleanupSignal),
-    );
-    return this.ended;
+    if (this.terminalReason != null && this.terminalReason !== reason) {
+      return Promise.reject(new CapabilityHubError('CAPABILITY_RUN_REVOKED'));
+    }
+    this.terminalReason = reason;
+    if (this.terminalFailed) return this.retryBrowserTerminalCleanup(cleanupSignal);
+    if (this.terminalAttempt) return this.terminalAttempt;
+    const attempt = this.browserTerminal
+      ? this.browserTerminal(reason, cleanupSignal)
+      : (this.ended ??= this.endRunOnce(reason, cleanupSignal).finally(() =>
+          this.disposeConnections(cleanupSignal),
+        ));
+    this.terminalAttempt = attempt;
+    void attempt.catch(() => {
+      this.terminalFailed = true;
+    });
+    return attempt;
+  }
+
+  /** Retry only terminal cleanup; ordinary transport and operation authority stay sealed. */
+  public retryBrowserTerminalCleanup(signal: AbortSignal): Promise<void> {
+    if (this.cleanupRetry) return this.cleanupRetry;
+    const terminal = this.terminalAttempt ?? this.coordinatedEnd?.hubFinished ?? this.ended;
+    const reason = this.terminalReason;
+    if (!terminal || !reason)
+      return Promise.reject(new CapabilityHubError('CAPABILITY_RUN_REVOKED'));
+    const attempt = (async () => {
+      // A timed-out attempt can still be working. Drain it before a fresh grant is issued.
+      try {
+        await awaitOboOperation(terminal, signal);
+      } catch (error) {
+        if (signal.aborted) throw error;
+      }
+      await this.waitForPendingTerminalWork(signal);
+      if (!this.coordinatedEnd && this.browserTerminal) {
+        await this.browserTerminal(reason, signal);
+        return;
+      }
+      if (!this.hasClosedBrowserSession()) {
+        for (const [sourceRef, sessionId] of this.sessions) {
+          const closer = this.lifecycleClosers.get(sourceRef);
+          if (
+            (!closer || closer.sessionId !== sessionId) &&
+            !this.closeSessions.get(sourceRef)?.lifecycleFactory
+          ) {
+            throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+          }
+        }
+        if (this.sessions.size === 0) throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+        await this.endRunOnce(reason, signal);
+        if (!this.hasClosedBrowserSession())
+          throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+      }
+      await this.disposeConnections(signal);
+      if (this.coordinatedEnd) {
+        if (!this.browserTerminalRecovery)
+          throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+        await this.browserTerminalRecovery(reason, signal);
+      }
+    })();
+    this.cleanupRetry = attempt;
+    void attempt.catch(() => {
+      if (this.cleanupRetry === attempt) this.cleanupRetry = undefined;
+    });
+    return attempt;
   }
 
   /** The scheduler owner must register before the run begins terminal cleanup. */
   public registerBrowserTerminal(
     terminal: (reason: CapabilityRunEndReason, signal: AbortSignal) => Promise<void>,
+    recover?: (reason: CapabilityRunEndReason, signal: AbortSignal) => Promise<void>,
   ): void {
     if (this.ended || this.browserTerminal || this.control.signal.aborted) {
       throw new CapabilityHubError('CAPABILITY_RUN_REVOKED');
     }
     this.browserTerminal = terminal;
+    this.browserTerminalRecovery = recover;
   }
 
   /**
@@ -1352,6 +1445,9 @@ export class CapabilityHubMCPRuntime {
     completed: Promise<void>;
     dispose: (signal?: AbortSignal) => Promise<void>;
   } {
+    if (this.terminalReason != null && this.terminalReason !== reason)
+      throw new CapabilityHubError('CAPABILITY_RUN_REVOKED');
+    this.terminalReason = reason;
     if (this.coordinatedEnd) return this.coordinatedEnd;
     if (this.ended) {
       const existing = this.ended;
@@ -1493,15 +1589,18 @@ export class CapabilityHubMCPRuntime {
       try {
         const lifecycle = this.lifecycleClosers.get(sourceRef);
         const lifecycleGrant = ended.cleanupLifecycleGrant;
+        const closeLifecycle =
+          lifecycle?.sessionId === sessionId
+            ? lifecycle.close
+            : closeSession.lifecycleFactory?.(sessionId);
+        if (lifecycleGrant && !closeLifecycle)
+          throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
         const useLifecycle =
-          lifecycle &&
-          lifecycle.sessionId === sessionId &&
-          typeof lifecycleGrant === 'string' &&
-          lifecycleGrant.trim();
+          closeLifecycle && typeof lifecycleGrant === 'string' && lifecycleGrant.trim();
         result = await awaitOboOperation(
           this.trackTerminalWork(
             useLifecycle
-              ? lifecycle.close(lifecycleGrant, cleanupSignal)
+              ? closeLifecycle(lifecycleGrant, cleanupSignal)
               : closeSession.close({
                   serverName: closeSession.serverName,
                   serverConfig: closeSession.serverConfig,

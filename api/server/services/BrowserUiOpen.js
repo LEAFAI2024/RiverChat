@@ -86,6 +86,10 @@ async function executeBrowserUiOperation(req, runId, signal, { url, close = fals
       signal,
       binding: selected.binding,
       bindings: selected.bindings,
+      lifecyclePolicy: {
+        allowedDomains: req.config?.mcpSettings?.allowedDomains,
+        allowedAddresses: req.config?.mcpSettings?.allowedAddresses,
+      },
       dispatch: createCapabilityHubBrowserDispatch({
         runtime,
         serverName,

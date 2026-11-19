@@ -19,6 +19,7 @@ jest.mock('./capabilityHubRuntime', () => ({
     getViewerSource: jest.fn().mockReturnValue({ url: 'http://browser/mcp' }),
     registerBrowserLifecycleCloser: jest.fn(),
     endRun: jest.fn().mockResolvedValue(undefined),
+    retryBrowserTerminalCleanup: jest.fn(),
     bindBrowserConversation: jest.fn().mockResolvedValue(true),
   }),
 }));
@@ -565,3 +566,42 @@ it.each(['scheduled-chat', undefined])(
     }
   },
 );
+
+it('retries failed cleanup only for the original owner and records a verified receipt', async () => {
+  jest.useFakeTimers();
+  const owner = { tenantId: 'tenant-retry', actorId: 'user-retry', conversationId: 'retry-chat' };
+  const runId = 'retry-cleanup-run';
+  const composition = {
+    port: {
+      beginRun: jest.fn().mockResolvedValue({
+        decision: 'allow',
+        source: 'browser_ui',
+        runId,
+        policyRevision: 'policy',
+        leaseExpiresAt: new Date(Date.now() + 5000).toISOString(),
+      }),
+    },
+    createCleanupSignal: () => new AbortController().signal,
+  } as unknown as CapabilityHubMCPComposition;
+  try {
+    await beginBrowserUiRun({
+      ...owner,
+      composition,
+      requestId: 'open',
+      signal: new AbortController().signal,
+      initialize: async () => ({}),
+    });
+    const runtime = resolveBrowserUiRun({ ...owner, runId })!;
+    (runtime.endRun as jest.Mock).mockRejectedValue(new Error('cleanup failed'));
+    (runtime.retryBrowserTerminalCleanup as jest.Mock).mockImplementation(async () => {
+      (runtime.hasClosedBrowserSession as jest.Mock).mockReturnValue(true);
+    });
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(waitForBrowserUiCleanup({ ...owner, actorId: 'other', runId })).toBeUndefined();
+    await waitForBrowserUiCleanup({ ...owner, runId });
+    expect(runtime.retryBrowserTerminalCleanup).toHaveBeenCalledTimes(1);
+    expect(closeBrowserUiRun({ ...owner, runId })).toBe(true);
+  } finally {
+    jest.useRealTimers();
+  }
+});
