@@ -2,6 +2,7 @@ import type { CapabilityHubMCPComposition } from './capabilityHubRuntime';
 import type { CapabilityHubMCPRuntime } from './capabilityHubRuntime';
 import { createBrowserLeaseCoordinator } from './browserLeaseCoordinator';
 import { createCapabilityHubMCPRuntime } from './capabilityHubRuntime';
+import { createBrowserLifecycleStop } from './browserLifecycleStop';
 import { registerBrowserViewerRuntime } from './viewerRegistry';
 import { createBrowserViewerClient } from './viewerClient';
 
@@ -480,6 +481,19 @@ export function activateBrowserUiRenewal(
   const runtime = resolveBrowserUiRun(input);
   const run = runs.get(input.runId);
   if (!runtime || !run) return;
+  const session = runtime.getActiveViewerSession();
+  if (!session) return;
+  const config = runtime.getViewerSource(session);
+  runtime.registerBrowserLifecycleCloser(
+    session,
+    createBrowserLifecycleStop({
+      config,
+      allowedDomains: input.allowedDomains,
+      allowedAddresses: input.allowedAddresses,
+      runId: input.runId,
+      sessionId: session.sessionId,
+    }),
+  );
   run.renewalOptions = input;
   armBrowserUiRenewal(run);
 }

@@ -16,6 +16,8 @@ jest.mock('./capabilityHubRuntime', () => ({
     getActiveViewerSession: jest
       .fn()
       .mockReturnValue({ sourceRef: 'source', sessionId: 'session' }),
+    getViewerSource: jest.fn().mockReturnValue({ url: 'http://browser/mcp' }),
+    registerBrowserLifecycleCloser: jest.fn(),
     endRun: jest.fn().mockResolvedValue(undefined),
     bindBrowserConversation: jest.fn().mockResolvedValue(true),
   }),

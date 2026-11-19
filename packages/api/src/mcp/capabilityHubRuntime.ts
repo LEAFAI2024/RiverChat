@@ -578,6 +578,11 @@ export class CapabilityHubMCPRuntime {
     }
   >();
 
+  private readonly lifecycleClosers = new Map<
+    string,
+    { sessionId: string; close: (grant: string, signal: AbortSignal) => Promise<unknown> }
+  >();
+
   private readonly authorizedCalls = new Set<string>();
   private readonly viewerAudits = new Map<
     string,
@@ -1037,6 +1042,22 @@ export class CapabilityHubMCPRuntime {
     return { sourceRef, sessionId };
   }
 
+  /** Register only while the matching server-owned session remains live. */
+  public registerBrowserLifecycleCloser(
+    session: { sourceRef: string; sessionId: string },
+    close: (grant: string, signal: AbortSignal) => Promise<unknown>,
+  ): void {
+    const active = this.getActiveViewerSession();
+    if (
+      !active ||
+      active.sourceRef !== session.sourceRef ||
+      active.sessionId !== session.sessionId
+    ) {
+      throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+    }
+    this.lifecycleClosers.set(session.sourceRef, { sessionId: session.sessionId, close });
+  }
+
   /** Resolve the currently registered source identity; callers cannot supply an endpoint. */
   public getBrowserLeaseSource():
     | { sourceRef: string; sourceRevision: string; sessionId: string }
@@ -1463,8 +1484,8 @@ export class CapabilityHubMCPRuntime {
       if (
         !sessionId ||
         this.closedSources.has(sourceRef) ||
-        typeof ended.cleanupGrant !== 'string' ||
-        !ended.cleanupGrant.trim()
+        ((typeof ended.cleanupGrant !== 'string' || !ended.cleanupGrant.trim()) &&
+          (typeof ended.cleanupLifecycleGrant !== 'string' || !ended.cleanupLifecycleGrant.trim()))
       ) {
         failure ??= new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
         continue;
@@ -1476,16 +1497,25 @@ export class CapabilityHubMCPRuntime {
       }
       let result: unknown;
       try {
+        const lifecycle = this.lifecycleClosers.get(sourceRef);
+        const lifecycleGrant = ended.cleanupLifecycleGrant;
+        const useLifecycle =
+          lifecycle &&
+          lifecycle.sessionId === sessionId &&
+          typeof lifecycleGrant === 'string' &&
+          lifecycleGrant.trim();
         result = await awaitOboOperation(
           this.trackTerminalWork(
-            closeSession.close({
-              serverName: closeSession.serverName,
-              serverConfig: closeSession.serverConfig,
-              binding: closeSession.binding,
-              sessionId,
-              cleanupGrant: ended.cleanupGrant,
-              signal: cleanupSignal,
-            }),
+            useLifecycle
+              ? lifecycle.close(lifecycleGrant, cleanupSignal)
+              : closeSession.close({
+                  serverName: closeSession.serverName,
+                  serverConfig: closeSession.serverConfig,
+                  binding: closeSession.binding,
+                  sessionId,
+                  cleanupGrant: ended.cleanupGrant ?? '',
+                  signal: cleanupSignal,
+                }),
           ),
           cleanupSignal,
         );
