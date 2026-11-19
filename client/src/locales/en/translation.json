@@ -47,7 +47,7 @@
   "com_ui_browser_viewer_idle": "Enter a website to start. The assistant will open it here and can ask you for more information as it works.",
   "com_ui_browser_viewer_start_title": "Start browsing",
   "com_ui_browser_viewer_start_description": "Enter a URL. The assistant will open it in this chat and ask you if it needs more information.",
-  "com_ui_browser_viewer_url_label": "Website URL",
+  "com_ui_browser_viewer_url_label": "Search or enter website",
   "com_ui_browser_viewer_url_placeholder": "Search or enter an address",
   "com_ui_browser_viewer_start": "Open",
   "com_ui_browser_viewer_invalid_url": "Enter a valid http:// or https:// URL without a username or password.",

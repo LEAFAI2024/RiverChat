@@ -91,6 +91,21 @@ function browserAddress(input: string): string {
   throw new Error('invalid address');
 }
 
+function browserNavigation(input: string): string {
+  const text = input.trim();
+  if (!text) throw new Error('empty');
+  if (
+    /^[a-z][a-z0-9+.-]*:/i.test(text) ||
+    (!/\s/.test(text) &&
+      (/^[^/\s]+\.[^/\s]+/.test(text) || /^localhost(?::\d+)?(?:[/?#]|$)/i.test(text)))
+  ) {
+    return browserAddress(text);
+  }
+  const search = new URL('https://duckduckgo.com/');
+  search.searchParams.set('q', text);
+  return search.href;
+}
+
 export function BrowserViewerPanel({
   conversationId,
   browserRunId,
@@ -362,6 +377,7 @@ export function BrowserViewerPanel({
           const location = browserAddress(event.data.url);
           setUrl(location);
           setPageUrl(location);
+          setFormError('');
           setBookmarkStatus('idle');
         } catch {
           /* Ignore invalid remote locations. */
@@ -511,7 +527,7 @@ export function BrowserViewerPanel({
     setFormError('');
     let target: string;
     try {
-      target = browserAddress(url);
+      target = browserNavigation(url);
     } catch {
       setFormError(localize('com_ui_browser_viewer_invalid_url'));
       return;
@@ -679,8 +695,11 @@ export function BrowserViewerPanel({
             type="text"
             required
             value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            placeholder="example.com"
+            onChange={(event) => {
+              setUrl(event.target.value);
+              setFormError('');
+            }}
+            placeholder={localize('com_ui_browser_viewer_url_label')}
             className="border-border-medium bg-surface-primary text-text-primary focus:border-border-heavy focus:ring-ring-primary h-7 min-w-0 flex-1 rounded-md border px-2 text-xs focus:ring-1"
             data-testid="browser-viewer-start-url"
           />

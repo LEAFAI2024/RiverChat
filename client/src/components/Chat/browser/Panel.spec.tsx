@@ -414,7 +414,19 @@ describe('BrowserViewerPanel', () => {
     await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith(expected));
   });
 
-  it.each(['javascript:alert(1)', 'nearby coffee'])(
+  it.each([
+    ['coffee', 'https://duckduckgo.com/?q=coffee'],
+    ['附近 咖啡', 'https://duckduckgo.com/?q=%E9%99%84%E8%BF%91+%E5%92%96%E5%95%A1'],
+  ])('searches DuckDuckGo for %s', async (input, expected) => {
+    const onStartBrowser = jest.fn(() => true);
+    renderPanel(null, onStartBrowser, undefined, 'browser-run-1');
+    const address = await screen.findByTestId('browser-viewer-start-url');
+    fireEvent.change(address, { target: { value: input } });
+    fireEvent.submit(address.closest('form')!);
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith(expected));
+  });
+
+  it.each(['javascript:alert(1)', 'file:///etc/passwd'])(
     'rejects invalid addresses: %s',
     async (value) => {
       const onStartBrowser = jest.fn(() => true);
