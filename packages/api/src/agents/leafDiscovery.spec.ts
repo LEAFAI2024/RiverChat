@@ -23,6 +23,20 @@ function contextFor(result: ReturnType<typeof discoverLeafTools>, discoveredTool
   }).agentContexts.get('test')!;
 }
 
+it('exposes the business-card tool directly only when it is the authorized request-scoped instance', () => {
+  const authorized = tool(async () => 'unused', {
+    name: 'leaf_personal_contact_from_business_card',
+    description: 'Save a personal contact from a business card',
+    schema: z.object({ name: z.string() }),
+  });
+  const direct = discoverLeafTools([authorized], undefined, [], [authorized]);
+  expect(direct.tools).toContain(authorized);
+  expect(direct.registry.get(authorized.name)?.defer_loading).not.toBe(true);
+  const untrusted = discoverLeafTools([authorized], undefined, [], []);
+  expect(untrusted.tools).not.toContain(authorized);
+  expect(untrusted.registry.get(authorized.name)?.defer_loading).toBe(true);
+});
+
 it('discovers authorized tools without executing them or changing their schemas', async () => {
   const invoke = jest.fn().mockResolvedValue('recorded');
   const work = tool(invoke, {
