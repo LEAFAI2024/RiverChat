@@ -1,5 +1,13 @@
 import { parsePrivateEmailCrsReport } from './report';
 
+test('keeps the CRS result when saving the approval fails', () => {
+  expect(
+    parsePrivateEmailCrsReport(
+      'EMAIL_SEND_APPROVAL_UNAVAILABLE · CRS score 19 · review threshold 16 · CRS_SCORE_ABOVE_THRESHOLD',
+    ),
+  ).toEqual({ outcome: 'approval', score: 19, threshold: 16 });
+});
+
 it('parses the new accepted automatic and approval result formats', () => {
   expect(
     parsePrivateEmailCrsReport('CRS result: automatic · score 2 · review threshold 16'),

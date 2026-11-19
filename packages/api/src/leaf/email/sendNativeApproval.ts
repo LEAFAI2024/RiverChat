@@ -269,9 +269,9 @@ export function bindPrivateEmailNativeApproval(
           ...(result.crsAssessment && { crsAssessment: result.crsAssessment }),
         });
       } catch (error) {
-        logger.error('[PrivateEmailApproval] Review persistence failed', {
-          code: approvalFailureCode(error),
-        });
+        logger.error(
+          `[PrivateEmailApproval] Review persistence failed: ${approvalFailureCode(error)}`,
+        );
         return denyWithCrsReport('EMAIL_SEND_APPROVAL_UNAVAILABLE', result.crsAssessment);
       }
       return result.review;
