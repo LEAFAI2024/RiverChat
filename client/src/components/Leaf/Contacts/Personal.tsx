@@ -470,6 +470,12 @@ export default function PersonalContacts({ userId }: { userId: string }) {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="text-lg font-semibold">{selected.displayName}</h2>
+                  <p className="text-sm text-text-secondary">
+                    {localize('com_ui_contacts_personal_created_at')}{' '}
+                    <time dateTime={selected.createdAt}>
+                      {new Date(selected.createdAt).toLocaleDateString()}
+                    </time>
+                  </p>
                   {selected.jobTitle && <p className="text-text-secondary">{selected.jobTitle}</p>}
                   {selected.organization && (
                     <p className="text-text-secondary">{selected.organization}</p>

@@ -4328,6 +4328,7 @@
   "com_ui_contacts_assistant_back": "Back to assistants",
   "com_ui_contacts_assistant_open": "Open assistant",
   "com_ui_contacts_personal_sources": "Personal contact sources",
+  "com_ui_contacts_personal_created_at": "Date added",
   "com_ui_contacts_personal_saved": "My contacts",
   "com_ui_contacts_source_whatsapp_personal": "WhatsApp",
   "com_ui_contacts_source_all": "All saved contacts",

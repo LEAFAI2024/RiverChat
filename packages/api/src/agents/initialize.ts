@@ -2395,6 +2395,7 @@ export async function initializeAgent(
   let hasDeferredTools = loadedHasDeferredTools;
   let structuredTools = loadedStructuredTools ?? [];
   const privateEmailExecutionTools: StructuredToolInterface[] = [];
+  const personalContactExecutionTools: StructuredToolInterface[] = [];
   const trustedCodeExecutionContext = loadedCodeExecutionContext ?? codeExecutionContext;
   const attachedWorkspaceOperations =
     trustedCodeExecutionContext.environmentType === 'attached'
@@ -2652,9 +2653,10 @@ export async function initializeAgent(
       typeof personalContactPort === 'object' &&
       typeof personalContactPort.createContact === 'function'
     ) {
-      workTools.push(
+      personalContactExecutionTools.push(
         ...createPersonalContactAssistantTools(personalContactPort as PersonalContactAssistantPort),
       );
+      workTools.push(...personalContactExecutionTools);
       appendAdditionalInstructions(agent, personalContactCardInstructions);
     }
     if (typeof res.locals.leafCapabilityHubPort === 'function') {
@@ -2929,7 +2931,7 @@ export async function initializeAgent(
       structuredTools,
       toolRegistry,
       toolDefinitions,
-      privateEmailExecutionTools,
+      [...privateEmailExecutionTools, ...personalContactExecutionTools],
     );
     toolRegistry = discovery.registry;
     toolDefinitions = discovery.definitions;
