@@ -532,6 +532,27 @@ export function BrowserViewerPanel({
       setFormError(localize('com_ui_browser_viewer_invalid_url'));
       return;
     }
+    if (controlStatus === 'human') {
+      if (
+        !viewer ||
+        !access.current ||
+        status !== 'connected' ||
+        streamDisconnected ||
+        !frame.current?.contentWindow
+      ) {
+        setFormError(localize('com_ui_browser_viewer_error'));
+        return;
+      }
+      frame.current.contentWindow.postMessage(
+        {
+          type: 'leaf-browser-viewer:navigate-url',
+          sessionId: access.current.sessionId,
+          url: target,
+        },
+        viewer.origin,
+      );
+      return;
+    }
     if (starting.current) {
       setQueuedUrl(target);
       return;

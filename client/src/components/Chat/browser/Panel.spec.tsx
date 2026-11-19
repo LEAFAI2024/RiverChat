@@ -468,7 +468,8 @@ describe('BrowserViewerPanel', () => {
   it('embeds the configured Viewer in the chat panel instead of opening a browser tab', async () => {
     const open = jest.spyOn(window, 'open');
     const onReplyToAssistant = jest.fn(() => true);
-    renderPanel(1_800_000_000_000, undefined, onReplyToAssistant, 'browser-run-1');
+    const onStartBrowser = jest.fn(() => true);
+    renderPanel(1_800_000_000_000, onStartBrowser, onReplyToAssistant, 'browser-run-1');
 
     const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
     const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
@@ -576,6 +577,18 @@ describe('BrowserViewerPanel', () => {
     expect(screen.getByTestId('browser-control-status')).toHaveTextContent(
       'com_ui_browser_viewer_control_human',
     );
+    const address = screen.getByTestId('browser-viewer-start-url');
+    fireEvent.change(address, { target: { value: 'https://en.wikipedia.org/wiki/Coffee' } });
+    fireEvent.submit(address.closest('form')!);
+    expect(postMessage).toHaveBeenCalledWith(
+      {
+        type: 'leaf-browser-viewer:navigate-url',
+        sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+        url: 'https://en.wikipedia.org/wiki/Coffee',
+      },
+      new URL(viewerUrl).origin,
+    );
+    expect(onStartBrowser).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId('browser-takeover-button'));
     const release = postMessage.mock.calls.find(
       ([data]) => data.type === 'leaf-browser-viewer:return-control',
