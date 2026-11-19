@@ -914,11 +914,7 @@ function ResidentLookup({
             value={unit}
             onChange={(event) => setUnit(event.target.value)}
           />
-          <Button
-            type="submit"
-            variant="outline"
-            disabled={!unit.trim() || residents.isSearching}
-          >
+          <Button type="submit" variant="outline" disabled={!unit.trim() || residents.isSearching}>
             {localize('com_ui_contacts_residents_search')}
           </Button>
         </form>
