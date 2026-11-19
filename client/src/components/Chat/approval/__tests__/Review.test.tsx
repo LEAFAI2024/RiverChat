@@ -196,11 +196,8 @@ describe('PendingToolApproval', () => {
             arguments: {
               action: 'send',
               to: ['recipient@example.test'],
-              cc: [],
-              bcc: [],
               subject: 'A long email',
               text: body,
-              attachments: [],
             },
           },
         ],

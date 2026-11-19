@@ -22,8 +22,8 @@ const emailDraftSchema = z
       })
       .optional(),
     to: z.array(address).min(1).max(50),
-    cc: z.array(address).max(50),
-    bcc: z.array(address).max(50),
+    cc: z.array(address).max(50).default([]),
+    bcc: z.array(address).max(50).default([]),
     subject: z
       .string()
       .max(998)
@@ -37,7 +37,8 @@ const emailDraftSchema = z
     attachments: z
       .array(z.strictObject({ fileId: id, version: id }))
       .max(10)
-      .refine((items) => new Set(items.map((item) => item.fileId)).size === items.length),
+      .refine((items) => new Set(items.map((item) => item.fileId)).size === items.length)
+      .default([]),
   })
   .refine(({ action, sourceMessage }) => (action === 'send' ? !sourceMessage : !!sourceMessage));
 
