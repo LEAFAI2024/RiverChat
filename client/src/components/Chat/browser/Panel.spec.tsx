@@ -426,7 +426,7 @@ describe('BrowserViewerPanel', () => {
     await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith(expected));
   });
 
-  it.each(['javascript:alert(1)', 'file:///etc/passwd'])(
+  it.each(['javascript:alert(1)', 'data:text/html,abc', 'https://', 'file:///etc/passwd'])(
     'rejects invalid addresses: %s',
     async (value) => {
       const onStartBrowser = jest.fn(() => true);
@@ -440,6 +440,34 @@ describe('BrowserViewerPanel', () => {
       );
     },
   );
+
+  it('clears an old address error when the connected page navigates successfully', async () => {
+    const start = jest.fn(() => true);
+    renderPanel(null, start, undefined, 'browser-run-1');
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.load(frame);
+    await waitFor(() => expect(postMessage).toHaveBeenCalled());
+    const input = screen.getByTestId('browser-viewer-start-url');
+    fireEvent.change(input, { target: { value: 'javascript:alert(1)' } });
+    fireEvent.submit(input.closest('form')!);
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_browser_viewer_invalid_url');
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:location',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+            url: 'https://duckduckgo.com/?q=coffee',
+          },
+        }),
+      ),
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(input).toHaveValue('https://duckduckgo.com/?q=coffee');
+  });
 
   it('keeps the panel open and shows an error when starting the Browser task fails', async () => {
     const onStartBrowser = jest.fn(() => false);
