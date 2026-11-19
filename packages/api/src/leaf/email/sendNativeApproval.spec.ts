@@ -11,6 +11,7 @@ import {
   digestActionApprovalArguments,
   mergeActionApprovalHooks,
   resolveConsumedActionSourceReceipt,
+  resolveActionApproval,
   privateEmailSendActionToolName,
 } from '../../actionGovernance/approval';
 import { bindPrivateEmailNativeApproval } from './sendNativeApproval';
@@ -192,6 +193,58 @@ test('native approval creates a durable, owner-bound receipt for the exact CRS/M
   expect(stored[0].receiptId).toHaveLength(64);
   expect(JSON.stringify(stored[0])).not.toContain(args.text);
 });
+
+test.each(['approve', 'edit'] as const)(
+  'binds a pending email with omitted optional fields through %s and resume',
+  async (decision) => {
+    const { response, store } = setup();
+    const proposed = { action: 'send', to: args.to, subject: args.subject, text: args.text };
+    const [hook] = mergeActionApprovalHooks(response, [], scope)!;
+    await expect(
+      hook.hook(
+        {
+          hook_event_name: 'PreToolUse',
+          runId: 'synthetic-run',
+          toolName: privateEmailSendActionToolName,
+          toolInput: proposed,
+          toolUseId: 'email-call-1',
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toMatchObject({ decision: 'ask' });
+    const pendingAction = pending();
+    if (pendingAction.payload.type !== 'tool_approval') throw new Error('Unexpected payload');
+    pendingAction.payload.action_requests[0].arguments = proposed;
+    const finalArguments =
+      decision === 'edit'
+        ? { ...proposed, cc: [], bcc: [], attachments: [], text: 'Edited synthetic content' }
+        : proposed;
+    const selected =
+      decision === 'edit'
+        ? { type: 'edit' as const, updatedInput: finalArguments }
+        : { type: 'approve' as const };
+    await bindConsumedActionApprovals(
+      response,
+      {
+        ...scope,
+        claimWon: true,
+        providerExecutionId: 'email-native-run',
+        pendingAction,
+        decisions: { 'email-call-1': selected },
+      },
+      async () => claim(),
+    );
+    const receipt = resolveActionApproval(response, {
+      ...scope,
+      toolCallId: 'email-call-1',
+      toolName: privateEmailSendActionToolName,
+      arguments: finalArguments,
+    });
+    expect(receipt.proposedArgumentsDigest).toBe(digestActionApprovalArguments(proposed));
+    expect(receipt.argumentsDigest).toBe(digestActionApprovalArguments(finalArguments));
+    expect(store.finalizeReview).toHaveBeenCalledTimes(decision === 'approve' ? 1 : 0);
+  },
+);
 
 test('approval persistence failure stays denied and exposes the computed CRS result', async () => {
   const { response, store } = setup();
