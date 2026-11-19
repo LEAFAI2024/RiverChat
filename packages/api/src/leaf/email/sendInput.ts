@@ -31,8 +31,8 @@ export const privateEmailSendInputSchema: z.ZodType<PrivateEmailSendToolInput> =
       })
       .optional(),
     to: z.array(address).min(1).max(50),
-    cc: z.array(address).max(50),
-    bcc: z.array(address).max(50),
+    cc: z.array(address).max(50).default([]),
+    bcc: z.array(address).max(50).default([]),
     subject: z
       .string()
       .max(998)
@@ -41,6 +41,6 @@ export const privateEmailSendInputSchema: z.ZodType<PrivateEmailSendToolInput> =
       .string()
       .max(64 * 1024)
       .refine((value) => !value.includes('\0') && Buffer.byteLength(value, 'utf8') <= 64 * 1024),
-    attachments: z.array(z.strictObject({ fileId: id, version: id })).max(10),
+    attachments: z.array(z.strictObject({ fileId: id, version: id })).max(10).default([]),
   })
   .refine(({ action, sourceMessage }) => (action === 'send' ? !sourceMessage : !!sourceMessage));
