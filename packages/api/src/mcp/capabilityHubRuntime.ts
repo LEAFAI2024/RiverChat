@@ -1448,16 +1448,10 @@ export class CapabilityHubMCPRuntime {
         ended = await awaitOboOperation(
           this.trackTerminalWork(
             this.port.endRun(
-              {
-                ...this.context,
-                ...(this.context.source === 'browser_ui' && { deadlineAt: undefined }),
-              },
+              // Terminal cleanup uses its own bounded signal after ordinary run authority expires.
+              { ...this.context, deadlineAt: undefined },
               { reason, sourceRef, ...(sessionId != null && { sessionId }) },
-              {
-                signal: cleanupSignal,
-                ...(this.context.source !== 'browser_ui' &&
-                  this.control.deadlineAt != null && { deadlineAt: this.control.deadlineAt }),
-              },
+              { signal: cleanupSignal },
             ),
           ),
           cleanupSignal,
