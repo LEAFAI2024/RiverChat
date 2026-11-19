@@ -1,3 +1,4 @@
+import { ZodError } from 'zod';
 import { logger } from '@librechat/data-schemas';
 import type {
   PrivateEmailStoredApproval,
@@ -220,6 +221,52 @@ test('approval persistence failure stays denied and exposes the computed CRS res
   );
   expect(JSON.stringify(log.mock.calls)).not.toContain(args.text);
   log.mockRestore();
+});
+
+test.each([
+  [new ZodError([]), 'EMAIL_APPROVAL_REVIEW_INVALID'],
+  [
+    Object.assign(new Error('sensitive detail'), { name: 'MongoServerError', code: 13 }),
+    'EMAIL_APPROVAL_DATABASE_UNAUTHORIZED',
+  ],
+  [
+    Object.assign(new Error('sensitive detail'), { name: 'MongoServerError', code: 64 }),
+    'EMAIL_APPROVAL_DATABASE_WRITE_CONCERN',
+  ],
+  [
+    Object.assign(new Error('sensitive detail'), { name: 'MongoServerError', code: 121 }),
+    'EMAIL_APPROVAL_DATABASE_DOCUMENT_INVALID',
+  ],
+  [
+    Object.assign(new Error('sensitive detail'), { name: 'MongoServerError', code: 999 }),
+    'EMAIL_APPROVAL_DATABASE_WRITE_FAILED',
+  ],
+  [
+    Object.assign(new Error('sensitive detail'), { name: 'MongoServerSelectionError' }),
+    'EMAIL_APPROVAL_DATABASE_UNREACHABLE',
+  ],
+])('classifies review write errors without exposing their details', async (error, code) => {
+  const { response, store } = setup();
+  store.recordReview.mockRejectedValue(error);
+  const log = jest.spyOn(logger, 'error').mockReturnValue(logger);
+  try {
+    const [hook] = mergeActionApprovalHooks(response, [], scope)!;
+    const result = await hook.hook(
+      {
+        hook_event_name: 'PreToolUse',
+        runId: 'synthetic-run',
+        toolName: privateEmailSendActionToolName,
+        toolInput: args,
+        toolUseId: 'email-call-1',
+      },
+      new AbortController().signal,
+    );
+    expect(result).toMatchObject({ decision: 'deny' });
+    expect(log).toHaveBeenCalledWith(`[PrivateEmailApproval] Review persistence failed: ${code}`);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('sensitive detail');
+  } finally {
+    log.mockRestore();
+  }
 });
 
 test('rejection is recorded but never becomes a consumable approval', async () => {
