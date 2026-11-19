@@ -105,8 +105,6 @@ type BrowserRunSource = {
   openAuthorized: boolean;
   openOutcome?: 'success' | 'failure' | 'cancelled';
   sessionId?: string;
-  cleanupGrant?: string;
-  cleanupAuthorizationId?: string;
   ended: boolean;
   closed: boolean;
 };
@@ -508,6 +506,12 @@ function cloneOutcomeRecord(
 
 function createEphemeralSigner(issuer: string): {
   jwk: CapabilityHubRSAJWK;
+  signCleanupLifecycle(
+    context: CapabilityExecutionContext,
+    request: CapabilityAuthorizationRequest,
+    policyRevision: string,
+    now: number,
+  ): string;
   signLeaseRenewal(
     context: CapabilityExecutionContext,
     request: CapabilityHubBrowserRunRenewalRequest,
@@ -567,6 +571,31 @@ function createEphemeralSigner(issuer: string): {
 
   return {
     jwk,
+    signCleanupLifecycle(context, request, policyRevision, now) {
+      const issuedAt = Math.floor(now / 1000);
+      return sign({
+        iss: issuer,
+        aud: 'riverchat-browser-session-lifecycle',
+        token_use: 'browser_session_review_close',
+        sub: context.runId,
+        tid: context.tenantId,
+        actor: context.actor,
+        run_id: context.runId,
+        session_id: request.sessionId,
+        source_ref: request.sourceRef,
+        source_revision: request.sourceRevision,
+        capability_id: request.capabilityId,
+        capability_revision: request.capabilityRevision,
+        action: 'close',
+        scope: request.capabilityId,
+        request_id: context.requestId,
+        policy_revision: policyRevision,
+        jti: randomUUID(),
+        iat: issuedAt,
+        nbf: issuedAt,
+        exp: issuedAt + CAPABILITY_GRANT_LIFETIME_SECONDS,
+      });
+    },
     signLeaseRenewal(context, request, deadlineAt, policyRevision, now) {
       const issuedAt = Math.floor(now / 1000);
       return sign({
@@ -1507,23 +1536,22 @@ function createCapabilityHubProvider(
         runId: context.runId,
         sessionId,
       };
-      const cleanupGrant =
-        state.cleanupGrant ??
-        signer.signGrant(context, cleanupRequest, authority.policyRevision, now());
-      if (state.cleanupGrant == null) {
-        state.cleanupGrant = cleanupGrant;
-        state.cleanupAuthorizationId = recordPendingAuthorization(
-          context,
-          cleanupRequest,
-          state.registration.sourceRef,
-        );
-      }
+      // Every dispatch attempt has fresh replay-protected grants and its own audit identity.
+      const cleanupAuthorizationId = recordPendingAuthorization(
+        context,
+        cleanupRequest,
+        state.registration.sourceRef,
+      );
       return {
         cleanupRequired: true,
-        cleanupGrant,
-        ...(state.cleanupAuthorizationId != null && {
-          cleanupAuthorizationId: state.cleanupAuthorizationId,
-        }),
+        cleanupGrant: signer.signGrant(context, cleanupRequest, authority.policyRevision, now()),
+        cleanupLifecycleGrant: signer.signCleanupLifecycle(
+          context,
+          cleanupRequest,
+          authority.policyRevision,
+          now(),
+        ),
+        cleanupAuthorizationId,
         policyRevision: authority.policyRevision,
       };
     },

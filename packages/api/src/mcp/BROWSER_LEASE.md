@@ -34,3 +34,26 @@ only after the Hub acknowledges that binding.
 Short configured-interval acceptance must be reported as such. Restore default
 settings after testing; it does not prove that a full thirty-minute inactivity
 period or one-hour authorization period was observed in real time.
+
+## Terminal cleanup after authorization expiry
+
+`endRun` returns `cleanupLifecycleGrant` when an owned browser session still
+requires verified cleanup. It is a separate RS256 close-only grant for
+`POST /v1/sessions/{sessionId}/stop` with an empty JSON body and
+`X-Capability-Grant`. Its audience is
+`riverchat-browser-session-lifecycle`, token use is
+`browser_session_review_close`, and capability is
+`rc.browser.session.close` revision 1, action/scope close. It binds the exact
+Hub-recorded tenant, actor, run, session, source reference and source revision.
+It neither renews the run nor permits ordinary MCP operations.
+
+Cleanup dispatch must use the approved server-owned Engine URL with SSRF
+protection and verify Engine cleanup evidence before recording success against
+`cleanupAuthorizationId`. The original `cleanupGrant` remains MCP-audience
+authority; it cannot authorize this lifecycle endpoint. Each endRun retry gets
+a fresh 60-second lifecycle token/JTI and a new `cleanupAuthorizationId` bound to that attempt's request context.
+A failed cleanup audit consumes only its own attempt; retries must use their
+new authorization ID when recording the next outcome.
+An expired ordinary transport must remain expired; cleanup does not revive it.
+Unknown or foreign run/session identity receives no cleanup grant. Disabled
+sources may still clean up their existing owned sessions.

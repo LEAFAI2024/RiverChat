@@ -43,6 +43,173 @@ describe('Capability Hub Browser UI runs', () => {
     return { provider, sourceRef, sourceRevision: 'browser-source-v1' };
   };
 
+  it('issues fresh close-only lifecycle authority after the ordinary run lease expires', async () => {
+    let clock = 1_700_000_000_000;
+    const { provider, sourceRef, sourceRevision } = createProvider(() => clock, 60_000);
+    const control = { signal: new AbortController().signal };
+    const owner = { tenantId: 'tenant-1', actor: { kind: 'user' as const, id: 'user-1' } };
+    const run = await provider.port.beginRun({ ...owner, requestId: 'cleanup-begin' }, control);
+    if (run.decision !== 'allow') throw Error('Expected run');
+    const context = {
+      ...owner,
+      requestId: 'cleanup-open',
+      runId: run.runId,
+      source: 'browser_ui' as const,
+    };
+    const open = await provider.port.authorize(
+      context,
+      {
+        sourceRef,
+        sourceRevision,
+        runId: run.runId,
+        capabilityId: 'rc.browser.session.open',
+        capabilityRevision: '1',
+        action: 'open',
+      },
+      control,
+    );
+    if (open.decision !== 'allow') throw Error('Expected open');
+    await provider.port.recordOutcome(
+      context,
+      {
+        sourceRef,
+        authorizationId: open.authorizationId,
+        capabilityId: 'rc.browser.session.open',
+        action: 'open',
+        decision: 'allow',
+        outcome: 'success',
+      },
+      control,
+    );
+    const sessionId = 'b4f8d179-8ed2-4b14-9af9-dc5dd3cff321';
+    const status = {
+      sourceRef,
+      sourceRevision,
+      runId: run.runId,
+      sessionId,
+      capabilityId: 'rc.browser.session.status.read',
+      capabilityRevision: '1',
+      action: 'read',
+    };
+    expect(await provider.port.authorize(context, status, control)).toMatchObject({
+      decision: 'allow',
+    });
+    clock += 61_000;
+    expect(
+      await provider.port.authorize(
+        { ...context, deadlineAt: run.leaseExpiresAt },
+        status,
+        control,
+      ),
+    ).toMatchObject({ decision: 'deny', code: 'CAPABILITY_RUN_REVOKED' });
+    const end = { reason: 'lease_expired' as const, sourceRef, sessionId };
+    for (const foreign of [
+      { ...context, tenantId: 'foreign' },
+      { ...context, actor: { kind: 'user' as const, id: 'foreign' } },
+      { ...context, runId: 'foreign' },
+    ]) {
+      try {
+        const result = await provider.port.endRun(foreign, end, control);
+        expect(result.cleanupLifecycleGrant).toBeUndefined();
+      } catch (error) {
+        expect((error as Error).message).toMatch(/^CAPABILITY_/);
+      }
+    }
+    await expect(
+      provider.port.endRun(context, { ...end, sessionId: 'foreign' }, control),
+    ).rejects.toThrow('CAPABILITY_CONTEXT_REQUIRED');
+    provider.setSourceEnabled('tenant-1', sourceRef, false);
+    const first = await provider.port.endRun(context, end, control);
+    expect(first.cleanupRequired).toBe(true);
+    expect(first.cleanupAuthorizationId).toBeDefined();
+    const decode = (token: string) =>
+      JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+    const claims = decode(first.cleanupLifecycleGrant!);
+    expect(claims).toMatchObject({
+      aud: 'riverchat-browser-session-lifecycle',
+      token_use: 'browser_session_review_close',
+      tid: owner.tenantId,
+      actor: owner.actor,
+      sub: run.runId,
+      run_id: run.runId,
+      session_id: sessionId,
+      source_ref: sourceRef,
+      source_revision: sourceRevision,
+      capability_id: 'rc.browser.session.close',
+      capability_revision: '1',
+      action: 'close',
+      scope: 'rc.browser.session.close',
+      request_id: context.requestId,
+      iat: Math.floor(clock / 1000),
+      exp: Math.floor(clock / 1000) + 60,
+    });
+    expect(claims.run_deadline_at).toBeUndefined();
+    await provider.port.recordOutcome(
+      context,
+      {
+        sourceRef,
+        authorizationId: first.cleanupAuthorizationId,
+        capabilityId: 'rc.browser.session.close',
+        action: 'close',
+        decision: 'allow',
+        outcome: 'cleanup_failure',
+      },
+      control,
+    );
+    clock += 61_000;
+    const retryContext = { ...context, requestId: 'cleanup-http-retry' };
+    const changedRequestAttempt = await provider.port.endRun(retryContext, end, control);
+    expect(changedRequestAttempt.cleanupAuthorizationId).not.toBe(first.cleanupAuthorizationId);
+    expect(decode(changedRequestAttempt.cleanupLifecycleGrant!).request_id).toBe(
+      retryContext.requestId,
+    );
+    await provider.port.recordOutcome(
+      retryContext,
+      {
+        sourceRef,
+        authorizationId: changedRequestAttempt.cleanupAuthorizationId,
+        capabilityId: 'rc.browser.session.close',
+        action: 'close',
+        decision: 'allow',
+        outcome: 'cleanup_failure',
+      },
+      control,
+    );
+    const retry = await provider.port.endRun(retryContext, end, control);
+    const retryClaims = decode(retry.cleanupLifecycleGrant!);
+    expect(retry.cleanupAuthorizationId).not.toBe(changedRequestAttempt.cleanupAuthorizationId);
+    expect(retryClaims.jti).not.toBe(claims.jti);
+    expect(retryClaims.exp).toBe(Math.floor(clock / 1000) + 60);
+    expect(await provider.port.authorize(context, status, control)).toMatchObject({
+      decision: 'deny',
+    });
+    await provider.port.recordOutcome(
+      retryContext,
+      {
+        sourceRef,
+        authorizationId: retry.cleanupAuthorizationId,
+        capabilityId: 'rc.browser.session.close',
+        action: 'close',
+        decision: 'allow',
+        outcome: 'success',
+        cleanup: {
+          verified: true,
+          contextClosed: true,
+          profileRemoved: true,
+          processExitVerified: true,
+          remainingPids: [],
+        },
+      },
+      control,
+    );
+    expect(await provider.port.endRun(context, end, control)).toMatchObject({
+      cleanupRequired: false,
+    });
+    expect(
+      (await provider.port.endRun(context, end, control)).cleanupLifecycleGrant,
+    ).toBeUndefined();
+  });
+
   it('uses only a bounded process-configured authorization lease interval', async () => {
     const clock = 1_700_000_000_000;
     for (const interval of [0, -1, 999, 3600001, Number.NaN, Number.POSITIVE_INFINITY]) {

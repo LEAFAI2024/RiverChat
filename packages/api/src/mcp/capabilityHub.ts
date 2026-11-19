@@ -279,6 +279,8 @@ export interface CapabilityHubPort {
   ): Promise<{
     cleanupRequired: boolean;
     cleanupGrant?: string;
+    /** Close-only Engine lifecycle grant; never authorizes MCP operations. */
+    cleanupLifecycleGrant?: string;
     cleanupAuthorizationId?: string;
     policyRevision: string;
   }>;
