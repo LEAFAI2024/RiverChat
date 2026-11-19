@@ -10,9 +10,10 @@ import {
   createCapabilityHubLocalTestProvider,
   createCapabilityHubSourceRef,
 } from './capabilityHubLocalProvider';
+import { callCapabilityHubMCPTool, createCapabilityHubBrowserDispatch } from './capabilityHubMCP';
 import { createCapabilityHubMCPComposition } from './capabilityHubRuntime';
+import { getOrCreateCoordinatedBrowserScheduler } from './browserRun';
 import { createCapabilitySourceIdentity } from './capabilityHub';
-import { callCapabilityHubMCPTool } from './capabilityHubMCP';
 
 jest.mock('./viewerRegistry', () => ({ registerBrowserViewerRuntime: () => jest.fn() }));
 const mockSend = jest.fn(async (source: { sessionId: string }, token: string) => {
@@ -91,7 +92,7 @@ function createRenewalFixture() {
       dispatch,
     });
   }
-  return { owner, signal, sourceRef, reauthorizeBrowserOwner, begin, open };
+  return { owner, signal, sourceRef, reauthorizeBrowserOwner, begin, open, config, bindings };
 }
 jest.mock('./viewerClient', () => ({
   createBrowserViewerClient: () => ({ renewLease: mockSend }),
@@ -408,4 +409,88 @@ it('does not start background renewal when close races an unfinished open', asyn
     await jest.advanceTimersByTimeAsync(0);
     jest.useRealTimers();
   }
+});
+
+it('settles a verified explicit close through the owned scheduler and Hub', async () => {
+  const fixture = createRenewalFixture();
+  const run = await fixture.begin('scheduler-close');
+  const binding = fixture.bindings.find((item) => item.operation === 'browser_open')!;
+  const closeBinding = fixture.bindings.find((item) => item.operation === 'browser_close')!;
+  const errors: unknown[] = [];
+  const scheduler = await getOrCreateCoordinatedBrowserScheduler({
+    runtime: run.runtime,
+    manager: { initializeBrowserTransport: jest.fn(async () => undefined) } as never,
+    serverName: 'browser',
+    serverConfig: fixture.config,
+    binding,
+    user: { id: fixture.owner.actorId } as never,
+    options: {
+      maximumLifetimeMs: 300_000,
+      renewBeforeMs: 30_000,
+      createTimeoutMs: 5_000,
+      drainTimeoutMs: 5_000,
+      cleanupTimeoutMs: 5_000,
+    },
+    failJob: async () => undefined,
+    cleanupSignal: () => new AbortController().signal,
+    reportFailure: (error) => errors.push(error),
+    closeForSuspend: async () => undefined,
+  });
+  const sessionId = 'b4f8d179-8ed2-4b14-9af9-dc5dd3cff321';
+  const evidence = {
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({
+          run_id: run.runId,
+          session_id: sessionId,
+          status: 'closed',
+          cleanup: {
+            verified: true,
+            contextClosed: true,
+            profileRemoved: true,
+            processExitVerified: true,
+            remainingPids: [],
+          },
+        }),
+      },
+    ],
+  };
+  const dispatch = createCapabilityHubBrowserDispatch({
+    runtime: run.runtime,
+    serverName: 'browser',
+    serverConfig: fixture.config,
+    binding,
+    runId: run.runId,
+    scheduler,
+    dispatch: async ({ operation }) =>
+      operation === 'browser_open' ? { structuredContent: { session_id: sessionId } } : evidence,
+  });
+  await callCapabilityHubMCPTool({
+    runtime: run.runtime,
+    serverName: 'browser',
+    serverConfig: fixture.config,
+    operation: 'browser_open',
+    arguments: {},
+    runId: run.runId,
+    binding,
+    bindings: fixture.bindings,
+    dispatch,
+  });
+  await callCapabilityHubMCPTool({
+    runtime: run.runtime,
+    serverName: 'browser',
+    serverConfig: fixture.config,
+    operation: 'browser_close',
+    arguments: { session_id: sessionId },
+    runId: run.runId,
+    binding: closeBinding,
+    bindings: fixture.bindings,
+    dispatch,
+  });
+  expect(run.runtime.hasClosedBrowserSession()).toBe(true);
+  closeBrowserUiRun({ ...fixture.owner, runId: run.runId });
+  await waitForBrowserUiCleanup({ ...fixture.owner, runId: run.runId });
+  expect(scheduler.lifecycleState).toBe('ended');
+  expect(errors).toEqual([]);
 });

@@ -1,5 +1,6 @@
 import type { CapabilityHubMCPComposition } from './capabilityHubRuntime';
 import type { CapabilityHubMCPRuntime } from './capabilityHubRuntime';
+import { browserCleanupDiagnosticCodes } from './browserCleanupDiagnostics';
 import { createBrowserLeaseCoordinator } from './browserLeaseCoordinator';
 import { createCapabilityHubMCPRuntime } from './capabilityHubRuntime';
 import { createBrowserLifecycleStop } from './browserLifecycleStop';
@@ -131,7 +132,9 @@ function expireIn(
         reason,
         createCleanupSignal,
       });
-      console.error(`[MCP Capability Hub] Browser run cleanup failed: ${String(error)}`);
+      console.error(
+        `[MCP Capability Hub] Browser run cleanup failed: ${browserCleanupDiagnosticCodes(error).join(',')}`,
+      );
     })
     .finally(() => {
       if (pendingCleanups.get(run.runtime.runId)?.result === result)
