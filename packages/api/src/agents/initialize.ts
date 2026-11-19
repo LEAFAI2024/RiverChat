@@ -2642,9 +2642,10 @@ export async function initializeAgent(
       appConfig?.filteredTools?.includes(ASK_USER_QUESTION_TOOL_NAME) !== true;
     const personalContactCardAllowed =
       askUserQuestionAllowed &&
-      (includedTools == null ||
-        includedTools.length === 0 ||
-        includedTools.includes(PERSONAL_CONTACT_CARD_TOOL_NAME)) &&
+      // This first-party write is bound to the authenticated user's contact store
+      // and separately checks the user's create permission at execution time.
+      // Keep the explicit admin kill switch, but do not require operators to add
+      // an internal request-scoped capability to the provider-tool allowlist.
       appConfig?.filteredTools?.includes(PERSONAL_CONTACT_CARD_TOOL_NAME) !== true;
     const personalContactPort = res.locals?.leafPersonalContactToolPort;
     if (
