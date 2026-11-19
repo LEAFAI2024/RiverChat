@@ -292,6 +292,15 @@ export async function callCapabilityHubMCPTool(input: {
   dispatch: CapabilityHubMCPDispatch;
   lifecyclePolicy?: { allowedDomains?: string[] | null; allowedAddresses?: string[] | null };
 }): Promise<unknown> {
+  if (input.operation === 'browser_close' && input.runtime.browserRunSource === 'browser_ui') {
+    return input.runtime.trackBrowserClose(() => callCapabilityHubMCPToolOnce(input));
+  }
+  return callCapabilityHubMCPToolOnce(input);
+}
+
+async function callCapabilityHubMCPToolOnce(
+  input: Parameters<typeof callCapabilityHubMCPTool>[0],
+): Promise<unknown> {
   let parsedArguments: Record<string, unknown>;
   try {
     const raw = typeof input.arguments === 'string' ? JSON.parse(input.arguments) : input.arguments;

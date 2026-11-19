@@ -585,6 +585,7 @@ export class CapabilityHubMCPRuntime {
   private readonly openingSources = new Map<string, Promise<void>>();
   private readonly openCompletionResolvers = new Map<string, () => void>();
   private readonly closedSources = new Set<string>();
+  private readonly browserCloseFlights = new Set<Promise<void>>();
   private readonly closeSessions = new Map<
     string,
     {
@@ -1305,6 +1306,31 @@ export class CapabilityHubMCPRuntime {
       { signal },
     );
     this.viewerAudits.delete(audit);
+  }
+
+  /** Keep Viewer retirement from cancelling a close before its evidence is recorded. */
+  public async trackBrowserClose<T>(operation: () => Promise<T>): Promise<T> {
+    let finish!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    this.browserCloseFlights.add(settled);
+    try {
+      return await operation();
+    } finally {
+      this.browserCloseFlights.delete(settled);
+      finish();
+    }
+  }
+
+  public get hasPendingBrowserClose(): boolean {
+    return this.browserCloseFlights.size > 0;
+  }
+
+  public async waitForBrowserCloses(): Promise<void> {
+    while (this.browserCloseFlights.size > 0) {
+      await Promise.all([...this.browserCloseFlights]);
+    }
   }
 
   public async completeClose(

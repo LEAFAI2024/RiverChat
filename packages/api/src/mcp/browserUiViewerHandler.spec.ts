@@ -61,6 +61,29 @@ describe('createBrowserUiViewerHandler', () => {
     expect(status).toHaveBeenCalledWith(409);
     expect(json).toHaveBeenCalledWith({ code: 'BROWSER_SESSION_PENDING' });
   });
+  it('defers retirement when the Viewer observes an ended session', async () => {
+    jest.spyOn(browserUiRunRegistry, 'resolveBrowserUiRun').mockReturnValue({
+      hasClosedBrowserSession: () => true,
+    } as ReturnType<typeof browserUiRunRegistry.resolveBrowserUiRun>);
+    const retire = jest
+      .spyOn(browserUiRunRegistry, 'retireBrowserUiRunFromViewer')
+      .mockResolvedValue(undefined);
+    const { response, json, status } = makeResponse();
+    const handler = createBrowserUiViewerHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+    });
+    const request = makeRequest({ method: 'POST' });
+    request.body = { browserRunId: 'run-1' };
+    await handler(request, response);
+    expect(retire).toHaveBeenCalledWith({
+      runId: 'run-1',
+      tenantId: 'tenant-1',
+      actorId: 'user-1',
+    });
+    expect(status).toHaveBeenCalledWith(410);
+    expect(json).toHaveBeenCalledWith({ code: 'BROWSER_SESSION_ENDED' });
+  });
+
   it('returns configured Viewer URL to a role with browser access', async () => {
     const role = { permissions: { BROWSER: { USE: true } } } as unknown as IRole;
     const getRoleByName = jest.fn().mockResolvedValue(role);

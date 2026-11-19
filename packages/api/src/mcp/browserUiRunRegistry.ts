@@ -25,6 +25,7 @@ type BrowserUiRun = {
   renewalTimer?: ReturnType<typeof setTimeout>;
   renewalOptions?: Omit<Parameters<typeof renewBrowserUiRun>[0], 'signal'>;
   mutation?: Promise<void>;
+  viewerRetirementPending?: Promise<void>;
 };
 
 type BrowserUiRunReceipt = {
@@ -570,4 +571,24 @@ export function closeBrowserUiRun(input: {
   const run = runs.get(input.runId)!;
   expireIn(run, 'revoked', run.createCleanupSignal);
   return true;
+}
+
+/** Viewer detects Engine termination before an explicit close may finish recording its receipt. */
+export function retireBrowserUiRunFromViewer(input: {
+  runId: string;
+  tenantId: string;
+  actorId: string;
+}): Promise<void> {
+  const run = runs.get(input.runId);
+  if (!run || run.tenantId !== input.tenantId || run.actorId !== input.actorId)
+    return Promise.resolve();
+  if (!run.runtime.hasPendingBrowserClose) {
+    closeBrowserUiRun(input);
+    return Promise.resolve();
+  }
+  if (run.viewerRetirementPending) return run.viewerRetirementPending;
+  run.viewerRetirementPending = run.runtime.waitForBrowserCloses().then(() => {
+    if (runs.get(input.runId) === run) closeBrowserUiRun(input);
+  });
+  return run.viewerRetirementPending;
 }

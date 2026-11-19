@@ -3,6 +3,7 @@ import {
   bindBrowserUiRunConversation,
   closeBrowserUiRun,
   resolveBrowserUiRun,
+  retireBrowserUiRunFromViewer,
   waitForBrowserUiCleanup,
 } from './browserUiRunRegistry';
 import {
@@ -491,6 +492,92 @@ it('settles a verified explicit close through the owned scheduler and Hub', asyn
   expect(run.runtime.hasClosedBrowserSession()).toBe(true);
   closeBrowserUiRun({ ...fixture.owner, runId: run.runId });
   await waitForBrowserUiCleanup({ ...fixture.owner, runId: run.runId });
+  expect(scheduler.lifecycleState).toBe('ended');
+  expect(errors).toEqual([]);
+});
+
+it('records verified close when viewer retires the run as the close response arrives', async () => {
+  const fixture = createRenewalFixture();
+  const run = await fixture.begin('viewer-close-race');
+  const binding = fixture.bindings.find((item) => item.operation === 'browser_open')!;
+  const closeBinding = fixture.bindings.find((item) => item.operation === 'browser_close')!;
+  const errors: unknown[] = [];
+  const scheduler = await getOrCreateCoordinatedBrowserScheduler({
+    runtime: run.runtime,
+    manager: { initializeBrowserTransport: jest.fn(async () => undefined) } as never,
+    serverName: 'browser',
+    serverConfig: fixture.config,
+    binding,
+    user: { id: fixture.owner.actorId } as never,
+    options: {
+      maximumLifetimeMs: 300_000,
+      renewBeforeMs: 30_000,
+      createTimeoutMs: 5_000,
+      drainTimeoutMs: 5_000,
+      cleanupTimeoutMs: 5_000,
+    },
+    failJob: async () => undefined,
+    cleanupSignal: () => new AbortController().signal,
+    reportFailure: (error) => errors.push(error),
+    closeForSuspend: async () => undefined,
+  });
+  const sessionId = 'b4f8d179-8ed2-4b14-9af9-dc5dd3cff321';
+  let retirement: Promise<void> | undefined;
+  const dispatch = createCapabilityHubBrowserDispatch({
+    runtime: run.runtime,
+    serverName: 'browser',
+    serverConfig: fixture.config,
+    binding,
+    runId: run.runId,
+    scheduler,
+    dispatch: async ({ operation }) => {
+      if (operation === 'browser_open') return { structuredContent: { session_id: sessionId } };
+      retirement = retireBrowserUiRunFromViewer({ ...fixture.owner, runId: run.runId });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({
+              run_id: run.runId,
+              status: 'closed',
+              cleanup: {
+                verified: true,
+                contextClosed: true,
+                profileRemoved: true,
+                processExitVerified: true,
+                remainingPids: [],
+              },
+            }),
+          },
+        ],
+      };
+    },
+  });
+  await callCapabilityHubMCPTool({
+    runtime: run.runtime,
+    serverName: 'browser',
+    serverConfig: fixture.config,
+    operation: 'browser_open',
+    arguments: {},
+    runId: run.runId,
+    binding,
+    bindings: fixture.bindings,
+    dispatch,
+  });
+  await callCapabilityHubMCPTool({
+    runtime: run.runtime,
+    serverName: 'browser',
+    serverConfig: fixture.config,
+    operation: 'browser_close',
+    arguments: { session_id: sessionId },
+    runId: run.runId,
+    binding: closeBinding,
+    bindings: fixture.bindings,
+    dispatch,
+  });
+  await retirement;
+  await waitForBrowserUiCleanup({ ...fixture.owner, runId: run.runId });
+  expect(run.runtime.hasClosedBrowserSession()).toBe(true);
   expect(scheduler.lifecycleState).toBe('ended');
   expect(errors).toEqual([]);
 });

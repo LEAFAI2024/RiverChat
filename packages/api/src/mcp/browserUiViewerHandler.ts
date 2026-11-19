@@ -6,7 +6,7 @@ import type { ServerRequest } from '~/types';
 import {
   activateBrowserUiRenewal,
   browserUiRunNeedsRenewal,
-  closeBrowserUiRun,
+  retireBrowserUiRunFromViewer,
   renewBrowserUiRun,
   resolveBrowserUiRun,
 } from './browserUiRunRegistry';
@@ -72,7 +72,9 @@ export function createBrowserUiViewerHandler(dependencies: {
       return;
     }
     if (runtime.hasClosedBrowserSession()) {
-      closeBrowserUiRun(scope);
+      void retireBrowserUiRunFromViewer(scope).catch(() => {
+        console.error('[Browser] Unable to retire ended viewer session');
+      });
       res.status(410).json({ code: 'BROWSER_SESSION_ENDED' });
       return;
     }
@@ -127,7 +129,9 @@ export function createBrowserUiViewerHandler(dependencies: {
         error instanceof BrowserViewerExchangeError &&
         error.message === 'BROWSER_SESSION_ENDED'
       ) {
-        closeBrowserUiRun(scope);
+        void retireBrowserUiRunFromViewer(scope).catch(() => {
+          console.error('[Browser] Unable to retire ended viewer session');
+        });
         res.status(410).json({ code: 'BROWSER_SESSION_ENDED' });
         return;
       }
