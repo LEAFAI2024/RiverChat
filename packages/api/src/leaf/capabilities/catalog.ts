@@ -4,7 +4,31 @@ import { FoundationError } from '../foundation/types';
 export const workOrderQueryCapabilityId = 'rc.work.work-order.query';
 export const reportGenerationCapabilityId = 'rc.work.report.generate';
 export const whatsappMessageSendCapabilityId = 'rc.whatsapp.message.send';
+export const calendarListCapabilityId = 'rc.calendar.personal.read';
 export const calendarAppointmentCapabilityId = 'rc.calendar.personal.create';
+export const calendarUpdateCapabilityId = 'rc.calendar.personal.update';
+export const calendarDeleteCapabilityId = 'rc.calendar.personal.delete';
+export const calendarCapabilityIds = {
+  list: calendarListCapabilityId,
+  create: calendarAppointmentCapabilityId,
+  update: calendarUpdateCapabilityId,
+  delete: calendarDeleteCapabilityId,
+} as const;
+export type CalendarCapabilityAction = keyof typeof calendarCapabilityIds;
+
+export type CapabilityImplementation =
+  | {
+      sourceKind: 'api';
+      method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+      path: string;
+    }
+  | { sourceKind: 'mcp'; serverName: string; toolName: string }
+  | { sourceKind: 'local'; runtime: string; toolName: string };
+
+export type CapabilityAuthorization = {
+  feature: string;
+  permissions: string[];
+};
 
 export interface CapabilityResolutionContext {
   /** Server-owned fresh authorization for the channel's dispatch boundary. */
@@ -15,6 +39,16 @@ export interface CapabilityDescriptor {
   id: string;
   revision: number;
   source: string;
+  /** Human and agent-facing action summary; source modules retain execution ownership. */
+  description?: string;
+  /** Model-callable local tool when this capability has a request-bound tool entry. */
+  tool?: { name: string };
+  /** Exact accepted input schema for the capability action. */
+  parameters?: Record<string, unknown>;
+  /** Source operation mappings for the same canonical capability. */
+  implementations?: CapabilityImplementation[];
+  /** Access requirement that discovery and execution must re-evaluate. */
+  authorization?: CapabilityAuthorization;
 }
 
 export type CapabilityResolver = (
@@ -29,7 +63,7 @@ export type LeafCapabilityHubPort = (
 >;
 
 /** Resolve against the live request-owned registry; the resolver performs its own authorization. */
-export function resolveRegisteredCapability(
+export async function resolveRegisteredCapability(
   resolvers: ReadonlyMap<string, CapabilityResolver>,
   groupId: string,
   capabilityId: string,
@@ -37,7 +71,11 @@ export function resolveRegisteredCapability(
 ): Promise<CapabilityDescriptor> {
   const resolve = resolvers.get(capabilityId);
   if (!resolve) throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
-  return resolve(groupId, context);
+  const descriptor = await resolve(groupId, context);
+  if (descriptor.id !== capabilityId || resolvers.get(capabilityId) !== resolve) {
+    throw new FoundationError('CAPABILITY_HUB_NOT_AVAILABLE');
+  }
+  return descriptor;
 }
 
 export function createCapabilityHub(
@@ -45,13 +83,17 @@ export function createCapabilityHub(
   validateGroup: (groupId: string) => void,
 ): LeafCapabilityHubPort {
   return async (groupId, capabilityId = workOrderQueryCapabilityId) => {
+    validateGroup(groupId);
     if (capabilityId === 'list') {
-      validateGroup(groupId);
       const capabilities: Pick<CapabilityDescriptor, 'id' | 'revision'>[] = [];
       // Scope creation acquires the same per-user lock for these checks.
-      for (const resolve of resolvers.values()) {
+      for (const [registeredId] of resolvers) {
         try {
-          const { id, revision } = await resolve(groupId);
+          const { id, revision } = await resolveRegisteredCapability(
+            resolvers,
+            groupId,
+            registeredId,
+          );
           capabilities.push({ id, revision });
         } catch (error) {
           if (
