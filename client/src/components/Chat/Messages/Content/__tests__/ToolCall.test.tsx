@@ -1,9 +1,12 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
+import { Provider as JotaiProvider, createStore } from 'jotai';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { Tools, Constants, dataService } from 'librechat-data-provider';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { MCPAppsPolicyProvider } from '~/Providers/MCPAppsPolicyContext';
+import { browserViewerStateAtom } from '~/components/Chat/browser/state';
 import { LoneGroupContext, SoleToolContext } from '../disclosure';
 import { ToolAuthWarningContext } from '../auth';
 import ToolCall from '../ToolCall';
@@ -187,6 +190,31 @@ describe('ToolCall', () => {
     } else {
       process.env.VITE_MCP_SANDBOX_URL = originalSandboxUrl;
     }
+  });
+
+  it('does not open Browser when a completed browser tool call is loaded or remounted', () => {
+    const browserStore = createStore();
+    const historicalCall = (
+      <JotaiProvider store={browserStore}>
+        <MemoryRouter initialEntries={['/c/conversation-1']}>
+          <Routes>
+            <Route
+              path="/c/:conversationId"
+              element={
+                <RecoilRoot>
+                  <ToolCall {...mockProps} name={`browser_open${Constants.mcp_delimiter}browser`} />
+                </RecoilRoot>
+              }
+            />
+          </Routes>
+        </MemoryRouter>
+      </JotaiProvider>
+    );
+    const first = render(historicalCall);
+    expect(browserStore.get(browserViewerStateAtom)).toBeNull();
+    first.unmount();
+    render(historicalCall);
+    expect(browserStore.get(browserViewerStateAtom)).toBeNull();
   });
 
   describe('tool preparation feedback', () => {
