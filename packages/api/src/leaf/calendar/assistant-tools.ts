@@ -11,13 +11,17 @@ import type {
   CapabilityResolver,
 } from '../capabilities/catalog';
 import type { LeafFeatureAction, LeafFeatureAuthorizer } from '../features/permissions';
+import { calendarCapabilityIds } from '../capabilities/catalog';
 import { FoundationError } from '../foundation/types';
 
+export {
+  calendarAppointmentCapabilityId,
+  calendarDeleteCapabilityId,
+  calendarListCapabilityId,
+  calendarUpdateCapabilityId,
+} from '../capabilities/catalog';
+
 const calendarSource = 'riverchat_personal_calendar';
-export const calendarListCapabilityId = 'rc.calendar.personal.read';
-export const calendarAppointmentCapabilityId = 'rc.calendar.personal.create';
-export const calendarUpdateCapabilityId = 'rc.calendar.personal.update';
-export const calendarDeleteCapabilityId = 'rc.calendar.personal.delete';
 
 const calendarRangeSchema = z
   .object({
@@ -64,10 +68,13 @@ export type CalendarAssistantToolsOptions = {
   runStorage: <T>(fn: () => Promise<T>) => Promise<T>;
 };
 
-const toolMetadata: Record<
-  CalendarAction,
-  Pick<CapabilityDescriptor, 'tool' | 'description' | 'parameters'>
-> = {
+type CalendarCapabilityMetadata = {
+  tool: NonNullable<CapabilityDescriptor['tool']>;
+  description: string;
+  parameters: Record<string, unknown>;
+};
+
+const toolMetadata: Record<CalendarAction, CalendarCapabilityMetadata> = {
   list: {
     tool: { name: 'leaf_calendar_list_appointments' },
     description:
@@ -141,13 +148,6 @@ const toolMetadata: Record<
       additionalProperties: false,
     },
   },
-};
-
-const calendarCapabilityIds: Record<CalendarAction, string> = {
-  list: calendarListCapabilityId,
-  create: calendarAppointmentCapabilityId,
-  update: calendarUpdateCapabilityId,
-  delete: calendarDeleteCapabilityId,
 };
 
 const calendarPermissions: Record<CalendarAction, LeafFeatureAction> = {
