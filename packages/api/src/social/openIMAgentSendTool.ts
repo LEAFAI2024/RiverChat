@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { tool } from '@librechat/agents/langchain/tools';
 import { isEphemeralAgentId } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import { OpenIMError } from './openim';
 
 export type OpenIMAgentSendPort = (input: {
   senderAgentId: string;
@@ -146,6 +147,13 @@ export function createOpenIMAgentSendTool(
         return JSON.stringify({ success: true, status: 'accepted', ...result });
       } catch (error) {
         const code = error instanceof Error ? error.message : '';
+        if (error instanceof OpenIMError) {
+          return JSON.stringify({
+            success: false,
+            code: error.code,
+            ...(error.upstreamCode === undefined ? {} : { upstreamCode: error.upstreamCode }),
+          });
+        }
         return JSON.stringify({
           success: false,
           code: code === 'SOCIAL_AGENT_DM_UNAUTHORIZED' ? code : 'OPENIM_AGENT_DM_UNAVAILABLE',
