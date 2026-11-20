@@ -1,4 +1,3 @@
-import * as React from 'react';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -81,9 +80,11 @@ jest.mock('@librechat/client', () => ({
     setIsOpen: (open: boolean) => void;
   }) => (
     <>
-      {React.cloneElement(trigger as React.ReactElement<{ onClick?: () => void }>, {
-        onClick: () => setIsOpen(!isOpen),
-      })}
+      {jest
+        .requireActual<typeof import('react')>('react')
+        .cloneElement(trigger as React.ReactElement<{ onClick?: () => void }>, {
+          onClick: () => setIsOpen(!isOpen),
+        })}
       {isOpen && (
         <div role="menu">
           {items.map((item, index) =>
