@@ -548,10 +548,7 @@ export class WhatsAppConnections {
       );
     } catch (error) {
       if (error instanceof FoundationError && error.code === 'WHATSAPP_CONNECTION_AUTH_REQUIRED') {
-        await this.registry.disable(
-          binding,
-          this.authorizeBinding(owner, id, binding, authorize),
-        );
+        await this.registry.disable(binding, this.authorizeBinding(owner, id, binding, authorize));
       }
       throw error;
     }
@@ -1327,9 +1324,9 @@ export class WhatsAppConnections {
         // Pinned wacli v0.20.0: sync.go warns after a stored unsupported payload;
         // sync_recovery.go continues after supplementary app-state sync failure;
         // internal/wa/logger.go marks even failed Signal attempts as diagnostics.
-        // Encrypted edits for another chat and undecryptable messages are
-        // message-local; neither proves a provider disconnect. Preserve their
-        // diagnostics without stopping reception or claiming the content arrived.
+        // Encrypted edits for another chat, failed encrypted-edit decryption, and
+        // undecryptable messages are message-local; none proves a provider disconnect.
+        // Preserve their diagnostics without stopping reception or claiming the content arrived.
         // These never prove full content/app-state recovery or verify connectivity.
         if (
           [
@@ -1337,6 +1334,7 @@ export class WhatsAppConnections {
             'app_state_sync_failed',
             'libsignal_diagnostic',
             'encrypted_edit_chat_mismatch',
+            'encrypted_edit_decrypt_failed',
             'undecryptable_message',
           ].includes(event.code ?? '')
         ) {
