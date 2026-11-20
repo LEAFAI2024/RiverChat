@@ -106,6 +106,82 @@ describe('BrowserViewerPanel', () => {
     expect(onEnd).not.toHaveBeenCalled();
   });
 
+  it.each(['resolved', 'rejected'] as const)(
+    'does not show a second ended dialog when confirmed close is %s',
+    async (outcome) => {
+      let finish!: () => void;
+      let fail!: (error: Error) => void;
+      const onEnd = jest.fn(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            finish = resolve;
+            fail = reject;
+          }),
+      );
+      const onClose = jest.fn();
+      renderPanel(null, undefined, undefined, 'browser-run-1', onClose, onEnd);
+      const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+      const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
+      fireEvent.load(frame);
+      await waitFor(() =>
+        expect(postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'leaf-browser-viewer:connect' }),
+          new URL(viewerUrl).origin,
+        ),
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
+      act(() =>
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            origin: new URL(viewerUrl).origin,
+            source: frame.contentWindow,
+            data: {
+              type: 'leaf-browser-viewer:ended',
+              sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+            },
+          }),
+        ),
+      );
+      expect(screen.queryByText('com_ui_browser_ended_title')).not.toBeInTheDocument();
+      await act(async () => {
+        if (outcome === 'resolved') finish();
+        else fail(new Error('cleanup failed'));
+      });
+      expect(screen.queryByText('com_ui_browser_ended_title')).not.toBeInTheDocument();
+      if (outcome === 'rejected') {
+        expect(screen.getByText('com_ui_browser_viewer_end_error')).toBeInTheDocument();
+        expect(onClose).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('still notifies the user when a browser ends without a close request', async () => {
+    renderPanel(null, undefined, undefined, 'browser-run-1');
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.load(frame);
+    await waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'leaf-browser-viewer:connect' }),
+        new URL(viewerUrl).origin,
+      ),
+    );
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:ended',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          },
+        }),
+      ),
+    );
+    expect(await screen.findByText('com_ui_browser_ended_title')).toBeInTheDocument();
+  });
+
   it('saves the actual page reported by the viewer for the signed-in user', async () => {
     renderPanel(null, undefined, undefined, 'browser-run-1');
     const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;

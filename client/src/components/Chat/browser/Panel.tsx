@@ -156,6 +156,8 @@ export function BrowserViewerPanel({
   const [endError, setEndError] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [endedNoticeOpen, setEndedNoticeOpen] = useState(false);
+  const closeRequested = useRef(false);
+  const closeInFlight = useRef(false);
   const [menuPage, setMenuPage] = useState<MenuPage | null>(null);
   const [bookmarks, setBookmarks] = useState<SavedBookmark[]>([]);
   const [bookmarkStatus, setBookmarkStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>(
@@ -236,6 +238,10 @@ export function BrowserViewerPanel({
   }, [config.data?.viewerUrl]);
 
   useEffect(() => {
+    if (!closeInFlight.current) closeRequested.current = false;
+  }, [conversationId, browserRunId, viewerCreatedAt]);
+
+  useEffect(() => {
     access.current = undefined;
     pendingControl.current = undefined;
     setControlError(false);
@@ -271,7 +277,7 @@ export function BrowserViewerPanel({
       setControlStatus('waiting');
       setStreamDisconnected(true);
       setStatus(nextStatus);
-      if (nextStatus === 'ended') setEndedNoticeOpen(true);
+      if (nextStatus === 'ended' && !closeRequested.current) setEndedNoticeOpen(true);
     };
     const connect = () => {
       if (finished) return;
@@ -968,7 +974,10 @@ export function BrowserViewerPanel({
                 <AlertDialogAction
                   disabled={ending}
                   onClick={async () => {
-                    if (ending || !onEndSession) return;
+                    if (closeInFlight.current || !onEndSession) return;
+                    closeRequested.current = true;
+                    closeInFlight.current = true;
+                    setEndedNoticeOpen(false);
                     setEnding(true);
                     setEndError(false);
                     try {
@@ -976,6 +985,7 @@ export function BrowserViewerPanel({
                     } catch {
                       setEndError(true);
                     } finally {
+                      closeInFlight.current = false;
                       setEnding(false);
                     }
                   }}
