@@ -428,26 +428,10 @@ async function fetchHubMessageForSavedAgent(selector, pointer, onVerifiedSource)
   if (selector.tenantId !== configuredTenantId || !process.env.SOCIAL_HUB_API_BASE_URL) {
     throw new Error('HUB_DIRECT_AGENT_RECEIVE_UNAVAILABLE');
   }
-  await provisionPlatformSocialAgent(selector);
-  const [savedAgent, principal] = await runAsSystem(() =>
-    tenantStorage.run({ tenantId: selector.tenantId }, () =>
-      Promise.all([
-        db.getAgent({ id: selector.agentId, tenantId: selector.tenantId }),
-        principals.getActivePlatform({ tenantId: selector.tenantId, agentId: selector.agentId }),
-      ]),
-    ),
-  );
-  if (
-    !savedAgent?._id ||
-    savedAgent.id !== selector.agentId ||
-    !principal ||
-    principal.state !== 'active' ||
-    principal.ownerUserId !== null ||
-    principal.instanceId !== selector.agentId ||
-    principal.principalId !== selector.agentId ||
-    principal.openIMUserId !== selector.agentId
-  )
+  const target = await getPlatformAgent(selector.tenantId, selector.agentId);
+  if (!target) {
     throw new Error('HUB_DIRECT_AGENT_RECEIVE_UNAUTHORIZED');
+  }
 
   const fetchMessage = createHubDirectAgentMessageFetcher({
     baseUrl: process.env.SOCIAL_HUB_API_BASE_URL,
@@ -497,6 +481,107 @@ async function fetchHubMessageForSavedAgent(selector, pointer, onVerifiedSource)
       authorizeDirectAgentReceive(binding, source.messageAuthorization),
   });
   return fetchMessage(selector.agentId, pointer);
+}
+
+async function receiveHubMessageIntoAgentChat(selector, userId, pointer) {
+  if (!mongoose.isValidObjectId(userId)) throw new Error('HUB_AGENT_CHAT_UNAVAILABLE');
+  const message = await fetchHubMessageForSavedAgent(selector, pointer);
+  const expectedHubMessageId = typeof pointer === 'string' ? pointer : pointer.hubMessageId;
+  if (
+    message.id !== expectedHubMessageId ||
+    message.recipientPrincipalType !== 'agent' ||
+    message.recipientPrincipalId !== selector.agentId ||
+    typeof message.body !== 'string'
+  ) {
+    throw new Error('HUB_DIRECT_AGENT_RECEIVE_UNAUTHORIZED');
+  }
+
+  const sourceHash = createHash('sha256')
+    .update(JSON.stringify([selector.tenantId, selector.agentId, message.id]))
+    .digest('hex');
+  const toUuid = (suffix) => {
+    const hex = createHash('sha256').update(`${sourceHash}:${suffix}`).digest('hex').slice(0, 32);
+    const chars = hex.split('');
+    chars[12] = '4';
+    chars[16] = ((parseInt(chars[16], 16) & 0x3) | 0x8).toString(16);
+    return `${chars.slice(0, 8).join('')}-${chars.slice(8, 12).join('')}-${chars
+      .slice(12, 16)
+      .join('')}-${chars.slice(16, 20).join('')}-${chars.slice(20).join('')}`;
+  };
+  const conversationId = toUuid('conversation');
+  const messageId = toUuid('message');
+  const ctx = { userId };
+  const existing = await scoped(userId, selector.tenantId, () =>
+    db.getMessage({ user: userId, messageId }),
+  );
+  if (
+    existing &&
+    (existing.conversationId !== conversationId ||
+      existing.metadata?.hubMessageId !== message.id ||
+      existing.metadata?.agentId !== selector.agentId)
+  ) {
+    throw new Error('HUB_AGENT_CHAT_MESSAGE_CONFLICT');
+  }
+
+  const savedMessage =
+    existing ??
+    (await scoped(userId, selector.tenantId, () =>
+      db.saveMessage(
+        ctx,
+        {
+          user: userId,
+          endpoint: 'agents',
+          messageId,
+          conversationId,
+          parentMessageId: Constants.NO_PARENT,
+          sender: message.sender,
+          text: message.body,
+          isCreatedByUser: true,
+          isUserSubmitted: true,
+          metadata: {
+            source: 'messenger_hub',
+            hubMessageId: message.id,
+            agentId: selector.agentId,
+          },
+        },
+        { context: 'Social Hub message receive', insertOnly: true },
+      ),
+    ));
+  if (
+    !savedMessage ||
+    savedMessage.messageId !== messageId ||
+    savedMessage.conversationId !== conversationId ||
+    savedMessage.metadata?.hubMessageId !== message.id ||
+    savedMessage.metadata?.agentId !== selector.agentId
+  ) {
+    throw new Error('HUB_AGENT_CHAT_PERSISTENCE_FAILED');
+  }
+
+  const conversation = await scoped(userId, selector.tenantId, () =>
+    db.saveConvo(
+      ctx,
+      {
+        conversationId,
+        endpoint: 'agents',
+        agent_id: selector.agentId,
+        title: 'Messenger Hub message',
+      },
+      {
+        context: 'Social Hub message receive',
+        appendMessageIds: [savedMessage._id],
+        initialAgentId: selector.agentId,
+      },
+    ),
+  );
+  if (
+    !conversation ||
+    conversation.message ||
+    conversation.conversationId !== conversationId ||
+    conversation.agent_id !== selector.agentId
+  ) {
+    throw new Error('HUB_AGENT_CHAT_PERSISTENCE_FAILED');
+  }
+  return { conversationId, messageId, hubMessageId: message.id };
 }
 
 function scoped(userId, tenantId, fn) {
@@ -1400,6 +1485,7 @@ module.exports = {
   loadSocialContinuationProof,
   authorizeSocialContinuation,
   getSocialContinuationHead,
+  receiveHubMessageIntoAgentChat,
   runHubMessageForSavedAgent,
   sendHubMessageFromSavedAgent,
 };

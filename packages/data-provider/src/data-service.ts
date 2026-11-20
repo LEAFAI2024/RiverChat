@@ -2672,6 +2672,7 @@ export function getFilexFileContent(
 export {
   createSocialAgentOpenIMSession,
   fetchSocialAgentHubMessage,
+  openSocialAgentHubMessage,
   processSocialAgentHubMessage,
   sendSocialAgentHubMessage,
 } from './social';

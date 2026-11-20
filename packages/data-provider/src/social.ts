@@ -39,14 +39,18 @@ export type SocialHubAgentMessage = {
   createdAt: string;
 };
 
+export type SocialHubAgentChatReceipt = {
+  conversationId: string;
+  messageId: string;
+  hubMessageId: string;
+};
+
 export type SocialHubAgentExecution = {
   message: SocialHubAgentMessage;
   deliveryId: string;
-  status: 'pending' | 'unknown' | 'failed' | 'complete';
+  status: 'pending' | 'unknown' | 'received';
   connectorReceipt?: 'confirmed' | 'unconfirmed';
-  agentAck?: 'confirmed';
-  response?: string;
-  replyStatus?: 'pending' | 'failed' | 'unknown' | 'accepted' | 'conflict' | 'not_requested';
+  conversationId?: string;
 };
 
 export type SocialHubAgentSendResult = {
@@ -82,6 +86,23 @@ export function fetchSocialAgentHubMessage(
 ): Promise<SocialHubAgentMessage> {
   if (!agentId || agentId.trim() !== agentId) throw new Error('INVALID_SOCIAL_AGENT_ID');
   return request.post(`/api/social/agents/${encodeURIComponent(agentId)}/hub-message`, { pointer });
+}
+
+/** Fetches one Hub message as the saved Agent and stores its original text in an Agent chat. */
+export function openSocialAgentHubMessage(
+  agentId: string,
+  hubMessageId: string,
+): Promise<SocialHubAgentChatReceipt> {
+  if (
+    !agentId ||
+    agentId.trim() !== agentId ||
+    !hubMessageId ||
+    hubMessageId.trim() !== hubMessageId
+  )
+    throw new Error('INVALID_SOCIAL_AGENT_HUB_MESSAGE');
+  return request.post(`/api/social/agents/${encodeURIComponent(agentId)}/hub-message/open`, {
+    pointer: hubMessageId,
+  });
 }
 
 /** Queues and checks the saved Agent run for one direct Hub message. */

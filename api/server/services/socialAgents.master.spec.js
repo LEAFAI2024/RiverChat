@@ -17,6 +17,7 @@ const mockDb = {
   getMessages: jest.fn(),
   saveMessage: jest.fn(),
   appendConvoMessageReference: jest.fn(),
+  saveConvo: jest.fn(),
 };
 const mockJob = jest.fn();
 const mockSubmit = jest.fn();
@@ -30,6 +31,7 @@ const mockReceiptError = { value: null };
 const mockHubMessage = {};
 const mockHubSource = {};
 const mockLogger = { error: jest.fn() };
+const mockProvisionSocialAgent = jest.fn();
 
 jest.mock('~/models', () => mockDb);
 jest.mock('~/server/services/Agents/triggers', () => ({
@@ -122,7 +124,7 @@ jest.mock('@librechat/api', () => ({
   getHubOidcKey: () => ({ keyId: 'receipt-test-key' }),
   createHubOpenIMUserProvisionClient: () => jest.fn(),
   createHubOpenIMUserSessionClient: () => jest.fn(),
-  createPlatformSocialAgentProvisioner: () => jest.fn(),
+  createPlatformSocialAgentProvisioner: () => mockProvisionSocialAgent,
   createHubDirectAgentSender:
     ({ loadAuthorizedEvidence }) =>
     async (request) => {
@@ -224,6 +226,7 @@ beforeEach(() => {
   mockSendAgentReceipt.mockReset().mockResolvedValue(undefined);
   mockSendEvidence.value = null;
   mockReceiptError.value = null;
+  mockProvisionSocialAgent.mockReset();
 });
 
 it('authorizes Hub direct Agent create and dispatch against current Agent mappings and policy', async () => {
@@ -829,4 +832,81 @@ it('does not persist or acknowledge a routed message when the recipient room aut
   expect(mockDb.appendConvoMessageReference).not.toHaveBeenCalled();
   expect(mockSendAgentReceipt).not.toHaveBeenCalled();
   expect(mockEnqueueTrigger).not.toHaveBeenCalled();
+});
+
+it('stores one Hub message unchanged in the selected Agent chat without running a model', async () => {
+  const userId = '507f1f77bcf86cd799439011';
+  const text = 'Original text...\nKeep punctuation?!';
+  Object.assign(mockHubMessage, {
+    id: 'hub-message-open-1',
+    body: text,
+    sender: 'agent:agent-a',
+    recipientPrincipalId: 'staff',
+    recipientPrincipalType: 'agent',
+  });
+  mockDb.getAgent.mockImplementation(async ({ id }) => ({
+    _id: id,
+    id,
+    author: userId,
+    tenantId: 'tenant',
+  }));
+  mockDb.getMessage.mockResolvedValue(null);
+  mockDb.saveMessage.mockImplementation(async (_context, message) => ({
+    ...message,
+    _id: 'saved-message-id',
+  }));
+  mockDb.saveConvo.mockImplementation(async (_context, conversation) => conversation);
+
+  const { receiveHubMessageIntoAgentChat } = require('./socialAgents');
+  const result = await receiveHubMessageIntoAgentChat(
+    { tenantId: 'tenant', agentId: 'staff' },
+    userId,
+    'hub-message-open-1',
+  );
+
+  expect(mockDb.saveMessage).toHaveBeenCalledWith(
+    { userId },
+    expect.objectContaining({
+      user: userId,
+      endpoint: 'agents',
+      conversationId: result.conversationId,
+      sender: 'agent:agent-a',
+      text,
+      isCreatedByUser: true,
+      isUserSubmitted: true,
+      metadata: {
+        source: 'messenger_hub',
+        hubMessageId: 'hub-message-open-1',
+        agentId: 'staff',
+      },
+    }),
+    expect.objectContaining({ insertOnly: true }),
+  );
+  expect(mockDb.saveConvo).toHaveBeenCalledWith(
+    { userId },
+    expect.objectContaining({
+      conversationId: result.conversationId,
+      endpoint: 'agents',
+      agent_id: 'staff',
+    }),
+    expect.objectContaining({
+      appendMessageIds: ['saved-message-id'],
+      initialAgentId: 'staff',
+    }),
+  );
+  expect(mockEnqueueTrigger).not.toHaveBeenCalled();
+  expect(mockProvisionSocialAgent).not.toHaveBeenCalled();
+  expect(result).toMatchObject({ hubMessageId: 'hub-message-open-1' });
+  mockDb.getMessage.mockResolvedValue({
+    ...mockDb.saveMessage.mock.calls[0][1],
+    _id: 'saved-message-id',
+  });
+  await expect(
+    receiveHubMessageIntoAgentChat(
+      { tenantId: 'tenant', agentId: 'staff' },
+      userId,
+      'hub-message-open-1',
+    ),
+  ).resolves.toEqual(result);
+  expect(mockDb.saveMessage).toHaveBeenCalledTimes(1);
 });

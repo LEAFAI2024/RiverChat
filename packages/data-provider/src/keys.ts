@@ -203,6 +203,7 @@ export const DynamicQueryKeys = {
 export enum MutationKeys {
   socialAgentOpenIMSession = 'socialAgentOpenIMSession',
   socialAgentHubMessage = 'socialAgentHubMessage',
+  socialAgentHubMessageOpen = 'socialAgentHubMessageOpen',
   socialAgentHubMessageProcess = 'socialAgentHubMessageProcess',
   socialAgentHubMessageSend = 'socialAgentHubMessageSend',
   browserViewer = 'browserViewer',

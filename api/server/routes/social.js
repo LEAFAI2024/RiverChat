@@ -282,6 +282,48 @@ if (process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true') {
 
 router.use(requireJwtAuth, checkBan, createSocialTenantContextGuard({ getTenantId, getUserId }));
 router.post(
+  '/agents/:agentId/hub-message/open',
+  requireSameOrigin,
+  checkAgentUse,
+  canAccessAgentResource({ requiredPermission: PermissionBits.EDIT, resourceIdParam: 'agentId' }),
+  async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (
+      !req.body ||
+      typeof req.body !== 'object' ||
+      Array.isArray(req.body) ||
+      Object.keys(req.body).join(',') !== 'pointer'
+    ) {
+      res.status(400).json({ error: 'INVALID_HUB_POINTER' });
+      return;
+    }
+    try {
+      const result = await socialAgents.receiveHubMessageIntoAgentChat(
+        { tenantId: getTenantId(req.user), agentId: req.params.agentId },
+        req.user.id,
+        req.body.pointer,
+      );
+      res.status(200).json(result);
+    } catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      if (code === 'INVALID_HUB_V2_POINTER') {
+        res.status(400).json({ error: 'INVALID_HUB_POINTER' });
+        return;
+      }
+      if (code === 'HUB_DIRECT_AGENT_RECEIVE_UNAUTHORIZED') {
+        res.status(403).json({ error: 'HUB_MESSAGE_UNAUTHORIZED' });
+        return;
+      }
+      if (code === 'HUB_AGENT_CHAT_MESSAGE_CONFLICT') {
+        res.status(409).json({ error: 'HUB_MESSAGE_CONFLICT' });
+        return;
+      }
+      logger.error('[Social] HUB_AGENT_CHAT_PERSISTENCE_FAILED');
+      res.status(503).json({ error: 'HUB_MESSAGE_UNAVAILABLE' });
+    }
+  },
+);
+router.post(
   '/im/session',
   requireSameOrigin,
   createSocialSessionHandler({
