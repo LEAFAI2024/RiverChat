@@ -109,6 +109,7 @@ describe('roleDefaults', () => {
         LEAF_EMAIL: { USE: false, READ: false, CREATE: false, UPDATE: false, DELETE: false },
         LEAF_VOICE: { USE: true, READ: true, CREATE: true, UPDATE: false, DELETE: false },
         LEAF_WIKI: { USE: false, READ: false, CREATE: false, UPDATE: false, DELETE: false },
+        FILEX_FILES: { USE: false, READ: false, CREATE: false, UPDATE: false, DELETE: false },
       };
 
       for (const type of leafFeaturePermissionTypes) {

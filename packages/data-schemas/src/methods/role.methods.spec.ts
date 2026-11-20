@@ -1005,6 +1005,33 @@ describe('initializeRoles', () => {
     DELETE: false,
   };
 
+  it('migrates saved Nextcloud file grants to FileX for every role and removes the old key', async () => {
+    useRoleCache();
+    await Role.collection.insertOne({
+      name: 'filex-custom-role',
+      permissions: { NEXTCLOUD_FILES: { USE: true, READ: true, CREATE: false } },
+    });
+    await Role.collection.insertOne({
+      name: 'filex-overlap-role',
+      permissions: {
+        NEXTCLOUD_FILES: { USE: true, READ: true },
+        FILEX_FILES: { USE: false },
+      },
+    });
+
+    await initializeRoles();
+
+    const migrated = await Role.collection.findOne({ name: 'filex-custom-role' });
+    expect(migrated?.permissions.FILEX_FILES).toEqual({ USE: true, READ: true, CREATE: false });
+    expect(migrated?.permissions.NEXTCLOUD_FILES).toBeUndefined();
+    const overlap = await Role.collection.findOne({ name: 'filex-overlap-role' });
+    expect(overlap?.permissions.FILEX_FILES).toEqual({ USE: false });
+    expect(overlap?.permissions.NEXTCLOUD_FILES).toBeUndefined();
+    await initializeRoles();
+    const unchanged = await Role.collection.findOne({ name: 'filex-custom-role' });
+    expect(unchanged?.permissions.FILEX_FILES).toEqual({ USE: true, READ: true, CREATE: false });
+  });
+
   it('retains only supported operations for an existing USER whose raw feature blocks are missing', async () => {
     useRoleCache();
     await Role.collection.insertOne({ name: SystemRoles.USER, permissions: {} });

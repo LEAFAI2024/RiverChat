@@ -683,7 +683,8 @@ export function createRoleMethods(
         // Re-read under the role lock so concurrent role edits are never overwritten.
         // eslint-disable-next-line no-restricted-syntax -- exact role ID; legacy field is omitted from the current schema.
         const current = await Role.collection.findOne({ _id: legacyRole._id });
-        const oldGrant = current?.permissions?.NEXTCLOUD_FILES;
+        if (!current) return;
+        const oldGrant = current.permissions?.NEXTCLOUD_FILES;
         if (oldGrant == null) return;
         const update: Record<string, unknown> = {
           $unset: { 'permissions.NEXTCLOUD_FILES': '' },
