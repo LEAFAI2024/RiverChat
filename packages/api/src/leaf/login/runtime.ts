@@ -444,8 +444,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   matchesMasterAgentTenant: (tenantId: unknown) => boolean;
   agentAdminDeploymentTenant: () => string | null;
   whatsappCompanyLineAdminRouter: Router;
-  listNextcloudProjects: (tenantId: string) => Promise<Array<{ groupId: string; name: string }>>;
-  listNextcloudProjectMembers: (
+  listLeafProjects: (tenantId: string) => Promise<Array<{ groupId: string; name: string }>>;
+  listLeafProjectMembers: (
     tenantId: string,
     projectId: string,
   ) => Promise<Array<{ userId: string; name: string; email: string }>>;
@@ -558,10 +558,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       matchesMasterAgentTenant: () => false,
       agentAdminDeploymentTenant: () => null,
       whatsappCompanyLineAdminRouter: Router(),
-      listNextcloudProjects: async () => {
+      listLeafProjects: async () => {
         throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
       },
-      listNextcloudProjectMembers: async () => {
+      listLeafProjectMembers: async () => {
         throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
       },
       resolveFilexPrincipal: async () => {
@@ -673,7 +673,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }
     return personalContactsReady;
   };
-  const nextcloudProjectDirectory = new LeafProjectDirectoryStore(pool);
+  const leafProjectDirectory = new LeafProjectDirectoryStore(pool);
   const projectServices = new ProjectServicesStore(pool);
   const workCategoryCatalog = new LeafWorkCategoryCatalog(
     new LeafWorkCategoryCatalogStore(pool),
@@ -940,7 +940,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     );
     if (roles?.length !== 1) return false;
     const permissions = leafFeaturePermissionsSchema.safeParse(
-      roles[0].permissions?.[PermissionTypes.NEXTCLOUD_FILES],
+      roles[0].permissions?.[PermissionTypes.FILEX_FILES],
     );
     return permissions.success && permissions.data.USE && permissions.data.READ;
   }
@@ -1350,7 +1350,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   const resolveSocialGroupScope = createSocialGroupScopeResolver<Request>({
     context: socialContext,
     getUserId: options.getNativeUserId,
-    listProjects: (scopeTenantId) => nextcloudProjectDirectory.listProjects(scopeTenantId),
+    listProjects: (scopeTenantId) => leafProjectDirectory.listProjects(scopeTenantId),
     canAccessProject: rcAuthorization.canAccessProject,
   });
   const verifySocialSourceConversation = createSocialSourceConversationCheck<Request>({
@@ -3378,17 +3378,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       reportFailure: options.reportFailure,
     }),
     whatsappCompanyLineAdminRouter,
-    listNextcloudProjects: async (tenantId) => {
+    listLeafProjects: async (tenantId) => {
       await ready;
       const trustedTenantId = required('LEAF_TENANT_ID');
       if (tenantId !== trustedTenantId) throw new FoundationError('SESSION_INVALID');
-      return nextcloudProjectDirectory.listProjects(trustedTenantId);
+      return leafProjectDirectory.listProjects(trustedTenantId);
     },
-    listNextcloudProjectMembers: async (tenantId, projectId) => {
+    listLeafProjectMembers: async (tenantId, projectId) => {
       await ready;
       const trustedTenantId = required('LEAF_TENANT_ID');
       if (tenantId !== trustedTenantId) throw new FoundationError('SESSION_INVALID');
-      return nextcloudProjectDirectory.listMembers(trustedTenantId, projectId);
+      return leafProjectDirectory.listMembers(trustedTenantId, projectId);
     },
     resolveFilexPrincipal,
     authorizeFilexRole,

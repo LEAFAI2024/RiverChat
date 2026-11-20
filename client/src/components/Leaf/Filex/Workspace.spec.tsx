@@ -551,14 +551,14 @@ it('keeps the file browser mounted when FileX reports a listing error', async ()
 it('asks for a ready Group instead of remaining in an endless disabled-query loading state', () => {
   mockReady = false;
   mount();
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_files_project_required');
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_filex_files_project_required');
   expect(dataService.getFilexNativeSession).not.toHaveBeenCalled();
 });
 
 it('rechecks Group access explicitly after a context request failure without exposing file data', async () => {
   mockContextError = true;
   mount();
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_group_load_failed');
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_filex_group_load_failed');
   expect(screen.queryByTestId('native-filex')).not.toBeInTheDocument();
   fireEvent.click(screen.getByText('com_ui_retry'));
   await waitFor(() => expect(mockRefetchContext).toHaveBeenCalledTimes(1));
@@ -568,7 +568,7 @@ it('rechecks Group access explicitly after a context request failure without exp
 it('does not retry a locked login session or expose its files', () => {
   mockLocked = true;
   mount();
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_group_load_failed');
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_filex_group_load_failed');
   expect(screen.queryByText('com_ui_retry')).not.toBeInTheDocument();
   expect(dataService.getFilexNativeSession).not.toHaveBeenCalled();
 });

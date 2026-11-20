@@ -58,10 +58,10 @@ describe('company email handlers', () => {
     expect(denied.next).not.toHaveBeenCalled();
   });
 
-  it('does not grant access through the retired Nextcloud permission', async () => {
+  it('does not grant access without LEAF_EMAIL read permission', async () => {
     const { deps, handlers, req, res, next } = setup();
     deps.getRoleByName.mockResolvedValue({
-      permissions: { [PermissionTypes.NEXTCLOUD_EMAIL]: { USE: true, READ: true } },
+      permissions: {},
     } as never);
     await handlers.checkReadAccess(req as never, res as never, next);
     expect(res.status).toHaveBeenCalledWith(403);

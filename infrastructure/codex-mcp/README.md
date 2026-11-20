@@ -53,7 +53,7 @@ The existing Chat Projects model in this checkout is owner-private and has no pr
 
 The service scopes task IDs, status, cancellation, data directories, and audit records to the authenticated RiverChat user. Existing MCP group grants determine who can invoke the server; the service does not accept group IDs or user IDs as tool arguments. All business input must be supplied as files to the MCP call. The service has no PMS DB access, but it sends task descriptions and supplied files to the configured Codex model provider for inference.
 
-For file outputs, the MCP tool returns expiring signed links served by this service. An existing Nextcloud MCP can be enabled alongside it and the model may pass the resulting output to Nextcloud if that server's permissions permit; this repository currently contains no dedicated Nextcloud/WebDAV connector to reuse.
+For file outputs, the MCP tool returns expiring signed links served by this service. Other separately configured MCP servers may consume those links according to their own permissions; this repository does not provide a connector for them.
 
 ## Local checks
 

@@ -14,8 +14,8 @@ The current Email Connections control configures a generic MCP server per user. 
 
 ## Out of scope for this change
 
-- Enabling Nextcloud MCP or claiming that AI can read/send email. The current source has no mailbox-aware MCP tools or connector implementation.
-- Importing, migrating, or deleting existing Nextcloud Mail data.
+- Enabling a third-party MCP mail connector or claiming that AI can read/send email. The current source has no mailbox-aware MCP tools or connector implementation.
+- Importing, migrating, or deleting data from an existing external mail service.
 - Per-user API configuration, mailbox self-selection, or user-controlled connection settings.
 
 ## Acceptance

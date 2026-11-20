@@ -11,7 +11,7 @@ const mockGetRoleById = jest.fn((id: string) => ({
     ? {
         role: {
           ...mockRoles.find((r) => r._id === id),
-          permissions: { NEXTCLOUD_EMAIL: { USE: id === 'leaf' } },
+          permissions: { FILEX_FILES: { USE: id === 'leaf' } },
         },
       }
     : undefined,
@@ -33,7 +33,7 @@ jest.mock('./useLocalize', () => ({ __esModule: true, default: () => (key: strin
 jest.mock('./AuthContext', () => ({ useAuthContext: () => ({ user: { role: 'ADMIN' } }) }));
 
 it('requires an explicit scope for same-name roles and reads the selected ID', () => {
-  const { result } = renderHook(() => useRoleSelector(PermissionTypes.NEXTCLOUD_EMAIL, true));
+  const { result } = renderHook(() => useRoleSelector(PermissionTypes.FILEX_FILES, true));
   expect(result.current.isRoleReady).toBe(false);
   act(() => result.current.roleDropdownItems[1].onClick());
   expect(result.current.selectedRoleId).toBe('leaf');

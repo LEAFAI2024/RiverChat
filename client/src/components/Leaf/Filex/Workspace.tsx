@@ -302,7 +302,7 @@ export default function FilexWorkspace() {
   if (context.locked || context.isError || (bound && roomQuery.isError))
     return (
       <Alert variant="error" className="m-4">
-        <p>{localize('com_ui_nextcloud_group_load_failed')}</p>
+        <p>{localize('com_ui_filex_group_load_failed')}</p>
         {!context.locked && (
           <Button
             variant="outline"
@@ -332,7 +332,7 @@ export default function FilexWorkspace() {
   if (!ready || !groupId)
     return (
       <Alert variant="warning" className="m-4">
-        {localize('com_ui_nextcloud_files_project_required')}
+        {localize('com_ui_filex_files_project_required')}
       </Alert>
     );
   if (session.isLoading)

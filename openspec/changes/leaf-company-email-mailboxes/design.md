@@ -4,8 +4,8 @@
 
 - RiverChat has an admin API for groups and group membership. Group IDs are persisted Mongo ObjectIds and are used by the task/site selector.
 - The Email Connections setting currently configures a generic MCP server's per-user custom variables; it is not a company mailbox registry.
-- `NEXTCLOUD_EMAIL` role permissions and `MCP_SERVERS.USE` do not authorize access to a specific mailbox.
-- The Nextcloud MCP endpoint was previously observed returning 404 in a live environment, but that does not establish the current deployment state. This source tree has no mailbox-aware Nextcloud MCP tools.
+- Generic role permissions and `MCP_SERVERS.USE` do not authorize access to a specific mailbox.
+- The current source tree has no mailbox-aware third-party MCP mail tools.
 - The company WhatsApp line model has one current staff assignee, so its assignment cardinality is not appropriate for email groups with multiple authorized viewers.
 
 ## Domain model

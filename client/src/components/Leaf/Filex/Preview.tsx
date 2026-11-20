@@ -76,11 +76,11 @@ export default function Preview({
   const tooLarge = isAxiosError(content.error) && content.error.response?.status === 413;
   const resourceChanged = isAxiosError(content.error) && content.error.response?.status === 409;
   let errorKey:
-    | 'com_ui_nextcloud_file_content_failed'
-    | 'com_ui_nextcloud_file_too_large'
-    | 'com_ui_nextcloud_file_resource_changed' = 'com_ui_nextcloud_file_content_failed';
-  if (tooLarge) errorKey = 'com_ui_nextcloud_file_too_large';
-  if (resourceChanged) errorKey = 'com_ui_nextcloud_file_resource_changed';
+    | 'com_ui_filex_file_content_failed'
+    | 'com_ui_filex_file_too_large'
+    | 'com_ui_filex_file_resource_changed' = 'com_ui_filex_file_content_failed';
+  if (tooLarge) errorKey = 'com_ui_filex_file_too_large';
+  if (resourceChanged) errorKey = 'com_ui_filex_file_resource_changed';
 
   const actions = (
     <div className="flex shrink-0 gap-2">
@@ -114,7 +114,7 @@ export default function Preview({
       )}
       {!content.isError && objectUrl && !content.isLoading && !canPreview && (
         <p role="status" className="text-text-secondary py-6">
-          {localize('com_ui_nextcloud_file_preview_unavailable')}
+          {localize('com_ui_filex_file_preview_unavailable')}
         </p>
       )}
     </>

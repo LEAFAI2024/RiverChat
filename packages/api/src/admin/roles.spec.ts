@@ -386,8 +386,8 @@ describe('createAdminRolesHandlers', () => {
       { LEAF_EMAIL: { CREATE: true } },
       { LEAF_EMAIL: { UPDATE: true } },
       { LEAF_EMAIL: { DELETE: true } },
-      { NEXTCLOUD_EMAIL: { READ: 'true' } },
-      { NEXTCLOUD_FILES: { UNKNOWN_PERMISSION: true } },
+      { FILEX_FILES: { READ: 'true' } },
+      { FILEX_FILES: { UNKNOWN_PERMISSION: true } },
     ])('rejects invalid permissions before writing: %j', async (permissions) => {
       const role = mockRole();
       const deps = createDeps({ getRoleById: jest.fn().mockResolvedValue(role) });

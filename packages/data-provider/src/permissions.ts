@@ -14,9 +14,7 @@ export enum PermissionTypes {
   LEAF_EMAIL = 'LEAF_EMAIL',
   LEAF_VOICE = 'LEAF_VOICE',
   LEAF_WIKI = 'LEAF_WIKI',
-  NEXTCLOUD_EMAIL = 'NEXTCLOUD_EMAIL',
-  NEXTCLOUD_FILES = 'NEXTCLOUD_FILES',
-  NEXTCLOUD_CALENDAR = 'NEXTCLOUD_CALENDAR',
+  FILEX_FILES = 'FILEX_FILES',
   /**
    * Type for Prompt Permissions
    */
@@ -105,9 +103,7 @@ export const PERMISSION_TYPE_INTERFACE_FIELDS: Record<PermissionTypes, string> =
   [PermissionTypes.LEAF_EMAIL]: 'leafEmail',
   [PermissionTypes.LEAF_VOICE]: 'leafVoice',
   [PermissionTypes.LEAF_WIKI]: 'leafWiki',
-  [PermissionTypes.NEXTCLOUD_EMAIL]: 'nextcloudEmail',
-  [PermissionTypes.NEXTCLOUD_FILES]: 'nextcloudFiles',
-  [PermissionTypes.NEXTCLOUD_CALENDAR]: 'nextcloudCalendar',
+  [PermissionTypes.FILEX_FILES]: 'filexFiles',
   [PermissionTypes.PROMPTS]: 'prompts',
   [PermissionTypes.AGENTS]: 'agents',
   [PermissionTypes.BOOKMARKS]: 'bookmarks',
@@ -319,6 +315,7 @@ export const leafFeaturePermissionTypes = [
   PermissionTypes.LEAF_EMAIL,
   PermissionTypes.LEAF_VOICE,
   PermissionTypes.LEAF_WIKI,
+  PermissionTypes.FILEX_FILES,
 ] as const;
 export type LeafFeaturePermissionType = (typeof leafFeaturePermissionTypes)[number];
 export const leafFeaturePermissionsSchema = z.object({
@@ -341,9 +338,7 @@ export const permissionsSchema = z.object({
   [PermissionTypes.LEAF_EMAIL]: leafFeaturePermissionsSchema,
   [PermissionTypes.LEAF_VOICE]: leafFeaturePermissionsSchema,
   [PermissionTypes.LEAF_WIKI]: leafFeaturePermissionsSchema,
-  [PermissionTypes.NEXTCLOUD_EMAIL]: leafFeaturePermissionsSchema,
-  [PermissionTypes.NEXTCLOUD_FILES]: leafFeaturePermissionsSchema,
-  [PermissionTypes.NEXTCLOUD_CALENDAR]: leafFeaturePermissionsSchema,
+  [PermissionTypes.FILEX_FILES]: leafFeaturePermissionsSchema,
   [PermissionTypes.PROMPTS]: promptPermissionsSchema,
   [PermissionTypes.BOOKMARKS]: bookmarkPermissionsSchema,
   [PermissionTypes.MEMORIES]: memoryPermissionsSchema,

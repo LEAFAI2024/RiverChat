@@ -13,18 +13,6 @@ describe('loadDefaultInterface', () => {
     expect(interfaceConfig?.roundcubeUrl).toBe(roundcubeUrl);
   });
 
-  it('forwards the remaining Calendar URL to the authenticated startup config', async () => {
-    const nextcloud = {
-      calendarUrl: 'https://cloud.example.com/apps/calendar',
-    };
-    const interfaceConfig = await loadDefaultInterface({
-      config: { interface: { nextcloud } },
-      configDefaults: getConfigDefaults(),
-    });
-
-    expect(interfaceConfig?.nextcloud).toEqual(nextcloud);
-  });
-
   it('uses the schema default for URL auto-submit when not configured', async () => {
     const interfaceConfig = await loadDefaultInterface({
       config: {},

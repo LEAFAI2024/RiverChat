@@ -4,7 +4,6 @@ it.each([
   ['/email', 'leaf-email'],
   ['/email/', 'leaf-email'],
   ['/files', 'filex-files'],
-  ['/nextcloud/calendar', 'nextcloud-calendar'],
   ['/tasks/764/2061', 'leaf-tasks'],
   ['/tasksXYZ', undefined],
   ['/work-orders/764/1164', 'leaf-work-orders'],

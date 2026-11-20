@@ -8,7 +8,7 @@ The FileX v0.59.0 REST root, list, name search and metadata endpoints were verif
 the running service on 2026-11-08. The read-only assistant tools were deployed and visibly
 accepted on 2026-11-09. This D3 change adds project-scoped basic FileX login eligibility
 sync and the native FileX workspace; that source change is not yet deployed or accepted.
-Nextcloud Files retirement remains a separate batch.
+FileX is an independent document provider. Nextcloud calendar, settings, and permission surfaces have been removed.
 
 RiverChat syncs only the authenticated user's identity and basic FileX entry eligibility
 after a successful login. Eligibility uses the RiverChat FileX access right, current

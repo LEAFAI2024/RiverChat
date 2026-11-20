@@ -23,11 +23,11 @@ export default function FilexPage() {
   const { roles, user, roleLoadFailed, roleLoadRequestId, retryRoles } = useAuthContext();
   // Keep existing saved Files permissions effective during provider retirement.
   const canUse = useHasAccess({
-    permissionType: PermissionTypes.NEXTCLOUD_FILES,
+    permissionType: PermissionTypes.FILEX_FILES,
     permission: Permissions.USE,
   });
   const canRead = useHasAccess({
-    permissionType: PermissionTypes.NEXTCLOUD_FILES,
+    permissionType: PermissionTypes.FILEX_FILES,
     permission: Permissions.READ,
   });
   let content: ReactNode;

@@ -281,13 +281,11 @@ export type UpdatePermVars<T> = {
   updates: Partial<T>;
 };
 
-export type UpdateNextcloudRolePermissionsVars = {
+export type UpdateFilexRolePermissionsVars = {
   roleName: string;
   roleId?: string;
   permissionType:
-    | p.PermissionTypes.NEXTCLOUD_EMAIL
-    | p.PermissionTypes.NEXTCLOUD_FILES
-    | p.PermissionTypes.NEXTCLOUD_CALENDAR;
+    | p.PermissionTypes.FILEX_FILES;
   updates: Partial<p.TLeafFeaturePermissions>;
 };
 

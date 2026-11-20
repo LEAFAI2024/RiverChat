@@ -21,9 +21,7 @@ const RESOURCE_MANAGEMENT_FIELDS: Permissions[] = [
 const RESOURCE_PERMISSION_TYPES: PermissionTypes[] = [
   PermissionTypes.MCP_SERVERS,
   PermissionTypes.REMOTE_AGENTS,
-  PermissionTypes.NEXTCLOUD_EMAIL,
-  PermissionTypes.NEXTCLOUD_FILES,
-  PermissionTypes.NEXTCLOUD_CALENDAR,
+  PermissionTypes.FILEX_FILES,
 ];
 
 describe('roleDefaults', () => {
@@ -54,12 +52,8 @@ describe('roleDefaults', () => {
       });
     }
   });
-  it('enables Nextcloud Email and Files for admins and denies them to the default USER role', () => {
-    for (const permissionType of [
-      PermissionTypes.NEXTCLOUD_EMAIL,
-      PermissionTypes.NEXTCLOUD_FILES,
-      PermissionTypes.NEXTCLOUD_CALENDAR,
-    ]) {
+  it('enables FileX Files for admins and denies them to the default USER role', () => {
+    for (const permissionType of [PermissionTypes.FILEX_FILES]) {
       expect(roleDefaults[SystemRoles.ADMIN].permissions[permissionType]).toMatchObject({
         USE: true,
         READ: true,

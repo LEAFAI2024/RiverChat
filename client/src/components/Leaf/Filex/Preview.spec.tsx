@@ -92,7 +92,7 @@ it('does not frame unsupported content or add a download action', async () => {
     data: new Blob(['file'], { type: 'application/octet-stream' }),
   } as never);
   mountPreview();
-  expect(await screen.findByText('com_ui_nextcloud_file_preview_unavailable')).toBeInTheDocument();
+  expect(await screen.findByText('com_ui_filex_file_preview_unavailable')).toBeInTheDocument();
   expect(screen.queryByRole('link', { name: 'com_ui_download' })).not.toBeInTheDocument();
   expect(document.querySelector('iframe')).toBeNull();
   expect(document.querySelector('object')).toBeNull();
@@ -103,7 +103,7 @@ it.each(['text/html', 'image/svg+xml'])('does not embed %s with a PDF filename',
     data: new Blob(['<script>document.cookie</script>'], { type }),
   } as never);
   mountPreview();
-  expect(await screen.findByText('com_ui_nextcloud_file_preview_unavailable')).toBeInTheDocument();
+  expect(await screen.findByText('com_ui_filex_file_preview_unavailable')).toBeInTheDocument();
   expect(document.querySelector('object, iframe')).toBeNull();
 });
 
@@ -114,7 +114,7 @@ it('shows an error and can retry the file request', async () => {
     .mockResolvedValueOnce({ data: new Blob(['hello'], { type: 'text/plain' }) } as never);
   mountPreview();
   expect(await screen.findByRole('alert')).toHaveTextContent(
-    'com_ui_nextcloud_file_content_failed',
+    'com_ui_filex_file_content_failed',
   );
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
   const preview = await screen.findByTitle('Minutes.txt');
@@ -132,7 +132,7 @@ it('renders the route preview shell through loading, error, retry, and URL clean
 
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
   expect(await screen.findByRole('alert')).toHaveTextContent(
-    'com_ui_nextcloud_file_content_failed',
+    'com_ui_filex_file_content_failed',
   );
   expect(screen.getByRole('heading', { name: 'Minutes.txt' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'com_ui_filex_back_to_chat' })).toBeInTheDocument();
@@ -168,7 +168,7 @@ it('explains the configured size limit without exposing provider errors', async 
     message: 'secret provider details',
   });
   mountPreview();
-  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_nextcloud_file_too_large');
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_filex_file_too_large');
   expect(screen.queryByText('secret provider details')).not.toBeInTheDocument();
 });
 
@@ -179,7 +179,7 @@ it('requires refreshing the list instead of retrying a changed resource', async 
   });
   mountPreview();
   expect(await screen.findByRole('alert')).toHaveTextContent(
-    'com_ui_nextcloud_file_resource_changed',
+    'com_ui_filex_file_resource_changed',
   );
   expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
 });
@@ -192,7 +192,7 @@ it('shows the changed-resource error without retry in the direct route shell', a
   mountPreview(true);
 
   expect(await screen.findByRole('alert')).toHaveTextContent(
-    'com_ui_nextcloud_file_resource_changed',
+    'com_ui_filex_file_resource_changed',
   );
   expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
 });

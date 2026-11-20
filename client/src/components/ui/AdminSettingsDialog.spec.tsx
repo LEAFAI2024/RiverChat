@@ -63,13 +63,13 @@ describe('AdminSettingsDialog role loading safeguards', () => {
   function renderDialog(selectRoleById = false) {
     return render(
       <AdminSettingsDialog
-        permissionType={PermissionTypes.NEXTCLOUD_EMAIL}
-        sectionKey="com_ui_company_email"
+        permissionType={PermissionTypes.FILEX_FILES}
+        sectionKey="com_ui_filex_files"
         permissions={[
-          { permission: Permissions.USE, labelKey: 'com_ui_nextcloud_allow_use' },
-          { permission: Permissions.READ, labelKey: 'com_ui_nextcloud_allow_read' },
+          { permission: Permissions.USE, labelKey: 'com_ui_filex_allow_use' },
+          { permission: Permissions.READ, labelKey: 'com_ui_filex_allow_read' },
         ]}
-        menuId="nextcloud-role-dropdown"
+        menuId="filex-role-dropdown"
         mutation={mutation}
         selectRoleById={selectRoleById}
       />,
@@ -139,9 +139,9 @@ describe('AdminSettingsDialog role loading safeguards', () => {
       const activeMutation = useMutation(save);
       return (
         <AdminSettingsDialog
-          permissionType={PermissionTypes.NEXTCLOUD_EMAIL}
-          sectionKey="com_ui_company_email"
-          permissions={[{ permission: Permissions.USE, labelKey: 'com_ui_nextcloud_allow_use' }]}
+          permissionType={PermissionTypes.FILEX_FILES}
+          sectionKey="com_ui_filex_files"
+          permissions={[{ permission: Permissions.USE, labelKey: 'com_ui_filex_allow_use' }]}
           menuId="scope-role-dropdown"
           mutation={activeMutation}
           selectRoleById

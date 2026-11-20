@@ -146,28 +146,25 @@ export const useRemoveAdminRoleMemberByIdMutation = () => {
   );
 };
 
-export const useUpdateNextcloudRolePermissionsMutation = (
-  permissionType:
-    | t.PermissionTypes.NEXTCLOUD_EMAIL
-    | t.PermissionTypes.NEXTCLOUD_FILES
-    | t.PermissionTypes.NEXTCLOUD_CALENDAR,
+export const useUpdateFilexRolePermissionsMutation = (
+  permissionType: t.PermissionTypes.FILEX_FILES,
   options?: t.MutationOptions<
     { role: t.TRole },
-    Omit<t.UpdateNextcloudRolePermissionsVars, 'permissionType'>,
+    Omit<t.UpdateFilexRolePermissionsVars, 'permissionType'>,
     unknown,
     t.TError | undefined
   >,
 ): UseMutationResult<
   { role: t.TRole },
   t.TError | undefined,
-  Omit<t.UpdateNextcloudRolePermissionsVars, 'permissionType'>,
+  Omit<t.UpdateFilexRolePermissionsVars, 'permissionType'>,
   unknown
 > => {
   const queryClient = useQueryClient();
   const { onMutate, onSuccess, onError } = options ?? {};
   return useMutation(
     (variables) => {
-      return dataService.updateNextcloudRolePermissions({ ...variables, permissionType });
+      return dataService.updateFilexRolePermissions({ ...variables, permissionType });
     },
     {
       onSuccess: (data, variables, context) => {
@@ -180,7 +177,7 @@ export const useUpdateNextcloudRolePermissionsMutation = (
       onError: (...args) => {
         const error = args[0];
         if (error != null) {
-          console.error('Failed to update Nextcloud role permissions:', error);
+          console.error('Failed to update FileX role permissions:', error);
         }
         if (onError) {
           onError(...args);

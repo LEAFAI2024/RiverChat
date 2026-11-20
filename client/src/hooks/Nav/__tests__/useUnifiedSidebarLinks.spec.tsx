@@ -227,18 +227,12 @@ it.each(['ADMIN', 'USER'])('hides the four management entries from the %s sideba
 it('shows email and file links from their separate role access', () => {
   const auth = authFor('MANAGER');
   auth.roles.MANAGER.permissions[PermissionTypes.LEAF_EMAIL] = { USE: true, READ: true };
-  auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_FILES] = { USE: true, READ: true };
-  auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_CALENDAR] = {
-    USE: true,
-    READ: true,
-  };
+  auth.roles.MANAGER.permissions[PermissionTypes.FILEX_FILES] = { USE: true, READ: true };
   mockAuthContext.mockReturnValue(auth);
 
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
   expect(result.current.map(({ id }) => id)).toContain('leaf-email');
   expect(result.current.map(({ id }) => id)).toContain('filex-files');
-  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-files');
-  expect(result.current.map(({ id }) => id)).toContain('nextcloud-calendar');
   expect(result.current.find(({ id }) => id === 'leaf-email')?.title).toBe('com_ui_email_title');
   result.current.find(({ id }) => id === 'leaf-email')?.onClick?.();
   expect(mockNavigate).toHaveBeenCalledWith('/email');
@@ -248,7 +242,7 @@ it('shows email and file links from their separate role access', () => {
     USE: true,
     READ: false,
   };
-  updatedAuth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_FILES] = {
+  updatedAuth.roles.MANAGER.permissions[PermissionTypes.FILEX_FILES] = {
     USE: true,
     READ: true,
   };
@@ -256,7 +250,6 @@ it('shows email and file links from their separate role access', () => {
   rerender();
   expect(result.current.map(({ id }) => id)).not.toContain('leaf-email');
   expect(result.current.map(({ id }) => id)).toContain('filex-files');
-  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-files');
 });
 
 it('orders communication, work, and Browser links in their sidebar groups', async () => {
@@ -265,7 +258,7 @@ it('orders communication, work, and Browser links in their sidebar groups', asyn
   });
   const auth = authFor('MANAGER');
   auth.roles.MANAGER.permissions[PermissionTypes.LEAF_EMAIL] = { USE: true, READ: true };
-  auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_FILES] = { USE: true, READ: true };
+  auth.roles.MANAGER.permissions[PermissionTypes.FILEX_FILES] = { USE: true, READ: true };
   auth.roles.MANAGER.permissions[PermissionTypes.LEAF_CALENDAR] = { USE: true, READ: true };
   mockAuthContext.mockReturnValue(auth);
 
@@ -314,14 +307,12 @@ it('opens a River Chat before showing Browser when clicked outside chat', async 
   expect(mockNavigate).toHaveBeenCalledWith('/c/new');
 });
 
-it('uses the new calendar entry when the role has calendar access', () => {
+it('uses the LEAF calendar entry when the role has calendar access', () => {
   const auth = authFor('MANAGER');
   auth.roles.MANAGER.permissions[PermissionTypes.LEAF_CALENDAR] = { USE: true, READ: true };
-  auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_CALENDAR] = { USE: true, READ: true };
   mockAuthContext.mockReturnValue(auth);
   const { result } = renderHook(() => useUnifiedSidebarLinks());
   expect(result.current.map(({ id }) => id)).toContain('leaf-calendar');
-  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-calendar');
   result.current.find(({ id }) => id === 'leaf-calendar')?.onClick?.();
   expect(mockNavigate).toHaveBeenCalledWith('/calendar');
 });
@@ -345,7 +336,7 @@ it('shows Email to authenticated customers when Roundcube is configured, indepen
   expect(result.current.map(({ id }) => id)).not.toContain('leaf-email');
 });
 
-it('does not expose Nextcloud links when role data or permissions are missing', () => {
+it('does not expose feature links when role data or permissions are missing', () => {
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
   expect(result.current.map(({ id }) => id)).not.toContain('leaf-email');
   mockAuthContext.mockReturnValue({ ...authFor('USER'), roles: undefined });
@@ -500,12 +491,12 @@ it('opens Work Orders and retains the current detail route when already there', 
 
 it('opens the new FileX entry only with Files read access', () => {
   const auth = authFor('MANAGER');
-  auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_FILES] = { USE: true, READ: true };
+  auth.roles.MANAGER.permissions[PermissionTypes.FILEX_FILES] = { USE: true, READ: true };
   mockAuthContext.mockReturnValue(auth);
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
   result.current.find(({ id }) => id === 'filex-files')?.onClick?.();
   expect(mockNavigate).toHaveBeenCalledWith('/files');
-  auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_FILES] = { USE: true, READ: false };
+  auth.roles.MANAGER.permissions[PermissionTypes.FILEX_FILES] = { USE: true, READ: false };
   mockAuthContext.mockReturnValue({ ...auth });
   rerender();
   expect(result.current.map(({ id }) => id)).not.toContain('filex-files');

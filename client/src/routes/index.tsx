@@ -13,7 +13,6 @@ import {
 import WorkOrders, { LegacyWorkOrderRedirect } from '~/components/Leaf/WorkOrders';
 import { importWithRecovery, lazyWithRecovery } from '~/lib/assets/lazy';
 import WhatsAppWorkspace from '~/components/Leaf/WhatsApp/Workspace';
-import CalendarPage from '~/components/Leaf/Nextcloud/CalendarPage';
 import { OAuthSuccess, OAuthError } from '~/components/OAuth';
 import FeatureAccess from '~/components/Leaf/FeatureAccess';
 import EmailPage from '~/components/Leaf/Email/Workspace';
@@ -197,10 +196,6 @@ export const router = createBrowserRouter(
                   element: <EmailPage />,
                 },
                 { path: 'files', element: <FilesPage /> },
-                {
-                  path: 'nextcloud/calendar',
-                  element: <CalendarPage />,
-                },
                 {
                   path: 'tasks',
                   element: (

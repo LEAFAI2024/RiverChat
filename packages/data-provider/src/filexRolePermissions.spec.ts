@@ -1,4 +1,4 @@
-import { updateNextcloudRolePermissions } from './data-service';
+import { updateFilexRolePermissions } from './data-service';
 import { PermissionTypes } from './permissions';
 import request from './request';
 
@@ -11,18 +11,18 @@ const patch = jest.mocked(request.patch);
 
 beforeEach(() => jest.resetAllMocks());
 
-it('patches the selected Nextcloud role permission through the admin endpoint', async () => {
+it('patches the selected FileX role permission through the admin endpoint', async () => {
   patch.mockResolvedValue({ role: { name: 'Finance', permissions: {} } });
 
-  const result = await updateNextcloudRolePermissions({
+  const result = await updateFilexRolePermissions({
     roleName: 'Finance / AP',
     roleId: 'role/tenant?x=1',
-    permissionType: PermissionTypes.NEXTCLOUD_FILES,
+    permissionType: PermissionTypes.FILEX_FILES,
     updates: { READ: true },
   });
 
   expect(patch).toHaveBeenCalledWith('/api/admin/roles/by-id/role%2Ftenant%3Fx%3D1/permissions', {
-    permissions: { NEXTCLOUD_FILES: { READ: true } },
+    permissions: { FILEX_FILES: { READ: true } },
   });
   expect(result.role.name).toBe('Finance');
 });
@@ -32,10 +32,10 @@ it('propagates an admin role update failure instead of reporting a saved role', 
   patch.mockRejectedValue(failure);
 
   await expect(
-    updateNextcloudRolePermissions({
+    updateFilexRolePermissions({
       roleName: 'USER',
       roleId: 'role-1',
-      permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
+      permissionType: PermissionTypes.FILEX_FILES,
       updates: { USE: true },
     }),
   ).rejects.toBe(failure);
@@ -43,9 +43,9 @@ it('propagates an admin role update failure instead of reporting a saved role', 
 
 it('refuses a write without a selected role ID', async () => {
   await expect(
-    updateNextcloudRolePermissions({
+    updateFilexRolePermissions({
       roleName: 'USER',
-      permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
+      permissionType: PermissionTypes.FILEX_FILES,
       updates: { USE: true },
     }),
   ).rejects.toThrow();

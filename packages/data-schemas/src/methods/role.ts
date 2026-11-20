@@ -670,6 +670,42 @@ export function createRoleMethods(
   async function initializeRoles(): Promise<void> {
     const Role = mongoose.models.Role as Model<IRole>;
 
+    // Preserve existing FileX grants while removing the retired permission name.
+    // The raw collection is required because NEXTCLOUD_FILES is no longer in the schema.
+    // eslint-disable-next-line no-restricted-syntax -- migration reads an off-schema legacy permission before removing it.
+    const legacyFilexRoles = await Role.collection
+      .find({ 'permissions.NEXTCLOUD_FILES': { $exists: true } })
+      .project({ _id: 1, name: 1, __v: 1, 'permissions.NEXTCLOUD_FILES': 1, 'permissions.FILEX_FILES': 1 })
+      .toArray();
+    for (const legacyRole of legacyFilexRoles) {
+      const cache = deps.getCache?.(CacheKeys.ROLES);
+      await runRoleCacheMutation(cache, [legacyRole.name], async (assertLockOwnership) => {
+        // Re-read under the role lock so concurrent role edits are never overwritten.
+        // eslint-disable-next-line no-restricted-syntax -- exact role ID; legacy field is omitted from the current schema.
+        const current = await Role.collection.findOne({ _id: legacyRole._id });
+        const oldGrant = current?.permissions?.NEXTCLOUD_FILES;
+        if (oldGrant == null) return;
+        const update: Record<string, unknown> = {
+          $unset: { 'permissions.NEXTCLOUD_FILES': '' },
+          $inc: { __v: 1 },
+        };
+        if (current.permissions?.FILEX_FILES == null) {
+          update.$set = { 'permissions.FILEX_FILES': oldGrant };
+        }
+        await assertLockOwnership?.();
+        // eslint-disable-next-line no-restricted-syntax -- remove an off-schema permission using its exact role ID and version.
+        const result = await Role.collection.updateOne(
+          { _id: current._id, ...roleVersionFilter(current.__v) },
+          update,
+        );
+        if (result.matchedCount !== 1) {
+          throw new RoleCacheCoordinationError(
+            `Role "${current.name}" changed during FileX permission migration; retry initialization`,
+          );
+        }
+      });
+    }
+
     for (const roleName of [SystemRoles.ADMIN, SystemRoles.USER]) {
       await directory.run(roleName, async () => {
         const tenantId = getTenantId();

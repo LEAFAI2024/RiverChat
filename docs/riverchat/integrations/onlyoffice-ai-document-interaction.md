@@ -2,7 +2,7 @@
 
 ## Product requirements
 
-Applies to documents opened from RiverChat through Nextcloud and ONLYOFFICE: Word, Excel, and PowerPoint.
+Applies to documents opened from RiverChat through FileX and ONLYOFFICE: Word, Excel, and PowerPoint.
 
 - Keep a floating RiverChat chat surface available from the editor. Opening it must not resize or replace the document editing surface.
 - Track the editor's current target. For Word and PowerPoint, capture highlighted text when present and the active insertion target otherwise. For Excel, capture worksheet name, exact A1 range, and bounded cell values/formulas.

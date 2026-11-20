@@ -2140,8 +2140,8 @@ export function getRole(roleName: string): Promise<r.TRole> {
   return request.get(endpoints.getRole(roleName), bootstrapReadOptions);
 }
 
-export async function updateNextcloudRolePermissions(
-  variables: m.UpdateNextcloudRolePermissionsVars,
+export async function updateFilexRolePermissions(
+  variables: m.UpdateFilexRolePermissionsVars,
 ): Promise<{ role: r.TRole }> {
   if (!variables.roleId) {
     throw new Error('A role must be selected before saving permissions');

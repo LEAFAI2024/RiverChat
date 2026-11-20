@@ -46,7 +46,7 @@ it('does not render the Files layout when role access is denied', () => {
     </MemoryRouter>,
   );
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
-  expect(screen.queryByText('com_ui_nextcloud_data_not_connected')).toBeNull();
+  expect(screen.queryByText('com_ui_filex_data_not_connected')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_filex_back_to_chat' }));
   expect(screen.getByTestId('location')).toHaveTextContent('/c/new');
 });

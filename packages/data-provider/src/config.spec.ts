@@ -3095,20 +3095,6 @@ describe('history message cache limit', () => {
   });
 });
 
-describe('retired Nextcloud workspace configuration', () => {
-  it('strips retired app URLs while retaining the email configuration', () => {
-    const result = interfaceSchema.parse({
-      roundcubeUrl: 'https://mail.example.com',
-      nextcloud: {
-        filesUrl: 'https://cloud.example.com/apps/files',
-        calendarUrl: 'https://cloud.example.com/apps/calendar',
-      },
-    });
-    expect(result.roundcubeUrl).toBe('https://mail.example.com');
-    expect(result).not.toHaveProperty('nextcloud');
-  });
-});
-
 describe('workspace admission configuration', () => {
   it('preserves absent defaults and resolves an explicit admission policy', () => {
     expect(codeEnvironmentUserConfigSchema.parse({})).toEqual({});

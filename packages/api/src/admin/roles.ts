@@ -40,9 +40,7 @@ function inRoleScope<T>(role: IRole, fn: () => Promise<T>): Promise<T> {
 const systemRoleValues = new Set<string>(Object.values(SystemRoles));
 const validatedRolePermissionTypes = new Set<string>([
   ...leafFeaturePermissionTypes,
-  PermissionTypes.NEXTCLOUD_EMAIL,
-  PermissionTypes.NEXTCLOUD_FILES,
-  PermissionTypes.NEXTCLOUD_CALENDAR,
+  PermissionTypes.FILEX_FILES,
 ]);
 
 function validateLeafPermissions(

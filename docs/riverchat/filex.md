@@ -8,9 +8,10 @@ RiverChat-side code alone cannot restore E LIN's upload or complete the login sy
 ## Entry and authority
 
 `/files` opens the native FileX Explorer. RiverChat decides whether the signed-in user may
-enter FileX by checking the existing `NEXTCLOUD_FILES` USE/READ Access Right, current LEAF
+enter FileX by checking the existing `FILEX_FILES` USE/READ Access Right, current LEAF
 project membership, the project's FileX service setting, and exactly one configured FileX
-location. The legacy permission identifier remains so saved roles keep their access.
+location. Existing role grants are migrated from the retired permission identifier during
+role initialization.
 
 After native login succeeds, RiverChat starts a non-blocking identity sync for eligible
 projects. It calls FileX `/api/auth/me` with the stable RiverChat user ID in `X-Auth-User`

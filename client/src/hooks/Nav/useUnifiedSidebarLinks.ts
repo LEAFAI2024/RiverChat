@@ -95,19 +95,11 @@ export default function useUnifiedSidebarLinks() {
     permission: Permissions.READ,
   });
   const hasFilexAccess = useHasAccess({
-    permissionType: PermissionTypes.NEXTCLOUD_FILES,
+    permissionType: PermissionTypes.FILEX_FILES,
     permission: Permissions.USE,
   });
   const canReadFilex = useHasAccess({
-    permissionType: PermissionTypes.NEXTCLOUD_FILES,
-    permission: Permissions.READ,
-  });
-  const hasNextcloudCalendarAccess = useHasAccess({
-    permissionType: PermissionTypes.NEXTCLOUD_CALENDAR,
-    permission: Permissions.USE,
-  });
-  const canReadNextcloudCalendar = useHasAccess({
-    permissionType: PermissionTypes.NEXTCLOUD_CALENDAR,
+    permissionType: PermissionTypes.FILEX_FILES,
     permission: Permissions.READ,
   });
   /** Selector instead of the full conversation atom: the links only depend on
@@ -287,17 +279,6 @@ export default function useUnifiedSidebarLinks() {
             } satisfies NavLink,
           ]
         : []),
-      ...(!hasCalendarAccess && hasNextcloudCalendarAccess && canReadNextcloudCalendar
-        ? [
-            {
-              title: 'com_ui_nextcloud_calendar',
-              label: '',
-              icon: CalendarDays,
-              id: 'nextcloud-calendar',
-              onClick: () => navigate('/nextcloud/calendar'),
-            } satisfies NavLink,
-          ]
-        : []),
       ...(hasNotebookAccess
         ? [
             {
@@ -352,8 +333,6 @@ export default function useUnifiedSidebarLinks() {
     hasFilexAccess,
     canReadEmail,
     canReadFilex,
-    hasNextcloudCalendarAccess,
-    canReadNextcloudCalendar,
     isAuthenticated,
     insightsAccess?.access,
     insightsFeatureEnabled,
