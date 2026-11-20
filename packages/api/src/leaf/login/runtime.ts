@@ -88,7 +88,7 @@ import {
   prepareLeafRequestSession,
 } from './session';
 import {
-  calendarAppointmentCapabilityId,
+  calendarCapabilityIds,
   reportGenerationCapabilityId,
   workOrderQueryCapabilityId,
   whatsappMessageSendCapabilityId,
@@ -157,7 +157,6 @@ import { createAuthorizedWhatsAppConversationLinkResolver } from '../whatsapp/co
 import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
 import { createFilexCapabilityTools, requireFilexConversationGroup } from '../filex/runtime';
 import { createPrivateEmailStatusRouter, privateEmailStatusNoStore } from '../email/status';
-import { createCalendarAppointmentCapabilityResolver } from '../calendar/assistant-tools';
 import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
@@ -166,6 +165,7 @@ import { createVerifiedLeafIntegrationContextResolver } from './integrationPrinc
 import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
 import { canOpenOnlyOfficeFilex, createFilexIdentitySynchronizer } from '../filex';
 import { createWhatsAppActionGovernance } from '../../actionGovernance/whatsapp';
+import { createCalendarCapabilityResolvers } from '../calendar/assistant-tools';
 import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
 import { createPrivateEmailReadOnlySession } from '../email/readOnlySession';
 import { bindWhatsAppActionRequest } from '../../actionGovernance/request';
@@ -1948,25 +1948,41 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     // Install only on the primary, authenticated conversation request. Each
     // invocation renews identity and permission; the model never receives keys.
     const workToolsEnabled = options.env.LEAF_WORK_ASSISTANT_TOOLS === 'true';
-    let calendarCreateAllowed = false;
-    try {
-      await authorizeFeature(PermissionTypes.LEAF_CALENDAR, Permissions.CREATE);
-      calendarCreateAllowed = true;
-    } catch (error) {
-      if (!(error instanceof FoundationError) || error.code !== 'LEAF_FEATURE_DENIED') throw error;
-    }
+    const calendarOperationPermissions = [
+      { operation: 'list', permission: Permissions.READ },
+      { operation: 'create', permission: Permissions.CREATE },
+      { operation: 'update', permission: Permissions.UPDATE },
+      { operation: 'delete', permission: Permissions.DELETE },
+    ] as const;
+    const calendarAllowedOperations = (
+      await Promise.all(
+        calendarOperationPermissions.map(async ({ operation, permission }) => {
+          try {
+            await authorizeFeature(PermissionTypes.LEAF_CALENDAR, permission);
+            return operation;
+          } catch (error) {
+            if (error instanceof FoundationError && error.code === 'LEAF_FEATURE_DENIED')
+              return undefined;
+            throw error;
+          }
+        }),
+      )
+    ).filter(
+      (operation): operation is (typeof calendarOperationPermissions)[number]['operation'] =>
+        operation !== undefined,
+    );
+    const calendarCreateAllowed = calendarAllowedOperations.includes('create');
+    res.locals.leafCalendarAllowedOperations = calendarAllowedOperations;
     res.locals.leafCalendarAppointmentEnabled = calendarCreateAllowed;
     const capabilityScope =
-      workToolsEnabled || res.locals.leafPrivateEmailMcpPort || calendarCreateAllowed
+      workToolsEnabled || res.locals.leafPrivateEmailMcpPort || calendarAllowedOperations.length > 0
         ? installRequestCapabilityScope(res.locals, getWorkSessionId)
         : undefined;
     const capabilityResolvers = capabilityScope?.resolvers ?? new Map<string, CapabilityResolver>();
     if (!capabilityScope) res.locals.leafCapabilityResolvers = capabilityResolvers;
-    if (calendarCreateAllowed) {
-      capabilityResolvers.set(
-        calendarAppointmentCapabilityId,
-        createCalendarAppointmentCapabilityResolver(getWorkSessionId, authorizeFeature),
-      );
+    const calendarResolvers = createCalendarCapabilityResolvers(getWorkSessionId, authorizeFeature);
+    for (const operation of ['list', 'create', 'update', 'delete'] as const) {
+      capabilityResolvers.set(calendarCapabilityIds[operation], calendarResolvers[operation]);
     }
     if (workToolsEnabled) {
       if (options.env.LEAF_ALL_MCP_TOOLS === 'true' && options.env.LEAF_WORK_MCP_URL) {

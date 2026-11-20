@@ -240,6 +240,7 @@ async function createWorkRuntimeFixture(
     workSourceEnabled?: boolean;
     workToolsEnabled?: boolean;
     emailToolsEnabled?: boolean;
+    calendarActions?: Array<'READ' | 'CREATE' | 'UPDATE' | 'DELETE'>;
     draftReadRedeemRouter?: import('express').Router;
     reportSourceApiEnabled?: boolean;
     reportSourceApiLocalOnly?: boolean;
@@ -556,6 +557,15 @@ async function createWorkRuntimeFixture(
       CREATE: false,
       UPDATE: false,
       DELETE: false,
+    };
+  }
+  if (options.calendarActions) {
+    userRole.permissions[PermissionTypes.LEAF_CALENDAR] = {
+      USE: true,
+      READ: options.calendarActions.includes('READ'),
+      CREATE: options.calendarActions.includes('CREATE'),
+      UPDATE: options.calendarActions.includes('UPDATE'),
+      DELETE: options.calendarActions.includes('DELETE'),
     };
   }
   if (options.whatsappReadAllowed === true) {
@@ -1537,6 +1547,51 @@ it('continues to install the Hub for enabled work tools without private Email', 
     expect(fixture.response.locals.leafPrivateEmailMcpPort).toBeUndefined();
     expect(fixture.response.locals.leafCapabilityScope).toBeDefined();
     expect(fixture.response.locals.leafCapabilityHubPort).toBeDefined();
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+it('registers each authorized Calendar action in the request Hub', async () => {
+  const fixture = await createWorkRuntimeFixture(() => false, {
+    workToolsEnabled: false,
+    calendarActions: ['READ', 'CREATE', 'UPDATE', 'DELETE'],
+  });
+  try {
+    const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+    await expect(port('901', 'list')).resolves.toEqual({
+      capabilities: [
+        { id: 'rc.calendar.personal.read', revision: 1 },
+        { id: 'rc.calendar.personal.create', revision: 1 },
+        { id: 'rc.calendar.personal.update', revision: 1 },
+        { id: 'rc.calendar.personal.delete', revision: 1 },
+      ],
+    });
+    expect(fixture.response.locals.leafCalendarAllowedOperations).toEqual([
+      'list',
+      'create',
+      'update',
+      'delete',
+    ]);
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+it('installs the request Hub for read-only Calendar access without advertising writes', async () => {
+  const fixture = await createWorkRuntimeFixture(() => false, {
+    workToolsEnabled: false,
+    calendarActions: ['READ'],
+  });
+  try {
+    const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+    await expect(port('901', 'list')).resolves.toEqual({
+      capabilities: [{ id: 'rc.calendar.personal.read', revision: 1 }],
+    });
+    await expect(port('901', 'rc.calendar.personal.create')).rejects.toMatchObject({
+      code: 'LEAF_FEATURE_DENIED',
+    });
+    expect(fixture.response.locals.leafCalendarAppointmentEnabled).toBe(false);
   } finally {
     await fixture.dispose();
   }

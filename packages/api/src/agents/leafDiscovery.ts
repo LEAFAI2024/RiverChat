@@ -3,7 +3,10 @@ import type { GenericTool, LCToolRegistry, LCTool } from '@librechat/agents';
 
 const directlyAvailableRequestTools = new Set([
   'leaf_personal_contact_from_business_card',
+  'leaf_calendar_list_appointments',
   'leaf_calendar_set_appointment',
+  'leaf_calendar_update_appointment',
+  'leaf_calendar_delete_appointment',
   'leaf_private_email_search',
   'leaf_private_email_message_read',
   'leaf_private_email_draft',

@@ -66,6 +66,7 @@ import type { ResolveLinkedInstructions, LinkedInstructionsFacts } from './instr
 import type { LCAvailableTools, RequestScopedMCPConnectionStore } from '../mcp/types';
 import type { WhatsAppCompanyLineReadPort } from '../leaf/whatsapp/assistant-tools';
 import type { ContentTraversalLimitError } from '../protection/adapters/nested';
+import type { CalendarCapabilityAction } from '../leaf/capabilities/catalog';
 import type { SkillContentInput } from '../protection/adapters/submissions';
 import type { PersonalContactAssistantPort } from './personalContactTools';
 import type { LeafCapabilityHubPort } from '../leaf/capabilities/catalog';
@@ -137,10 +138,6 @@ import {
   tencentMemoryInstructions,
 } from '../memory/tencent/tools';
 import {
-  createCalendarAppointmentPort,
-  createCalendarAppointmentTool,
-} from '../leaf/calendar/assistant-tools';
-import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
 } from '../projects/context';
@@ -158,6 +155,7 @@ import { createConfiguredContentInspector, inspectContent } from '../protection/
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { createWorkspaceTools, masterWorkspaceInstructions } from '../workspace/tools';
 import { createWhatsAppCrsScorer } from '../actionGovernance/whatsappCrsScoring';
+import { createCalendarAssistantTools } from '../leaf/calendar/assistant-tools';
 import { requireRequestCapabilityScope } from '../leaf/capabilities/request';
 import { createPrivateEmailCapabilities } from '../leaf/email/capabilities';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
@@ -1113,7 +1111,10 @@ export interface InitializeAgentParams {
  * getConvoFiles not yet in data-schemas but included here for consistency
  */
 export interface InitializeAgentDbMethods extends EndpointDbMethods {
+  listCalendarEvents?: CalendarMethods['listCalendarEvents'];
   createCalendarEvent?: CalendarMethods['createCalendarEvent'];
+  updateCalendarEvent?: CalendarMethods['updateCalendarEvent'];
+  removeCalendarEvent?: CalendarMethods['removeCalendarEvent'];
   /**
    * Names of every MCP server the user can reach (operator config + user DB).
    * Consulted by the legacy-key heal ONLY when a configured name needs
@@ -2396,7 +2397,7 @@ export async function initializeAgent(
   let structuredTools = loadedStructuredTools ?? [];
   const privateEmailExecutionTools: StructuredToolInterface[] = [];
   const personalContactExecutionTools: StructuredToolInterface[] = [];
-  let calendarAppointmentTool: StructuredToolInterface | undefined;
+  const calendarExecutionTools: StructuredToolInterface[] = [];
   const trustedCodeExecutionContext = loadedCodeExecutionContext ?? codeExecutionContext;
   const attachedWorkspaceOperations =
     trustedCodeExecutionContext.environmentType === 'attached'
@@ -2595,26 +2596,67 @@ export async function initializeAgent(
             maxToolResultCharsResolved,
           )
         : [];
+    const calendarActions = new Set<CalendarCapabilityAction>([
+      'list',
+      'create',
+      'update',
+      'delete',
+    ]);
+    const allowedCalendarOperations = Array.isArray(res.locals.leafCalendarAllowedOperations)
+      ? res.locals.leafCalendarAllowedOperations.filter(
+          (operation: unknown): operation is CalendarCapabilityAction =>
+            typeof operation === 'string' &&
+            calendarActions.has(operation as CalendarCapabilityAction),
+        )
+      : [];
+    const leafCalendarScope = res.locals.leafScope as
+      | { type?: unknown; groupIds?: unknown }
+      | undefined;
+    const calendarGroupId =
+      leafCalendarScope?.type === 'single' &&
+      Array.isArray(leafCalendarScope.groupIds) &&
+      leafCalendarScope.groupIds.length === 1 &&
+      typeof leafCalendarScope.groupIds[0] === 'string' &&
+      /^[1-9][0-9]*$/.test(leafCalendarScope.groupIds[0])
+        ? leafCalendarScope.groupIds[0]
+        : undefined;
+    const calendarMethods =
+      typeof db.listCalendarEvents === 'function' &&
+      typeof db.createCalendarEvent === 'function' &&
+      typeof db.updateCalendarEvent === 'function' &&
+      typeof db.removeCalendarEvent === 'function'
+        ? {
+            listCalendarEvents: db.listCalendarEvents,
+            createCalendarEvent: db.createCalendarEvent,
+            updateCalendarEvent: db.updateCalendarEvent,
+            removeCalendarEvent: db.removeCalendarEvent,
+          }
+        : undefined;
     if (
       req.user?.id &&
-      res &&
-      typeof db.createCalendarEvent === 'function' &&
-      res.locals.leafCalendarAppointmentEnabled === true
+      allowedCalendarOperations.length > 0 &&
+      calendarGroupId &&
+      calendarMethods
     ) {
-      const authorizeCalendar = getLeafFeatureAuthorizer(res);
-      const calendarMethods = { createCalendarEvent: db.createCalendarEvent };
-      calendarAppointmentTool = createCalendarAppointmentTool(
-        createCalendarAppointmentPort(
-          calendarMethods,
-          { userId: req.user.id, tenantId: resolveNativeOwnerTenantId(user) },
-          authorizeCalendar,
-          runAsSystem,
-        ),
-      );
-      workTools.push(calendarAppointmentTool);
+      const capabilityScope = requireRequestCapabilityScope(res.locals);
+      const calendarTools = createCalendarAssistantTools({
+        actions: allowedCalendarOperations,
+        methods: calendarMethods,
+        scope: { userId: req.user.id, tenantId: resolveNativeOwnerTenantId(user) },
+        authorize: getLeafFeatureAuthorizer(res),
+        authorizeCapability: (capabilityId) =>
+          capabilityScope.outbound(capabilityId)(calendarGroupId),
+        runStorage: runAsSystem,
+      });
+      for (const operation of allowedCalendarOperations) {
+        const calendarTool = calendarTools[operation];
+        if (!calendarTool) continue;
+        calendarExecutionTools.push(calendarTool);
+        workTools.push(calendarTool);
+      }
       appendAdditionalInstructions(
         agent,
-        'For requests to add an appointment to the user’s personal Calendar, use the available leaf_calendar_set_appointment tool directly. Ask for missing date, start time, end time or duration, or timezone instead of guessing. Report success only after the tool confirms creation.',
+        'Use the available RiverChat personal Calendar tool that matches the requested action. For a full count or complete list over a time range, follow every nextCursor until none remains; never report a partial page as a total. Ask for missing dates, times, timezone, event ID, or revision instead of guessing. Update and delete must use the exact event revision returned by Calendar. Calendar events are personal and separate from Tasks and Work Orders.',
       );
     }
     const messengerHubSendPort = res.locals?.leafMessengerHubSendPort as
@@ -2932,7 +2974,7 @@ export async function initializeAgent(
     const discovery = discoverLeafTools(structuredTools, toolRegistry, toolDefinitions, [
       ...privateEmailExecutionTools,
       ...personalContactExecutionTools,
-      ...(calendarAppointmentTool ? [calendarAppointmentTool] : []),
+      ...calendarExecutionTools,
     ]);
     toolRegistry = discovery.registry;
     toolDefinitions = discovery.definitions;

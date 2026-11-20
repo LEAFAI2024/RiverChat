@@ -37,6 +37,30 @@ it('exposes the business-card tool directly only when it is the authorized reque
   expect(untrusted.registry.get(authorized.name)?.defer_loading).toBe(true);
 });
 
+it('exposes Calendar tools directly only when they are authorized request-scoped instances', () => {
+  const names = [
+    'leaf_calendar_list_appointments',
+    'leaf_calendar_set_appointment',
+    'leaf_calendar_update_appointment',
+    'leaf_calendar_delete_appointment',
+  ];
+  const authorized = names.map((name) =>
+    tool(async () => 'unused', {
+      name,
+      description: 'Calendar operation',
+      schema: z.object({}),
+    }),
+  );
+  const direct = discoverLeafTools(authorized, undefined, [], authorized);
+  expect(direct.tools).toEqual(authorized);
+  expect(direct.registry.size).toBe(0);
+
+  const untrusted = discoverLeafTools(authorized, undefined, [], []);
+  expect(untrusted.tools).toContainEqual(expect.objectContaining({ name: 'tool_search' }));
+  expect(untrusted.tools).not.toContain(authorized[0]);
+  for (const name of names) expect(untrusted.registry.get(name)?.defer_loading).toBe(true);
+});
+
 it('discovers authorized tools without executing them or changing their schemas', async () => {
   const invoke = jest.fn().mockResolvedValue('recorded');
   const work = tool(invoke, {
