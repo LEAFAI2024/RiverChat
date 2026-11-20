@@ -7,7 +7,8 @@ RUN git init && \
     git checkout --detach FETCH_HEAD && \
     test "$(git rev-parse HEAD)" = a4f23eef7395473931e3a44c93eacd6ebebdc313
 COPY wacli-avatar.patch /tmp/wacli-avatar.patch
-RUN git apply --check /tmp/wacli-avatar.patch && git apply /tmp/wacli-avatar.patch && rm /tmp/wacli-avatar.patch
+RUN sed -i 's/\r$//' /tmp/wacli-avatar.patch && \
+    git apply --check /tmp/wacli-avatar.patch && git apply /tmp/wacli-avatar.patch && rm /tmp/wacli-avatar.patch
 ENV GOMAXPROCS=2
 RUN go mod download
 COPY wacli-protocol.patch /tmp/wacli-protocol.patch
