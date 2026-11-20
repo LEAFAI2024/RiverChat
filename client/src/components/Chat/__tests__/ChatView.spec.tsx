@@ -3,8 +3,12 @@ import '@testing-library/jest-dom';
 import { dataService } from 'librechat-data-provider';
 import { Provider as JotaiProvider, createStore, useSetAtom } from 'jotai';
 import type { TMessage } from 'librechat-data-provider';
+import {
+  browserViewerConversationAtom,
+  browserViewerStateAtom,
+  browserWorkspaceOpenAtom,
+} from '../browser/state';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
-import { browserViewerStateAtom, browserWorkspaceOpenAtom } from '../browser/state';
 import { act, fireEvent, render, screen, waitFor } from 'test/layout-test-utils';
 import { useResumeOnLoad } from '~/hooks';
 import ChatView from '../ChatView';
@@ -104,23 +108,36 @@ jest.mock('../browser/Panel', () => ({
     onStartBrowser,
     onClose,
     onEndSession,
+    startOnOpen,
+    onStartIntentConsumed,
+    openFailed,
   }: {
     conversationId: string;
     browserRunId?: string;
-    onStartBrowser: (url: string) => boolean | Promise<boolean>;
+    onStartBrowser: (url: string, replaceEndedRun?: boolean) => boolean | Promise<boolean>;
     onClose: () => void;
     onEndSession?: () => Promise<void>;
+    startOnOpen?: boolean;
+    onStartIntentConsumed?: () => void;
+    openFailed?: boolean;
   }) => (
     <div
       data-testid="browser-panel"
       data-conversation-id={conversationId}
       data-browser-run-id={browserRunId}
+      data-start-on-open={String(startOnOpen === true)}
+      data-open-failed={String(openFailed === true)}
     >
       <button
         data-testid="start-browser"
         onClick={() => void onStartBrowser('https://example.com')}
       />
+      <button
+        data-testid="retry-browser-start"
+        onClick={() => void onStartBrowser('https://duckduckgo.com/', true)}
+      />
       <button data-testid="close-browser" onClick={onClose} />
+      <button data-testid="consume-browser-start-intent" onClick={onStartIntentConsumed} />
       {onEndSession && (
         <button data-testid="end-browser" onClick={() => void onEndSession().catch(() => {})} />
       )}
@@ -253,6 +270,48 @@ describe('ChatView Browser panel workspace', () => {
     attach.mockRestore();
   });
 
+  test('does not open Browser on chat mount and opens it only after an explicit viewer action', async () => {
+    const beginBrowserRun = jest.spyOn(dataService, 'beginBrowserRun');
+    const store = createStore();
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    expect(screen.queryByTestId('browser-panel')).not.toBeInTheDocument();
+    expect(store.get(browserViewerStateAtom)).toBeNull();
+    expect(beginBrowserRun).not.toHaveBeenCalled();
+
+    act(() => store.set(browserViewerConversationAtom, 'new'));
+    const panel = await screen.findByTestId('browser-panel');
+    expect(panel).toHaveAttribute('data-start-on-open', 'true');
+    expect(store.get(browserViewerStateAtom)?.startOnOpen).toBe(true);
+    fireEvent.click(screen.getByTestId('consume-browser-start-intent'));
+    expect(panel).toHaveAttribute('data-start-on-open', 'false');
+    expect(beginBrowserRun).not.toHaveBeenCalled();
+    beginBrowserRun.mockRestore();
+  });
+
+  test('does not start an existing Browser session again when explicitly reopening its viewer', async () => {
+    const beginBrowserRun = jest.spyOn(dataService, 'beginBrowserRun');
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'run-1' });
+    act(() => store.set(browserViewerConversationAtom, 'new'));
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    const panel = await screen.findByTestId('browser-panel');
+    expect(panel).toHaveAttribute('data-start-on-open', 'true');
+    expect(beginBrowserRun).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('consume-browser-start-intent'));
+    expect(panel).toHaveAttribute('data-start-on-open', 'false');
+    beginBrowserRun.mockRestore();
+  });
+
   test('keeps the panel visible when directly opening the Browser fails', async () => {
     const beginBrowserRun = jest
       .spyOn(dataService, 'beginBrowserRun')
@@ -274,6 +333,42 @@ describe('ChatView Browser panel workspace', () => {
     expect(screen.getByTestId('browser-panel')).toBeInTheDocument();
     expect(screen.getByTestId('end-browser')).toBeInTheDocument();
     expect(store.get(browserViewerStateAtom)).toEqual({ conversationId: 'new' });
+    beginBrowserRun.mockRestore();
+  });
+
+  test('replaces an allocated run when retrying a failed Browser startup', async () => {
+    const beginBrowserRun = jest
+      .spyOn(dataService, 'beginBrowserRun')
+      .mockRejectedValueOnce({
+        response: {
+          status: 503,
+          data: { code: 'BROWSER_RUN_UNAVAILABLE', browserRunId: 'failed-run' },
+        },
+      })
+      .mockResolvedValueOnce({
+        runId: 'replacement-run',
+        leaseExpiresAt: '2099-01-01T00:00:00Z',
+        policyRevision: 'rev-2',
+      });
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new' });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('start-browser'));
+    await waitFor(() => expect(store.get(browserViewerStateAtom)?.openFailed).toBe(true));
+    expect(screen.getByTestId('browser-panel')).toHaveAttribute('data-open-failed', 'true');
+
+    fireEvent.click(screen.getByTestId('retry-browser-start'));
+    await waitFor(() =>
+      expect(store.get(browserViewerStateAtom)?.browserRunId).toBe('replacement-run'),
+    );
+    expect(store.get(browserViewerStateAtom)?.openFailed).toBeUndefined();
+    expect(beginBrowserRun).toHaveBeenCalledTimes(2);
     beginBrowserRun.mockRestore();
   });
 

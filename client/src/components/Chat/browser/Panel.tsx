@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
@@ -115,6 +115,9 @@ export function BrowserViewerPanel({
   onClose,
   onEndSession,
   onStartBrowser,
+  startOnOpen = false,
+  onStartIntentConsumed,
+  openFailed = false,
   onReplyToAssistant,
 }: {
   conversationId: string;
@@ -125,6 +128,9 @@ export function BrowserViewerPanel({
   onClose: () => void;
   onEndSession?: () => Promise<void>;
   onStartBrowser: (url: string, replaceEndedRun?: boolean) => boolean | Promise<boolean>;
+  startOnOpen?: boolean;
+  onStartIntentConsumed?: () => void;
+  openFailed?: boolean;
   onReplyToAssistant: (message: string) => boolean;
 }) {
   const localize = useLocalize();
@@ -146,6 +152,26 @@ export function BrowserViewerPanel({
   const autoStarted = useRef(false);
   const startRef = useRef(onStartBrowser);
   startRef.current = onStartBrowser;
+  const startRequestedBrowser = useCallback(
+    (options: { replaceFailedRun?: boolean; reconnectAfterStart?: boolean } = {}) => {
+      if (starting.current) return;
+      starting.current = true;
+      setStartInFlight(true);
+      setStatus('loading');
+      void Promise.resolve()
+        .then(() => startRef.current('https://duckduckgo.com/', options.replaceFailedRun))
+        .then((ok) => {
+          if (!ok) setStatus('error');
+          else if (options.reconnectAfterStart) setRetry((value) => value + 1);
+        })
+        .catch(() => setStatus('error'))
+        .finally(() => {
+          starting.current = false;
+          setStartInFlight(false);
+        });
+    },
+    [],
+  );
   const access = useRef<ViewerAccess>();
   const connectViewer = useRef<() => void>(() => undefined);
   const controlTimeout = useRef<number>();
@@ -493,21 +519,17 @@ export function BrowserViewerPanel({
   const controlCopy = localize(controlCopyKeys[controlStatus]);
 
   useEffect(() => {
-    if (status !== 'idle' || autoStarted.current || browserRunId || createdAt != null) return;
+    if (
+      autoStarted.current ||
+      !startOnOpen ||
+      (!browserRunId && createdAt != null) ||
+      (!browserRunId && status !== 'idle')
+    )
+      return;
     autoStarted.current = true;
-    starting.current = true;
-    setStartInFlight(true);
-    setStatus('loading');
-    void Promise.resolve(startRef.current('https://duckduckgo.com/'))
-      .then((ok) => {
-        if (!ok) setStatus('error');
-      })
-      .catch(() => setStatus('error'))
-      .finally(() => {
-        starting.current = false;
-        setStartInFlight(false);
-      });
-  }, [status, browserRunId, createdAt]);
+    onStartIntentConsumed?.();
+    if (!browserRunId) startRequestedBrowser();
+  }, [status, browserRunId, createdAt, startOnOpen, onStartIntentConsumed, startRequestedBrowser]);
 
   useEffect(() => {
     if (!queuedUrl || startInFlight || !browserRunId) return;
@@ -888,8 +910,15 @@ export function BrowserViewerPanel({
                     size="sm"
                     onClick={() => {
                       if (!browserRunId && createdAt == null) {
-                        autoStarted.current = false;
-                        setStatus('idle');
+                        startRequestedBrowser();
+                        return;
+                      }
+                      if (browserRunId && openFailed) {
+                        startRequestedBrowser({ replaceFailedRun: true });
+                        return;
+                      }
+                      if (browserRunId && initialNavigationFailed) {
+                        startRequestedBrowser({ reconnectAfterStart: true });
                         return;
                       }
                       setStatus('loading');
