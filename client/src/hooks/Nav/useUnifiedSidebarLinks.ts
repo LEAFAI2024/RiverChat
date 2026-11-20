@@ -1,6 +1,6 @@
-import { useMemo } from 'react';
-import { useSetAtom } from 'jotai';
+import { useEffect, useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
+import { useSetAtom, useStore } from 'jotai';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { dataService, QueryKeys } from 'librechat-data-provider';
@@ -28,9 +28,13 @@ import {
 } from 'lucide-react';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
+import {
+  browserViewerConversationAtom,
+  browserViewerOpenRevisionAtom,
+  browserViewerStateAtom,
+} from '~/components/Chat/browser/state';
 import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
-import { browserViewerConversationAtom } from '~/components/Chat/browser/state';
 import { getActiveRouteLinkId } from '~/components/UnifiedSidebar/route';
 import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
@@ -45,6 +49,30 @@ export default function useUnifiedSidebarLinks() {
   const navigate = useNavigate();
   const location = useLocation();
   const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
+  const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
+  const browserStore = useStore();
+  const routeSnapshot = useMemo(
+    () => ({
+      pathname: location.pathname,
+      browser: browserStore.get(browserViewerStateAtom),
+      revision: browserStore.get(browserViewerOpenRevisionAtom),
+    }),
+    [browserStore, location.pathname],
+  );
+  useEffect(() => {
+    const browserAtRouteChange = routeSnapshot.browser;
+    if (!browserAtRouteChange || browserAtRouteChange.hidden) return;
+    const chat = routeSnapshot.pathname.match(/^\/c\/([^/]+)/);
+    const isDraft = browserAtRouteChange.conversationId === 'new';
+    if (chat && (chat[1] === encodeURIComponent(browserAtRouteChange.conversationId) || isDraft))
+      return;
+    if (browserStore.get(browserViewerOpenRevisionAtom) !== routeSnapshot.revision) return;
+    setBrowserViewerState((current) =>
+      current?.conversationId === browserAtRouteChange.conversationId && !current.hidden
+        ? { ...current, hidden: true }
+        : current,
+    );
+  }, [browserStore, routeSnapshot, setBrowserViewerState]);
   const browserViewerConfig = useQuery({
     queryKey: [QueryKeys.browserViewer],
     queryFn: ({ signal }) => dataService.getBrowserViewerConfig(signal),

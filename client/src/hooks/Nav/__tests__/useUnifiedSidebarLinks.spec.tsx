@@ -1,8 +1,14 @@
+import { useLayoutEffect } from 'react';
+import { getDefaultStore } from 'jotai';
 import { NotebookPen } from 'lucide-react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
 import { cleanup, renderHook as renderTestHook, waitFor } from '@testing-library/react';
 import type { NavLink } from '~/common';
+import {
+  browserViewerConversationAtom,
+  browserViewerStateAtom,
+} from '~/components/Chat/browser/state';
 import useUnifiedSidebarLinks from '../useUnifiedSidebarLinks';
 import { AuthContext } from '~/hooks/AuthContext';
 
@@ -101,6 +107,107 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
+});
+
+it('keeps the same run hidden when leaving chat and returning', () => {
+  const browserStore = getDefaultStore();
+  mockPathname = '/c/conversation-1';
+  browserStore.set(browserViewerStateAtom, {
+    conversationId: 'conversation-1',
+    browserRunId: 'run-1',
+  });
+  const { rerender } = renderHook(() => useUnifiedSidebarLinks());
+
+  mockPathname = '/email';
+  rerender();
+  expect(browserStore.get(browserViewerConversationAtom)).toBeNull();
+  mockPathname = '/c/conversation-1';
+  rerender();
+  expect(browserStore.get(browserViewerConversationAtom)).toBeNull();
+  browserStore.set(browserViewerConversationAtom, 'conversation-1');
+  expect(browserStore.get(browserViewerStateAtom)?.browserRunId).toBe('run-1');
+  browserStore.set(browserViewerStateAtom, null);
+});
+
+it('keeps a running browser hidden when switching conversations and returning', () => {
+  const browserStore = getDefaultStore();
+  mockPathname = '/c/conversation-1';
+  browserStore.set(browserViewerStateAtom, {
+    conversationId: 'conversation-1',
+    browserRunId: 'run-1',
+  });
+  const { rerender } = renderHook(() => useUnifiedSidebarLinks());
+  mockPathname = '/c/conversation-2';
+  rerender();
+  mockPathname = '/c/conversation-1';
+  rerender();
+  expect(browserStore.get(browserViewerConversationAtom)).toBeNull();
+  browserStore.set(browserViewerStateAtom, null);
+});
+
+it('hides a previously open browser when the sidebar remounts outside chat', () => {
+  const browserStore = getDefaultStore();
+  mockPathname = '/c/conversation-1';
+  browserStore.set(browserViewerStateAtom, {
+    conversationId: 'conversation-1',
+    browserRunId: 'run-1',
+  });
+  const first = renderHook(() => useUnifiedSidebarLinks());
+  first.unmount();
+  mockPathname = '/email';
+  const second = renderHook(() => useUnifiedSidebarLinks());
+  expect(browserStore.get(browserViewerConversationAtom)).toBeNull();
+  mockPathname = '/c/conversation-1';
+  second.rerender();
+  expect(browserStore.get(browserViewerConversationAtom)).toBeNull();
+  browserStore.set(browserViewerStateAtom, null);
+});
+
+it('does not hide a new manual open that occurs before a route effect runs', () => {
+  const browserStore = getDefaultStore();
+  mockPathname = '/c/conversation-1';
+  browserStore.set(browserViewerStateAtom, {
+    conversationId: 'conversation-1',
+    browserRunId: 'run-1',
+  });
+  const { rerender } = renderHook(() => {
+    const pathname = mockPathname;
+    const links = useUnifiedSidebarLinks();
+    useLayoutEffect(() => {
+      if (pathname === '/email') browserStore.set(browserViewerConversationAtom, 'new');
+    }, [pathname]);
+    return links;
+  });
+  mockPathname = '/email';
+  rerender();
+  expect(browserStore.get(browserViewerConversationAtom)).toBe('new');
+  browserStore.set(browserViewerStateAtom, null);
+});
+
+it('still hides the departing browser if its pending open resolves before the route effect', () => {
+  const browserStore = getDefaultStore();
+  mockPathname = '/c/conversation-1';
+  browserStore.set(browserViewerStateAtom, { conversationId: 'conversation-1' });
+  const { rerender } = renderHook(() => {
+    const pathname = mockPathname;
+    const links = useUnifiedSidebarLinks();
+    useLayoutEffect(() => {
+      if (pathname === '/email') {
+        browserStore.set(browserViewerStateAtom, (current) =>
+          current ? { ...current, browserRunId: 'finished-run' } : current,
+        );
+      }
+    }, [pathname]);
+    return links;
+  });
+  mockPathname = '/email';
+  rerender();
+  expect(browserStore.get(browserViewerStateAtom)).toEqual({
+    conversationId: 'conversation-1',
+    browserRunId: 'finished-run',
+    hidden: true,
+  });
+  browserStore.set(browserViewerStateAtom, null);
 });
 
 it.each(['ADMIN', 'USER'])('hides the four management entries from the %s sidebar', (role) => {

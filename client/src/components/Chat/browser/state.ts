@@ -11,6 +11,9 @@ export type BrowserViewerState = {
 /** The active chat-hosted Browser panel. */
 export const browserViewerStateAtom = atom<BrowserViewerState | null>(null);
 
+/** Changes only when a user explicitly opens the viewer. */
+export const browserViewerOpenRevisionAtom = atom(0);
+
 /** Shows the chat-hosted Browser workspace over the current app route without changing its URL. */
 export const browserWorkspaceOpenAtom = atom(false);
 
@@ -26,6 +29,7 @@ export const browserViewerConversationAtom = atom(
       if (current) set(browserViewerStateAtom, { ...current, hidden: true });
       return;
     }
+    set(browserViewerOpenRevisionAtom, get(browserViewerOpenRevisionAtom) + 1);
     const current = get(browserViewerStateAtom);
     const shouldPreserveRun =
       current?.browserRunId &&
