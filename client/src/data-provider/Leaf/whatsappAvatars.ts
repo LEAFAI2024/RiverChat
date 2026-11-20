@@ -12,6 +12,7 @@ const avatarSchema: z.ZodType<WhatsAppAvatar> = z
       .max(1_400_000)
       .regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/)
       .optional(),
+    errorCode: z.literal('WHATSAPP_AVATAR_JID_UNSUPPORTED').optional(),
   })
   .strict();
 const responseSchema = z.object({ items: z.array(avatarSchema).max(50) }).strict();
@@ -37,12 +38,7 @@ export function useWhatsAppAvatars(
   const queryKeys = useMemo(
     () =>
       batches.map((batch) =>
-        DynamicQueryKeys.leafWhatsAppAvatars(
-          userId,
-          scope.session.generation,
-          accountId,
-          batch,
-        ),
+        DynamicQueryKeys.leafWhatsAppAvatars(userId, scope.session.generation, accountId, batch),
       ),
     [userId, scope.session.generation, accountId, batches],
   );
@@ -67,8 +63,8 @@ export function useWhatsAppAvatars(
           parsed.items.some((item, itemIndex) => item.chatId !== batch[itemIndex])
         )
           throw new Error('WHATSAPP_AVATAR_SCOPE_INVALID');
-        const result = new Map<string, string>();
-        for (const item of parsed.items) if (item.dataUrl) result.set(item.chatId, item.dataUrl);
+        const result = new Map<string, WhatsAppAvatar>();
+        for (const item of parsed.items) result.set(item.chatId, item);
         return result;
       },
       enabled: readable,
@@ -82,18 +78,23 @@ export function useWhatsAppAvatars(
   });
   const data = useMemo(() => {
     const result = new Map<string, string>();
-    for (const query of queries) query.data?.forEach((url, chatId) => result.set(chatId, url));
+    for (const query of queries)
+      query.data?.forEach((avatar, chatId) => {
+        if (avatar.dataUrl) result.set(chatId, avatar.dataUrl);
+      });
+    return result;
+  }, [queries]);
+  const unsupported = useMemo(() => {
+    const result = new Set<string>();
+    for (const query of queries)
+      query.data?.forEach((avatar, chatId) => {
+        if (avatar.errorCode === 'WHATSAPP_AVATAR_JID_UNSUPPORTED') result.add(chatId);
+      });
     return result;
   }, [queries]);
   const error = queries.find((query) => query.isError)?.error ?? null;
   useEffect(() => {
-    const avatarPrefix = [
-      'leaf-whatsapp',
-      userId,
-      scope.session.generation,
-      accountId,
-      'avatars',
-    ];
+    const avatarPrefix = ['leaf-whatsapp', userId, scope.session.generation, accountId, 'avatars'];
     if (!readable) void scope.queryClient.cancelQueries(avatarPrefix);
     return () => {
       void scope.queryClient.cancelQueries(avatarPrefix);
@@ -101,6 +102,7 @@ export function useWhatsAppAvatars(
   }, [scope.queryClient, userId, scope.session.generation, accountId, readable]);
   return {
     data: readable && !error ? data : undefined,
+    unsupported: readable && !error ? unsupported : undefined,
     error: readable ? error : null,
     isLoading: readable && queries.some((query) => query.isLoading),
     refetch: () => Promise.all(queries.map((query) => query.refetch())),

@@ -1,10 +1,20 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { mkdir, lstat, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { z } from 'zod';
+import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  mkdir,
+  lstat,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import type { WhatsAppBinding } from './types';
 import { FoundationError } from '../foundation/types';
+import { whatsappChatJidRegex } from './identifiers';
 
 const targetId = z
   .string()
@@ -46,6 +56,7 @@ export interface WhatsAppAvatarConfig {
 export interface WhatsAppAvatar {
   chatId: string;
   dataUrl?: string;
+  errorCode?: 'WHATSAPP_AVATAR_JID_UNSUPPORTED';
 }
 
 type PictureTarget = { jid: string; existingId?: string };
@@ -195,16 +206,18 @@ async function downloadPicture(
   }
   const bytes = Buffer.concat(chunks, length);
   const mime = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
-  const signature =
-    bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
-      ? 'image/jpeg'
-      : bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-        ? 'image/png'
-        : bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP'
-          ? 'image/webp'
-          : undefined;
-  if (!signature || mime !== signature)
-    throw new FoundationError('WHATSAPP_AVATAR_IMAGE_INVALID');
+  let signature: 'image/jpeg' | 'image/png' | 'image/webp' | undefined;
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
+    signature = 'image/jpeg';
+  else if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])))
+    signature = 'image/png';
+  else if (
+    bytes.length >= 12 &&
+    bytes.toString('ascii', 0, 4) === 'RIFF' &&
+    bytes.toString('ascii', 8, 12) === 'WEBP'
+  )
+    signature = 'image/webp';
+  if (!signature || mime !== signature) throw new FoundationError('WHATSAPP_AVATAR_IMAGE_INVALID');
   return { mimeType: signature, image: bytes.toString('base64') };
 }
 
@@ -284,7 +297,8 @@ async function loadBatch(
   const directory = await cacheDirectory(binding.storePath);
   const now = Date.now();
   const entries = new Map<string, CacheEntry | undefined>();
-  for (const chatId of chatIds) entries.set(chatId, await readCache(cachePath(directory, chatId), chatId));
+  for (const chatId of chatIds)
+    entries.set(chatId, await readCache(cachePath(directory, chatId), chatId));
   const stale = chatIds.filter((chatId) => {
     const entry = entries.get(chatId);
     return !entry || now - entry.fetchedAt >= refreshMs;
@@ -341,7 +355,7 @@ export async function readWhatsAppAvatars(
   if (
     requestedIds.length < 1 ||
     requestedIds.length > 50 ||
-    requestedIds.some((id) => !targetId.safeParse(id).success) ||
+    requestedIds.some((id) => !whatsappChatJidRegex.test(id)) ||
     new Set(requestedIds).size !== requestedIds.length
   )
     throw new FoundationError('WHATSAPP_AVATAR_INPUT_INVALID');
@@ -350,7 +364,18 @@ export async function readWhatsAppAvatars(
   const key = JSON.stringify([binding.tenantId, binding.accountId, storePath, requestedIds]);
   const active = activeBatches.get(key);
   if (active) return active;
-  const batch = loadBatch(config, binding, requestedIds).finally(() => activeBatches.delete(key));
+  const supported = requestedIds.filter((id) => targetId.safeParse(id).success);
+  const batch = (async () => {
+    const supportedItems = supported.length ? await loadBatch(config, binding, supported) : [];
+    const byId = new Map(supportedItems.map((item) => [item.chatId, item]));
+    return requestedIds.map(
+      (chatId) =>
+        byId.get(chatId) ?? {
+          chatId,
+          errorCode: 'WHATSAPP_AVATAR_JID_UNSUPPORTED' as const,
+        },
+    );
+  })().finally(() => activeBatches.delete(key));
   activeBatches.set(key, batch);
   return batch;
 }

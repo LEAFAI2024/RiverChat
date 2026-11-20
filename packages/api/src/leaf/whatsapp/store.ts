@@ -575,10 +575,7 @@ export class WhatsAppStore {
     const result = await this.pool.query<{ chat_id: string }>(
       `SELECT c.chat_id FROM leaf_whatsapp.chats c
        WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3
-         AND c.chat_id=ANY($4::text[])
-         AND EXISTS (SELECT 1 FROM leaf_whatsapp.messages m WHERE m.tenant_id=c.tenant_id
-           AND m.river_user_id=c.river_user_id AND m.account_id=c.account_id
-           AND m.chat_id=c.chat_id AND NOT m.removed)`,
+         AND c.chat_id=ANY($4::text[])`,
       values,
     );
     if (result.rows.length !== chatIds.length) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
@@ -1381,7 +1378,11 @@ export class WhatsAppStore {
     };
   }
 
-  async captureCutoff(owner: WhatsAppOwner, id: string, client: PoolClient): Promise<number | null> {
+  async captureCutoff(
+    owner: WhatsAppOwner,
+    id: string,
+    client: PoolClient,
+  ): Promise<number | null> {
     const result = await client.query<{ cutoff_ms: string | null }>(
       `SELECT ceil(extract(epoch FROM capture_not_before)*1000)::text AS cutoff_ms
        FROM leaf_whatsapp.accounts

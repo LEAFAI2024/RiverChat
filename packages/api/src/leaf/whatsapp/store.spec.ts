@@ -103,6 +103,39 @@ describe('WhatsAppStore rejects invalid input before persistence', () => {
       store.claimSource(binding, binding.accountId, 'relative/wacli.db'),
     ).rejects.toMatchObject({ code: 'WHATSAPP_SOURCE_PATH_INVALID' });
   });
+  test('authorizes captured chat rows without requiring a message row', async () => {
+    const query = jest.fn(async (statement: string, values: unknown[]) => {
+      expect(statement).toContain('c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3');
+      expect(statement).toContain('c.chat_id=ANY($4::text[])');
+      expect(statement).not.toContain('leaf_whatsapp.messages');
+      expect(values).toEqual([
+        binding.tenantId,
+        binding.riverUserId,
+        binding.accountId,
+        ['123@bot'],
+      ]);
+      return { rows: [{ chat_id: '123@bot' }] };
+    });
+    const scopedStore = new WhatsAppStore({ query } as unknown as Pool);
+    await expect(
+      scopedStore.assertCapturedChats(binding, binding.accountId, ['123@bot']),
+    ).resolves.toBeUndefined();
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+  test.each([
+    { tenantId: 'other-tenant', riverUserId: binding.riverUserId, accountId: binding.accountId },
+    { tenantId: binding.tenantId, riverUserId: binding.riverUserId, accountId: 'other-account' },
+  ])('rejects a chat not returned within the requested tenant/account scope', async (owner) => {
+    const query = jest.fn(async () => ({ rows: [] }));
+    const scopedStore = new WhatsAppStore({ query } as unknown as Pool);
+    await expect(
+      scopedStore.assertCapturedChats(owner, owner.accountId, ['123@bot']),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_CHAT_NOT_FOUND' });
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3'),
+      [owner.tenantId, owner.riverUserId, owner.accountId, ['123@bot']],
+    );
+  });
   test('preserves the shared HTTP domain error type and safe code', async () => {
     await expect(store.account(binding, '')).rejects.toBeInstanceOf(FoundationError);
     await expect(store.account(binding, '')).rejects.toMatchObject({
