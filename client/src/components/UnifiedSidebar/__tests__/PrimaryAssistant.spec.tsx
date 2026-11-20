@@ -10,7 +10,6 @@ const mockStartNewChat = jest.fn();
 const mockAuthUser = { id: 'account-1', provider: 'local' };
 const mockRoom = { type: 'single', groupIds: ['1'] };
 const mockBootstrap = jest.fn();
-const mockPin = jest.fn();
 const mockUnread = jest.fn();
 function CurrentPath() {
   return <span data-testid="current-path">{useLocation().pathname}</span>;
@@ -25,7 +24,6 @@ jest.mock('~/data-provider/Leaf/masterBootstrap', () => ({
   ],
 }));
 jest.mock('~/data-provider', () => ({
-  usePinConversationMutation: () => ({ mutate: mockPin, isLoading: false }),
   useMarkConversationUnreadMutation: () => ({ mutate: mockUnread, isLoading: false }),
   useGetStartupConfig: () => ({
     data: {
@@ -153,7 +151,6 @@ describe('PrimaryAssistant', () => {
     mockStartNewChat.mockClear();
     mockNavigateToConvo.mockClear();
     mockBootstrap.mockReset();
-    mockPin.mockReset();
     mockHandleNewChatClick.mockClear();
     mockUseNewChat.mockClear();
     localStorage.clear();
@@ -162,7 +159,7 @@ describe('PrimaryAssistant', () => {
     });
   });
 
-  it('offers pin and unread for Master without offering rename, archive, or delete', async () => {
+  it('offers only mark as unread for Master', async () => {
     jest.spyOn(dataService, 'getConversationById').mockResolvedValueOnce({
       conversationId: 'master-id',
       isArchived: false,
@@ -171,7 +168,8 @@ describe('PrimaryAssistant', () => {
     renderAssistant(jest.fn(), undefined, false, undefined, 'master-id');
     await waitFor(() => expect(dataService.getConversationById).toHaveBeenCalledWith('master-id'));
     fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
-    expect(screen.getByText('com_ui_pin')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_pin')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_unpin')).not.toBeInTheDocument();
     const unread = await screen.findByText('com_ui_mark_unread');
     await waitFor(() =>
       expect(unread.closest('[role="menuitem"]')).not.toHaveAttribute('aria-disabled', 'true'),
@@ -179,24 +177,6 @@ describe('PrimaryAssistant', () => {
     fireEvent.click(unread);
     expect(mockUnread).toHaveBeenCalledWith({ conversationId: 'master-id' }, expect.any(Object));
     fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
-    expect(screen.queryByText('com_ui_rename')).not.toBeInTheDocument();
-    expect(screen.queryByText('com_ui_archive')).not.toBeInTheDocument();
-    expect(screen.queryByText('com_ui_delete')).not.toBeInTheDocument();
-  });
-
-  it('offers unpin for a pinned Master', async () => {
-    jest.spyOn(dataService, 'getConversationById').mockResolvedValueOnce({
-      conversationId: 'master-id',
-      pinned: true,
-    } as never);
-    renderAssistant(jest.fn(), undefined, false, undefined, 'master-id');
-    await waitFor(() => expect(dataService.getConversationById).toHaveBeenCalledWith('master-id'));
-    fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
-    fireEvent.click(await screen.findByText('com_ui_unpin'));
-    expect(mockPin).toHaveBeenCalledWith(
-      { conversationId: 'master-id', pinned: false },
-      expect.any(Object),
-    );
     expect(screen.queryByText('com_ui_rename')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_archive')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_delete')).not.toBeInTheDocument();

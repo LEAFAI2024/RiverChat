@@ -1,8 +1,8 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { useParams } from 'react-router-dom';
+import { Ellipsis, Mail } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { Ellipsis, Mail, Pin } from 'lucide-react';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { DropdownPopup, useToastContext } from '@librechat/client';
 import type { Agent } from 'librechat-data-provider';
@@ -11,9 +11,9 @@ import {
   suppressConversationSeen,
   clearConversationSeenSuppression,
 } from '~/hooks/Conversations/unreadSuppression';
-import { useMarkConversationUnreadMutation, usePinConversationMutation } from '~/data-provider';
 import useMasterConversation from '~/data-provider/Leaf/useMasterConversation';
 import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
+import { useMarkConversationUnreadMutation } from '~/data-provider';
 import AgentAppearance from '~/components/Agents/Appearance';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -50,7 +50,6 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
     const { conversationId: activeId } = useParams();
     const { showToast } = useToastContext();
     const unreadMutation = useMarkConversationUnreadMutation();
-    const pinMutation = usePinConversationMutation();
     const {
       open: openMaster,
       openError,
@@ -165,26 +164,6 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
               </Ariakit.MenuButton>
             }
             items={[
-              {
-                label: localize(masterQuery.data?.pinned ? 'com_ui_unpin' : 'com_ui_pin'),
-                disabled: !masterId || !masterQuery.data || pinMutation.isLoading,
-                onClick: () => {
-                  if (!masterId || !masterQuery.data) return;
-                  const wasPinned = masterQuery.data.pinned === true;
-                  pinMutation.mutate(
-                    { conversationId: masterId, pinned: !wasPinned },
-                    {
-                      onError: () =>
-                        showToast({
-                          message: localize(wasPinned ? 'com_ui_unpin_error' : 'com_ui_pin_error'),
-                          severity: NotificationSeverity.ERROR,
-                          showIcon: true,
-                        }),
-                    },
-                  );
-                },
-                icon: <Pin className="icon-sm text-text-primary mr-2" aria-hidden="true" />,
-              },
               {
                 label: localize('com_ui_mark_unread'),
                 disabled:
