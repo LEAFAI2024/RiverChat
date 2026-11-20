@@ -36,7 +36,7 @@ export default function useSpecialAgent() {
     onSuccess: () =>
       client.invalidateQueries({ queryKey: [QueryKeys.allConversations], refetchType: 'none' }),
   });
-  return async (agentId: string) => {
+  return async (agentId: string, afterNavigation?: (navigate: () => void) => void) => {
     if (user?.provider !== 'leaf') return false;
     supersedeNavigation();
     const attempt = ++generation;
@@ -65,14 +65,25 @@ export default function useSpecialAgent() {
       if (!isCurrentOpening()) return true;
       const result = resolution.parse(response);
       if ('kind' in result) {
-        window.dispatchEvent(new Event('leaf:open-master'));
+        const openMaster = () => {
+          if (isCurrentOpening()) {
+            window.dispatchEvent(new Event('leaf:open-master'));
+          }
+        };
+        if (afterNavigation) afterNavigation(openMaster);
+        else openMaster();
         return true;
       }
       if (!result?.conversationId) throw new Error('SPECIAL_AGENT_CONVERSATION_UNAVAILABLE');
       const conversation = await dataService.getConversationById(result.conversationId);
       if (!isCurrentOpening()) return true;
-      setActive({ accountId: user.id, agentId, conversationId: result.conversationId });
-      navigateToConvo(conversation);
+      const openConversation = () => {
+        if (!isCurrentOpening()) return;
+        setActive({ accountId: user.id, agentId, conversationId: result.conversationId });
+        navigateToConvo(conversation);
+      };
+      if (afterNavigation) afterNavigation(openConversation);
+      else openConversation();
       return true;
     } catch (error) {
       // An obsolete selection must not display an error over the current Agent.

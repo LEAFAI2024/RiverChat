@@ -221,6 +221,7 @@ interface FavoriteRowProps {
   isAgentsLoading: boolean;
   onSelectEndpoint: SelectEndpointHandler;
   onSelectSpec: SelectSpecHandler;
+  afterNavigation: (navigate: () => void) => void;
   onRemoveFocus: () => void;
   keyShortcuts?: string;
 }
@@ -237,6 +238,7 @@ const FavoriteRow = ({
   isAgentsLoading,
   onSelectEndpoint,
   onSelectSpec,
+  afterNavigation,
   onRemoveFocus,
   keyShortcuts,
 }: FavoriteRowProps) => {
@@ -254,6 +256,7 @@ const FavoriteRow = ({
         type="agent"
         isActive={activeAgentId === agent.id}
         onSelectEndpoint={onSelectEndpoint}
+        afterNavigation={afterNavigation}
         onRemoveFocus={onRemoveFocus}
         keyShortcuts={keyShortcuts}
       />
@@ -294,7 +297,7 @@ const FavoriteRow = ({
 interface PinnedSectionProps {
   activeAgentId?: string;
   conversations: TConversation[];
-  toggleNav: () => void;
+  toggleNav: (afterSlide?: () => void) => void;
   isSmallScreen?: boolean;
   /** True when this list is the whole pinned list: no bookmark filter, and the
    *  pinned query has finished draining. Only then can keys the section cannot
@@ -667,20 +670,22 @@ const PinnedSection = ({
 
   const handleSelectEndpoint = useCallback<SelectEndpointHandler>(
     (...args) => {
-      favoritesData.onSelectEndpoint?.(...args);
       if (isSmallScreen) {
-        toggleNav();
+        toggleNav(() => favoritesData.onSelectEndpoint?.(...args));
+        return;
       }
+      favoritesData.onSelectEndpoint?.(...args);
     },
     [favoritesData, isSmallScreen, toggleNav],
   );
 
   const handleSelectSpec = useCallback<SelectSpecHandler>(
     (...args) => {
-      favoritesData.onSelectSpec?.(...args);
       if (isSmallScreen) {
-        toggleNav();
+        toggleNav(() => favoritesData.onSelectSpec?.(...args));
+        return;
       }
+      favoritesData.onSelectSpec?.(...args);
     },
     [favoritesData, isSmallScreen, toggleNav],
   );
@@ -815,6 +820,7 @@ const PinnedSection = ({
                       isAgentsLoading={favoritesData.isAgentsLoading}
                       onSelectEndpoint={handleSelectEndpoint}
                       onSelectSpec={handleSelectSpec}
+                      afterNavigation={toggleNav}
                       onRemoveFocus={handleRemoveFocus}
                       keyShortcuts={orderLoaded ? REORDER_SHORTCUTS : undefined}
                     />

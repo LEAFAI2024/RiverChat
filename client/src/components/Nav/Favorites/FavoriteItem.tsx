@@ -31,6 +31,8 @@ type AgentFavoriteProps = FavoriteItemBaseProps & {
   type: 'agent';
   item: Agent;
   onSelectEndpoint?: (endpoint?: EModelEndpoint | string | null, kwargs?: Kwargs) => void;
+  /** Defers special-agent navigation until a mobile sidebar finishes closing. */
+  afterNavigation?: (navigate: () => void) => void;
 };
 
 type ModelFavoriteProps = FavoriteItemBaseProps & {
@@ -61,7 +63,7 @@ export default function FavoriteItem(props: FavoriteItemProps) {
   const handleSelect = async () => {
     if (props.type === 'agent') {
       try {
-        if (await openSpecialAgent(props.item.id)) return;
+        if (await openSpecialAgent(props.item.id, props.afterNavigation)) return;
       } catch {
         showToast({ message: localize('com_ui_error'), severity: NotificationSeverity.ERROR });
         return;
