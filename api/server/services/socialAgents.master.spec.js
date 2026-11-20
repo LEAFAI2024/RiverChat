@@ -32,6 +32,9 @@ const mockHubMessage = {};
 const mockHubSource = {};
 const mockLogger = { error: jest.fn() };
 const mockProvisionSocialAgent = jest.fn();
+const mockOpenIMClient = {
+  issueUserToken: jest.fn(async () => ({ token: 'agent-session-token' })),
+};
 
 jest.mock('~/models', () => mockDb);
 jest.mock('~/server/services/Agents/triggers', () => ({
@@ -112,6 +115,7 @@ jest.mock('@librechat/api', () => ({
     },
   sendAgentReceipt: (...args) => mockSendAgentReceipt(...args),
   getHubOidcKey: () => ({ keyId: 'receipt-test-key' }),
+  createOpenIMClient: () => mockOpenIMClient,
   createHubOpenIMUserProvisionClient: () => jest.fn(),
   createPlatformSocialAgentProvisioner: () => mockProvisionSocialAgent,
   createHubDirectAgentSender:
@@ -125,6 +129,12 @@ jest.mock('@librechat/api', () => ({
 
 process.env.SOCIAL_TENANT_ID = 'tenant';
 process.env.SOCIAL_HUB_API_BASE_URL = 'http://localhost';
+process.env.OPENIM_API_URL = 'http://openim-server:10002';
+process.env.OPENIM_PUBLIC_API_URL = 'http://127.0.0.1:18002';
+process.env.OPENIM_PUBLIC_WS_URL = 'ws://127.0.0.1:18001';
+process.env.OPENIM_AGENT_WS_URL = 'ws://openim-server:10001';
+process.env.OPENIM_ADMIN_USER_ID = 'openim-admin';
+process.env.OPENIM_SECRET = 'test-secret';
 beforeEach(() => {
   jest.clearAllMocks();
   let stored = null;
@@ -327,6 +337,22 @@ it('sends the tool-provided text directly without starting another Agent run', a
     principalId: 'agent-a',
     executionId: requestId,
   });
+});
+
+it('creates the recipient Agent session with container-reachable OpenIM addresses', async () => {
+  const { createOpenIMSessionForSavedAgent } = require('./socialAgents');
+
+  const session = await createOpenIMSessionForSavedAgent({ tenantId: 'tenant', agentId: 'staff' });
+
+  expect(session).toMatchObject({
+    userID: 'staff',
+    token: 'agent-session-token',
+    apiAddr: 'http://openim-server:10002/',
+    wsAddr: 'ws://openim-server:10001/',
+  });
+  expect(session.apiAddr).not.toContain('127.0.0.1');
+  expect(session.wsAddr).not.toContain('127.0.0.1');
+  expect(mockOpenIMClient.issueUserToken).toHaveBeenCalledWith('staff');
 });
 
 it('authorizes legacy LEAF chats without stored tenant fields only in the configured tenant', async () => {

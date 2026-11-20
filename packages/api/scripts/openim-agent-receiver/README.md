@@ -78,9 +78,13 @@ For direct one-way Agent messages (`#DM`), enable
 `SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED` only after the Social routes, persistent
 data directory, and OpenIM connectivity are ready. Configure the existing saved
 Agent IDs in `SOCIAL_OPENIM_AGENT_RECEIVER_IDS` through protected deployment
-configuration. The sender and receiver use the OpenIM API URL, public API and
-WebSocket URLs, admin user ID, and secret from protected runtime configuration;
-never put tokens or secrets in this file. The receiver uses `SOCIAL_TENANT_ID`
+configuration. The API process uses `OPENIM_API_URL` for its internal OpenIM API
+connection and `OPENIM_AGENT_WS_URL` for the receiver's internal WebSocket
+connection. Set these to addresses reachable from the RiverChat API container;
+do not use browser-facing loopback URLs for the receiver. The token issuer also
+uses the public API and WebSocket URLs, admin user ID, and secret from protected
+runtime configuration; never put tokens or secrets in this file. The receiver
+uses `SOCIAL_TENANT_ID`
 when set and otherwise `LEAF_TENANT_ID`, matching the Social Agent service.
 Configure `SOCIAL_HUB_API_BASE_URL` separately only when Hub pointer messages
 (`#Note`) are also enabled; direct `#DM` text delivery does not call the Hub.

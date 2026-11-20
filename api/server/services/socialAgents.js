@@ -400,7 +400,22 @@ async function authorizeDirectAgentReceipt(capability) {
 
 /** Creates a session only for the currently registered platform Agent identity. */
 async function createOpenIMSessionForSavedAgent(selector) {
-  if (!directOpenIM || selector.tenantId !== configuredTenantId) {
+  const agentApiAddr = process.env.OPENIM_API_URL;
+  const agentWsAddr = process.env.OPENIM_AGENT_WS_URL;
+  let agentApiUrl;
+  let agentWebSocketUrl;
+  try {
+    agentApiUrl = new URL(agentApiAddr);
+    agentWebSocketUrl = new URL(agentWsAddr);
+  } catch {
+    throw new Error('OPENIM_AGENT_RECEIVER_CONFIG_INVALID');
+  }
+  if (
+    !directOpenIM ||
+    selector.tenantId !== configuredTenantId ||
+    !['http:', 'https:'].includes(agentApiUrl.protocol) ||
+    !['ws:', 'wss:'].includes(agentWebSocketUrl.protocol)
+  ) {
     throw new Error('SOCIAL_AGENT_SESSION_UNAVAILABLE');
   }
   return runAsSystem(() =>
@@ -428,8 +443,8 @@ async function createOpenIMSessionForSavedAgent(selector) {
         agentId: selector.agentId,
         userID: principal.openIMUserId,
         token: session.token,
-        apiAddr: directOpenIM.apiAddr,
-        wsAddr: directOpenIM.wsAddr,
+        apiAddr: agentApiUrl.toString(),
+        wsAddr: agentWebSocketUrl.toString(),
       };
     }),
   );
