@@ -38,6 +38,7 @@ const cacheSchema = z
     chatId: targetId,
     fetchedAt: z.number().int().nonnegative().safe(),
     pictureId: z.string().max(256).optional(),
+    errorCode: z.literal('WHATSAPP_AVATAR_PROFILE_PICTURE_MISSING').optional(),
     mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']).optional(),
     image: z
       .string()
@@ -56,12 +57,18 @@ export interface WhatsAppAvatarConfig {
 export interface WhatsAppAvatar {
   chatId: string;
   dataUrl?: string;
-  errorCode?: 'WHATSAPP_AVATAR_JID_UNSUPPORTED';
+  errorCode?: 'WHATSAPP_AVATAR_JID_UNSUPPORTED' | 'WHATSAPP_AVATAR_PROFILE_PICTURE_MISSING';
 }
 
 type PictureTarget = { jid: string; existingId?: string };
 type CacheEntry = z.infer<typeof cacheSchema>;
 const activeBatches = new Map<string, Promise<WhatsAppAvatar[]>>();
+
+class MissingProfilePictureError extends Error {
+  constructor(readonly chatId: string) {
+    super('WHATSAPP_AVATAR_PROFILE_PICTURE_MISSING');
+  }
+}
 
 function digest(bytes: Buffer | string): string {
   return createHash('sha256').update(bytes).digest('hex');
@@ -93,9 +100,30 @@ function runBatch(
         env,
       },
       (error, stdout) => {
-        if (error || typeof stdout !== 'string' || stdout.length > 1024 * 1024)
+        if (typeof stdout !== 'string' || stdout.length > 1024 * 1024)
           reject(new FoundationError('WHATSAPP_AVATAR_PROVIDER_FAILED'));
-        else resolve(stdout);
+        else if (error) {
+          let response: unknown;
+          try {
+            response = JSON.parse(stdout);
+          } catch {
+            reject(new FoundationError('WHATSAPP_AVATAR_PROVIDER_FAILED'));
+            return;
+          }
+          const parsed = z
+            .object({ success: z.literal(false), error: z.string() })
+            .passthrough()
+            .safeParse(response);
+          const match = parsed.success
+            ? /^get profile picture info for ([^:]+): that user or group does not have a profile picture$/.exec(
+                parsed.data.error,
+              )
+            : null;
+          const failedJid = match?.[1];
+          if (failedJid && targets.some((target) => target.jid === failedJid))
+            reject(new MissingProfilePictureError(failedJid));
+          else reject(new FoundationError('WHATSAPP_AVATAR_PROVIDER_FAILED'));
+        } else resolve(stdout);
       },
     );
   });
@@ -142,7 +170,8 @@ async function readProfilePictureInfo(
       if (parsed.data.items[i].jid !== targets[i].jid) throw new Error();
     return parsed.data.items;
   } catch (error) {
-    if (error instanceof FoundationError) throw error;
+    if (error instanceof FoundationError || error instanceof MissingProfilePictureError)
+      throw error;
     throw new FoundationError('WHATSAPP_AVATAR_PROVIDER_FAILED');
   }
 }
@@ -306,22 +335,39 @@ async function loadBatch(
   for (let offset = 0; offset < stale.length; offset += maxTargets) {
     const batch = stale.slice(offset, offset + maxTargets);
     const targets = batch.map((jid) => ({ jid, existingId: entries.get(jid)?.pictureId }));
-    const metadata = await readProfilePictureInfo(config, binding, targets);
+    const pending = [...targets];
+    const missing = new Set<string>();
+    let metadata: z.infer<typeof metadataSchema>[] = [];
+    while (pending.length > 0) {
+      try {
+        metadata = await readProfilePictureInfo(config, binding, pending);
+        break;
+      } catch (error) {
+        if (!(error instanceof MissingProfilePictureError)) throw error;
+        const index = pending.findIndex((target) => target.jid === error.chatId);
+        if (index < 0) throw new FoundationError('WHATSAPP_AVATAR_RESPONSE_INVALID');
+        missing.add(error.chatId);
+        pending.splice(index, 1);
+      }
+    }
+    const byId = new Map(metadata.map((item) => [item.jid, item]));
     for (let i = 0; i < batch.length; i++) {
       const chatId = batch[i];
       const current = entries.get(chatId);
-      const item = metadata[i];
+      const item = byId.get(chatId);
+      if (!item && !missing.has(chatId))
+        throw new FoundationError('WHATSAPP_AVATAR_RESPONSE_INVALID');
       let next: CacheEntry;
-      if (item.unchanged) {
+      if (item?.unchanged) {
         if (!current) throw new FoundationError('WHATSAPP_AVATAR_RESPONSE_INVALID');
         next = { ...current, fetchedAt: now };
-      } else if (item.url) {
+      } else if (item?.url) {
         const picture = await downloadPicture(item.url);
         next = {
           version: 1,
           chatId,
           fetchedAt: now,
-          ...(item.id ? { pictureId: item.id } : {}),
+          ...(item?.id ? { pictureId: item.id } : {}),
           ...picture,
         };
       } else {
@@ -329,7 +375,10 @@ async function loadBatch(
           version: 1,
           chatId,
           fetchedAt: now,
-          ...(item.id ? { pictureId: item.id } : {}),
+          ...(item?.id ? { pictureId: item.id } : {}),
+          ...(missing.has(chatId)
+            ? { errorCode: 'WHATSAPP_AVATAR_PROFILE_PICTURE_MISSING' as const }
+            : {}),
         };
       }
       await writeCache(directory, next);
@@ -340,6 +389,7 @@ async function loadBatch(
     const entry = entries.get(chatId);
     return {
       chatId,
+      ...(entry?.errorCode ? { errorCode: entry.errorCode } : {}),
       ...(entry?.image && entry.mimeType
         ? { dataUrl: `data:${entry.mimeType};base64,${entry.image}` }
         : {}),

@@ -47,7 +47,7 @@ export interface WhatsAppChat {
 export interface WhatsAppAvatar {
   chatId: string;
   dataUrl?: string;
-  errorCode?: 'WHATSAPP_AVATAR_JID_UNSUPPORTED';
+  errorCode?: 'WHATSAPP_AVATAR_JID_UNSUPPORTED' | 'WHATSAPP_AVATAR_PROFILE_PICTURE_MISSING';
 }
 
 /** Route to a captured chat; the page still applies the viewer's current authorization. */

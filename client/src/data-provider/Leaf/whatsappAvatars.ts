@@ -12,7 +12,9 @@ const avatarSchema: z.ZodType<WhatsAppAvatar> = z
       .max(1_400_000)
       .regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/)
       .optional(),
-    errorCode: z.literal('WHATSAPP_AVATAR_JID_UNSUPPORTED').optional(),
+    errorCode: z
+      .enum(['WHATSAPP_AVATAR_JID_UNSUPPORTED', 'WHATSAPP_AVATAR_PROFILE_PICTURE_MISSING'])
+      .optional(),
   })
   .strict();
 const responseSchema = z.object({ items: z.array(avatarSchema).max(50) }).strict();
@@ -92,6 +94,14 @@ export function useWhatsAppAvatars(
       });
     return result;
   }, [queries]);
+  const noProfilePicture = useMemo(() => {
+    const result = new Set<string>();
+    for (const query of queries)
+      query.data?.forEach((avatar, chatId) => {
+        if (avatar.errorCode === 'WHATSAPP_AVATAR_PROFILE_PICTURE_MISSING') result.add(chatId);
+      });
+    return result;
+  }, [queries]);
   const error = queries.find((query) => query.isError)?.error ?? null;
   useEffect(() => {
     const avatarPrefix = ['leaf-whatsapp', userId, scope.session.generation, accountId, 'avatars'];
@@ -103,6 +113,7 @@ export function useWhatsAppAvatars(
   return {
     data: readable && !error ? data : undefined,
     unsupported: readable && !error ? unsupported : undefined,
+    noProfilePicture: readable && !error ? noProfilePicture : undefined,
     error: readable ? error : null,
     isLoading: readable && queries.some((query) => query.isLoading),
     refetch: () => Promise.all(queries.map((query) => query.refetch())),

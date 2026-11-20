@@ -93,6 +93,62 @@ describe('WhatsApp avatar reads', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  test('isolates a chat without a profile picture and caches it as no-avatar', async () => {
+    const missingChatId = '120363160289872356@g.us';
+    mockedExecFile.mockImplementation((...args: unknown[]) => {
+      const callback = args.at(-1) as (error: Error | null, stdout: string) => void;
+      const commandArgs = args[1] as string[];
+      if (commandArgs[0] === '--version') {
+        callback(null, 'wacli v0.20.0\n');
+        return;
+      }
+      const requested = commandArgs
+        .flatMap((arg, index) => (arg === '--jid' ? [commandArgs[index + 1]] : []))
+        .filter((jid): jid is string => typeof jid === 'string');
+      if (requested.includes(missingChatId)) {
+        callback(
+          new Error('provider command failed'),
+          JSON.stringify({
+            success: false,
+            data: null,
+            error: `get profile picture info for ${missingChatId}: that user or group does not have a profile picture`,
+          }),
+        );
+        return;
+      }
+      callback(
+        null,
+        JSON.stringify({
+          items: requested.map((jid) => ({
+            jid,
+            id: 'picture-1',
+            url: 'https://mmg.whatsapp.net/avatar',
+          })),
+        }),
+      );
+    });
+
+    await expect(readWhatsAppAvatars(config, binding, [chatId, missingChatId])).resolves.toEqual([
+      { chatId, dataUrl: `data:image/png;base64,${png.toString('base64')}` },
+      { chatId: missingChatId, errorCode: 'WHATSAPP_AVATAR_PROFILE_PICTURE_MISSING' },
+    ]);
+    const providerCalls = mockedExecFile.mock.calls.filter(
+      (call: unknown[]) => (call[1] as string[])[0] === '--store',
+    );
+    expect(providerCalls).toHaveLength(2);
+    expect(providerCalls[1][1]).toContain(chatId);
+    expect(providerCalls[1][1]).not.toContain(missingChatId);
+
+    await expect(readWhatsAppAvatars(config, binding, [chatId, missingChatId])).resolves.toEqual([
+      { chatId, dataUrl: `data:image/png;base64,${png.toString('base64')}` },
+      { chatId: missingChatId, errorCode: 'WHATSAPP_AVATAR_PROFILE_PICTURE_MISSING' },
+    ]);
+    expect(
+      mockedExecFile.mock.calls.filter((call: unknown[]) => (call[1] as string[])[0] === '--store'),
+    ).toHaveLength(2);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   test('returns an explicit unsupported result for bot JIDs without calling the provider', async () => {
     await expect(readWhatsAppAvatars(config, binding, ['12345@bot'])).resolves.toEqual([
       { chatId: '12345@bot', errorCode: 'WHATSAPP_AVATAR_JID_UNSUPPORTED' },
