@@ -10,7 +10,7 @@ diff --git a/cmd/wacli/profile.go b/cmd/wacli/profile.go
  	cmd.AddCommand(newProfileGetAboutCmd(flags))
  	cmd.AddCommand(newProfileSetNameCmd(flags))
  	cmd.AddCommand(newProfileBusinessCmd(flags))
-@@ -41,4 +42,80 @@ func newProfileCmd(flags *rootFlags) *cobra.Command {
+@@ -41,4 +42,97 @@ func newProfileCmd(flags *rootFlags) *cobra.Command {
  	return cmd
  }
 +
@@ -83,11 +83,28 @@ diff --git a/cmd/wacli/profile.go b/cmd/wacli/profile.go
 +		}
 +		info, err := a.WA().GetProfilePictureInfo(ctx, jid, true, target.ExistingID)
 +		if err != nil {
++			if isUnavailableProfilePicture(err) {
++				items = append(items, profilePictureInfoOutput{JID: jid.String()})
++				continue
++			}
 +			return nil, fmt.Errorf("get profile picture info for %s: %w", sanitize(jid.String()), err)
 +		}
 +		items = append(items, formatProfilePictureInfo(jid, info))
 +	}
 +	return items, nil
++}
++
++func isUnavailableProfilePicture(err error) bool {
++	if err == nil {
++		return false
++	}
++	switch err.Error() {
++	case "that user or group does not have a profile picture",
++		"the user has hidden their profile picture from you":
++		return true
++	default:
++		return false
++	}
 +}
  
  func newProfileSetPictureCmd(flags *rootFlags) *cobra.Command {

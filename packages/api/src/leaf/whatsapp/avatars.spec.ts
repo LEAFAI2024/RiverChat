@@ -149,6 +149,92 @@ describe('WhatsApp avatar reads', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  test('isolates a chat whose profile picture is hidden by privacy settings', async () => {
+    const hiddenChatId = '60123456780@s.whatsapp.net';
+    mockedExecFile.mockImplementation((...args: unknown[]) => {
+      const callback = args.at(-1) as (error: Error | null, stdout: string) => void;
+      const commandArgs = args[1] as string[];
+      if (commandArgs[0] === '--version') {
+        callback(null, 'wacli v0.20.0\n');
+        return;
+      }
+      const requested = commandArgs
+        .flatMap((arg, index) => (arg === '--jid' ? [commandArgs[index + 1]] : []))
+        .filter((jid): jid is string => typeof jid === 'string');
+      if (requested.includes(hiddenChatId)) {
+        callback(
+          new Error('provider command failed'),
+          JSON.stringify({
+            success: false,
+            data: null,
+            error: `get profile picture info for ${hiddenChatId}: the user has hidden their profile picture from you`,
+          }),
+        );
+        return;
+      }
+      callback(
+        null,
+        JSON.stringify({
+          items: requested.map((jid) => ({
+            jid,
+            id: 'picture-1',
+            url: 'https://mmg.whatsapp.net/avatar',
+          })),
+        }),
+      );
+    });
+
+    await expect(readWhatsAppAvatars(config, binding, [chatId, hiddenChatId])).resolves.toEqual([
+      { chatId, dataUrl: `data:image/png;base64,${png.toString('base64')}` },
+      { chatId: hiddenChatId, errorCode: 'WHATSAPP_AVATAR_PROFILE_PICTURE_MISSING' },
+    ]);
+    const providerCalls = mockedExecFile.mock.calls.filter(
+      (call: unknown[]) => (call[1] as string[])[0] === '--store',
+    );
+    expect(providerCalls).toHaveLength(2);
+    expect(providerCalls[1][1]).toContain(chatId);
+    expect(providerCalls[1][1]).not.toContain(hiddenChatId);
+  });
+
+  test('accepts a successful provider batch with no-picture entries', async () => {
+    const noPictureChatId = '120363160289872356@g.us';
+    mockedExecFile.mockImplementation((...args: unknown[]) => {
+      const callback = args.at(-1) as (error: Error | null, stdout: string) => void;
+      const commandArgs = args[1] as string[];
+      if (commandArgs[0] === '--version') {
+        callback(null, 'wacli v0.20.0\n');
+        return;
+      }
+      const requested = commandArgs
+        .flatMap((arg, index) => (arg === '--jid' ? [commandArgs[index + 1]] : []))
+        .filter((jid): jid is string => typeof jid === 'string');
+      callback(
+        null,
+        JSON.stringify({
+          items: requested.map((jid) =>
+            jid === noPictureChatId
+              ? { jid }
+              : { jid, id: 'picture-1', url: 'https://mmg.whatsapp.net/avatar' },
+          ),
+        }),
+      );
+    });
+
+    const expected = [
+      { chatId, dataUrl: `data:image/png;base64,${png.toString('base64')}` },
+      { chatId: noPictureChatId },
+    ];
+    await expect(readWhatsAppAvatars(config, binding, [chatId, noPictureChatId])).resolves.toEqual(
+      expected,
+    );
+    await expect(readWhatsAppAvatars(config, binding, [chatId, noPictureChatId])).resolves.toEqual(
+      expected,
+    );
+    expect(
+      mockedExecFile.mock.calls.filter((call: unknown[]) => (call[1] as string[])[0] === '--store'),
+    ).toHaveLength(1);
+  });
+
   test('returns an explicit unsupported result for bot JIDs without calling the provider', async () => {
     await expect(readWhatsAppAvatars(config, binding, ['12345@bot'])).resolves.toEqual([
       { chatId: '12345@bot', errorCode: 'WHATSAPP_AVATAR_JID_UNSUPPORTED' },

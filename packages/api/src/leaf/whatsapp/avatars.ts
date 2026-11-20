@@ -115,7 +115,7 @@ function runBatch(
             .passthrough()
             .safeParse(response);
           const match = parsed.success
-            ? /^get profile picture info for ([^:]+): that user or group does not have a profile picture$/.exec(
+            ? /^get profile picture info for ([^:]+): (?:that user or group does not have a profile picture|the user has hidden their profile picture from you)$/.exec(
                 parsed.data.error,
               )
             : null;

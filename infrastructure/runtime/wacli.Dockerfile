@@ -9,6 +9,8 @@ RUN git init && \
 COPY wacli-avatar.patch /tmp/wacli-avatar.patch
 RUN sed -i 's/\r$//' /tmp/wacli-avatar.patch && \
     git apply --check /tmp/wacli-avatar.patch && git apply /tmp/wacli-avatar.patch && rm /tmp/wacli-avatar.patch
+COPY wacli-avatar_test.go /src/cmd/wacli/riverchat_avatar_test.go
+RUN CGO_ENABLED=1 CGO_CFLAGS="-Wno-error=missing-braces" go test -tags sqlite_fts5 ./cmd/wacli -run '^TestUnavailableProfilePicture' -count=1
 ENV GOMAXPROCS=2
 RUN go mod download
 COPY wacli-protocol.patch /tmp/wacli-protocol.patch
