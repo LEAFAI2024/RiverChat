@@ -456,6 +456,14 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       companyLines,
       assertLegacySourceWritable,
       capabilities: { dailySummary: true, manualSend: enabled, mediaRetrieval: enabled },
+      ...(enabled
+        ? {
+            avatars: {
+              executablePath: required('LEAF_WHATSAPP_EXECUTABLE_PATH'),
+              executableSha256: required('LEAF_WHATSAPP_EXECUTABLE_SHA256'),
+            },
+          }
+        : {}),
     }),
   );
   let closing = false;

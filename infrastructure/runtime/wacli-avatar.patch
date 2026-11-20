@@ -1,0 +1,126 @@
+diff --git a/cmd/wacli/profile.go b/cmd/wacli/profile.go
+--- a/cmd/wacli/profile.go
++++ b/cmd/wacli/profile.go
+@@ -34,7 +34,8 @@ func newProfileCmd(flags *rootFlags) *cobra.Command {
+ 	cmd.AddCommand(newProfileSetPictureCmd(flags))
+ 	cmd.AddCommand(newProfileRemovePictureCmd(flags))
+ 	cmd.AddCommand(newProfilePictureInfoCmd(flags))
++	cmd.AddCommand(newProfilePictureInfoBatchCmd(flags))
+ 	cmd.AddCommand(newProfileSetAboutCmd(flags))
+ 	cmd.AddCommand(newProfileGetAboutCmd(flags))
+ 	cmd.AddCommand(newProfileSetNameCmd(flags))
+ 	cmd.AddCommand(newProfileBusinessCmd(flags))
+@@ -41,4 +42,80 @@ func newProfileCmd(flags *rootFlags) *cobra.Command {
+ 	return cmd
+ }
++
++// Batch picture lookups reuse one connection and can be delegated to the
++// running sync receiver when it owns the account store lock.
++func newProfilePictureInfoBatchCmd(flags *rootFlags) *cobra.Command {
++	var jids, existingIDs []string
++	cmd := &cobra.Command{
++		Use:   "picture-info-batch",
++		Short: "Fetch profile picture metadata for multiple chats",
++		Args:  cobra.NoArgs,
++		RunE: func(cmd *cobra.Command, args []string) error {
++			if err := flags.requireWritable(); err != nil {
++				return err
++			}
++			if len(jids) == 0 || len(jids) > 50 || len(existingIDs) != len(jids) {
++				return fmt.Errorf("provide 1-50 matching --jid and --existing-id values")
++			}
++			targets := make([]profilePictureTarget, len(jids))
++			for i, raw := range jids {
++				jid, err := parseProfileTarget(raw)
++				if err != nil {
++					return err
++				}
++				targets[i] = profilePictureTarget{JID: jid.String(), ExistingID: existingIDs[i]}
++			}
++			req := sendDelegateRequest{Kind: "profile_picture_batch", ProfileTargets: targets}
++			ctx, cancel := withTimeout(context.Background(), flags)
++			defer cancel()
++			a, lk, err := newApp(ctx, flags, true, false)
++			if err != nil {
++				if response, delegated, delegateErr := tryDelegateSend(ctx, flags, err, req); delegated {
++					if delegateErr != nil {
++						return delegateErr
++					}
++					return out.WriteJSON(os.Stdout, map[string]any{"items": response.ProfilePictures})
++				}
++				return err
++			}
++			defer closeApp(a, lk)
++			if err := a.EnsureAuthed(ctx); err != nil {
++				return err
++			}
++			if err := a.Connect(ctx, false, nil); err != nil {
++				return err
++			}
++			items, err := fetchProfilePictureBatch(ctx, a, targets)
++			if err != nil {
++				return err
++			}
++			return out.WriteJSON(os.Stdout, map[string]any{"items": items})
++		},
++	}
++	cmd.Flags().StringArrayVar(&jids, "jid", nil, "target chat JID; repeat up to 50 times")
++	cmd.Flags().StringArrayVar(&existingIDs, "existing-id", nil, "last known picture ID for each --jid")
++	return cmd
++}
++
++type profilePictureTarget struct {
++	JID        string `json:"jid"`
++	ExistingID string `json:"existing_id,omitempty"`
++}
++
++func fetchProfilePictureBatch(ctx context.Context, a *app.App, targets []profilePictureTarget) ([]profilePictureInfoOutput, error) {
++	items := make([]profilePictureInfoOutput, 0, len(targets))
++	for _, target := range targets {
++		jid, err := parseProfileTarget(target.JID)
++		if err != nil {
++			return nil, err
++		}
++		info, err := a.WA().GetProfilePictureInfo(ctx, jid, true, target.ExistingID)
++		if err != nil {
++			return nil, fmt.Errorf("get profile picture info for %s: %w", sanitize(jid.String()), err)
++		}
++		items = append(items, formatProfilePictureInfo(jid, info))
++	}
++	return items, nil
++}
+ 
+ func newProfileSetPictureCmd(flags *rootFlags) *cobra.Command {
+diff --git a/cmd/wacli/send_ipc.go b/cmd/wacli/send_ipc.go
+--- a/cmd/wacli/send_ipc.go
++++ b/cmd/wacli/send_ipc.go
+@@ -71,3 +71,4 @@ type sendDelegateRequest struct {
+ 	TimeoutMS            int64    `json:"timeout_ms,omitempty"`
+ 	DeadlineUnixMS       int64    `json:"deadline_unix_ms,omitempty"`
++	ProfileTargets       []profilePictureTarget `json:"profile_targets,omitempty"`
+ }
+@@ -91,3 +92,4 @@ type sendDelegateResponse struct {
+ 	Receipts       *int              `json:"receipts,omitempty"`
+ 	ReceiptType    string            `json:"receipt_type,omitempty"`
++	ProfilePictures []profilePictureInfoOutput `json:"profile_pictures,omitempty"`
+ }
+@@ -355,3 +356,12 @@ func executeDelegatedSend(parent context.Context, a *app.App, req sendDelegateRequest) (sendDelegateResponse, error) {
+ 	case chatStateKind:
+ 		return executeDelegatedChatState(ctx, a, req)
++	case "profile_picture_batch":
++		if len(req.ProfileTargets) == 0 || len(req.ProfileTargets) > 50 {
++			return sendDelegateResponse{}, fmt.Errorf("profile picture batch must contain 1-50 targets")
++		}
++		items, err := fetchProfilePictureBatch(ctx, a, req.ProfileTargets)
++		if err != nil {
++			return sendDelegateResponse{}, err
++		}
++		return sendDelegateResponse{OK: true, ProfilePictures: items}, nil
+ 	default:
+@@ -617,3 +626,6 @@ func writeDelegatedSendOutput(flags *rootFlags, kind string, resp sendDelegateResponse) error {
+ 	if flags.asJSON {
+ 		body := map[string]any{"sent": resp.Sent, "to": resp.To, "id": resp.ID}
++		if kind == "profile_picture_batch" {
++			body = map[string]any{"items": resp.ProfilePictures}
++		}
+ 		if resp.File != nil {

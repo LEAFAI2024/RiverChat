@@ -130,6 +130,13 @@ export enum QueryKeys {
 
 // Dynamic query keys that require parameters
 export const DynamicQueryKeys = {
+  leafWhatsAppAvatars: (
+    userId: string,
+    generation: number,
+    accountId: string,
+    chatIds: string[],
+  ) =>
+    ['leaf-whatsapp', userId, generation, accountId, 'avatars', chatIds] as const,
   agentFiles: (agentId: string) => ['agentFiles', agentId] as const,
   projectFiles: (projectId: string) => [QueryKeys.projectFiles, projectId] as const,
   projectAvailableFiles: (projectId: string) =>

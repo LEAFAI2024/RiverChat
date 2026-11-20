@@ -41,6 +41,11 @@ export interface WhatsAppChat {
   mode: WhatsAppPersistedMode | null;
 }
 
+export interface WhatsAppAvatar {
+  chatId: string;
+  dataUrl?: string;
+}
+
 export interface WhatsAppPreferredChat extends WhatsAppChat {
   preferences: WhatsAppChatPreferences;
 }

@@ -183,6 +183,7 @@ function Inbox({
           <Chats
             userId={userId}
             accountId={account.id}
+            avatarEnabled={account.kind === 'personal'}
             selectedId={chat?.id}
             select={(selectedChat) => {
               clearContactLink();
@@ -206,6 +207,7 @@ function Inbox({
                 userId={userId}
                 accountId={account.id}
                 chat={chat}
+                avatarEnabled={account.kind === 'personal'}
                 mediaEnabled={mediaEnabled}
                 transcriptionEnabled={account.settings.voiceTranscriptionEnabled}
                 live={live}

@@ -41,6 +41,7 @@ import { FilePicker, FileStrip, MemberSelector, ReplyStrip } from './ComposerCon
 import { useWhatsAppUpload } from '~/data-provider/Leaf/whatsappUpload';
 import { useWhatsAppMessages } from '~/data-provider/Leaf/whatsapp';
 import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
+import { useWhatsAppAvatars } from '~/data-provider/Leaf/whatsappAvatars';
 import SettingsDialog from '~/components/Nav/Settings/Dialog';
 import { groupPhotoMessages } from './photoGroups';
 import useLocalize from '~/hooks/useLocalize';
@@ -728,6 +729,7 @@ export default function Conversation({
   chat,
   back,
   live = false,
+  avatarEnabled = false,
   mediaEnabled = false,
   transcriptionEnabled = false,
 }: {
@@ -736,6 +738,7 @@ export default function Conversation({
   chat: WhatsAppChat;
   back: () => void;
   live?: boolean;
+  avatarEnabled?: boolean;
   mediaEnabled?: boolean;
   transcriptionEnabled?: boolean;
 }) {
@@ -750,6 +753,8 @@ export default function Conversation({
   const [selectedQuote, setSelectedQuote] = useState<string>();
   const listId = useId();
   const isGroup = chat.id.endsWith('@g.us');
+  const avatarQuery = useWhatsAppAvatars(userId, accountId, [chat.id], avatarEnabled);
+  const avatar = avatarQuery.data?.get(chat.id);
   useEffect(() => {
     setReply(undefined);
     setForward(undefined);
@@ -890,12 +895,20 @@ export default function Conversation({
             aria-label={localize('com_ui_whatsapp_group_info')}
             onClick={() => setShowGroup(true)}
           >
-            <UsersRound aria-hidden="true" className="text-text-secondary size-6 shrink-0" />
+            {avatar ? (
+              <img alt="" src={avatar} className="size-8 shrink-0 rounded-full object-cover" />
+            ) : (
+              <UsersRound aria-hidden="true" className="text-text-secondary size-6 shrink-0" />
+            )}
             <h2 className="min-w-0 break-words text-sm font-semibold">{chat.title || chat.id}</h2>
           </Button>
         ) : (
           <>
-            <UserRound aria-hidden="true" className="text-text-secondary size-6 shrink-0" />
+            {avatar ? (
+              <img alt="" src={avatar} className="size-8 shrink-0 rounded-full object-cover" />
+            ) : (
+              <UserRound aria-hidden="true" className="text-text-secondary size-6 shrink-0" />
+            )}
             <h2 className="min-w-0 break-words text-sm font-semibold">{chat.title || chat.id}</h2>
           </>
         )}
@@ -909,6 +922,9 @@ export default function Conversation({
           <Search aria-hidden="true" className="size-4" />
         </Button>
       </header>
+      {avatarEnabled && avatarQuery.error && (
+        <Status error={avatarQuery.error} retry={() => void avatarQuery.refetch()} />
+      )}
       {showSearch && (
         <MessageSearch
           key={`${userId}:${accountId}:${chat.id}`}

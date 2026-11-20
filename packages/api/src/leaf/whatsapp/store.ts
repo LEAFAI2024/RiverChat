@@ -301,6 +301,27 @@ function accountFromRow(row: AccountRow): WhatsAppAccount {
 export class WhatsAppStore {
   constructor(private readonly pool: Pool) {}
 
+  async assertCapturedChats(
+    owner: WhatsAppOwner,
+    id: string,
+    chatIds: readonly string[],
+  ): Promise<void> {
+    const values = [
+      ...scopeValues(owner, id),
+      chatIds.map((chatId) => validate(idSchema, chatId, 'WHATSAPP_INVALID_CHAT_ID')),
+    ];
+    const result = await this.pool.query<{ chat_id: string }>(
+      `SELECT c.chat_id FROM leaf_whatsapp.chats c
+       WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3
+         AND c.chat_id=ANY($4::text[])
+         AND EXISTS (SELECT 1 FROM leaf_whatsapp.messages m WHERE m.tenant_id=c.tenant_id
+           AND m.river_user_id=c.river_user_id AND m.account_id=c.account_id
+           AND m.chat_id=c.chat_id AND NOT m.removed)`,
+      values,
+    );
+    if (result.rows.length !== chatIds.length) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+  }
+
   private async transaction<T>(
     run: (client: PoolClient) => Promise<T>,
     suppliedClient?: PoolClient,

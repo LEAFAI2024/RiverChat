@@ -6,6 +6,8 @@ RUN git init && \
     git fetch --depth 1 origin a4f23eef7395473931e3a44c93eacd6ebebdc313 && \
     git checkout --detach FETCH_HEAD && \
     test "$(git rev-parse HEAD)" = a4f23eef7395473931e3a44c93eacd6ebebdc313
+COPY wacli-avatar.patch /tmp/wacli-avatar.patch
+RUN git apply --check /tmp/wacli-avatar.patch && git apply /tmp/wacli-avatar.patch && rm /tmp/wacli-avatar.patch
 ENV GOMAXPROCS=2
 RUN go mod download
 RUN CGO_ENABLED=1 CGO_CFLAGS="-Wno-error=missing-braces" GOOS=linux \
