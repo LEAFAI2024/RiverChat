@@ -1,6 +1,6 @@
 import { RecoilRoot } from 'recoil';
 import { dataService } from 'librechat-data-provider';
-import { fireEvent, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { OfficeChatHost } from '../OfficeChatHost';
@@ -120,6 +120,65 @@ it('loads the authorized fixed conversation before submitting and rejects a seco
   const submittedText = mockAsk.mock.calls[0][0].text as string;
   expect(submittedText).toContain('📄 [report.docx](http://localhost:3080/)');
   expect(submittedText).toContain('[File: report.docx]');
+});
+
+it('keeps the loaded conversation visible when focus triggers a background refresh', async () => {
+  const historyMessage = { messageId: 'saved-history-message' };
+  const refreshedMessage = { messageId: 'refreshed-history-message' };
+  let resolveRefresh!: (messages: (typeof refreshedMessage)[]) => void;
+  const refresh = new Promise<(typeof refreshedMessage)[]>((resolve) => {
+    resolveRefresh = resolve;
+  });
+  let messageLoads = 0;
+  jest
+    .spyOn(dataService, 'resolveLeafSpecialConversation')
+    .mockResolvedValue({ conversationId: 'expected' } as never);
+  jest
+    .spyOn(dataService, 'getConversationById')
+    .mockResolvedValue({ conversationId: 'expected', agent_id: 'staff-agent-1' } as never);
+  jest.spyOn(dataService, 'getMessagesByConvoId').mockImplementation(async () => {
+    messageLoads += 1;
+    if (messageLoads === 1) return [historyMessage] as never;
+    return (await refresh) as never;
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { getByTestId } = render(
+    <RecoilRoot>
+      <QueryClientProvider client={client}>
+        <OfficeChatHost
+          accountId="account-1"
+          groupId="764"
+          agentId="staff-agent-1"
+          conversationId="expected"
+          isCurrent={() => true}
+          onAccepted={jest.fn()}
+          onReply={jest.fn()}
+          onFailure={jest.fn()}
+        >
+          {({ status, messages }) => (
+            <>
+              <div data-testid="status">{status}</div>
+              <div data-testid="history">
+                {messages.map((message) => message.messageId).join(',')}
+              </div>
+            </>
+          )}
+        </OfficeChatHost>
+      </QueryClientProvider>
+    </RecoilRoot>,
+  );
+
+  await waitFor(() => expect(getByTestId('history')).toHaveTextContent(historyMessage.messageId));
+  act(() => {
+    window.dispatchEvent(new Event('focus'));
+  });
+  await waitFor(() => expect(messageLoads).toBe(2));
+
+  expect(getByTestId('status')).toHaveTextContent('ready');
+  expect(getByTestId('history')).toHaveTextContent(historyMessage.messageId);
+
+  resolveRefresh([refreshedMessage]);
+  await waitFor(() => expect(getByTestId('history')).toHaveTextContent(refreshedMessage.messageId));
 });
 
 it('recovers a completed response from the saved conversation after a missed stream event', async () => {

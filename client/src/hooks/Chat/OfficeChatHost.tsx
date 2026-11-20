@@ -112,7 +112,7 @@ function OfficeChatLoader({
         })}
       </>
     );
-  if (!query.data || query.isFetching || conversation?.conversationId !== props.conversationId) {
+  if (!query.data || conversation?.conversationId !== props.conversationId) {
     return (
       <>
         {props.children({
