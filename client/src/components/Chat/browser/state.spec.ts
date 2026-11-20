@@ -4,18 +4,25 @@ import { browserViewerConversationAtom, browserViewerStateAtom } from './state';
 describe('browserViewerConversationAtom', () => {
   it('restores the same run when the user opens a hidden browser', () => {
     const store = createStore();
-    store.set(browserViewerStateAtom, { conversationId: 'conversation-1', browserRunId: 'run-1' });
+    store.set(browserViewerStateAtom, {
+      conversationId: 'conversation-1',
+      browserRunId: 'run-1',
+      openFailed: true,
+    });
     store.set(browserViewerConversationAtom, null);
     expect(store.get(browserViewerConversationAtom)).toBeNull();
     expect(store.get(browserViewerStateAtom)).toEqual({
       conversationId: 'conversation-1',
       browserRunId: 'run-1',
+      openFailed: true,
       hidden: true,
     });
     store.set(browserViewerConversationAtom, 'conversation-1');
     expect(store.get(browserViewerStateAtom)).toEqual({
       conversationId: 'conversation-1',
       browserRunId: 'run-1',
+      startOnOpen: true,
+      openFailed: true,
       hidden: false,
     });
   });
@@ -29,6 +36,7 @@ describe('browserViewerConversationAtom', () => {
     expect(store.get(browserViewerStateAtom)).toEqual({
       conversationId: 'conversation-1',
       browserRunId: 'run-1',
+      startOnOpen: true,
       hidden: false,
     });
   });
@@ -41,6 +49,7 @@ describe('browserViewerConversationAtom', () => {
 
     expect(store.get(browserViewerStateAtom)).toEqual({
       conversationId: 'conversation-2',
+      startOnOpen: true,
       hidden: false,
     });
   });

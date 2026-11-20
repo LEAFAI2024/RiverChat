@@ -6,6 +6,7 @@ import { WorkSelectionProvider, useWorkSelection } from '../../Selection/context
 import SearchAndAttachDialog from './SearchAndAttachDialog';
 
 const mockContacts = jest.fn();
+const mockResidents = jest.fn();
 const mockTasks = jest.fn();
 const mockOrders = jest.fn();
 const mockAccounts = jest.fn();
@@ -33,6 +34,9 @@ jest.mock('../../../../data-provider/Leaf/hooks', () => ({
 }));
 jest.mock('../../../../data-provider/Leaf/communityContacts', () => ({
   useCommunityContacts: (...args: unknown[]) => mockContacts(...args),
+}));
+jest.mock('../../../../data-provider/Leaf/communityResidents', () => ({
+  useCommunityResidents: (...args: unknown[]) => mockResidents(...args),
 }));
 jest.mock('../../../../data-provider/Leaf/system', () => ({
   useLeafSystemWorkTasks: (...args: unknown[]) => mockTasks(...args),
@@ -156,6 +160,12 @@ beforeEach(() => {
     context: { data: {}, locked: false },
   });
   mockContacts.mockReturnValue({ data: { items: [], sourceLimit: 100 }, isLoading: false });
+  mockResidents.mockReturnValue({
+    search: jest.fn(),
+    isSearching: false,
+    data: undefined,
+    error: null,
+  });
   mockTasks.mockReturnValue({ isLoading: false, data: { tasks: [], page: { hasMore: false } } });
   mockOrders.mockReturnValue({ isLoading: false, data: { orders: [], page: { hasMore: false } } });
   mockAccounts.mockReturnValue({
@@ -185,6 +195,53 @@ beforeEach(() => {
 });
 
 afterEach(() => jest.clearAllMocks());
+
+test('finds and selects a community resident by exact unit', async () => {
+  const search = jest.fn();
+  mockResidents.mockReturnValue({
+    search,
+    isSearching: false,
+    error: null,
+    data: {
+      groupId: '764',
+      houseId: '120',
+      unitId: 'A-101',
+      sourceReadAt: '2026-11-19T00:00:00.000Z',
+      sourceLimit: 50,
+      coverage: 'bounded_source_response',
+      items: [
+        {
+          memberId: '51',
+          houseId: '120',
+          name: 'Alice Lim',
+          phone: '0123456789',
+          isOwner: true,
+          isTenant: false,
+        },
+      ],
+    },
+  });
+  const { onReferencesSelected } = setup();
+
+  fireEvent.click(screen.getByRole('tab', { name: 'com_ui_leaf_search_contacts' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_contacts_residents_unit' }), {
+    target: { value: 'A-101' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_contacts_residents_search' }));
+
+  expect(search).toHaveBeenCalledWith('A-101');
+  fireEvent.click(await screen.findByText('Alice Lim'));
+  expect(onReferencesSelected).toHaveBeenCalledWith([
+    expect.objectContaining({
+      kind: 'resident',
+      groupId: '764',
+      id: 51,
+      houseId: 120,
+      sourceId: '51',
+      label: 'Alice Lim · A-101 · com_ui_contacts_residents_owner',
+    }),
+  ]);
+});
 
 test('selects a work order from the authorized group search', async () => {
   mockOrders.mockReturnValue({

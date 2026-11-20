@@ -16,6 +16,10 @@ function renderPanel(
   browserRunId?: string,
   onClose = jest.fn(),
   onEndSession?: () => Promise<void>,
+  startOnOpen = false,
+  onStartIntentConsumed = jest.fn(),
+  initialNavigationFailed = false,
+  openFailed = false,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -30,6 +34,10 @@ function renderPanel(
         onClose={onClose}
         onEndSession={onEndSession}
         onStartBrowser={onStartBrowser}
+        startOnOpen={startOnOpen}
+        onStartIntentConsumed={onStartIntentConsumed}
+        initialNavigationFailed={initialNavigationFailed}
+        openFailed={openFailed}
         onReplyToAssistant={onReplyToAssistant}
       />
     </QueryClientProvider>,
@@ -366,14 +374,109 @@ describe('BrowserViewerPanel', () => {
     jest.restoreAllMocks();
   });
 
-  it('opens DuckDuckGo when the user opens the Browser panel', async () => {
+  it('does not start a Browser session just because the panel is mounted for a chat', async () => {
     const onStartBrowser = jest.fn(() => true);
     renderPanel(null, onStartBrowser);
 
     expect(await screen.findByTestId('browser-viewer-panel')).toBeInTheDocument();
-    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://duckduckgo.com/'));
+    await waitFor(() => expect(screen.getByText('com_ui_browser_viewer_idle')).toBeInTheDocument());
+    expect(onStartBrowser).not.toHaveBeenCalled();
+  });
+
+  it('opens DuckDuckGo only for an explicit Browser open intent', async () => {
+    const onStartBrowser = jest.fn(() => true);
+    const onStartIntentConsumed = jest.fn();
+    renderPanel(
+      null,
+      onStartBrowser,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+      onStartIntentConsumed,
+    );
+
+    expect(await screen.findByTestId('browser-viewer-panel')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(onStartBrowser).toHaveBeenCalledWith('https://duckduckgo.com/', undefined),
+    );
+    expect(onStartIntentConsumed).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('browser-viewer-start-url')).toBeInTheDocument();
     expect(screen.queryByTestId('browser-viewer-frame')).not.toBeInTheDocument();
+  });
+
+  it('consumes an explicit open intent without restarting an existing Browser session', async () => {
+    const onStartBrowser = jest.fn();
+    const onStartIntentConsumed = jest.fn();
+    renderPanel(
+      null,
+      onStartBrowser,
+      undefined,
+      'browser-run-1',
+      undefined,
+      undefined,
+      true,
+      onStartIntentConsumed,
+    );
+
+    await waitFor(() => expect(onStartIntentConsumed).toHaveBeenCalledTimes(1));
+    expect(onStartBrowser).not.toHaveBeenCalled();
+  });
+
+  it('replaces an allocated run after startup failure instead of reconnecting its viewer', async () => {
+    jest
+      .spyOn(dataService, 'getBrowserViewerConfig')
+      .mockRejectedValue(new Error('viewer offline'));
+    const onStartBrowser = jest.fn().mockResolvedValue(true);
+    renderPanel(
+      null,
+      onStartBrowser,
+      undefined,
+      'browser-run-1',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      true,
+      true,
+    );
+
+    await screen.findByRole('button', { name: 'com_ui_retry' });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(onStartBrowser).toHaveBeenCalledWith('https://duckduckgo.com/', true);
+  });
+
+  it('retries an initial Browser start after the explicit open intent is consumed', async () => {
+    const onStartBrowser = jest.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const onStartIntentConsumed = jest.fn();
+    renderPanel(
+      null,
+      onStartBrowser,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+      onStartIntentConsumed,
+    );
+
+    await screen.findByRole('button', { name: 'com_ui_retry' });
+    expect(onStartBrowser).toHaveBeenCalledTimes(1);
+    expect(onStartIntentConsumed).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(onStartBrowser).toHaveBeenCalledTimes(2);
+    expect(onStartBrowser).toHaveBeenNthCalledWith(1, 'https://duckduckgo.com/', undefined);
+    expect(onStartBrowser).toHaveBeenNthCalledWith(2, 'https://duckduckgo.com/', undefined);
+    expect(onStartIntentConsumed).toHaveBeenCalledTimes(1);
   });
 
   it('navigates to the latest submitted address after an in-flight navigation settles', async () => {

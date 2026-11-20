@@ -29,6 +29,7 @@ import {
 } from '../../../../data-provider/Leaf/session';
 import { useWhatsAppAccounts, useWhatsAppChats } from '../../../../data-provider/Leaf/whatsapp';
 import { useWhatsAppCompanyContacts } from '../../../../data-provider/Leaf/companyContacts';
+import { useCommunityResidents } from '../../../../data-provider/Leaf/communityResidents';
 import { useCommunityContacts } from '../../../../data-provider/Leaf/communityContacts';
 import { whatsappChatSourcePath } from '../../../../data-provider/Leaf/contactChat';
 import { useOptionalLeafLifecycle } from '../../../../data-provider/Leaf/provider';
@@ -455,7 +456,7 @@ export default function SearchAndAttachDialog({
                   </SearchCategory>
                 </div>
               )}
-              {tab !== 'email' && query.trim().length > 0 && (
+              {tab !== 'email' && (query.trim().length > 0 || tab === 'contacts') && (
                 <>
                   {tab === 'all' && (
                     <div className="divide-y">
@@ -467,6 +468,13 @@ export default function SearchAndAttachDialog({
                           userId={user?.id ?? ''}
                           groupId={groupId}
                           query={query}
+                          onChoose={chooseResult}
+                          pendingReferences={pendingReferences}
+                          onTogglePending={togglePending}
+                        />
+                        <ResidentLookup
+                          userId={user?.id ?? ''}
+                          groupId={groupId}
                           onChoose={chooseResult}
                           pendingReferences={pendingReferences}
                           onTogglePending={togglePending}
@@ -520,15 +528,24 @@ export default function SearchAndAttachDialog({
                     </div>
                   )}
                   {tab === 'contacts' && (
-                    <ContactResults
-                      userId={user?.id ?? ''}
-                      groupId={groupId}
-                      query={query}
-                      onChoose={chooseResult}
-                      pendingReferences={pendingReferences}
-                      onTogglePending={togglePending}
-                      showEmpty
-                    />
+                    <>
+                      <ContactResults
+                        userId={user?.id ?? ''}
+                        groupId={groupId}
+                        query={query}
+                        onChoose={chooseResult}
+                        pendingReferences={pendingReferences}
+                        onTogglePending={togglePending}
+                        showEmpty
+                      />
+                      <ResidentLookup
+                        userId={user?.id ?? ''}
+                        groupId={groupId}
+                        onChoose={chooseResult}
+                        pendingReferences={pendingReferences}
+                        onTogglePending={togglePending}
+                      />
+                    </>
                   )}
                   {tab === 'tasks' && (
                     <>
@@ -840,6 +857,140 @@ function ContactResults({
         })}
       </ul>
     </>
+  );
+}
+
+function ResidentLookup({
+  userId,
+  groupId,
+  onChoose,
+  pendingReferences,
+  onTogglePending,
+}: {
+  userId: string;
+  groupId?: string;
+  onChoose: (reference: SelectedReference) => void;
+  pendingReferences: SelectedReference[];
+  onTogglePending: (reference: SelectedReference) => void;
+}) {
+  const localize = useLocalize();
+  const residents = useCommunityResidents(userId, groupId ?? '');
+  const [unit, setUnit] = useState('');
+  const [searchedUnit, setSearchedUnit] = useState('');
+
+  const search = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const exactUnit = unit.trim();
+    if (!groupId || !exactUnit || residents.isSearching) return;
+    setSearchedUnit(exactUnit);
+    residents.search(exactUnit);
+  };
+
+  const result =
+    unit.trim() === searchedUnit && residents.data?.unitId === searchedUnit
+      ? residents.data
+      : undefined;
+  const resultError =
+    !residents.isSearching && residents.error !== null && unit.trim() === searchedUnit;
+
+  return (
+    <section className="border-border-light border-t px-3 py-3">
+      <h3 className="font-medium">{localize('com_ui_contacts_residents_title')}</h3>
+      <p className="text-text-secondary py-2 text-xs">
+        {localize('com_ui_contacts_residents_help')}
+      </p>
+      {!groupId ? (
+        <p role="status" className="text-text-secondary text-sm">
+          {localize('com_ui_leaf_search_group_required')}
+        </p>
+      ) : (
+        <form className="flex flex-wrap gap-2" onSubmit={search}>
+          <Input
+            className="min-w-0 flex-1"
+            aria-label={localize('com_ui_contacts_residents_unit')}
+            placeholder={localize('com_ui_contacts_residents_unit')}
+            maxLength={100}
+            disabled={residents.isSearching}
+            value={unit}
+            onChange={(event) => setUnit(event.target.value)}
+          />
+          <Button type="submit" variant="outline" disabled={!unit.trim() || residents.isSearching}>
+            {localize('com_ui_contacts_residents_search')}
+          </Button>
+        </form>
+      )}
+      {residents.isSearching && (
+        <p role="status" className="text-text-secondary py-2 text-sm">
+          {localize('com_ui_contacts_residents_searching')}
+        </p>
+      )}
+      {resultError && (
+        <div className="flex flex-wrap items-center gap-2 py-2">
+          <p role="alert" className="text-sm">
+            {localize('com_ui_contacts_residents_error')}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={residents.isSearching}
+            onClick={() => residents.search(searchedUnit)}
+          >
+            {localize('com_ui_retry')}
+          </Button>
+        </div>
+      )}
+      {result && (
+        <>
+          <p role="status" className="text-text-secondary py-2 text-xs">
+            {localize('com_ui_contacts_residents_bounded')} {result.sourceLimit}
+          </p>
+          {result.items.length === 0 ? (
+            <p role="status" className="text-text-secondary p-2 text-sm">
+              {localize('com_ui_contacts_residents_empty')}
+            </p>
+          ) : (
+            <ul className="divide-y">
+              {result.items.map((resident) => {
+                const name =
+                  displayReferenceName(resident.name ?? '') ||
+                  localize('com_ui_contacts_community_not_provided');
+                const roles = [
+                  resident.isOwner && localize('com_ui_contacts_residents_owner'),
+                  resident.isTenant && localize('com_ui_contacts_residents_tenant'),
+                ]
+                  .filter(Boolean)
+                  .join(', ');
+                const label = [name, result.unitId, roles].filter(Boolean).join(' · ');
+                const reference: SelectedReference = {
+                  kind: 'resident',
+                  groupId: result.groupId,
+                  id: Number(resident.memberId),
+                  houseId: Number(resident.houseId),
+                  sourceId: resident.memberId,
+                  label,
+                };
+                return (
+                  <li key={resident.memberId}>
+                    <SearchResultRow
+                      reference={reference}
+                      pendingReferences={pendingReferences}
+                      onChoose={onChoose}
+                      onTogglePending={onTogglePending}
+                    >
+                      <span className="block font-medium">{name}</span>
+                      <span className="text-text-secondary block text-xs">
+                        {[result.unitId, resident.phone, roles].filter(Boolean).join(' · ')}
+                      </span>
+                    </SearchResultRow>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 

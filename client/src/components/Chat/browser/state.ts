@@ -5,7 +5,10 @@ export type BrowserViewerState = {
   conversationId: string;
   browserRunId?: string;
   hidden?: boolean;
+  /** One-shot permission to create a Browser session after an explicit viewer open. */
+  startOnOpen?: boolean;
   initialNavigationFailed?: boolean;
+  openFailed?: boolean;
 };
 
 /** The active chat-hosted Browser panel. */
@@ -36,9 +39,11 @@ export const browserViewerConversationAtom = atom(
       (current.conversationId === conversationId || current.conversationId === Constants.NEW_CONVO);
     set(browserViewerStateAtom, {
       conversationId,
+      startOnOpen: true,
       ...(shouldPreserveRun && {
         browserRunId: current.browserRunId,
         initialNavigationFailed: current.initialNavigationFailed,
+        openFailed: current.openFailed,
       }),
       hidden: false,
     });

@@ -170,6 +170,11 @@ function ChatView({
     setBrowserViewerConversation(null);
     setBrowserWorkspaceOpen(false);
   }, [setBrowserViewerConversation, setBrowserWorkspaceOpen]);
+  const consumeBrowserStartIntent = useCallback(() => {
+    setBrowserViewerState((current) =>
+      current?.startOnOpen ? { ...current, startOnOpen: false } : current,
+    );
+  }, [setBrowserViewerState]);
   const endBrowserSession = useCallback(async () => {
     const activeConversation = conversationId ?? Constants.NEW_CONVO;
     const opening = pendingBrowserOpens.current.get(activeConversation);
@@ -263,7 +268,7 @@ function ChatView({
           );
           setBrowserViewerState((current) =>
             current && current.browserRunId === browserViewerState.browserRunId
-              ? { ...current, initialNavigationFailed: undefined }
+              ? { ...current, initialNavigationFailed: undefined, openFailed: undefined }
               : current,
           );
           return !controller.signal.aborted;
@@ -302,6 +307,7 @@ function ChatView({
                 ...current,
                 browserRunId: run.runId,
                 initialNavigationFailed: run.initialNavigationFailed,
+                openFailed: 'openFailed' in run ? run.openFailed : undefined,
               }
             : current,
         );
@@ -322,6 +328,16 @@ function ChatView({
   const browserViewerOpen =
     index === 0 && openBrowserConversation === (conversationId ?? Constants.NEW_CONVO);
   useEffect(() => {
+    const activeConversation = conversationId ?? Constants.NEW_CONVO;
+    const explicitlyOpenedForConversation = openBrowserConversation === activeConversation;
+    const attachingDraftViewer =
+      openBrowserConversation === Constants.NEW_CONVO &&
+      !!conversationId &&
+      conversationId !== Constants.NEW_CONVO;
+    // A chat mount must not create viewer state; its selector would make the
+    // Browser panel appear even though the user never opened it.
+    if (!explicitlyOpenedForConversation && !attachingDraftViewer) return;
+
     if (
       index !== 0 ||
       openBrowserConversation !== Constants.NEW_CONVO ||
@@ -364,13 +380,17 @@ function ChatView({
         });
     }
     setBrowserViewerState({
-      conversationId,
+      conversationId: activeConversation,
       hidden: browserViewerState?.hidden,
+      startOnOpen: browserStore.get(browserViewerStateAtom)?.startOnOpen,
+      openFailed: browserStore.get(browserViewerStateAtom)?.openFailed,
     });
   }, [
     browserViewerState?.browserRunId,
     browserViewerState?.hidden,
     browserViewerState?.initialNavigationFailed,
+    browserViewerState?.openFailed,
+    browserStore,
     conversationId,
     index,
     openBrowserConversation,
@@ -565,8 +585,11 @@ function ChatView({
       onClose={closeBrowserViewer}
       onEndSession={endBrowserSession}
       onStartBrowser={startBrowser}
+      startOnOpen={browserViewerState?.startOnOpen === true}
+      onStartIntentConsumed={consumeBrowserStartIntent}
       browserRunId={browserViewerState?.browserRunId}
       initialNavigationFailed={browserViewerState?.initialNavigationFailed}
+      openFailed={browserViewerState?.openFailed}
       userId={user?.id}
       onReplyToAssistant={(text) => sendBrowserMessage(text, browserViewerState?.browserRunId)}
     />
