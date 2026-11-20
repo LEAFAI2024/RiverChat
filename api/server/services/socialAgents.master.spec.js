@@ -352,7 +352,7 @@ it('creates the recipient Agent session with container-reachable OpenIM addresse
   });
   expect(session.apiAddr).not.toContain('127.0.0.1');
   expect(session.wsAddr).not.toContain('127.0.0.1');
-  expect(mockOpenIMClient.issueUserToken).toHaveBeenCalledWith('staff');
+  expect(mockOpenIMClient.issueUserToken).toHaveBeenCalledWith('staff', 7);
 });
 
 it('authorizes legacy LEAF chats without stored tenant fields only in the configured tenant', async () => {

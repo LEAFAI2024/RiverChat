@@ -437,7 +437,7 @@ async function createOpenIMSessionForSavedAgent(selector) {
       ) {
         throw new Error('SOCIAL_AGENT_SESSION_UNAUTHORIZED');
       }
-      const session = await directOpenIM.issueUserToken(principal.openIMUserId);
+      const session = await directOpenIM.issueUserToken(principal.openIMUserId, 7);
       return {
         tenantId: configuredTenantId,
         agentId: selector.agentId,

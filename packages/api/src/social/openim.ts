@@ -31,7 +31,7 @@ export type OpenIMClient = {
   apiAddr: string;
   wsAddr: string;
   ensureUser(input: { userID: string; nickname: string; faceURL: string }): Promise<void>;
-  issueUserToken(userID: string): Promise<UserToken>;
+  issueUserToken(userID: string, platformID?: 5 | 7): Promise<UserToken>;
   /** Sends a one-way direct text message. Success means OpenIM accepted it, not that it was read. */
   sendTextMessage?(input: {
     sendID: string;
@@ -245,10 +245,11 @@ export function createOpenIMClient(
     }
   }
 
-  async function issueUserToken(userID: string): Promise<UserToken> {
+  async function issueUserToken(userID: string, platformID: 5 | 7 = 5): Promise<UserToken> {
+    if (platformID !== 5 && platformID !== 7) throw new OpenIMError('OPENIM_CONFIGURATION_INVALID');
     const tokenData = await request<UserToken>(
       'auth/get_user_token',
-      { platformID: 5, userID },
+      { platformID, userID },
       await getAdminToken(),
     );
     if (

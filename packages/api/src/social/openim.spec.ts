@@ -171,6 +171,31 @@ describe('OpenIM platform API client', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
+  it('uses web tokens by default and Linux tokens for Agent receivers', async () => {
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(
+        response({ errCode: 0, data: { token: 'admin', expireTimeSeconds: 3600 } }),
+      )
+      .mockResolvedValueOnce(
+        response({ errCode: 0, data: { token: 'web', expireTimeSeconds: 600 } }),
+      )
+      .mockResolvedValueOnce(
+        response({ errCode: 0, data: { token: 'linux', expireTimeSeconds: 600 } }),
+      );
+    const client = createOpenIMClient(config, fetchImpl);
+    await client.issueUserToken('web-user');
+    await client.issueUserToken('agent-user', 7);
+    expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body))).toEqual({
+      platformID: 5,
+      userID: 'web-user',
+    });
+    expect(JSON.parse(String(fetchImpl.mock.calls[2]?.[1]?.body))).toEqual({
+      platformID: 7,
+      userID: 'agent-user',
+    });
+  });
+
   it('registers only when the user is absent, then issues a user token', async () => {
     const fetchImpl = jest
       .fn()
