@@ -175,49 +175,6 @@ agentRouter.post(
   },
 );
 agentRouter.post(
-  '/agents/:agentId/hub-message/process',
-  requireJwtAuth,
-  checkBan,
-  requireSocialTenantContext,
-  requireSameOrigin,
-  checkAgentUse,
-  canAccessAgentResource({ requiredPermission: PermissionBits.EDIT, resourceIdParam: 'agentId' }),
-  async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    if (
-      !req.body ||
-      typeof req.body !== 'object' ||
-      Array.isArray(req.body) ||
-      Object.keys(req.body).join(',') !== 'pointer'
-    ) {
-      res.status(400).json({ error: 'INVALID_HUB_POINTER' });
-      return;
-    }
-    try {
-      const result = await socialAgents.runHubMessageForSavedAgent(
-        { tenantId: getTenantId(req.user), agentId: req.params.agentId },
-        req.body.pointer,
-      );
-      res.status(200).json(result);
-    } catch (error) {
-      const code = error instanceof Error ? error.message : '';
-      if (code === 'INVALID_HUB_V2_POINTER') {
-        res.status(400).json({ error: 'INVALID_HUB_POINTER' });
-        return;
-      }
-      if (
-        code === 'HUB_AGENT_RUN_UNAUTHORIZED' ||
-        code === 'HUB_DIRECT_AGENT_RECEIVE_UNAUTHORIZED'
-      ) {
-        res.status(403).json({ error: 'HUB_MESSAGE_UNAUTHORIZED' });
-        return;
-      }
-      logger.error('[Social] HUB_AGENT_RUN_FAILED');
-      res.status(503).json({ error: 'HUB_AGENT_RUN_UNAVAILABLE' });
-    }
-  },
-);
-agentRouter.post(
   '/agents/:senderAgentId/hub-send/:recipientAgentId',
   requireJwtAuth,
   checkBan,

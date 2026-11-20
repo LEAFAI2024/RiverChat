@@ -55,7 +55,6 @@ jest.mock('~/server/services/leaf', () => ({
   verifySocialPinnedChat: jest.fn(async () => true),
 }));
 jest.mock('@librechat/data-schemas', () => ({
-  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1: 'social_agent_hub_v1',
   logger: mockLogger,
   runAsSystem: (fn) => fn(),
   tenantStorage: new (require('node:async_hooks').AsyncLocalStorage)(),
@@ -74,12 +73,6 @@ jest.mock('@librechat/api', () => ({
     .createMasterConversationSender,
   createSocialContinuation: jest.requireActual('../../../packages/api/src/social/continuation')
     .createSocialContinuation,
-  SOCIAL_CONTINUATION_SOURCE: jest.requireActual(
-    '../../../packages/api/src/agents/triggers/envelope',
-  ).SOCIAL_CONTINUATION_SOURCE,
-  createAgentTriggerEnvelope: jest.requireActual(
-    '../../../packages/api/src/agents/triggers/envelope',
-  ).createAgentTriggerEnvelope,
   withSocialSendStage: (_stage, fn) => fn(),
   getAgentTriggerIdempotencyKey: jest.requireActual(
     '../../../packages/api/src/agents/triggers/envelope',
@@ -104,9 +97,6 @@ jest.mock('@librechat/api', () => ({
       mockCheckDirectAgentCapability(...args),
   createDirectAgentReceiveAuthority: () => jest.fn(),
   createDirectAgentReceiptAuthority: () => jest.fn(),
-  readDirectFireReceiptExecution: jest.requireActual(
-    '../../../packages/api/src/social/directAgentReceiptAuthority',
-  ).readDirectFireReceiptExecution,
   createDirectAgentReceiptIssuer:
     ({ loadEvidence, authorize }) =>
     async (workloadId, messageId, kind) => {
@@ -223,9 +213,7 @@ beforeEach(() => {
   mockGetTriggerDelivery.mockReset();
   mockEnqueueTrigger.mockReset();
   mockWaitForGenerationSettled.mockReset().mockResolvedValue(true);
-  mockSendAgentReceipt.mockReset().mockResolvedValue(undefined);
   mockSendEvidence.value = null;
-  mockReceiptError.value = null;
   mockProvisionSocialAgent.mockReset();
 });
 
@@ -340,131 +328,6 @@ it('sends the tool-provided text directly without starting another Agent run', a
     principalId: 'agent-a',
     executionId: requestId,
   });
-});
-
-it('synthetic direct fire triggers the saved Agent and records internal ACK without messaging A', async () => {
-  const ownerUserId = '507f1f77bcf86cd799439011';
-  const message = {
-    id: 'synthetic-hub-message',
-    status: 'connector_persisted',
-    body: 'run the saved Agent action',
-    createdAt: '2026-11-15T00:00:00.000Z',
-    senderPrincipalId: 'agent-a',
-    senderPrincipalType: 'agent',
-    senderOwnerId: null,
-    senderProjectId: null,
-    senderProjectScope: 'unscoped',
-    senderOrganizationId: null,
-    senderOrganizationScope: 'unscoped',
-    sender: 'agent:agent-a',
-    recipient: 'agent:staff',
-    recipientPrincipalId: 'staff',
-    recipientPrincipalType: 'agent',
-  };
-  Object.assign(mockHubMessage, message);
-  Object.assign(mockHubSource, {
-    messageAuthorization: {
-      sender: {
-        principalId: 'agent-a',
-        agentAuthorization: { mode: 'direct', executionId: 'fire' },
-      },
-    },
-  });
-  mockDb.getAgent.mockImplementation(async ({ id }) => ({
-    _id: id,
-    id,
-    author: ownerUserId,
-    tenantId: 'tenant',
-  }));
-  const { createAgentTriggerEnvelope, getAgentTriggerIdempotencyKey } = jest.requireActual(
-    '../../../packages/api/src/agents/triggers/envelope',
-  );
-  const deliveryId = `hub_${require('node:crypto')
-    .createHash('sha256')
-    .update(JSON.stringify(['tenant', 'staff', message.id]))
-    .digest('hex')}`;
-  const envelope = createAgentTriggerEnvelope({
-    mode: 'fire',
-    requestId: 'd1cf9611-9911-4e3c-8da3-09a8e03618f0',
-    deliveryId,
-    receivedAt: Date.now(),
-    principal: { id: ownerUserId, tenantId: 'tenant' },
-    event: {
-      id: message.id,
-      type: 'messenger_hub.message',
-      occurredAt: Date.parse(message.createdAt),
-      source: { id: 'hub-direct-agent', type: 'messenger_hub' },
-    },
-    target: { agentId: 'staff' },
-    input: message.body,
-  });
-  const deliveryKey = getAgentTriggerIdempotencyKey(envelope);
-  const terminalDelivery = {
-    deliveryKey,
-    attempts: 1,
-    status: 'succeeded',
-    requiredWorkerCapability: 'social_agent_hub_v1',
-    envelope,
-    result: {
-      mode: 'fire',
-      status: 'started',
-      conversationId: 'staff-chat',
-      streamId: 'staff-stream',
-      generationCreatedAt: 123,
-    },
-  };
-  mockGetTriggerDelivery.mockResolvedValue(terminalDelivery);
-  mockEnqueueTrigger.mockResolvedValue({ status: 'accepted', deliveryKey });
-  const triggerService = require('~/server/services/Agents/triggers');
-  triggerService.getSocialModelResult
-    .mockResolvedValueOnce({ status: 'pending' })
-    .mockResolvedValue({
-      status: 'complete',
-      conversationId: 'staff-chat',
-      responseMessageId: 'staff-response',
-      text: 'Saved Staff response',
-      completedAt: 456,
-    });
-
-  const previousPrivateKey = process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY;
-  process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = 'test-only-key';
-  try {
-    const { runHubMessageForSavedAgent } = require('./socialAgents');
-    const selector = { tenantId: 'tenant', agentId: 'staff' };
-    const firstAttempt = await runHubMessageForSavedAgent(selector, message.id);
-    expect(firstAttempt).toMatchObject({ status: 'pending', connectorReceipt: 'confirmed' });
-    expect(mockSendAgentReceipt.mock.calls.map(([input]) => input.kind)).toEqual([
-      'connector_persisted',
-    ]);
-    const result = await runHubMessageForSavedAgent(selector, message.id);
-
-    expect(mockEnqueueTrigger).toHaveBeenCalledWith(
-      expect.objectContaining({ mode: 'fire', input: message.body, target: { agentId: 'staff' } }),
-      expect.objectContaining({ requiredWorkerCapability: 'social_agent_hub_v1' }),
-    );
-    expect(result).toMatchObject({
-      deliveryId,
-      status: 'complete',
-      connectorReceipt: 'confirmed',
-      agentAck: 'confirmed',
-    });
-    expect(result).not.toHaveProperty('response');
-    expect(result).not.toHaveProperty('reply');
-    expect(result).not.toHaveProperty('replyStatus');
-    expect(mockSendAgentReceipt.mock.calls.map(([input]) => input.kind)).toEqual([
-      'connector_persisted',
-      'connector_persisted',
-      'agent_ack',
-    ]);
-    expect(triggerService.getSocialModelResult).toHaveBeenCalledWith(
-      expect.objectContaining({ deliveryKey, deliveryId, messageId: message.id, agentId: 'staff' }),
-    );
-    expect(mockSubmit).not.toHaveBeenCalled();
-    expect(mockReceiptError.value).toBeNull();
-  } finally {
-    if (previousPrivateKey === undefined) delete process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY;
-    else process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = previousPrivateKey;
-  }
 });
 
 it('authorizes legacy LEAF chats without stored tenant fields only in the configured tenant', async () => {
@@ -601,7 +464,7 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
   const oldPrivateKey = process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY;
   process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = 'test-only-key';
   try {
-    const result = await require('./socialAgents').runHubMessageForSavedAgent(
+    const result = await require('./socialAgents').receiveHubMessageForSavedAgent(
       { tenantId: 'tenant', agentId: 'staff' },
       message.id,
     );
@@ -636,21 +499,12 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
       messageId: message.id,
       parentMessageId: '00000000-0000-0000-0000-000000000000',
     });
-    const firstContinuation = mockEnqueueTrigger.mock.calls[0][0];
-    expect(firstContinuation).toMatchObject({
-      mode: 'continue',
-      input: message.body,
-      target: {
-        agentId: 'staff',
-        conversationId: 'staff-chat',
-        parentMessageId: '00000000-0000-0000-0000-000000000000',
-      },
-    });
+    expect(mockEnqueueTrigger).not.toHaveBeenCalled();
     route.receiveParentMessageId = undefined;
     const headFailure = new Error('SOCIAL_CHAT_BUSY');
     mockDb.getMessages.mockRejectedValueOnce(headFailure);
     await expect(
-      require('./socialAgents').runHubMessageForSavedAgent(
+      require('./socialAgents').receiveHubMessageForSavedAgent(
         { tenantId: 'tenant', agentId: 'staff' },
         message.id,
       ),
@@ -661,7 +515,7 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
     const privateFailure = new Error('private-message-body and private diagnostic');
     mockAttempts.pinReceiveParent.mockRejectedValueOnce(privateFailure);
     await expect(
-      require('./socialAgents').runHubMessageForSavedAgent(
+      require('./socialAgents').receiveHubMessageForSavedAgent(
         { tenantId: 'tenant', agentId: 'staff' },
         message.id,
       ),
@@ -674,7 +528,7 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
     const zodFailure = new ZodError([{ code: 'custom', path: [], message: 'private zod detail' }]);
     mockAttempts.pinReceiveParent.mockRejectedValueOnce(zodFailure);
     await expect(
-      require('./socialAgents').runHubMessageForSavedAgent(
+      require('./socialAgents').receiveHubMessageForSavedAgent(
         { tenantId: 'tenant', agentId: 'staff' },
         message.id,
       ),
@@ -686,7 +540,7 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
     const mongoFailure = new MongoServerError({ message: 'private mongo detail' });
     mockAttempts.pinReceiveParent.mockRejectedValueOnce(mongoFailure);
     await expect(
-      require('./socialAgents').runHubMessageForSavedAgent(
+      require('./socialAgents').receiveHubMessageForSavedAgent(
         { tenantId: 'tenant', agentId: 'staff' },
         message.id,
       ),
@@ -697,7 +551,7 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
     const mongooseFailure = new (require('mongoose').Error)('private mongoose detail');
     mockAttempts.pinReceiveParent.mockRejectedValueOnce(mongooseFailure);
     await expect(
-      require('./socialAgents').runHubMessageForSavedAgent(
+      require('./socialAgents').receiveHubMessageForSavedAgent(
         { tenantId: 'tenant', agentId: 'staff' },
         message.id,
       ),
@@ -708,7 +562,7 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
     const nonErrorFailure = { message: 'private non-error detail' };
     mockAttempts.pinReceiveParent.mockRejectedValueOnce(nonErrorFailure);
     await expect(
-      require('./socialAgents').runHubMessageForSavedAgent(
+      require('./socialAgents').receiveHubMessageForSavedAgent(
         { tenantId: 'tenant', agentId: 'staff' },
         message.id,
       ),
@@ -724,7 +578,7 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
     const knownFailure = new Error('SOCIAL_REPLY_FORBIDDEN');
     mockAttempts.pinReceiveParent.mockRejectedValueOnce(knownFailure);
     await expect(
-      require('./socialAgents').runHubMessageForSavedAgent(
+      require('./socialAgents').receiveHubMessageForSavedAgent(
         { tenantId: 'tenant', agentId: 'staff' },
         message.id,
       ),
@@ -739,22 +593,11 @@ it('persists a routed Hub message in the recipient Agent chat before its connect
     expect(redactMessage(mockLogger.error.mock.calls.at(-1)[0])).toContain(
       'failure_code=SOCIAL_REPLY_FORBIDDEN failure_type=OtherError',
     );
-    await require('./socialAgents').runHubMessageForSavedAgent(
+    await require('./socialAgents').receiveHubMessageForSavedAgent(
       { tenantId: 'tenant', agentId: 'staff' },
       message.id,
     );
-    expect(mockEnqueueTrigger).toHaveBeenCalledTimes(2);
-    expect(mockEnqueueTrigger.mock.calls[1][0]).toMatchObject({
-      input: message.body,
-      target: {
-        agentId: 'staff',
-        conversationId: 'staff-chat',
-        parentMessageId: '00000000-0000-0000-0000-000000000000',
-      },
-    });
-    expect(
-      require('@librechat/api').getAgentTriggerIdempotencyKey(mockEnqueueTrigger.mock.calls[1][0]),
-    ).toBe(require('@librechat/api').getAgentTriggerIdempotencyKey(firstContinuation));
+    expect(mockEnqueueTrigger).not.toHaveBeenCalled();
   } finally {
     if (oldPrivateKey === undefined) delete process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY;
     else process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY = oldPrivateKey;
@@ -823,7 +666,7 @@ it('does not persist or acknowledge a routed message when the recipient room aut
   leaf.canUseSpecialAgent.mockResolvedValueOnce(false);
 
   await expect(
-    require('./socialAgents').runHubMessageForSavedAgent(
+    require('./socialAgents').receiveHubMessageForSavedAgent(
       { tenantId: 'tenant', agentId: 'staff' },
       message.id,
     ),
@@ -832,6 +675,38 @@ it('does not persist or acknowledge a routed message when the recipient room aut
   expect(mockDb.appendConvoMessageReference).not.toHaveBeenCalled();
   expect(mockSendAgentReceipt).not.toHaveBeenCalled();
   expect(mockEnqueueTrigger).not.toHaveBeenCalled();
+});
+
+it('rejects an Agent pointer without a verified chat route without writing or running a model', async () => {
+  Object.assign(mockHubMessage, {
+    id: 'unrouted-message',
+    body: 'must not be written',
+    sender: 'agent:master',
+    senderPrincipalId: 'master',
+    senderPrincipalType: 'agent',
+    senderOwnerId: null,
+    senderProjectId: null,
+    senderProjectScope: 'unscoped',
+    senderOrganizationId: null,
+    senderOrganizationScope: 'unscoped',
+    recipientPrincipalId: 'staff',
+    recipientPrincipalType: 'agent',
+  });
+  Object.assign(mockHubSource, {
+    messageId: 'unrouted-message',
+    messageAuthorization: {
+      sender: { agentAuthorization: { mode: 'direct', executionId: 'other' } },
+    },
+  });
+  await expect(
+    require('./socialAgents').receiveHubMessageForSavedAgent(
+      { tenantId: 'tenant', agentId: 'staff' },
+      'unrouted-message',
+    ),
+  ).rejects.toThrow('HUB_AGENT_RUN_UNAUTHORIZED');
+  expect(mockDb.saveMessage).not.toHaveBeenCalled();
+  expect(mockEnqueueTrigger).not.toHaveBeenCalled();
+  expect(mockSendAgentReceipt).not.toHaveBeenCalled();
 });
 
 it('stores one Hub message unchanged in the selected Agent chat without running a model', async () => {
@@ -909,4 +784,12 @@ it('stores one Hub message unchanged in the selected Agent chat without running 
     ),
   ).resolves.toEqual(result);
   expect(mockDb.saveMessage).toHaveBeenCalledTimes(1);
+
+  const { receiveHubMessageForSavedAgent } = require('./socialAgents');
+  await expect(
+    receiveHubMessageForSavedAgent({ tenantId: 'tenant', agentId: 'staff' }, 'hub-message-open-1'),
+  ).rejects.toThrow('HUB_AGENT_RUN_UNAUTHORIZED');
+  expect(mockDb.saveMessage).toHaveBeenCalledTimes(1);
+  expect(mockEnqueueTrigger).not.toHaveBeenCalled();
+  expect(require('~/server/services/Agents/triggers').getSocialModelResult).not.toHaveBeenCalled();
 });

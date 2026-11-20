@@ -7,7 +7,6 @@ const {
   runAsSystem,
   tenantStorage,
   createUserErasurePrincipalReader,
-  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
   createSocialAgentPrincipalMethods,
   createSocialReplyAttemptMethods,
   createSocialChatMessageWriter,
@@ -20,27 +19,22 @@ const {
   createDirectAgentCapabilityAuthority,
   createDirectAgentReceiveAuthority,
   createDirectAgentReceiptAuthority,
-  readDirectFireReceiptExecution,
   createHubDirectAgentMessageFetcher,
   createHubDirectAgentSender,
   createDirectAgentReceiptIssuer,
   sendAgentReceipt,
   canReceiveSocialForUser,
   createMasterChatReceiveHost,
-  createSocialContinuation,
   createSocialProofLoader,
   getSocialInboundMessageId,
-  SOCIAL_CONTINUATION_SOURCE,
   findSingleSocialChatHead,
   GenerationJobManager,
-  createAgentTriggerEnvelope,
   getHubOidcKey,
   createHubOpenIMUserProvisionClient,
   createHubOpenIMUserSessionClient,
 } = require('@librechat/api');
 const db = require('~/models');
 const {
-  enqueueAgentTrigger,
   getAgentTriggerDelivery,
   getSocialModelResult,
   registerSocialContinuationHost,
@@ -865,7 +859,7 @@ function directRecipient(tenantId, agentId) {
   };
 }
 
-async function runHubMessageForSavedAgent(selector, pointer) {
+async function receiveHubMessageForSavedAgent(selector, pointer) {
   if (selector.tenantId !== configuredTenantId) throw new Error('HUB_AGENT_RUN_UNAVAILABLE');
   let verifiedSource;
   const [message, target] = await Promise.all([
@@ -1086,22 +1080,6 @@ async function runHubMessageForSavedAgent(selector, pointer) {
       stored.sender !== `agent:${route.route.senderAgentId}`
     )
       throw new Error('SOCIAL_CHAT_MESSAGE_CONFLICT');
-    const continuation = createSocialContinuation({
-      tenantId: selector.tenantId,
-      ownerUserId: route.ownerUserId,
-      agentId: route.route.recipientAgentId,
-      conversationId: route.route.targetConversationId,
-      parentMessageId: receiveParentMessageId,
-      hubMessageId: message.id,
-      createdAt: message.createdAt,
-      body: message.body,
-    });
-    if (continuation.event.source.id !== SOCIAL_CONTINUATION_SOURCE)
-      throw new Error('SOCIAL_CONTINUATION_INVALID');
-    const queued = await enqueueAgentTrigger(continuation, {
-      orderingKey: `social-hub:${route.ownerUserId}:${route.route.targetConversationId}`,
-      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
-    });
     const key = getHubOidcKey(process.env);
     if (!key || !process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY)
       throw new Error('HUB_DIRECT_RECEIPT_SIGNING_UNAVAILABLE');
@@ -1156,157 +1134,12 @@ async function runHubMessageForSavedAgent(selector, pointer) {
     });
     return {
       message,
-      deliveryKey: queued.deliveryKey,
       status: 'received',
       connectorReceipt: 'confirmed',
     };
   }
 
-  const executionUserId = String(target.savedAgent.author);
-  if (!mongoose.isValidObjectId(executionUserId)) throw new Error('HUB_AGENT_RUN_UNAVAILABLE');
-  const deliveryId = `hub_${createHash('sha256')
-    .update(JSON.stringify([selector.tenantId, selector.agentId, message.id]))
-    .digest('hex')}`;
-  const sourceId = 'hub-direct-agent';
-  const occurredAt = Date.parse(message.createdAt);
-  if (!Number.isSafeInteger(occurredAt) || occurredAt < 0) {
-    throw new Error('INVALID_HUB_MESSAGE_TIMESTAMP');
-  }
-  const envelope = createAgentTriggerEnvelope({
-    mode: 'fire',
-    requestId: randomUUID(),
-    deliveryId,
-    receivedAt: Date.now(),
-    principal: { id: executionUserId, tenantId: selector.tenantId },
-    event: {
-      id: message.id,
-      type: 'messenger_hub.message',
-      occurredAt,
-      source: { id: sourceId, type: 'messenger_hub' },
-    },
-    target: { agentId: selector.agentId },
-    input: message.body,
-  });
-  const queued = await enqueueAgentTrigger(envelope, {
-    orderingKey: `hub-agent:${selector.agentId}`,
-    requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
-  });
-  const fireIdentity = {
-    deliveryId,
-    deliveryKey: queued.deliveryKey,
-    sourceId,
-    tenantId: selector.tenantId,
-    userId: executionUserId,
-    messageId: message.id,
-    agentId: selector.agentId,
-  };
-  const readReceiptEvidence = async (kind, workloadId, messageId) => {
-    if (workloadId !== 'riverchat-social-api' || messageId !== message.id) return null;
-    const [delivery, currentTarget] = await Promise.all([
-      getAgentTriggerDelivery(queued.deliveryKey),
-      getPlatformAgent(selector.tenantId, selector.agentId),
-    ]);
-    if (
-      !delivery ||
-      !currentTarget ||
-      delivery.deliveryKey !== queued.deliveryKey ||
-      delivery.envelope?.mode !== 'fire' ||
-      delivery.envelope?.deliveryId !== deliveryId ||
-      delivery.envelope?.event?.id !== message.id ||
-      delivery.envelope?.event?.type !== 'messenger_hub.message' ||
-      delivery.envelope?.target?.agentId !== selector.agentId ||
-      delivery.envelope?.principal?.userId !== executionUserId ||
-      delivery.envelope?.principal?.tenantId !== selector.tenantId ||
-      delivery.envelope?.event?.source?.type !== 'messenger_hub' ||
-      delivery.envelope?.event?.source?.id !== sourceId
-    )
-      return null;
-    let execution = null;
-    if (kind === 'agent_ack') {
-      execution = await readDirectFireReceiptExecution(
-        delivery,
-        fireIdentity,
-        getSocialModelResult,
-      );
-      if (!execution) return null;
-    }
-    return {
-      messageId,
-      recipient: directRecipient(selector.tenantId, selector.agentId),
-      agentInstanceId: currentTarget.principal.instanceId,
-      agentDefinitionId: currentTarget.principal.definitionId,
-      agentRevision: currentTarget.principal.revision,
-      workloadId,
-      persisted: true,
-      acceptedExecutionId: execution?.executionId ?? null,
-      ...(execution && { execution }),
-    };
-  };
-
-  const issueReceipt = async (kind) => {
-    const key = getHubOidcKey(process.env);
-    if (!key || !process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY) {
-      throw new Error('HUB_DIRECT_RECEIPT_SIGNING_UNAVAILABLE');
-    }
-    const issue = createDirectAgentReceiptIssuer({
-      issuer: 'urn:leaf:riverchat-social',
-      audience: 'leaf-messenger-hub-receipt',
-      accessAudience: 'leaf-messenger-hub',
-      keyId: key.keyId,
-      privateKey: process.env.SOCIAL_HUB_OIDC_PRIVATE_KEY.replace(/\\n/g, '\n'),
-      ttlSeconds: 45,
-      loadEvidence: (workloadId, messageId) => readReceiptEvidence(kind, workloadId, messageId),
-      authorize: async (evidence) => {
-        const current = await fetchHubMessageForSavedAgent(selector, pointer);
-        return (
-          current.id === evidence.messageId &&
-          current.recipientPrincipalId === evidence.recipient.principalId &&
-          current.recipient === evidence.recipient.address &&
-          (kind !== 'agent_ack' || ['connector_persisted', 'agent_ack'].includes(current.status))
-        );
-      },
-    });
-    const capability = await issue('riverchat-social-api', message.id, kind);
-    await sendAgentReceipt({
-      baseUrl: process.env.SOCIAL_HUB_API_BASE_URL,
-      messageId: message.id,
-      recipient: directRecipient(selector.tenantId, selector.agentId),
-      kind,
-      capability,
-      timeoutMs: hubTimeoutMs,
-      fetch: (url, init) => fetch(url, init),
-    });
-  };
-
-  let connectorReceipt = 'confirmed';
-  try {
-    await issueReceipt('connector_persisted');
-  } catch {
-    connectorReceipt = 'unconfirmed';
-  }
-
-  const delivery = await getAgentTriggerDelivery(queued.deliveryKey);
-  const execution =
-    delivery &&
-    (await readDirectFireReceiptExecution(delivery, fireIdentity, getSocialModelResult));
-  if (!execution) return { message, deliveryId, status: 'pending', connectorReceipt };
-  if (connectorReceipt !== 'confirmed') {
-    return { message, deliveryId, status: 'pending', connectorReceipt };
-  }
-  try {
-    await issueReceipt('agent_ack');
-  } catch (error) {
-    if (!(error instanceof Error) || error.message !== 'HUB_RECEIPT_UNCONFIRMED') throw error;
-    return { message, deliveryId, status: 'pending', connectorReceipt, agentAck: 'unconfirmed' };
-  }
-
-  return {
-    message,
-    deliveryId,
-    status: execution.status === 'failed' ? 'failed' : 'complete',
-    connectorReceipt,
-    agentAck: 'confirmed',
-  };
+  throw new Error('HUB_AGENT_RUN_UNAUTHORIZED');
 }
 
 async function sendHubMessageFromSavedAgent(input) {
@@ -1486,6 +1319,6 @@ module.exports = {
   authorizeSocialContinuation,
   getSocialContinuationHead,
   receiveHubMessageIntoAgentChat,
-  runHubMessageForSavedAgent,
+  receiveHubMessageForSavedAgent,
   sendHubMessageFromSavedAgent,
 };
