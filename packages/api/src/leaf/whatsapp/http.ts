@@ -38,6 +38,8 @@ import { preferenceInputSchema } from './preferences';
 import { captureWhatsAppSource } from './capture';
 import { readWhatsAppTimeline } from './timeline';
 import { readWhatsAppGroup } from './groups';
+import { readWhatsAppAvatars } from './avatars';
+import type { WhatsAppAvatarConfig } from './avatars';
 
 interface WhatsAppSourceBatchFailureDiagnostic extends LeafFailureDiagnostic {
   subsystem: 'whatsapp';
@@ -75,6 +77,7 @@ const settingsSchema = z
 
 export interface WhatsAppHttpOptions {
   pool: Pool;
+  avatars?: WhatsAppAvatarConfig;
   bindings: string | undefined;
   resolveBindings?: () => Promise<readonly WhatsAppBinding[]>;
   resolveBinding?: (
@@ -191,6 +194,15 @@ function statusFor(code: string): number {
     case 'WHATSAPP_SOURCE_READ_FAILED':
     case 'WHATSAPP_GROUP_SOURCE_INVALID':
     case 'WHATSAPP_CONTACT_SOURCE_INVALID':
+    case 'WHATSAPP_AVATAR_PROVIDER_FAILED':
+    case 'WHATSAPP_AVATAR_DOWNLOAD_FAILED':
+    case 'WHATSAPP_AVATAR_CACHE_FAILED':
+    case 'WHATSAPP_AVATAR_CACHE_INVALID':
+    case 'WHATSAPP_AVATAR_STORE_UNAVAILABLE':
+    case 'WHATSAPP_AVATAR_SOURCE_INVALID':
+    case 'WHATSAPP_AVATAR_IMAGE_INVALID':
+    case 'WHATSAPP_AVATAR_RESPONSE_INVALID':
+    case 'WHATSAPP_AVATAR_CONFIG_INVALID':
       return 503;
     default:
       return 400;
@@ -721,6 +733,23 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
         input.data.expectedRevision,
         (client) => options.authorizeWrite(req, owner, client),
       );
+    }),
+  );
+  router.post(
+    '/accounts/:accountId/avatars',
+    handle(async (req) => {
+      const input = z
+        .object({ chatIds: z.array(z.string().min(1).max(256)).min(1).max(50) })
+        .strict()
+        .refine(({ chatIds }) => new Set(chatIds).size === chatIds.length)
+        .safeParse(req.body);
+      if (!input.success || Object.keys(req.query).length || !options.avatars)
+        throw new FoundationError('WHATSAPP_AVATAR_INPUT_INVALID');
+      const { owner, binding } = await account(req);
+      if (input.data.chatIds.some((id) => id !== id.trim() || id.includes('\0')))
+        throw new FoundationError('WHATSAPP_AVATAR_INPUT_INVALID');
+      await store.assertCapturedChats(owner, binding.accountId, input.data.chatIds);
+      return { items: await readWhatsAppAvatars(options.avatars, binding, input.data.chatIds) };
     }),
   );
   router.post(

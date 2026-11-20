@@ -22,6 +22,7 @@ import {
   useWhatsAppPreferences,
   useWhatsAppPreferredChats,
 } from '~/data-provider/Leaf/whatsappPreferences';
+import { useWhatsAppAvatars } from '~/data-provider/Leaf/whatsappAvatars';
 import { WHATSAPP_SEARCH_MAX_LENGTH } from '~/data-provider/Leaf/whatsappSearch';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
@@ -33,12 +34,14 @@ function ChatRow({
   chat,
   selected,
   select,
+  avatarUrl,
 }: {
   userId: string;
   accountId: string;
   chat: WhatsAppPreferredChat;
   selected: boolean;
   select: (chat: WhatsAppChat) => void;
+  avatarUrl?: string;
 }) {
   const localize = useLocalize();
   const preferences = useWhatsAppPreferences(userId, accountId, chat.id);
@@ -54,7 +57,9 @@ function ChatRow({
           onClick={() => select(chat)}
         >
           <span className="bg-surface-secondary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-full">
-            {chat.id.endsWith('@g.us') ? (
+            {avatarUrl ? (
+              <img alt="" src={avatarUrl} className="size-8 rounded-full object-cover" />
+            ) : chat.id.endsWith('@g.us') ? (
               <UsersRound aria-hidden="true" className="size-4" />
             ) : (
               <UserRound aria-hidden="true" className="size-4" />
@@ -117,6 +122,7 @@ export default function Chats({
   userId,
   accountId,
   live,
+  avatarEnabled = false,
   selectedId,
   select,
   title,
@@ -125,6 +131,7 @@ export default function Chats({
   userId: string;
   accountId: string;
   live?: boolean;
+  avatarEnabled?: boolean;
   selectedId?: string;
   select: (chat: WhatsAppChat) => void;
   title?: string;
@@ -160,6 +167,8 @@ export default function Chats({
   );
   const loading = chats.isSearchPending || chats.isLoading;
   const items = chats.data?.pages.flatMap((page) => page.items);
+  const chatIds = items?.map((chat) => chat.id) ?? [];
+  const avatars = useWhatsAppAvatars(userId, accountId, chatIds, avatarEnabled);
   const emptyLabel = search.trim()
     ? 'com_ui_whatsapp_search_no_results'
     : 'com_ui_whatsapp_no_chats';
@@ -279,6 +288,9 @@ export default function Chats({
           error={chats.isSearchPending || items?.length ? null : chats.error}
           retry={() => void chats.refetch()}
         />
+        {avatarEnabled && (
+          <Status loading={avatars.isLoading} error={avatars.error} retry={() => void avatars.refetch()} />
+        )}
         {items?.length === 0 && !loading && !chats.isError && (
           <p role="status" className="text-text-secondary p-4 text-sm">
             {localize(
@@ -297,6 +309,7 @@ export default function Chats({
               chat={chat}
               selected={selectedId === chat.id}
               select={select}
+              avatarUrl={avatars.data?.get(chat.id)}
             />
           ))}
         </ul>

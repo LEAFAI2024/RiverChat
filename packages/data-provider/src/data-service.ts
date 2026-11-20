@@ -151,6 +151,7 @@ import * as sk from './types/skills';
 import * as f from './types/files';
 import * as config from './config';
 import request from './request';
+import type { WhatsAppAvatar } from './whatsapp';
 import type {
   WorkspaceDispatchResult,
   WorkspaceSettings,
@@ -621,6 +622,12 @@ export const refreshLeafAccess = (payload: LeafRefreshRequest): Promise<LeafRefr
   request.post(endpoints.leafRefresh(), payload);
 
 export const getLeafDrafts = (): Promise<LeafDraft[]> => request.get(endpoints.leafDrafts());
+export const getWhatsAppAvatars = (
+  accountId: string,
+  chatIds: string[],
+  signal?: AbortSignal,
+): Promise<{ items: WhatsAppAvatar[] }> =>
+  request.post(endpoints.whatsappAvatars(accountId), { chatIds }, { signal });
 export const getLeafWorkTasks = (search: LeafWorkSearch): Promise<LeafWorkTasksResponse> =>
   request.get(
     endpoints.leafWorkTasks(

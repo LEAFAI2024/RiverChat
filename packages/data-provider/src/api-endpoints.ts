@@ -291,6 +291,8 @@ export const leafSpecialConversationResolve = () =>
   `${BASE_URL}/api/auth/leaf/agents/conversation/resolve`;
 export const leafRefresh = () => `${BASE_URL}/api/auth/leaf/sync`;
 export const leafDrafts = () => `${BASE_URL}/api/auth/leaf/drafts`;
+export const whatsappAvatars = (accountId: string) =>
+  `${BASE_URL}/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(accountId)}/avatars`;
 export const leafWorkTasks = (
   groupId: string,
   query: string,

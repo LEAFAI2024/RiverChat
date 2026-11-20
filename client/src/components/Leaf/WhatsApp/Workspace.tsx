@@ -105,6 +105,7 @@ function Inbox({
           <Chats
             userId={userId}
             accountId={account.id}
+            avatarEnabled={account.kind === 'personal'}
             title={localize('com_ui_whatsapp_title')}
             connectionIndicator={
               (features.data?.connections === true || features.isError) && (
@@ -171,6 +172,7 @@ function Inbox({
                 key={chat.id}
                 userId={userId}
                 accountId={account.id}
+                avatarEnabled={account.kind === 'personal'}
                 deleteEnabled={account.kind === 'personal'}
                 chat={chat}
                 mediaEnabled={mediaEnabled}

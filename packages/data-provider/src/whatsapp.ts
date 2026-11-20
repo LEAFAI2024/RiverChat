@@ -44,6 +44,11 @@ export interface WhatsAppChat {
   mode: WhatsAppPersistedMode | null;
 }
 
+export interface WhatsAppAvatar {
+  chatId: string;
+  dataUrl?: string;
+}
+
 /** Route to a captured chat; the page still applies the viewer's current authorization. */
 export function whatsappChatSourcePath(accountId: string, chatId: string): string {
   return `/whatsapp?${new URLSearchParams({ accountId, chatId, source: 'chat' }).toString()}`;
