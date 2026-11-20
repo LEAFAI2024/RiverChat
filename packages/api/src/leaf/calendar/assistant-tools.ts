@@ -76,7 +76,7 @@ type CalendarCapabilityMetadata = {
 
 const toolMetadata: Record<CalendarAction, CalendarCapabilityMetadata> = {
   list: {
-    tool: { name: 'leaf_calendar_list_appointments' },
+    tool: 'leaf_calendar_list_appointments',
     description:
       'List the authenticated user’s personal RiverChat Calendar events in a bounded ISO date range. Continue using nextCursor when returned; results are pages of at most 500 events.',
     parameters: {
@@ -92,7 +92,7 @@ const toolMetadata: Record<CalendarAction, CalendarCapabilityMetadata> = {
     },
   },
   create: {
-    tool: { name: 'leaf_calendar_set_appointment' },
+    tool: 'leaf_calendar_set_appointment',
     description:
       'Create a personal RiverChat Calendar appointment. Requires explicit start, end, timezone and title; never invent a date or time.',
     parameters: {
@@ -109,7 +109,7 @@ const toolMetadata: Record<CalendarAction, CalendarCapabilityMetadata> = {
     },
   },
   update: {
-    tool: { name: 'leaf_calendar_update_appointment' },
+    tool: 'leaf_calendar_update_appointment',
     description:
       'Update a personal RiverChat Calendar appointment using the exact event ID and revision from a recent read.',
     parameters: {
@@ -135,7 +135,7 @@ const toolMetadata: Record<CalendarAction, CalendarCapabilityMetadata> = {
     },
   },
   delete: {
-    tool: { name: 'leaf_calendar_delete_appointment' },
+    tool: 'leaf_calendar_delete_appointment',
     description:
       'Delete a personal RiverChat Calendar appointment using the exact event ID and revision from a recent read.',
     parameters: {
@@ -187,7 +187,7 @@ export function createCalendarCapabilityResolvers(
       },
       implementations: [
         httpImplementation[action],
-        { sourceKind: 'local', runtime: 'riverchat_agent', toolName: metadata.tool.name },
+        { sourceKind: 'local', runtime: 'riverchat_agent', toolName: metadata.tool },
       ],
     };
     return descriptor;

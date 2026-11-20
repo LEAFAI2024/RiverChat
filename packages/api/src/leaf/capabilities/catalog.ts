@@ -41,8 +41,8 @@ export interface CapabilityDescriptor {
   source: string;
   /** Human and agent-facing action summary; source modules retain execution ownership. */
   description?: string;
-  /** Model-callable local tool when this capability has a request-bound tool entry. */
-  tool?: { name: string };
+  /** Model-callable tool name when this capability has a request-bound tool entry. */
+  tool?: string;
   /** Exact accepted input schema for the capability action. */
   parameters?: Record<string, unknown>;
   /** Source operation mappings for the same canonical capability. */
