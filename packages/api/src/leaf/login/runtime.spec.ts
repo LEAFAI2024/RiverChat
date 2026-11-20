@@ -646,8 +646,12 @@ async function createWorkRuntimeFixture(
     role: 'USER',
   } as typeof request.user;
   request.cookies = { [LEAF_SESSION_COOKIE]: sessionId };
+  request.url = '/api/agents/chat/completions';
   request.body = {
-    text: options.hubDiscovery ? 'Hello' : 'How many work orders are assigned to me?',
+    text:
+      options.hubDiscovery || options.calendarActions
+        ? 'Hello'
+        : 'How many work orders are assigned to me?',
   };
   const response: Response = Object.create(express.response);
   response.app = express();
