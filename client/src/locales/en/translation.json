@@ -2499,6 +2499,7 @@
   "com_ui_manage_web_search_api_keys": "Manage Web Search API Keys",
   "com_ui_mark_unread": "Mark as unread",
   "com_ui_mark_unread_error": "Failed to mark conversation as unread",
+  "com_ui_special_agent_no_conversation": "This agent has no existing conversation in the selected community.",
   "com_ui_marketplace": "Marketplace",
   "com_ui_marketplace_allow_use": "Allow using Marketplace",
   "com_ui_max": "Max",

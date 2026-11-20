@@ -1,13 +1,16 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
 import * as Ariakit from '@ariakit/react';
+import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Ellipsis, Mail, Pin } from 'lucide-react';
-import { useNavigate, useParams } from 'react-router-dom';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { DropdownPopup, useToastContext } from '@librechat/client';
 import type { Agent } from 'librechat-data-provider';
 import type { AssistantFaceMood } from '~/components/UnifiedSidebar/AssistantFaceIcon';
+import {
+  suppressConversationSeen,
+  clearConversationSeenSuppression,
+} from '~/hooks/Conversations/unreadSuppression';
 import { useMarkConversationUnreadMutation, usePinConversationMutation } from '~/data-provider';
 import useMasterConversation from '~/data-provider/Leaf/useMasterConversation';
 import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
@@ -44,7 +47,6 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
     const localize = useLocalize();
     const { handleNewChatClick } = useNewChat({ onNewChat: onNavigate });
     const { user } = useAuthContext();
-    const navigate = useNavigate();
     const { conversationId: activeId } = useParams();
     const { showToast } = useToastContext();
     const unreadMutation = useMarkConversationUnreadMutation();
@@ -191,18 +193,23 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
                   unreadMutation.isLoading,
                 onClick: () => {
                   if (!masterId) return;
-                  if (activeId === masterId) {
-                    flushSync(() => navigate('/c/new'));
+                  const keepUnreadWhileOpen = activeId === masterId;
+                  if (keepUnreadWhileOpen) {
+                    suppressConversationSeen(masterId);
                   }
                   unreadMutation.mutate(
                     { conversationId: masterId },
                     {
-                      onError: () =>
+                      onError: () => {
+                        if (keepUnreadWhileOpen) {
+                          clearConversationSeenSuppression(masterId);
+                        }
                         showToast({
                           message: localize('com_ui_mark_unread_error'),
                           severity: NotificationSeverity.ERROR,
                           showIcon: true,
-                        }),
+                        });
+                      },
                     },
                   );
                 },

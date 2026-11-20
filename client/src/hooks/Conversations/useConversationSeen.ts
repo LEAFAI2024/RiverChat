@@ -7,6 +7,10 @@ import {
   hasServerFetchedReply,
   isConversationUnseen,
 } from '~/utils';
+import {
+  clearConversationSeenSuppression,
+  isConversationSeenSuppressed,
+} from './unreadSuppression';
 import { consumeFocusSuppression } from './notificationNavigation';
 import { useMarkConversationSeenMutation } from '~/data-provider';
 
@@ -133,6 +137,9 @@ export default function useConversationSeen(
       if (!conversationId || conversationId === Constants.NEW_CONVO) {
         return;
       }
+      if (isConversationSeenSuppressed(conversationId)) {
+        return;
+      }
       if (!isNearBottomRef.current || !document.hasFocus()) {
         return;
       }
@@ -256,6 +263,7 @@ export default function useConversationSeen(
       fetchStartStampRef.current.delete(conversationId);
       renderedMessagesRef.current.delete(conversationId);
     }
+    return () => clearConversationSeenSuppression(conversationId);
   }, [conversationId]);
 
   useEffect(() => {

@@ -609,7 +609,8 @@ export const resolveLeafMasterConversation = (
 export const resolveLeafSpecialConversation = (payload: {
   agentId: string;
   room: LeafRoomRequest;
-}): Promise<{ kind: 'master' } | { conversationId: string }> =>
+  existingOnly?: boolean;
+}): Promise<{ kind: 'master' | 'missing' } | { conversationId: string }> =>
   request.post(endpoints.leafSpecialConversationResolve(), payload);
 export const claimLeafMasterConversation = (
   room: LeafRoomRequest,

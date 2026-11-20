@@ -1,5 +1,4 @@
 import { useRef, useCallback, useLayoutEffect } from 'react';
-import { flushSync } from 'react-dom';
 import { QueryKeys } from 'librechat-data-provider';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
@@ -19,6 +18,10 @@ import {
   usePinConversationMutation,
   useMarkConversationUnreadMutation,
 } from '~/data-provider';
+import {
+  suppressConversationSeen,
+  clearConversationSeenSuppression,
+} from '~/hooks/Conversations/unreadSuppression';
 import { captureConversationNavigationEpoch } from '~/hooks/Conversations/useNavigateToConvo';
 import { useChatContext, useLiveAnnouncer } from '~/Providers';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -260,14 +263,18 @@ function ConvoMenuController({
     if (!convoId) {
       return;
     }
-    if (openConvoIdRef.current === convoId) {
-      flushSync(() => leaveRemovedChat(providerRef.current, navigate, newConversation));
+    const keepUnreadWhileOpen = openConvoIdRef.current === convoId;
+    if (keepUnreadWhileOpen) {
+      suppressConversationSeen(convoId);
     }
     markUnreadMutation.mutate(
       { conversationId: convoId },
       {
         onSuccess: () => setIsPopoverActive(false),
         onError: () => {
+          if (keepUnreadWhileOpen) {
+            clearConversationSeenSuppression(convoId);
+          }
           showToast({
             message: localize('com_ui_mark_unread_error'),
             severity: NotificationSeverity.ERROR,
@@ -276,15 +283,7 @@ function ConvoMenuController({
         },
       },
     );
-  }, [
-    conversationId,
-    markUnreadMutation,
-    navigate,
-    newConversation,
-    setIsPopoverActive,
-    showToast,
-    localize,
-  ]);
+  }, [conversationId, markUnreadMutation, setIsPopoverActive, showToast, localize]);
 
   handlersRef.current = { pin, markUnread, archive, instantDelete };
 

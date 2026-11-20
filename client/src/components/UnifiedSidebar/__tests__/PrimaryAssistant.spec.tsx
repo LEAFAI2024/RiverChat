@@ -202,7 +202,7 @@ describe('PrimaryAssistant', () => {
     expect(screen.queryByText('com_ui_delete')).not.toBeInTheDocument();
   });
 
-  it('leaves the active Master before marking it unread', async () => {
+  it('keeps the active Master open when marking it unread', async () => {
     mockUnread.mockClear();
     jest.spyOn(dataService, 'getConversationById').mockResolvedValueOnce({
       conversationId: 'master-id',
@@ -213,7 +213,7 @@ describe('PrimaryAssistant', () => {
     fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
     fireEvent.click(await screen.findByText('com_ui_mark_unread'));
     expect(mockUnread).toHaveBeenCalledWith({ conversationId: 'master-id' }, expect.any(Object));
-    expect(screen.getByTestId('current-path')).toHaveTextContent('/c/new');
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/c/master-id');
   });
 
   it('shows the existing branded new-chat entry through regular chat', () => {

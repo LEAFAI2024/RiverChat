@@ -16,6 +16,7 @@ const input = z
         groupIds: z.array(z.string().min(1)).min(1),
       })
       .strict(),
+    existingOnly: z.boolean().optional().default(false),
   })
   .strict();
 
@@ -52,7 +53,7 @@ export function createSpecialConversationHandler(
       res.status(400).json({ error_code: 'INVALID_SCOPE' });
       return;
     }
-    const { agentId, room } = parsed.data;
+    const { agentId, room, existingOnly } = parsed.data;
     let created: string | undefined;
     let owner: AuthContext | undefined;
     try {
@@ -67,6 +68,10 @@ export function createSpecialConversationHandler(
       }
       let id = await deps.store.agentConversation(owner, agentId, room);
       if (!id) {
+        if (existingOnly) {
+          res.json({ kind: 'missing' });
+          return;
+        }
         const specs = deps.modelSpecs(req);
         const spec = specs?.list?.[0];
         const endpoint = spec && resolveModelSpecEndpoint(spec);

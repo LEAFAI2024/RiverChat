@@ -1,12 +1,23 @@
 import React from 'react';
-import { useToastContext } from '@librechat/client';
-import { EModelEndpoint } from 'librechat-data-provider';
+import * as Ariakit from '@ariakit/react';
+import { useParams } from 'react-router-dom';
+import { Ellipsis, Mail } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { DropdownPopup, useToastContext } from '@librechat/client';
+import { dataService, EModelEndpoint } from 'librechat-data-provider';
 import type { Agent, TModelSpec, TEndpointsConfig } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
+import {
+  clearConversationSeenSuppression,
+  suppressConversationSeen,
+} from '~/hooks/Conversations/unreadSuppression';
 import SpecIcon from '~/components/Chat/Menus/Endpoints/components/SpecIcon';
+import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
+import { useMarkConversationUnreadMutation } from '~/data-provider';
 import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import UnpinButton from '~/components/Conversations/UnpinButton';
 import AgentAppearance from '~/components/Agents/Appearance';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { useFavorites, useLocalize } from '~/hooks';
 import { NotificationSeverity } from '~/common';
 import LeafIcon from '~/components/LeafIcon';
@@ -58,6 +69,14 @@ export default function FavoriteItem(props: FavoriteItemProps) {
   const localize = useLocalize();
   const openSpecialAgent = useSpecialAgent();
   const { showToast } = useToastContext();
+  const { user } = useAuthContext();
+  const queryClient = useQueryClient();
+  const { conversationId: activeConversationId } = useParams();
+  const markUnreadMutation = useMarkConversationUnreadMutation();
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [isResolvingConversation, setIsResolvingConversation] = React.useState(false);
+  const menuId = React.useId();
+  const menuButtonRef = React.useRef<HTMLButtonElement>(null);
   const { removeFavoriteAgent, removeFavoriteModel, removeFavoriteSpec } = useFavorites();
 
   const handleSelect = async () => {
@@ -102,6 +121,56 @@ export default function FavoriteItem(props: FavoriteItemProps) {
     requestAnimationFrame(() => {
       onRemoveFocus?.();
     });
+  };
+
+  const handleMarkUnread = async () => {
+    if (props.type !== 'agent' || user?.provider !== 'leaf') {
+      return;
+    }
+    const room = getLeafRequestRoom(queryClient, user);
+    if (!room) {
+      showToast({ message: localize('com_ui_error'), severity: NotificationSeverity.ERROR });
+      return;
+    }
+    setIsResolvingConversation(true);
+    try {
+      const result = await dataService.resolveLeafSpecialConversation({
+        agentId: props.item.id,
+        room,
+        existingOnly: true,
+      });
+      if ('kind' in result) {
+        showToast({
+          message: localize('com_ui_special_agent_no_conversation'),
+          severity: NotificationSeverity.ERROR,
+        });
+        return;
+      }
+      const conversationId = result.conversationId;
+      const keepUnreadWhileOpen = activeConversationId === conversationId;
+      if (keepUnreadWhileOpen) {
+        suppressConversationSeen(conversationId);
+      }
+      markUnreadMutation.mutate(
+        { conversationId },
+        {
+          onSuccess: () => setMenuOpen(false),
+          onError: () => {
+            if (keepUnreadWhileOpen) {
+              clearConversationSeenSuppression(conversationId);
+            }
+            showToast({
+              message: localize('com_ui_mark_unread_error'),
+              severity: NotificationSeverity.ERROR,
+            });
+          },
+        },
+      );
+    } catch {
+      showToast({ message: localize('com_ui_error'), severity: NotificationSeverity.ERROR });
+    } finally {
+      setIsResolvingConversation(false);
+    }
   };
 
   const renderIcon = () => {
@@ -166,17 +235,51 @@ export default function FavoriteItem(props: FavoriteItemProps) {
         <span className="truncate">{name}</span>
       </div>
 
-      {/* Keep the unpin control separate from the assistant's open action. */}
+      {/* Keep shortcut management separate from opening the agent. */}
       <div className="absolute right-1 flex items-center" onClick={(e) => e.stopPropagation()}>
-        <UnpinButton
-          testId="favorite-unpin-button"
-          onClick={handleRemove}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.stopPropagation();
+        {props.type === 'agent' && user?.provider === 'leaf' ? (
+          <DropdownPopup
+            menuId={menuId}
+            portal={true}
+            className="z-[125]"
+            isOpen={menuOpen}
+            setIsOpen={setMenuOpen}
+            finalFocus={menuButtonRef}
+            trigger={
+              <Ariakit.MenuButton
+                ref={menuButtonRef}
+                aria-label={localize('com_nav_convo_menu_options')}
+                className="text-text-secondary hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 focus-visible:ring-2 focus-visible:outline-none"
+                onClick={(event) => event.stopPropagation()}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.stopPropagation();
+                  }
+                }}
+              >
+                <Ellipsis className="size-4" aria-hidden="true" />
+              </Ariakit.MenuButton>
             }
-          }}
-        />
+            items={[
+              {
+                label: localize('com_ui_mark_unread'),
+                disabled: markUnreadMutation.isLoading || isResolvingConversation,
+                onClick: () => void handleMarkUnread(),
+                icon: <Mail className="icon-sm text-text-primary mr-2" aria-hidden="true" />,
+              },
+            ]}
+          />
+        ) : (
+          <UnpinButton
+            testId="favorite-unpin-button"
+            onClick={handleRemove}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.stopPropagation();
+              }
+            }}
+          />
+        )}
       </div>
     </div>
   );
