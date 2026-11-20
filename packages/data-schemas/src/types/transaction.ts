@@ -12,6 +12,7 @@ export interface TransactionData {
   writeTokens?: number;
   readTokens?: number;
   messageId?: string;
+  capabilityHubRunId?: string;
   inputTokenCount?: number;
   rateDetail?: Record<string, number>;
   groupId?: string;

@@ -15,6 +15,7 @@ export interface ITransaction extends Document {
   writeTokens?: number;
   readTokens?: number;
   messageId?: string;
+  capabilityHubRunId?: string;
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;
@@ -57,6 +58,7 @@ const transactionSchema: Schema<ITransaction> = new Schema(
     writeTokens: { type: Number },
     readTokens: { type: Number },
     messageId: { type: String },
+    capabilityHubRunId: { type: String },
     tenantId: {
       type: String,
       index: true,
@@ -73,6 +75,12 @@ const transactionSchema: Schema<ITransaction> = new Schema(
   {
     timestamps: true,
   },
+);
+
+// Only run-attributed rows participate in per-job cost reconciliation.
+transactionSchema.index(
+  { tenantId: 1, capabilityHubRunId: 1 },
+  { partialFilterExpression: { capabilityHubRunId: { $type: 'string' } } },
 );
 
 export default transactionSchema;

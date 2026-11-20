@@ -1207,6 +1207,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
               collectedUsage,
               context: 'message',
               messageId: responseId,
+              capabilityHubRunId: responseId,
               balance: balanceConfig,
               transactions: transactionsConfig,
               model: primaryConfig.model || agent.model_parameters?.model,

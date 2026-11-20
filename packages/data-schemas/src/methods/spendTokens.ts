@@ -7,6 +7,8 @@ export interface SpendTxData {
   conversationId?: string;
   model?: string;
   context?: string;
+  messageId?: string;
+  capabilityHubRunId?: string;
   endpointTokenConfig?: Record<string, Record<string, number>> | null;
   balance?: { enabled?: boolean };
   transactions?: { enabled?: boolean };

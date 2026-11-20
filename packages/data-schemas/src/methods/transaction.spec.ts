@@ -17,6 +17,8 @@ jest.mock('~/config/winston', () => ({
   debug: jest.fn(),
 }));
 
+jest.mock('winston-daily-rotate-file', () => ({}), { virtual: true });
+
 let mongoServer: InstanceType<typeof MongoMemoryServer>;
 let Balance: mongoose.Model<IBalance>;
 let Transaction: mongoose.Model<ITransaction>;
@@ -447,6 +449,23 @@ describe('NaN Handling Tests', () => {
 });
 
 describe('Transactions Config Tests', () => {
+  test('persists the server-issued Capability Hub run id', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const capabilityHubRunId = 'run-browser-cost-persisted';
+
+    await createTransaction({
+      user: userId,
+      conversationId: 'browser-cost-conversation',
+      tokenType: 'prompt',
+      model: 'gpt-6-luna',
+      rawAmount: -10,
+      capabilityHubRunId,
+    });
+
+    const transaction = await Transaction.findOne({ conversationId: 'browser-cost-conversation' });
+    expect(transaction?.capabilityHubRunId).toBe(capabilityHubRunId);
+  });
+
   test('persists only server-bound Group scope and rejects caller-supplied Group attribution', async () => {
     const userId = new mongoose.Types.ObjectId();
     await tenantStorage.run(

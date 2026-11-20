@@ -3884,6 +3884,7 @@ class AgentClient extends BaseClient {
         model: model ?? this.model ?? this.options.agent.model_parameters.model,
         context,
         messageId: this.responseMessageId,
+        capabilityHubRunId: this.options.capabilityHubRunId,
         balance,
         transactions,
         endpointTokenConfig: overrideTokenConfig
@@ -4021,6 +4022,7 @@ class AgentClient extends BaseClient {
       user: this.user ?? options?.req?.user?.id,
       conversationId: this.conversationId,
       messageId: this.responseMessageId,
+      capabilityHubRunId: options?.capabilityHubRunId,
       model: this.model ?? options?.agent?.model_parameters?.model,
       endpointTokenConfig: options?.endpointTokenConfig,
       endpointTokenConfigByAgentId: options?.endpointTokenConfigByAgentId,
@@ -6444,6 +6446,7 @@ class AgentClient extends BaseClient {
           balance,
           transactions,
           messageId: this.responseMessageId,
+          capabilityHubRunId: this.options.capabilityHubRunId,
           conversationId: this.conversationId,
           user: this.user ?? this.options.req.user?.id,
           endpointTokenConfig: this.options.endpointTokenConfig,

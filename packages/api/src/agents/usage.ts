@@ -773,6 +773,8 @@ export interface RecordUsageParams {
   model?: string;
   context?: string;
   messageId?: string;
+  /** Server-issued run identity; never sourced from the client request body. */
+  capabilityHubRunId?: string;
   balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: Partial<TTransactionsConfig>;
   endpointTokenConfig?: EndpointTokenConfig;
@@ -797,6 +799,7 @@ export interface DetachedSubagentUsageRecorderParams {
   conversationId: string;
   model?: string;
   messageId?: string;
+  capabilityHubRunId?: string;
   balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: Partial<TTransactionsConfig>;
   endpointTokenConfig?: EndpointTokenConfig;
@@ -819,6 +822,7 @@ export async function recordCollectedUsage(
     model,
     balance,
     messageId,
+    capabilityHubRunId,
     transactions,
     conversationId,
     collectedUsage,
@@ -881,6 +885,7 @@ export async function recordCollectedUsage(
         user,
         balance,
         messageId,
+        capabilityHubRunId,
         transactions,
         conversationId,
         /** Price with the producing agent's endpoint config when a resolver is
@@ -1007,6 +1012,7 @@ export function createDetachedSubagentUsageRecorder(
         model: billing.model,
         context: 'subagent',
         messageId: billing.messageId,
+        capabilityHubRunId: billing.capabilityHubRunId,
         balance: billing.balance,
         transactions: billing.transactions,
         endpointTokenConfig: billing.endpointTokenConfig,

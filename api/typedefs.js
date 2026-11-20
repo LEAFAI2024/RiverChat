@@ -1278,6 +1278,7 @@
  * @property {ServerRequest} req - The request object
  * @property {string} [name] - The username
  * @property {string} [modelLabel] - The label for the model being used
+ * @property {string} [capabilityHubRunId] - Server-issued run identity for MCP/browser cost attribution
  * @property {number} [maxContextTokens] - Maximum number of tokens allowed in context
  * @property {Object} [endpointTokenConfig] - Token configuration for the endpoint
  * @property {boolean} [resendFiles] - Whether to resend files

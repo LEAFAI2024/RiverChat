@@ -30,6 +30,8 @@ interface BaseTxData {
   model?: string;
   context: string;
   messageId?: string;
+  /** Server-issued Capability Hub run identity used to join token cost to MCP/browser work. */
+  capabilityHubRunId?: string;
   conversationId: string;
   endpointTokenConfig?: EndpointTokenConfig;
   balance?: Partial<TCustomConfig['balance']> | null;
@@ -79,6 +81,8 @@ export interface TxMetadata {
   model?: string;
   context: string;
   messageId?: string;
+  /** Server-issued Capability Hub run identity used to join token cost to MCP/browser work. */
+  capabilityHubRunId?: string;
   conversationId: string;
   balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: Partial<TTransactionsConfig>;

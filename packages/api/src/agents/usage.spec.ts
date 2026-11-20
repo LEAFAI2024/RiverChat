@@ -1250,6 +1250,24 @@ describe('recordCollectedUsage', () => {
       expect(insertedDocs.length).toBe(6); // 2 per entry (prompt + completion)
     });
 
+    it('attaches the server run id to every transaction for that run', async () => {
+      const capabilityHubRunId = 'run-browser-cost-1';
+      await recordCollectedUsage(bulkDeps, {
+        ...baseParams,
+        capabilityHubRunId,
+        collectedUsage: [{ input_tokens: 100, output_tokens: 50, model: 'gpt-4' }],
+      });
+
+      const insertedDocs = mockInsertMany.mock.calls[0][0];
+      expect(insertedDocs).toHaveLength(2);
+      expect(insertedDocs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ tokenType: 'prompt', capabilityHubRunId }),
+          expect.objectContaining({ tokenType: 'completion', capabilityHubRunId }),
+        ]),
+      );
+    });
+
     it('should call updateBalance once when balance is enabled', async () => {
       const collectedUsage: UsageMetadata[] = [
         { input_tokens: 100, output_tokens: 50, model: 'gpt-4' },
@@ -1347,6 +1365,25 @@ describe('recordCollectedUsage', () => {
 
       expect(mockSpendTokens).toHaveBeenCalledTimes(1);
       expect(mockInsertMany).not.toHaveBeenCalled();
+    });
+
+    it('preserves the server run id on the legacy transaction path', async () => {
+      const legacyDeps: RecordUsageDeps = {
+        spendTokens: mockSpendTokens,
+        spendStructuredTokens: mockSpendStructuredTokens,
+      };
+      const capabilityHubRunId = 'run-browser-cost-legacy';
+
+      await recordCollectedUsage(legacyDeps, {
+        ...baseParams,
+        capabilityHubRunId,
+        collectedUsage: [{ input_tokens: 100, output_tokens: 50, model: 'gpt-4' }],
+      });
+
+      expect(mockSpendTokens).toHaveBeenCalledWith(
+        expect.objectContaining({ capabilityHubRunId }),
+        expect.any(Object),
+      );
     });
 
     it('should fall back to legacy path when bulkWriteOps is missing', async () => {
@@ -2544,6 +2581,7 @@ describe('createDetachedSubagentUsageRecorder', () => {
         user: 'user-1',
         conversationId: 'parent-1',
         messageId: 'response-1',
+        capabilityHubRunId: 'run-detached-child',
         model: 'parent-model',
         endpointTokenConfigByAgentId: configs,
       },
@@ -2565,6 +2603,7 @@ describe('createDetachedSubagentUsageRecorder', () => {
         user: 'user-1',
         conversationId: 'parent-1',
         messageId: 'response-1',
+        capabilityHubRunId: 'run-detached-child',
         context: 'subagent',
         model: 'child-model',
         endpointTokenConfig: childConfig,

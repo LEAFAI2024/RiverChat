@@ -67,6 +67,8 @@ export interface TxData {
   inputTokens?: number;
   writeTokens?: number;
   readTokens?: number;
+  messageId?: string;
+  capabilityHubRunId?: string;
   balance?: { enabled?: boolean };
   transactions?: { enabled?: boolean };
   groupId?: string;
