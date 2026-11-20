@@ -74,15 +74,19 @@ Merge those stage and COPY instructions into the existing deployment image witho
 replacing its other build stages or changing other services. The Go build needs
 CGO, a C compiler, and the repository's pinned `go.mod` and `go.sum`.
 
-Keep `SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED=false` until the Hub endpoint,
-Social authorization routes, persistent data directory, and OpenIM connectivity
-are ready. Configure `SOCIAL_HUB_API_BASE_URL` and the comma-separated existing
-saved Agent IDs in `SOCIAL_OPENIM_AGENT_RECEIVER_IDS` through the deployment's
-protected configuration. The receiver uses `SOCIAL_TENANT_ID` when set and
-otherwise `LEAF_TENANT_ID`, matching the Social Agent service. Do not place
-access tokens in these values. If enabled, provide at least two distinct Agent IDs; invalid or duplicate IDs cause
-startup to fail. Confirm the built image contains the executable and run the
-same-version route and receiver checks before enabling it.
+For direct one-way Agent messages (`#DM`), enable
+`SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED` only after the Social routes, persistent
+data directory, and OpenIM connectivity are ready. Configure the existing saved
+Agent IDs in `SOCIAL_OPENIM_AGENT_RECEIVER_IDS` through protected deployment
+configuration. The sender and receiver use the OpenIM API URL, public API and
+WebSocket URLs, admin user ID, and secret from protected runtime configuration;
+never put tokens or secrets in this file. The receiver uses `SOCIAL_TENANT_ID`
+when set and otherwise `LEAF_TENANT_ID`, matching the Social Agent service.
+Configure `SOCIAL_HUB_API_BASE_URL` separately only when Hub pointer messages
+(`#Note`) are also enabled; direct `#DM` text delivery does not call the Hub.
+Provide at least two distinct saved Agent IDs for an A-to-B test; invalid or
+duplicate IDs cause startup to fail. Confirm the built image contains the
+executable and run same-version sender and receiver checks before enabling it.
 
 ## Hub authority wiring
 

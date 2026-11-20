@@ -64,8 +64,12 @@ function startSocialOpenIMAgentReceiversAfterReadiness(env = process.env) {
     { priority: 29 },
   );
   function start() {
-    starting = startSocialOpenIMAgentReceivers(env, false).catch(() => {
-      logger.error('[Social] OpenIM Agent receiver startup failed.');
+    starting = startSocialOpenIMAgentReceivers(env, false).catch((error) => {
+      const code =
+        error instanceof Error && /^[A-Z][A-Z0-9_]{0,79}$/.test(error.message)
+          ? error.message
+          : 'OPENIM_AGENT_RECEIVER_START_FAILED';
+      logger.error(`[Social] OpenIM Agent receiver startup failed. code=${code}`);
       if (!stopped) {
         retry = setTimeout(start, 5000);
         retry.unref();
