@@ -48,6 +48,17 @@ type event struct {
 	Pointer      pointer `json:"pointer"`
 }
 
+type directMessageEvent struct {
+	Type               string `json:"type"`
+	Delivery           string `json:"delivery"`
+	OpenIMUserID       string `json:"openIMUserId"`
+	SenderOpenIMUserID string `json:"senderOpenIMUserId"`
+	ClientMsgID        string `json:"clientMsgID"`
+	ServerMsgID        string `json:"serverMsgID"`
+	SendTime           int64  `json:"sendTime"`
+	Text               string `json:"text"`
+}
+
 type output struct {
 	mu sync.Mutex
 	w  *bufio.Writer
@@ -164,6 +175,13 @@ func decodeBatchMessages(raw string) ([]string, error) {
 }
 
 func (l *messageListener) accept(raw, delivery string) {
+	if message, key, ok := parseDirectTextMessage(l.userID, raw, delivery); ok {
+		if _, loaded := l.seen.LoadOrStore("dm:"+key, struct{}{}); !loaded {
+			if err := l.out.write(message); err != nil {
+				l.seen.Delete("dm:" + key)
+			}
+		}
+	}
 	ev, key, ok := parsePointerEvent(l.userID, raw, delivery)
 	if !ok {
 		return
@@ -174,6 +192,31 @@ func (l *messageListener) accept(raw, delivery string) {
 	if err := l.out.write(ev); err != nil {
 		l.seen.Delete(key)
 	}
+}
+
+func parseDirectTextMessage(userID, raw, delivery string) (directMessageEvent, string, bool) {
+	var message sdk_struct.MsgStruct
+	if err := json.Unmarshal([]byte(raw), &message); err != nil ||
+		message.ContentType != 101 || message.SessionType != 1 || message.GroupID != "" ||
+		message.SendID == "" || message.SendID == userID || message.RecvID != userID ||
+		message.TextElem == nil || strings.TrimSpace(message.TextElem.Content) == "" ||
+		len(message.TextElem.Content) > 4096 || message.SendTime <= 0 ||
+		(delivery != "online" && delivery != "offline") {
+		return directMessageEvent{}, "", false
+	}
+	key := message.ServerMsgID
+	if key == "" {
+		key = message.ClientMsgID
+	}
+	if key == "" {
+		return directMessageEvent{}, "", false
+	}
+	return directMessageEvent{
+		Type: "openim.direct_message.received", Delivery: delivery, OpenIMUserID: userID,
+		SenderOpenIMUserID: message.SendID, ClientMsgID: message.ClientMsgID,
+		ServerMsgID: message.ServerMsgID, SendTime: message.SendTime,
+		Text:        message.TextElem.Content,
+	}, key, true
 }
 
 func parsePointerEvent(userID, raw, delivery string) (event, string, bool) {

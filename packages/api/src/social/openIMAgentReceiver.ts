@@ -31,8 +31,22 @@ type PointerEvent = {
   };
 };
 
+type DirectMessageEvent = {
+  type: 'openim.direct_message.received';
+  delivery: 'online' | 'offline';
+  openIMUserId: string;
+  senderOpenIMUserId: string;
+  clientMsgID: string;
+  serverMsgID: string;
+  sendTime: number;
+  text: string;
+};
+
+type AgentMessageEvent = PointerEvent | DirectMessageEvent;
+
 type AgentState = {
   agentId: string;
+  openIMUserId?: string;
   child?: ChildProcessWithoutNullStreams;
   ready: boolean;
   started: boolean;
@@ -50,10 +64,10 @@ type SpawnReceiver = (
 const validText = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.trim() === value;
 
-function parsePointerEvent(value: ReceiverEvent, agentId: string): PointerEvent | null {
+function parsePointerEvent(value: ReceiverEvent, openIMUserId: string): PointerEvent | null {
   if (
     value.type !== 'openim.pointer.received' ||
-    value.openIMUserId !== agentId ||
+    value.openIMUserId !== openIMUserId ||
     (value.delivery !== 'online' && value.delivery !== 'offline') ||
     (!validText(value.clientMsgID) && !validText(value.serverMsgID)) ||
     typeof value.pointer !== 'object' ||
@@ -71,7 +85,28 @@ function parsePointerEvent(value: ReceiverEvent, agentId: string): PointerEvent 
   return value as unknown as PointerEvent;
 }
 
-/** Runs one OpenIM Go client per saved Agent and forwards pointer-only events to RiverChat. */
+function parseDirectMessageEvent(
+  value: ReceiverEvent,
+  openIMUserId: string,
+): DirectMessageEvent | null {
+  if (
+    value.type !== 'openim.direct_message.received' ||
+    value.openIMUserId !== openIMUserId ||
+    (value.delivery !== 'online' && value.delivery !== 'offline') ||
+    !validText(value.senderOpenIMUserId) ||
+    value.senderOpenIMUserId === openIMUserId ||
+    (!validText(value.clientMsgID) && !validText(value.serverMsgID)) ||
+    !Number.isSafeInteger(value.sendTime) ||
+    Number(value.sendTime) <= 0 ||
+    typeof value.text !== 'string' ||
+    !value.text.trim() ||
+    Buffer.byteLength(value.text, 'utf8') > 4096
+  )
+    return null;
+  return value as unknown as DirectMessageEvent;
+}
+
+/** Runs one OpenIM client per saved Agent and forwards supported inbound events to RiverChat. */
 export function createOpenIMAgentReceiverSupervisor(input: {
   tenantId: string;
   agentIds: string[];
@@ -81,6 +116,16 @@ export function createOpenIMAgentReceiverSupervisor(input: {
   processPointer: (
     selector: { tenantId: string; agentId: string },
     hubMessageId: string,
+  ) => Promise<unknown>;
+  processDirectMessage?: (
+    selector: { tenantId: string; agentId: string },
+    message: {
+      senderOpenIMUserId: string;
+      recipientOpenIMUserId: string;
+      messageId: string;
+      occurredAt: number;
+      text: string;
+    },
   ) => Promise<unknown>;
   spawn: SpawnReceiver;
   onError: (code: string) => void;
@@ -118,7 +163,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
       { agentId, ready: false, started: false, queue: Promise.resolve(), completed: new Set() },
     ]),
   );
-  const pendingEvents: Array<{ agentId: string; event: PointerEvent }> = [];
+  const pendingEvents: Array<{ agentId: string; event: AgentMessageEvent }> = [];
   const inFlight = new Map<string, Promise<void>>();
   const restartTimers = new Set<ReturnType<typeof setTimeout>>();
   const processTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -127,29 +172,46 @@ export function createOpenIMAgentReceiverSupervisor(input: {
   let stopping = false;
 
   const allReady = (): boolean => running && [...states.values()].every((state) => state.ready);
-  const eventKey = (agentId: string, messageId: string) =>
-    JSON.stringify([input.tenantId, agentId, messageId]);
+  const eventKey = (agentId: string, eventType: string, messageId: string) =>
+    JSON.stringify([input.tenantId, agentId, eventType, messageId]);
 
-  async function processEvent(agentId: string, event: PointerEvent) {
+  async function processEvent(agentId: string, event: AgentMessageEvent) {
     if (!allReady()) {
       if (pendingEvents.length < 1_000) pendingEvents.push({ agentId, event });
       else input.onError('OPENIM_AGENT_RECEIVER_PENDING_LIMIT');
       return;
     }
     const state = states.get(agentId);
-    if (!state || !state.ready || event.openIMUserId !== agentId) return;
-    const messageId = event.pointer.hubMessageId;
-    const key = eventKey(agentId, messageId);
+    if (!state || !state.ready || event.openIMUserId !== state.openIMUserId) return;
+    const messageId =
+      event.type === 'openim.pointer.received'
+        ? event.pointer.hubMessageId
+        : event.serverMsgID || event.clientMsgID;
+    const key = eventKey(agentId, event.type, messageId);
     if (state.completed.has(key) || processTimers.has(key)) return;
     const existing = inFlight.get(key);
     if (existing) return existing;
 
     const work: Promise<void> = state.queue.then(async (): Promise<void> => {
       if (state.completed.has(key)) return;
-      const result = await input.processPointer(
-        { tenantId: input.tenantId, agentId },
-        event.pointer.hubMessageId,
-      );
+      let result: unknown;
+      if (event.type === 'openim.pointer.received') {
+        result = await input.processPointer(
+          { tenantId: input.tenantId, agentId },
+          event.pointer.hubMessageId,
+        );
+      } else if (input.processDirectMessage) {
+        result = await input.processDirectMessage(
+          { tenantId: input.tenantId, agentId },
+          {
+            senderOpenIMUserId: event.senderOpenIMUserId,
+            recipientOpenIMUserId: event.openIMUserId,
+            messageId,
+            occurredAt: event.sendTime,
+            text: event.text,
+          },
+        );
+      }
       if (result && typeof result === 'object' && !Array.isArray(result)) {
         const outcome = result as {
           status?: unknown;
@@ -196,7 +258,23 @@ export function createOpenIMAgentReceiverSupervisor(input: {
     try {
       await work;
     } catch {
-      input.onError('OPENIM_AGENT_RECEIVER_PROCESS_FAILED');
+      if (event.type === 'openim.direct_message.received' && running && !stopping) {
+        const attempts = (processAttempts.get(key) ?? 0) + 1;
+        processAttempts.set(key, attempts);
+        if (attempts === 1) input.onError('OPENIM_AGENT_RECEIVER_PROCESS_RETRYING');
+        if (attempts >= 600) {
+          processAttempts.delete(key);
+          input.onError('OPENIM_AGENT_RECEIVER_PROCESS_TIMEOUT');
+        } else {
+          const timer = setTimeout(() => {
+            processTimers.delete(key);
+            void processEvent(agentId, event);
+          }, processRetryDelayMs);
+          processTimers.set(key, timer);
+        }
+      } else {
+        input.onError('OPENIM_AGENT_RECEIVER_PROCESS_FAILED');
+      }
     } finally {
       inFlight.delete(key);
     }
@@ -235,12 +313,13 @@ export function createOpenIMAgentReceiverSupervisor(input: {
     if (
       session.tenantId !== input.tenantId ||
       session.agentId !== state.agentId ||
-      session.userID !== state.agentId ||
+      !validText(session.userID) ||
       !validText(session.token) ||
       !validText(session.apiAddr) ||
       !validText(session.wsAddr)
     )
       throw new Error('OPENIM_AGENT_RECEIVER_SESSION_UNCONFIRMED');
+    state.openIMUserId = session.userID;
 
     const dataPath = createHash('sha256').update(state.agentId).digest('hex');
     const dataDir = `${input.dataDirectory.replace(/[\\/]+$/, '')}/${dataPath}`;
@@ -284,7 +363,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
         return;
       }
       if (event.type === 'receiver.ready') {
-        if (event.userId !== state.agentId) {
+        if (event.userId !== state.openIMUserId) {
           rejectReady(new Error('OPENIM_AGENT_RECEIVER_IDENTITY_MISMATCH'));
           return;
         }
@@ -345,8 +424,14 @@ export function createOpenIMAgentReceiverSupervisor(input: {
         if (running && !stopping) void restart(state);
         return;
       }
-      const pointer = parsePointerEvent(event, state.agentId);
-      if (pointer) void processEvent(state.agentId, pointer);
+      const pointer = parsePointerEvent(event, state.openIMUserId ?? '');
+      if (pointer) {
+        void processEvent(state.agentId, pointer);
+        return;
+      }
+      const directMessage = parseDirectMessageEvent(event, state.openIMUserId ?? '');
+      if (directMessage && input.processDirectMessage)
+        void processEvent(state.agentId, directMessage);
     });
     child.stderr.on('data', (chunk: Buffer | string) => {
       const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');

@@ -11,6 +11,7 @@ const directlyAvailableRequestTools = new Set([
   'leaf_private_email_message_read',
   'leaf_private_email_draft',
   'leaf_private_email_send',
+  'leaf_openim_dm_send',
 ]);
 /** Keep the catalog available; defer request-bound Agent messaging with other LEAF tools. */
 export function discoverLeafTools(

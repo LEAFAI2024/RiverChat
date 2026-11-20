@@ -113,7 +113,6 @@ jest.mock('@librechat/api', () => ({
   sendAgentReceipt: (...args) => mockSendAgentReceipt(...args),
   getHubOidcKey: () => ({ keyId: 'receipt-test-key' }),
   createHubOpenIMUserProvisionClient: () => jest.fn(),
-  createHubOpenIMUserSessionClient: () => jest.fn(),
   createPlatformSocialAgentProvisioner: () => mockProvisionSocialAgent,
   createHubDirectAgentSender:
     ({ loadAuthorizedEvidence }) =>

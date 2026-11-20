@@ -135,6 +135,68 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
     await supervisor.stop();
   });
 
+  it('maps a distinct OpenIM user ID back to the saved Agent for one-way DM execution', async () => {
+    const children: FakeChild[] = [];
+    const processDirectMessage = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('temporary persistence failure'))
+      .mockResolvedValue(undefined);
+    const onError = jest.fn();
+    const supervisor = createOpenIMAgentReceiverSupervisor({
+      tenantId: 'tenant-1',
+      agentIds: ['agent-b'],
+      binaryPath: '/bin/openim-agent-receiver',
+      dataDirectory,
+      getSession: async () => ({
+        tenantId: 'tenant-1',
+        agentId: 'agent-b',
+        userID: 'im-user-b',
+        token: 'private-token',
+        apiAddr: 'http://openim-server:10002',
+        wsAddr: 'ws://openim-server:10001',
+      }),
+      processPointer: jest.fn(),
+      processDirectMessage,
+      spawn: (() => {
+        const child = new FakeChild();
+        children.push(child);
+        return child;
+      }) as never,
+      onError,
+      startupTimeoutMs: 1_000,
+      processRetryDelayMs: 1,
+    });
+
+    const starting = supervisor.start();
+    await waitFor(() => children.length === 1);
+    children[0].emitLine({ type: 'receiver.ready', userId: 'im-user-b' });
+    await starting;
+    children[0].emitLine({
+      type: 'openim.direct_message.received',
+      delivery: 'online',
+      openIMUserId: 'im-user-b',
+      senderOpenIMUserId: 'im-user-a',
+      clientMsgID: 'client-1',
+      serverMsgID: 'server-1',
+      sendTime: 1_700_000_000_000,
+      text: 'hello',
+    });
+    await waitFor(() => processDirectMessage.mock.calls.length === 2);
+    expect(processDirectMessage).toHaveBeenCalledWith(
+      { tenantId: 'tenant-1', agentId: 'agent-b' },
+      {
+        senderOpenIMUserId: 'im-user-a',
+        recipientOpenIMUserId: 'im-user-b',
+        messageId: 'server-1',
+        occurredAt: 1_700_000_000_000,
+        text: 'hello',
+      },
+    );
+    expect(processDirectMessage.mock.calls[1]).toEqual(processDirectMessage.mock.calls[0]);
+    expect(onError).toHaveBeenCalledWith('OPENIM_AGENT_RECEIVER_PROCESS_RETRYING');
+    await supervisor.stop();
+  });
+
   it('drops a recipient mismatch and deduplicates a message while it is processing', async () => {
     const children: FakeChild[] = [];
     let finishProcessing!: () => void;

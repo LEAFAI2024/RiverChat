@@ -31,10 +31,12 @@ const {
   GenerationJobManager,
   getHubOidcKey,
   createHubOpenIMUserProvisionClient,
-  createHubOpenIMUserSessionClient,
+  createOpenIMClient,
+  createAgentTriggerEnvelope,
 } = require('@librechat/api');
 const db = require('~/models');
 const {
+  enqueueAgentTrigger,
   getAgentTriggerDelivery,
   getSocialModelResult,
   registerSocialContinuationHost,
@@ -43,6 +45,35 @@ const {
 const configuredTenantId = process.env.SOCIAL_TENANT_ID || process.env.LEAF_TENANT_ID;
 const readNativePrincipal = createUserErasurePrincipalReader(mongoose);
 const hubTimeoutMs = Number(process.env.OPENIM_REQUEST_TIMEOUT_MS ?? '10000');
+const directOpenIMConfig = (() => {
+  const {
+    OPENIM_API_URL,
+    OPENIM_PUBLIC_API_URL,
+    OPENIM_PUBLIC_WS_URL,
+    OPENIM_ADMIN_USER_ID,
+    OPENIM_SECRET,
+  } = process.env;
+  if (
+    !OPENIM_API_URL ||
+    !OPENIM_PUBLIC_API_URL ||
+    !OPENIM_PUBLIC_WS_URL ||
+    !OPENIM_ADMIN_USER_ID ||
+    !OPENIM_SECRET ||
+    !Number.isInteger(hubTimeoutMs) ||
+    hubTimeoutMs < 1 ||
+    hubTimeoutMs > 60_000
+  )
+    return null;
+  return {
+    apiUrl: OPENIM_API_URL,
+    apiAddr: OPENIM_PUBLIC_API_URL,
+    wsAddr: OPENIM_PUBLIC_WS_URL,
+    adminUserId: OPENIM_ADMIN_USER_ID,
+    secret: OPENIM_SECRET,
+    timeoutMs: hubTimeoutMs,
+  };
+})();
+const directOpenIM = directOpenIMConfig ? createOpenIMClient(directOpenIMConfig) : null;
 const socialReceiveErrorCodes = new Set([
   'HUB_AGENT_RUN_UNAUTHORIZED',
   'HUB_DIRECT_RECEIPT_SIGNING_UNAVAILABLE',
@@ -88,16 +119,6 @@ const provisionOpenIMUser =
         timeoutMs: hubTimeoutMs,
       })
     : null;
-const issueHubOpenIMUserSession =
-  configuredTenantId && process.env.SOCIAL_HUB_API_BASE_URL && Number.isInteger(hubTimeoutMs)
-    ? createHubOpenIMUserSessionClient({
-        baseUrl: process.env.SOCIAL_HUB_API_BASE_URL,
-        tenantId: configuredTenantId,
-        env: process.env,
-        timeoutMs: hubTimeoutMs,
-      })
-    : null;
-
 const principals = createSocialAgentPrincipalMethods(mongoose, {
   getAgent: async ({ tenantId, agentId }) => {
     const agent = await runAsSystem(() =>
@@ -378,11 +399,10 @@ async function authorizeDirectAgentReceipt(capability) {
 }
 
 /** Creates a session only for the currently registered platform Agent identity. */
-async function createOpenIMSessionForSavedAgent(selector, platformID = 7) {
-  if (!issueHubOpenIMUserSession || selector.tenantId !== configuredTenantId) {
+async function createOpenIMSessionForSavedAgent(selector) {
+  if (!directOpenIM || selector.tenantId !== configuredTenantId) {
     throw new Error('SOCIAL_AGENT_SESSION_UNAVAILABLE');
   }
-  await provisionPlatformSocialAgent(selector);
   return runAsSystem(() =>
     tenantStorage.run({ tenantId: configuredTenantId }, async () => {
       const [savedAgent, principal] = await Promise.all([
@@ -396,24 +416,21 @@ async function createOpenIMSessionForSavedAgent(selector, platformID = 7) {
         principal.state !== 'active' ||
         principal.ownerUserId !== null ||
         principal.instanceId !== selector.agentId ||
-        principal.principalId !== selector.agentId ||
-        principal.openIMUserId !== selector.agentId
+        principal.definitionId !== selector.agentId ||
+        typeof principal.openIMUserId !== 'string' ||
+        !principal.openIMUserId.trim()
       ) {
         throw new Error('SOCIAL_AGENT_SESSION_UNAUTHORIZED');
       }
-      const session = await issueHubOpenIMUserSession({
+      const session = await directOpenIM.issueUserToken(principal.openIMUserId);
+      return {
         tenantId: configuredTenantId,
         agentId: selector.agentId,
-        platformID,
-      });
-      if (
-        session.tenantId !== configuredTenantId ||
-        session.agentId !== selector.agentId ||
-        session.userID !== principal.openIMUserId
-      ) {
-        throw new Error('SOCIAL_AGENT_SESSION_UNCONFIRMED');
-      }
-      return session;
+        userID: principal.openIMUserId,
+        token: session.token,
+        apiAddr: directOpenIM.apiAddr,
+        wsAddr: directOpenIM.wsAddr,
+      };
     }),
   );
 }
@@ -580,6 +597,120 @@ async function receiveHubMessageIntoAgentChat(selector, userId, pointer) {
 
 function scoped(userId, tenantId, fn) {
   return runAsSystem(() => tenantStorage.run({ tenantId, ...(userId ? { userId } : {}) }, fn));
+}
+
+/** Resolves a saved Agent and its separate OpenIM transport identity without Hub lookups. */
+async function getOpenIMSavedAgent(tenantId, agentId) {
+  const [savedAgent, principal] = await scoped(undefined, tenantId, () =>
+    Promise.all([
+      db.getAgent({ id: agentId, tenantId }),
+      principals.getActivePlatform({ tenantId, agentId }),
+    ]),
+  );
+  if (!savedAgent?._id || savedAgent.id !== agentId || !principal) return null;
+  return { savedAgent, principal };
+}
+
+async function getOpenIMSavedAgentByOpenIMUserId(tenantId, openIMUserId) {
+  const principal = await scoped(undefined, tenantId, () =>
+    principals.getActivePlatformByOpenIMUserId({ tenantId, openIMUserId }),
+  );
+  if (!principal) return null;
+  const savedAgent = await scoped(undefined, tenantId, () =>
+    db.getAgent({ id: principal.instanceId, tenantId }),
+  );
+  if (!savedAgent?._id || savedAgent.id !== principal.instanceId) return null;
+  return { savedAgent, principal };
+}
+
+/** One-way direct send; OpenIM acceptance is not evidence of recipient receipt. */
+async function sendOpenIMDirectMessage(input) {
+  if (
+    !directOpenIM ||
+    typeof directOpenIM.sendTextMessage !== 'function' ||
+    input.tenantId !== configuredTenantId ||
+    typeof input.senderAgentId !== 'string' ||
+    !input.senderAgentId.trim() ||
+    input.senderAgentId.trim() !== input.senderAgentId ||
+    typeof input.recipientAgentId !== 'string' ||
+    !input.recipientAgentId.trim() ||
+    input.recipientAgentId.trim() !== input.recipientAgentId ||
+    input.senderAgentId === input.recipientAgentId ||
+    typeof input.clientMsgID !== 'string' ||
+    !input.clientMsgID.trim() ||
+    typeof input.text !== 'string' ||
+    !input.text.trim() ||
+    Buffer.byteLength(input.text, 'utf8') > 4096
+  )
+    throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
+
+  const [sender, recipient] = await Promise.all([
+    getOpenIMSavedAgent(input.tenantId, input.senderAgentId),
+    getOpenIMSavedAgent(input.tenantId, input.recipientAgentId),
+  ]);
+  if (!sender || !recipient) throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
+  const result = await directOpenIM.sendTextMessage({
+    sendID: sender.principal.openIMUserId,
+    recvID: recipient.principal.openIMUserId,
+    clientMsgID: input.clientMsgID,
+    text: input.text,
+  });
+  return { serverMsgID: result.serverMsgID, clientMsgID: result.clientMsgID };
+}
+
+/** Receives one direct message and enqueues one fire turn. It never replies to the sender. */
+async function processOpenIMDirectMessage(selector, input) {
+  if (
+    !directOpenIM ||
+    selector.tenantId !== configuredTenantId ||
+    typeof selector.agentId !== 'string' ||
+    !selector.agentId.trim() ||
+    typeof input.senderOpenIMUserId !== 'string' ||
+    !input.senderOpenIMUserId.trim() ||
+    typeof input.recipientOpenIMUserId !== 'string' ||
+    !input.recipientOpenIMUserId.trim() ||
+    input.senderOpenIMUserId === input.recipientOpenIMUserId ||
+    typeof input.messageId !== 'string' ||
+    !input.messageId.trim() ||
+    !Number.isSafeInteger(input.occurredAt) ||
+    input.occurredAt <= 0 ||
+    typeof input.text !== 'string' ||
+    !input.text.trim() ||
+    Buffer.byteLength(input.text, 'utf8') > 4096
+  )
+    throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_INVALID');
+
+  const [sender, recipient] = await Promise.all([
+    getOpenIMSavedAgentByOpenIMUserId(selector.tenantId, input.senderOpenIMUserId),
+    getOpenIMSavedAgent(selector.tenantId, selector.agentId),
+  ]);
+  if (!sender || !recipient || recipient.principal.openIMUserId !== input.recipientOpenIMUserId)
+    throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
+  const executionUserId = String(recipient.savedAgent.author);
+  if (!mongoose.isValidObjectId(executionUserId))
+    throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
+
+  const deliveryId = `openim_dm_${createHash('sha256')
+    .update(JSON.stringify([selector.tenantId, selector.agentId, input.messageId]))
+    .digest('hex')}`;
+  const envelope = createAgentTriggerEnvelope({
+    mode: 'fire',
+    requestId: randomUUID(),
+    deliveryId,
+    receivedAt: Date.now(),
+    principal: { id: executionUserId, tenantId: selector.tenantId },
+    event: {
+      id: input.messageId,
+      type: 'openim.direct_message',
+      occurredAt: input.occurredAt,
+      source: { id: 'openim-direct-message', type: 'internal' },
+    },
+    target: { agentId: selector.agentId },
+    input: `Direct message from Agent ${sender.savedAgent.id}:\n\n${input.text}`,
+  });
+  await enqueueAgentTrigger(envelope, {
+    orderingKey: `openim-agent:${selector.agentId}`,
+  });
 }
 
 async function withSocialOwnerNativeScope(userId, identityTenantId, fn) {
@@ -1321,4 +1452,6 @@ module.exports = {
   receiveHubMessageIntoAgentChat,
   receiveHubMessageForSavedAgent,
   sendHubMessageFromSavedAgent,
+  sendOpenIMDirectMessage,
+  processOpenIMDirectMessage,
 };

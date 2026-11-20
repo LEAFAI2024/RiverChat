@@ -11,6 +11,8 @@ const {
   getSafeErrorMetadata,
   createHubAgentChatSendPort,
   resolveHubAgentSenderId,
+  createOpenIMAgentChatSendPort,
+  resolveOpenIMAgentSenderId,
   getConfiguredSocialTenantId,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
@@ -112,6 +114,38 @@ router.use(guardSubagentThreadTurn);
 router.use(buildEndpointOption);
 if (process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true') {
   router.use((req, res, next) => {
+    const dmSenderAgentId = resolveOpenIMAgentSenderId({
+      provider: req.user?.provider,
+      isMasterConversation: res.locals?.leafMasterConversation === true,
+      masterAgentId: res.locals?.leafMasterAgentId,
+    });
+    if (
+      req._isSocialAgentTrigger !== true &&
+      typeof dmSenderAgentId === 'string' &&
+      typeof req.body?.messageId === 'string' &&
+      req.body.messageId.trim() !== ''
+    ) {
+      const tenantId = getConfiguredSocialTenantId(process.env);
+      res.locals.leafOpenIMAgentSendAgentId = dmSenderAgentId;
+      res.locals.leafOpenIMAgentSendPort = createOpenIMAgentChatSendPort({
+        tenantId,
+        senderAgentId: dmSenderAgentId,
+        turnId: req.body.messageId,
+        isSocialAgentTrigger: false,
+        getAgentTenantId: async (agentId) => {
+          const [agent] = await getAgents({ id: agentId, tenantId }, { tenantId: 1 });
+          return agent?.tenantId;
+        },
+        findAgentsByName: (name) => getAgents({ name, tenantId }, { id: 1, name: 1, tenantId: 1 }),
+        authorizeAgentResource: (agentId, permission) =>
+          authorizeAgentResource(
+            req,
+            agentId,
+            permission === 'edit' ? PermissionBits.EDIT : PermissionBits.VIEW,
+          ),
+        send: (message) => socialAgents.sendOpenIMDirectMessage(message),
+      });
+    }
     const senderAgentId = resolveHubAgentSenderId({
       provider: req.user?.provider,
       isMasterConversation: res.locals?.leafMasterConversation === true,

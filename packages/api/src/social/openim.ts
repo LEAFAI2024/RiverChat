@@ -9,11 +9,7 @@ type OpenIMEnvelope<T> = {
 
 type AdminToken = { token: string; expireTimeSeconds: number };
 type UserToken = { token: string; expireTimeSeconds: number };
-export type OpenIMClientPlatform = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 11 | 12;
-export const OPENIM_CLIENT_PLATFORMS: readonly OpenIMClientPlatform[] = Object.freeze([
-  1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12,
-]);
-const FORCE_LOGOUT_PLATFORMS = new Set<number>(OPENIM_CLIENT_PLATFORMS);
+const FORCE_LOGOUT_PLATFORMS = new Set<number>([1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12]);
 
 export type OpenIMClientConfig = {
   apiUrl: string;
@@ -25,12 +21,24 @@ export type OpenIMClientConfig = {
 };
 
 export type OpenIMGroup = { groupID: string; groupName: string };
+export type OpenIMSentMessage = {
+  serverMsgID: string;
+  clientMsgID: string;
+  sendTime: number;
+};
 
 export type OpenIMClient = {
   apiAddr: string;
   wsAddr: string;
   ensureUser(input: { userID: string; nickname: string; faceURL: string }): Promise<void>;
   issueUserToken(userID: string): Promise<UserToken>;
+  /** Sends a one-way direct text message. Success means OpenIM accepted it, not that it was read. */
+  sendTextMessage?(input: {
+    sendID: string;
+    recvID: string;
+    clientMsgID: string;
+    text: string;
+  }): Promise<OpenIMSentMessage>;
   /** Caller must resolve the user's authorized identity. Acceptance does not prove all gateways closed;
    * a transport failure can also leave the outcome unknown. */
   requestForceLogout(input: { userID: string; platformID: number }): Promise<void>;
@@ -255,6 +263,47 @@ export function createOpenIMClient(
     return tokenData;
   }
 
+  async function sendTextMessage(input: {
+    sendID: string;
+    recvID: string;
+    clientMsgID: string;
+    text: string;
+  }): Promise<OpenIMSentMessage> {
+    if (
+      !input.sendID.trim() ||
+      !input.recvID.trim() ||
+      input.sendID === input.recvID ||
+      !input.clientMsgID.trim() ||
+      !input.text.trim() ||
+      Buffer.byteLength(input.text, 'utf8') > 4096
+    ) {
+      throw new OpenIMError('OPENIM_CONFIGURATION_INVALID');
+    }
+    const result = await request<OpenIMSentMessage>(
+      'msg/send_msg',
+      {
+        sendID: input.sendID,
+        recvID: input.recvID,
+        groupID: '',
+        clientMsgID: input.clientMsgID,
+        sessionType: 1,
+        contentType: 101,
+        content: { content: input.text },
+      },
+      await getAdminToken(),
+    );
+    if (
+      !result ||
+      typeof result.serverMsgID !== 'string' ||
+      !result.serverMsgID ||
+      result.clientMsgID !== input.clientMsgID ||
+      !Number.isSafeInteger(result.sendTime)
+    ) {
+      throw new OpenIMError('OPENIM_RESPONSE_INVALID');
+    }
+    return result;
+  }
+
   async function requestForceLogout(input: { userID: string; platformID: number }): Promise<void> {
     if (
       !/^(?:[a-f\d]{24}|rc_[a-f\d]{32})$/i.test(input.userID) ||
@@ -444,6 +493,7 @@ export function createOpenIMClient(
     wsAddr: config.wsAddr,
     ensureUser,
     issueUserToken,
+    sendTextMessage,
     requestForceLogout,
     ensureGroup,
     inviteGroupMembers,

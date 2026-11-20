@@ -15,6 +15,60 @@ function response<T>(body: T, ok = true): Response {
 }
 
 describe('OpenIM platform API client', () => {
+  it('sends a direct OpenIM text message once as a one-way message', async () => {
+    const sendID = `rc_${'a'.repeat(32)}`;
+    const recvID = `rc_${'b'.repeat(32)}`;
+    const clientMsgID = '47d66fb3-78ad-4582-bbc6-0c1f427d0240';
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(
+        response({
+          errCode: 0,
+          data: { token: 'admin-token', expireTimeSeconds: 3600 },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          errCode: 0,
+          data: {
+            serverMsgID: 'server-1',
+            clientMsgID,
+            sendTime: 1_700_000_000_000,
+          },
+        }),
+      );
+
+    await expect(
+      createOpenIMClient(config, fetchImpl).sendTextMessage!({
+        sendID,
+        recvID,
+        clientMsgID,
+        text: 'hello',
+      }),
+    ).resolves.toEqual({
+      serverMsgID: 'server-1',
+      clientMsgID,
+      sendTime: 1_700_000_000_000,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(new URL(String(fetchImpl.mock.calls[1]?.[0])).pathname).toBe('/api/msg/send_msg');
+    expect(fetchImpl.mock.calls[1]?.[1]).toMatchObject({
+      headers: expect.objectContaining({
+        token: 'admin-token',
+        operationID: expect.any(String),
+      }),
+      body: JSON.stringify({
+        sendID,
+        recvID,
+        groupID: '',
+        clientMsgID,
+        sessionType: 1,
+        contentType: 101,
+        content: { content: 'hello' },
+      }),
+    });
+  });
+
   it('requests force logout only after verifying RiverChat ownership for the target platform', async () => {
     const userID = `rc_${'a'.repeat(32)}`;
     const proof = `riverchat:v1:${createHmac('sha256', config.secret).update(userID).digest('hex')}`;

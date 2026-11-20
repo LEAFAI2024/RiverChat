@@ -42,6 +42,11 @@ export interface SocialAgentPrincipalMethods {
   getActive(raw: Selector): Promise<Record | null>;
   /** Authenticated host lookup only. The result identifies an Agent; it is not a grant. */
   getActiveByPrincipal(raw: { tenantId: string; principalId: string }): Promise<Record | null>;
+  /** Authenticated receiver lookup by OpenIM identity; it is not a grant. */
+  getActivePlatformByOpenIMUserId(raw: {
+    tenantId: string;
+    openIMUserId: string;
+  }): Promise<Record | null>;
   /** Trusted platform registration; Agent ID is also its Hub principal and OpenIM user ID. */
   reservePlatform(raw: SocialPlatformAgentSelector): Promise<Record>;
   /** Activates a platform identity only after its OpenIM user and address are provisioned. */
@@ -375,6 +380,45 @@ export function createSocialAgentPrincipalMethods(
       const s = parsePlatformSelector(raw);
       checkScope(s.tenantId);
       return getActivePlatform(s);
+    },
+    async getActivePlatformByOpenIMUserId(raw: {
+      tenantId: string;
+      openIMUserId: string;
+    }): Promise<Record | null> {
+      const selected = z.object({ tenantId: id, openIMUserId: id }).strict().parse(raw);
+      checkScope(selected.tenantId);
+      const rows = await model()
+        .find({ ...selected, ownerUserId: null })
+        .select('-_id')
+        .limit(2)
+        .readConcern('majority')
+        .lean()
+        .exec();
+      if (rows.length > 1) throw new Error('SOCIAL_PRINCIPAL_AMBIGUOUS');
+      if (!rows[0]) return null;
+      const parsed = recordSchema.safeParse(rows[0]);
+      if (!parsed.success) throw new Error('SOCIAL_PRINCIPAL_CORRUPT');
+      const value = parsed.data;
+      if (
+        value.tenantId !== selected.tenantId ||
+        value.ownerUserId !== null ||
+        value.openIMUserId !== selected.openIMUserId ||
+        value.state !== 'active'
+      )
+        return null;
+      const current = await getActivePlatform({
+        tenantId: value.tenantId,
+        definitionId: value.definitionId,
+        instanceId: value.instanceId,
+      });
+      if (!current) return null;
+      if (
+        current.openIMUserId !== selected.openIMUserId ||
+        current.principalId !== value.principalId ||
+        current.revision !== value.revision
+      )
+        throw new Error('SOCIAL_PRINCIPAL_CHANGED');
+      return current;
     },
     async revokePlatform(
       raw: SocialPlatformAgentSelector,

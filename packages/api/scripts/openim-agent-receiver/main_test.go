@@ -105,6 +105,44 @@ func TestParsePointerEventRejectsNonDirectOrInvalidPointer(t *testing.T) {
 	}
 }
 
+func TestParseDirectTextMessageForwardsOnlyOneToOneText(t *testing.T) {
+	message, err := json.Marshal(map[string]any{
+		"clientMsgID": "client-1", "serverMsgID": "server-1", "sendID": "agent-a",
+		"recvID": "agent-b", "sessionType": 1, "contentType": 101, "sendTime": int64(1_700_000_000_000),
+		"textElem": map[string]string{"content": "hello"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	event, key, ok := parseDirectTextMessage("agent-b", string(message), "offline")
+	if !ok || key != "server-1" || event.Text != "hello" || event.SenderOpenIMUserID != "agent-a" || event.SendTime != 1_700_000_000_000 {
+		t.Fatalf("expected direct text event, key=%q ok=%v event=%+v", key, ok, event)
+	}
+
+	for _, update := range []map[string]any{
+		{"groupID": "group-1"},
+		{"recvID": "agent-c"},
+		{"contentType": 110},
+		{"sessionType": 2},
+	} {
+		var decoded map[string]any
+		if err := json.Unmarshal(message, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		for field, value := range update {
+			decoded[field] = value
+		}
+		encoded, err := json.Marshal(decoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, ok := parseDirectTextMessage("agent-b", string(encoded), "online"); ok {
+			t.Fatalf("expected invalid direct text message to be rejected: %s", encoded)
+		}
+	}
+}
+
 func TestDecodeBatchMessagesAcceptsSDKObjectAndEncodedStringArrays(t *testing.T) {
 	tests := []struct {
 		name  string

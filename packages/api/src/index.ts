@@ -34,6 +34,12 @@ export { createHubOpenIMUserProvisionClient } from './social/hubOpenIMProvision'
 export { createHubOpenIMUserSessionClient } from './social/hubOpenIMSession';
 export { createOpenIMAgentReceiverSupervisor } from './social/openIMAgentReceiver';
 export {
+  createOpenIMAgentChatSendPort,
+  resolveOpenIMAgentSenderId,
+} from './social/openIMAgentSendTool';
+export { createOpenIMClient } from './social/openim';
+export { createAgentTriggerEnvelope } from './agents/triggers/envelope';
+export {
   canReceiveSocialForUser,
   createMasterChatReceiveHost,
   findSingleSocialChatHead,

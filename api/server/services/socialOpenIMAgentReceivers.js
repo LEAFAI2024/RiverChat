@@ -33,6 +33,7 @@ async function startSocialOpenIMAgentReceivers(env = process.env, registerCleanu
       path.join(env.DATA_DIR || '/app/data', 'openim-agent-receivers'),
     getSession: socialAgents.createOpenIMSessionForSavedAgent,
     processPointer: socialAgents.receiveHubMessageForSavedAgent,
+    processDirectMessage: socialAgents.processOpenIMDirectMessage,
     spawn,
     onError: (code) => logger.error(`[Social] ${code}`),
   });

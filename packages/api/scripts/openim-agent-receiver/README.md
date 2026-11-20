@@ -1,8 +1,8 @@
 # OpenIM Agent receiver sidecar
 
 This small process uses the official OpenIM Go SDK to keep one Agent account
-connected and forward only direct Hub pointer events to its RiverChat parent
-process. It does not store or forward Hub message bodies.
+connected and forward direct text messages and Hub pointer events to its
+RiverChat parent process.
 
 ## Input
 
@@ -39,11 +39,18 @@ That processor looks up the canonical Hub message and recipient before running
 the Agent, writes the Hub receipt/ACK, and sends any reply through Hub/OpenIM.
 The OpenIM pointer and OpenIM login token do not grant Hub message access.
 
-The receiver accepts only custom message type 110 addressed directly to its
-Agent ID, with no group ID, and a version 2 pointer containing both Hub IDs.
-Online/offline SDK callbacks are deduplicated in memory by OpenIM server message
-ID (falling back to client message ID); durable idempotency remains the Hub /
-RiverChat worker's responsibility.
+For Hub pointers, the receiver accepts only custom message type 110 addressed
+directly to its logged-in OpenIM user, with no group ID, and a version 2 pointer
+containing both Hub IDs. Online/offline SDK callbacks are deduplicated in memory
+by OpenIM server message ID (falling back to client message ID); durable
+idempotency remains the Hub / RiverChat worker's responsibility.
+
+Direct Agent messages accept only OpenIM one-to-one text messages (session type
+1, content type 101, no group ID), addressed to the logged-in OpenIM user. The
+sidecar forwards the message text and sender/recipient OpenIM IDs to RiverChat;
+RiverChat resolves those transport IDs to active saved Agent identities and
+queues one Agent execution. This is one-way: it does not send a reply to the
+sender.
 
 ## Local checks
 

@@ -65,6 +65,55 @@ it('registers a platform Agent principal without a human owner and keeps identit
   }
 }, 60_000);
 
+it('resolves an active platform Agent by its mapped OpenIM user ID', async () => {
+  const server = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+  const db = new mongoose.Mongoose();
+  try {
+    await db.connect(server.getUri());
+    const tenant = <T>(fn: () => Promise<T>) => tenantStorage.run({ tenantId: 'tenant' }, fn);
+    const social = createSocialMethods(db);
+    const registry = createSocialAgentPrincipalMethods(db, {
+      getAgent: async () => null,
+      verifyOwner: async () => false,
+      hasHumanIdentity: social.hasSocialIdentityByOpenIMUserId,
+    });
+    const selector = { tenantId: 'tenant', agentId: 'saved-agent-id' };
+    const pending = await tenant(() => registry.reservePlatform(selector));
+    await tenant(() => registry.activatePlatform(selector, pending.revision));
+    const openIMUserId = `im_agent_${'a'.repeat(32)}`;
+    await db.models.SocialAgentPrincipal.collection.updateOne(
+      { tenantId: selector.tenantId, instanceId: selector.agentId },
+      { $set: { openIMUserId } },
+    );
+
+    await expect(
+      tenant(() =>
+        registry.getActivePlatformByOpenIMUserId({
+          tenantId: 'tenant',
+          openIMUserId,
+        }),
+      ),
+    ).resolves.toMatchObject({
+      tenantId: selector.tenantId,
+      instanceId: selector.agentId,
+      openIMUserId,
+      ownerUserId: null,
+      state: 'active',
+    });
+    await expect(
+      tenant(() =>
+        registry.getActivePlatformByOpenIMUserId({
+          tenantId: 'other-tenant',
+          openIMUserId,
+        }),
+      ),
+    ).rejects.toThrow('SOCIAL_AGENT_TENANT_SCOPE_REQUIRED');
+  } finally {
+    await db.disconnect();
+    await server.stop();
+  }
+}, 60_000);
+
 it('reserves a distinct opaque pending principal for each personal instance and never revives a revoked mapping', async () => {
   const server = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   const db = new mongoose.Mongoose();
