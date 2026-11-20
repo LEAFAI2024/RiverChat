@@ -1,9 +1,12 @@
-import { useMemo } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { atom, useAtom } from 'jotai';
-import { Alert, Button, Input, Label } from '@librechat/client';
+import * as Ariakit from '@ariakit/react';
+import { ChevronDown, Plus } from 'lucide-react';
+import { Alert, Button, DropdownPopup, Input, Label } from '@librechat/client';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { dataService, PermissionTypes, Permissions, QueryKeys } from 'librechat-data-provider';
 import type { CalendarEventRecord, CalendarInput } from 'librechat-data-provider';
+import type { MenuItemProps } from '@librechat/client';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import { useAuthContext, useLocalize } from '~/hooks';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
@@ -42,6 +45,8 @@ function PersonalCalendar({ userId }: { userId?: string }) {
     [],
   );
   const [state, setState] = useAtom(stateAtom);
+  const mobileMenuId = useId();
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const client = useQueryClient();
   const canCreate = useHasAccess({
     permissionType: PermissionTypes.LEAF_CALENDAR,
@@ -127,6 +132,26 @@ function PersonalCalendar({ userId }: { userId?: string }) {
     week: 'com_ui_calendar_week',
     month: 'com_ui_calendar_month',
   } as const;
+  const openCreateForm = () => {
+    save.reset();
+    let pending: { requestId: string; input: CalendarInput } | undefined;
+    try {
+      const stored = sessionStorage.getItem(pendingKey);
+      if (stored) pending = JSON.parse(stored);
+    } catch {
+      sessionStorage.removeItem(pendingKey);
+    }
+    setState((value) => ({
+      ...value,
+      open: true,
+      editing: undefined,
+      invalid: false,
+      requestId: pending?.requestId ?? crypto.randomUUID(),
+      pending: pending?.input,
+      conflict: false,
+      createConflict: false,
+    }));
+  };
   const move = (direction: number) =>
     setState((value) => {
       const date = new Date(value.date);
@@ -136,6 +161,35 @@ function PersonalCalendar({ userId }: { userId?: string }) {
       } else date.setDate(date.getDate() + direction * (value.view === 'week' ? 7 : 1));
       return { ...value, date };
     });
+  const mobilePeriodLabel = new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    year: 'numeric',
+  }).format(state.date);
+  const mobileControlItems: MenuItemProps[] = [
+    {
+      id: 'previous',
+      label: localize('com_ui_calendar_previous'),
+      onClick: () => move(-1),
+    },
+    {
+      id: 'today',
+      label: localize('com_ui_calendar_today'),
+      onClick: () => setState((value) => ({ ...value, date: new Date() })),
+    },
+    {
+      id: 'next',
+      label: localize('com_ui_calendar_next'),
+      onClick: () => move(1),
+    },
+    { separate: true },
+    ...(['day', 'week', 'month'] as const).map((view) => ({
+      id: `view-${view}`,
+      label: localize(viewLabels[view]),
+      ariaRole: 'menuitemradio' as const,
+      ariaChecked: state.view === view,
+      onClick: () => setState((value) => ({ ...value, view })),
+    })),
+  ];
   const byId = new Map<string, CalendarEventRecord>();
   for (const page of query.data?.pages ?? []) {
     for (const event of page.events) {
@@ -154,7 +208,7 @@ function PersonalCalendar({ userId }: { userId?: string }) {
 
   return (
     <main className="bg-surface-primary text-text-primary flex h-full min-h-0 flex-col overflow-y-auto p-3 sm:p-4">
-      <header className="mb-2 flex flex-wrap items-center gap-2">
+      <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <OpenSidebar className="md:hidden" testId="calendar-open-sidebar-button" />
           <h1 className="text-lg font-semibold">{localize('com_ui_calendar_title')}</h1>
@@ -162,7 +216,7 @@ function PersonalCalendar({ userId }: { userId?: string }) {
         </div>
         <nav
           aria-label={localize('com_ui_calendar_navigation')}
-          className="flex flex-wrap items-center gap-1"
+          className="hidden flex-wrap items-center gap-1 md:flex"
         >
           <Button size="sm" variant="outline" onClick={() => move(-1)}>
             {localize('com_ui_calendar_previous')}
@@ -194,32 +248,48 @@ function PersonalCalendar({ userId }: { userId?: string }) {
         </nav>
         {canCreate && (
           <Button
+            className="hidden md:inline-flex"
             size="sm"
             disabled={busy}
-            onClick={() => {
-              save.reset();
-              let pending: { requestId: string; input: CalendarInput } | undefined;
-              try {
-                const stored = sessionStorage.getItem(pendingKey);
-                if (stored) pending = JSON.parse(stored);
-              } catch {
-                sessionStorage.removeItem(pendingKey);
-              }
-              setState((value) => ({
-                ...value,
-                open: true,
-                editing: undefined,
-                invalid: false,
-                requestId: pending?.requestId ?? crypto.randomUUID(),
-                pending: pending?.input,
-                conflict: false,
-                createConflict: false,
-              }));
-            }}
+            onClick={openCreateForm}
           >
             {localize('com_ui_calendar_add')}
           </Button>
         )}
+        <nav
+          aria-label={localize('com_ui_calendar_navigation')}
+          className="ml-auto min-w-0 md:hidden"
+        >
+          <DropdownPopup
+            portal
+            menuId={mobileMenuId}
+            focusLoop
+            unmountOnHide
+            isOpen={isMobileMenuOpen}
+            setIsOpen={setIsMobileMenuOpen}
+            items={mobileControlItems}
+            trigger={
+              <Ariakit.MenuButton
+                data-testid="calendar-mobile-controls"
+                aria-label={`${mobilePeriodLabel}, ${localize(viewLabels[state.view])}, ${localize('com_ui_calendar_navigation')}`}
+                render={
+                  <Button
+                    variant="outline"
+                    className="max-w-full"
+                    aria-expanded={isMobileMenuOpen}
+                  />
+                }
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="truncate">{mobilePeriodLabel}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{localize(viewLabels[state.view])}</span>
+                  <ChevronDown className="icon-sm shrink-0" aria-hidden="true" />
+                </span>
+              </Ariakit.MenuButton>
+            }
+          />
+        </nav>
       </header>
       {query.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
       {query.isError && (
@@ -482,6 +552,20 @@ function PersonalCalendar({ userId }: { userId?: string }) {
           )}
         </aside>
       </div>
+      {canCreate && !state.open && (
+        <Button
+          data-testid="calendar-mobile-add-event"
+          variant="default"
+          size="icon"
+          aria-label={localize('com_ui_calendar_add')}
+          title={localize('com_ui_calendar_add')}
+          disabled={busy}
+          onClick={openCreateForm}
+          className="fixed right-4 bottom-[calc(env(safe-area-inset-bottom)+1rem)] z-30 size-14 md:hidden"
+        >
+          <Plus className="icon-md" aria-hidden="true" />
+        </Button>
+      )}
     </main>
   );
 }

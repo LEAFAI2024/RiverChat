@@ -34,6 +34,20 @@ jest.mock('~/hooks', () => ({
 }));
 jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => true }));
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
+jest.mock('@ariakit/react', () => {
+  const mockReact = jest.requireActual<typeof import('react')>('react');
+  return {
+    MenuButton: ({
+      render,
+      children,
+      ...props
+    }: {
+      render: React.ReactElement;
+      children: React.ReactNode;
+    } & React.ButtonHTMLAttributes<HTMLButtonElement>) =>
+      mockReact.cloneElement(render, props, children),
+  };
+});
 jest.mock('@librechat/client', () => ({
   Button: ({
     variant: _variant,
@@ -46,6 +60,50 @@ jest.mock('@librechat/client', () => ({
     ...props
   }: React.HTMLAttributes<HTMLDivElement> & { variant?: string }) => (
     <div role="alert" {...props} />
+  ),
+  DropdownPopup: ({
+    trigger,
+    items,
+    isOpen,
+    setIsOpen,
+  }: {
+    trigger: React.ReactNode;
+    items: Array<{
+      id?: string;
+      label?: string;
+      separate?: boolean;
+      ariaRole?: string;
+      ariaChecked?: boolean;
+      onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+    }>;
+    isOpen: boolean;
+    setIsOpen: (open: boolean) => void;
+  }) => (
+    <>
+      {trigger}
+      {isOpen && (
+        <div role="menu">
+          {items.map((item, index) =>
+            item.separate ? (
+              <hr key={`separator-${index}`} />
+            ) : (
+              <button
+                key={item.id}
+                type="button"
+                role={item.ariaRole ?? 'menuitem'}
+                aria-checked={item.ariaChecked}
+                onClick={(event) => {
+                  item.onClick?.(event);
+                  setIsOpen(false);
+                }}
+              >
+                {item.label}
+              </button>
+            ),
+          )}
+        </div>
+      )}
+    </>
   ),
 }));
 
@@ -101,6 +159,22 @@ it('shows a loading failure instead of an empty calendar', async () => {
   renderCalendar();
   expect(await screen.findByText('com_ui_calendar_load_failed')).toBeInTheDocument();
   expect(screen.queryByText('com_ui_calendar_empty')).not.toBeInTheDocument();
+});
+
+it('uses compact mobile navigation and a floating add-event action', async () => {
+  jest.spyOn(dataService, 'getCalendarEvents').mockResolvedValue({ events: [] });
+  renderCalendar();
+
+  const controls = screen.getByTestId('calendar-mobile-controls');
+  expect(screen.getByTestId('calendar-mobile-add-event')).toHaveClass('md:hidden');
+
+  fireEvent.click(controls);
+  fireEvent.click(screen.getByRole('menuitemradio', { name: 'com_ui_calendar_week' }));
+  expect(controls).toHaveTextContent('com_ui_calendar_week');
+
+  fireEvent.click(screen.getByTestId('calendar-mobile-add-event'));
+  expect(await screen.findByLabelText('com_ui_calendar_event_title')).toBeInTheDocument();
+  expect(screen.queryByTestId('calendar-mobile-add-event')).not.toBeInTheDocument();
 });
 
 it('loads additional event pages rather than silently hiding them', async () => {
