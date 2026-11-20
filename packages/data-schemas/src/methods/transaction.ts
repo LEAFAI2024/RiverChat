@@ -69,6 +69,13 @@ export interface TxData {
   readTokens?: number;
   messageId?: string;
   capabilityHubRunId?: string;
+  clientRequestId?: string;
+  modelCallRunId?: string;
+  modelCallSeq?: number;
+  provider?: string;
+  usage_type?: string;
+  estimatedCallCostUsd?: number;
+  costBasis?: 'configured_rate_estimate' | 'unpriced';
   balance?: { enabled?: boolean };
   transactions?: { enabled?: boolean };
   groupId?: string;

@@ -829,6 +829,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     );
   }
   const clientRequestId = rawClientRequestId;
+  // Usage transactions may persist this join key. Publish it on the request only
+  // after this admission path has validated its shape.
+  req.validatedClientRequestId = clientRequestId;
   const rawOverrideUserMessageId = req.body?.overrideUserMessageId;
   const rawOverrideConversationId = req.body?.overrideConvoId;
   if (

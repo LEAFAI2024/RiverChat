@@ -9,6 +9,13 @@ export interface SpendTxData {
   context?: string;
   messageId?: string;
   capabilityHubRunId?: string;
+  clientRequestId?: string;
+  modelCallRunId?: string;
+  modelCallSeq?: number;
+  provider?: string;
+  usage_type?: string;
+  estimatedCallCostUsd?: number;
+  costBasis?: 'configured_rate_estimate' | 'unpriced';
   endpointTokenConfig?: Record<string, Record<string, number>> | null;
   balance?: { enabled?: boolean };
   transactions?: { enabled?: boolean };
@@ -45,6 +52,17 @@ export function createSpendTokensMethods(
     tokenUsage: { promptTokens?: number; completionTokens?: number },
   ): Promise<void> {
     const { promptTokens, completionTokens } = tokenUsage;
+    const { estimatedCallCostUsd, costBasis, ...rowMetadata } = txData;
+    const hasEstimatedCallCost =
+      typeof estimatedCallCostUsd === 'number' &&
+      Number.isFinite(estimatedCallCostUsd) &&
+      estimatedCallCostUsd >= 0;
+    const callCostBasisMetadata = hasEstimatedCallCost
+      ? { costBasis: 'configured_rate_estimate' as const }
+      : costBasis
+        ? { costBasis }
+        : {};
+    const estimatedCallCostMetadata = hasEstimatedCallCost ? { estimatedCallCostUsd } : {};
     logger.debug(
       `[spendTokens] conversationId: ${txData.conversationId}${
         txData?.context ? ` | Context: ${txData?.context}` : ''
@@ -56,7 +74,9 @@ export function createSpendTokensMethods(
     try {
       if (promptTokens !== undefined) {
         prompt = await transactionMethods.createTransaction({
-          ...txData,
+          ...rowMetadata,
+          ...callCostBasisMetadata,
+          ...estimatedCallCostMetadata,
           tokenType: 'prompt',
           rawAmount: promptTokens === 0 ? 0 : -normalizedPromptTokens,
           inputTokenCount: normalizedPromptTokens,
@@ -65,7 +85,9 @@ export function createSpendTokensMethods(
 
       if (completionTokens !== undefined) {
         completion = await transactionMethods.createTransaction({
-          ...txData,
+          ...rowMetadata,
+          ...callCostBasisMetadata,
+          ...(promptTokens === undefined ? estimatedCallCostMetadata : {}),
           tokenType: 'completion',
           rawAmount: completionTokens === 0 ? 0 : -Math.max(completionTokens, 0),
           inputTokenCount: normalizedPromptTokens,
@@ -103,6 +125,17 @@ export function createSpendTokensMethods(
     completion: TransactionResult | undefined;
   }> {
     const { promptTokens, completionTokens } = tokenUsage;
+    const { estimatedCallCostUsd, costBasis, ...rowMetadata } = txData;
+    const hasEstimatedCallCost =
+      typeof estimatedCallCostUsd === 'number' &&
+      Number.isFinite(estimatedCallCostUsd) &&
+      estimatedCallCostUsd >= 0;
+    const callCostBasisMetadata = hasEstimatedCallCost
+      ? { costBasis: 'configured_rate_estimate' as const }
+      : costBasis
+        ? { costBasis }
+        : {};
+    const estimatedCallCostMetadata = hasEstimatedCallCost ? { estimatedCallCostUsd } : {};
     logger.debug(
       `[spendStructuredTokens] conversationId: ${txData.conversationId}${
         txData?.context ? ` | Context: ${txData?.context}` : ''
@@ -117,7 +150,9 @@ export function createSpendTokensMethods(
         const read = Math.max(promptTokens.read ?? 0, 0);
         const totalInputTokens = input + write + read;
         prompt = await transactionMethods.createStructuredTransaction({
-          ...txData,
+          ...rowMetadata,
+          ...callCostBasisMetadata,
+          ...estimatedCallCostMetadata,
           tokenType: 'prompt',
           inputTokens: -input,
           writeTokens: -write,
@@ -133,7 +168,9 @@ export function createSpendTokensMethods(
             Math.max(promptTokens.read ?? 0, 0)
           : undefined;
         completion = await transactionMethods.createTransaction({
-          ...txData,
+          ...rowMetadata,
+          ...callCostBasisMetadata,
+          ...(!promptTokens ? estimatedCallCostMetadata : {}),
           tokenType: 'completion',
           rawAmount: -Math.max(completionTokens, 0),
           inputTokenCount: totalInputTokens,

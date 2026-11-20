@@ -16,6 +16,13 @@ export interface ITransaction extends Document {
   readTokens?: number;
   messageId?: string;
   capabilityHubRunId?: string;
+  clientRequestId?: string;
+  modelCallRunId?: string;
+  modelCallSeq?: number;
+  provider?: string;
+  usage_type?: string;
+  estimatedCallCostUsd?: number;
+  costBasis?: 'configured_rate_estimate' | 'unpriced';
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;
@@ -59,6 +66,13 @@ const transactionSchema: Schema<ITransaction> = new Schema(
     readTokens: { type: Number },
     messageId: { type: String },
     capabilityHubRunId: { type: String },
+    clientRequestId: { type: String },
+    modelCallRunId: { type: String },
+    modelCallSeq: { type: Number },
+    provider: { type: String },
+    usage_type: { type: String },
+    estimatedCallCostUsd: { type: Number, min: 0 },
+    costBasis: { type: String, enum: ['configured_rate_estimate', 'unpriced'] },
     tenantId: {
       type: String,
       index: true,

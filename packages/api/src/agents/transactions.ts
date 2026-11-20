@@ -30,8 +30,21 @@ interface BaseTxData {
   model?: string;
   context: string;
   messageId?: string;
-  /** Server-issued Capability Hub run identity used to join token cost to MCP/browser work. */
+  /** Server-issued generation/job run identity (legacy field name) used to join token cost to MCP/browser work. */
   capabilityHubRunId?: string;
+  /** Validated request identity copied from the server request admission path. */
+  clientRequestId?: string;
+  /** Provider/runtime run id from the durable per-model usage event. */
+  modelCallRunId?: string;
+  /** Per-run model usage event sequence. */
+  modelCallSeq?: number;
+  /** Provider that reported this model call. */
+  provider?: string;
+  /** Usage category for reporting. */
+  usage_type?: string;
+  /** Configured-rate cost estimate in USD for this model call, stored on one row only. */
+  estimatedCallCostUsd?: number;
+  costBasis?: 'configured_rate_estimate' | 'unpriced';
   conversationId: string;
   endpointTokenConfig?: EndpointTokenConfig;
   balance?: Partial<TCustomConfig['balance']> | null;
@@ -60,6 +73,32 @@ export interface PreparedEntry {
   balance?: Partial<TCustomConfig['balance']> | null;
 }
 
+function attachCallCostToOneEntry(entries: PreparedEntry[], txData: TxMetadata): void {
+  for (const entry of entries) {
+    delete entry.doc.estimatedCallCostUsd;
+    delete entry.doc.costBasis;
+  }
+
+  const estimatedCallCostUsd = txData.estimatedCallCostUsd;
+  const hasEstimate =
+    estimatedCallCostUsd != null && Number.isFinite(estimatedCallCostUsd) && estimatedCallCostUsd >= 0;
+  const costBasis = hasEstimate ? 'configured_rate_estimate' : txData.costBasis;
+  if (!costBasis) {
+    return;
+  }
+
+  for (const entry of entries) {
+    entry.doc.costBasis = costBasis;
+  }
+
+  const primaryEntry = hasEstimate
+    ? (entries.find((entry) => entry.doc.tokenType === 'prompt') ?? entries[0])
+    : undefined;
+  if (primaryEntry && estimatedCallCostUsd != null) {
+    primaryEntry.doc.estimatedCallCostUsd = estimatedCallCostUsd;
+  }
+}
+
 export interface TokenUsage {
   promptTokens?: number;
   completionTokens?: number;
@@ -81,8 +120,21 @@ export interface TxMetadata {
   model?: string;
   context: string;
   messageId?: string;
-  /** Server-issued Capability Hub run identity used to join token cost to MCP/browser work. */
+  /** Server-issued generation/job run identity (legacy field name) used to join token cost to MCP/browser work. */
   capabilityHubRunId?: string;
+  /** Validated request identity copied from the server request admission path. */
+  clientRequestId?: string;
+  /** Provider/runtime run id from the durable per-model usage event. */
+  modelCallRunId?: string;
+  /** Per-run model usage event sequence. */
+  modelCallSeq?: number;
+  /** Provider that reported this model call. */
+  provider?: string;
+  /** Usage category for reporting. */
+  usage_type?: string;
+  /** Configured-rate cost estimate in USD for this model call, stored on one row only. */
+  estimatedCallCostUsd?: number;
+  costBasis?: 'configured_rate_estimate' | 'unpriced';
   conversationId: string;
   balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: Partial<TTransactionsConfig>;
@@ -279,6 +331,8 @@ export function prepareTokenSpend(
     }
   }
 
+  attachCallCostToOneEntry(results, txData);
+
   return results;
 }
 
@@ -330,6 +384,8 @@ export function prepareStructuredTokenSpend(
       results.push(entry);
     }
   }
+
+  attachCallCostToOneEntry(results, txData);
 
   return results;
 }

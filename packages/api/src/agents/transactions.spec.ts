@@ -214,6 +214,28 @@ describe('prepareStructuredTokenSpend', () => {
     expect(entries[1].doc.tokenType).toBe('completion');
   });
 
+  it('stores one structured call estimate and marks both token rows', () => {
+    const entries = prepareStructuredTokenSpend(
+      {
+        ...baseTxData,
+        estimatedCallCostUsd: 0.004,
+        costBasis: 'configured_rate_estimate',
+      },
+      { promptTokens: { input: 100, write: 20, read: 10 }, completionTokens: 30 },
+      mockPricing,
+    );
+
+    expect(entries).toHaveLength(2);
+    expect(entries.map((entry) => entry.doc.costBasis)).toEqual([
+      'configured_rate_estimate',
+      'configured_rate_estimate',
+    ]);
+    expect(entries.filter((entry) => entry.doc.estimatedCallCostUsd != null)).toHaveLength(1);
+    expect(entries.find((entry) => entry.doc.tokenType === 'prompt')?.doc.estimatedCallCostUsd).toBe(
+      0.004,
+    );
+  });
+
   it('should use cache multipliers when available', () => {
     (mockPricing.getCacheMultiplier as jest.Mock).mockImplementation(({ cacheType }) => {
       if (cacheType === 'write') {

@@ -3885,6 +3885,7 @@ class AgentClient extends BaseClient {
         context,
         messageId: this.responseMessageId,
         capabilityHubRunId: this.options.capabilityHubRunId,
+        clientRequestId: this.options.req?.validatedClientRequestId,
         balance,
         transactions,
         endpointTokenConfig: overrideTokenConfig
@@ -4023,6 +4024,7 @@ class AgentClient extends BaseClient {
       conversationId: this.conversationId,
       messageId: this.responseMessageId,
       capabilityHubRunId: options?.capabilityHubRunId,
+      clientRequestId: options?.req?.validatedClientRequestId,
       model: this.model ?? options?.agent?.model_parameters?.model,
       endpointTokenConfig: options?.endpointTokenConfig,
       endpointTokenConfigByAgentId: options?.endpointTokenConfigByAgentId,

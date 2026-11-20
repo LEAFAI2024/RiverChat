@@ -824,7 +824,10 @@ describe('AgentClient - detached subagent usage', () => {
     client.responseMessageId = 'response-123';
     client.model = 'primary-model';
     client.options = {
-      req: { user: { id: 'request-user' } },
+      req: {
+        user: { id: 'request-user' },
+        validatedClientRequestId: 'validated-request-123',
+      },
       agent: { model_parameters: { model: 'fallback-model' } },
       endpointTokenConfig: { input: 3, output: 4 },
       endpointTokenConfigByAgentId: new Map([['agent-child', childTokenConfig]]),
@@ -867,6 +870,7 @@ describe('AgentClient - detached subagent usage', () => {
       conversationId: 'conversation-123',
       model: 'primary-model',
       messageId: 'response-123',
+      clientRequestId: 'validated-request-123',
       balance,
       transactions,
       endpointTokenConfig: { input: 3, output: 4 },
@@ -874,6 +878,39 @@ describe('AgentClient - detached subagent usage', () => {
     });
     expect(billing.endpointTokenConfigByAgentId.get('agent-child')).toBe(childTokenConfig);
     expect(mockDetachedUsageRecorder).toHaveBeenCalledWith(usage);
+  });
+});
+
+describe('AgentClient - usage request attribution', () => {
+  it('passes the validated request id into batched usage accounting', async () => {
+    mockRecordCollectedUsage.mockClear();
+    const client = Object.create(AgentClient.prototype);
+    client.user = 'user-123';
+    client.conversationId = 'conversation-123';
+    client.responseMessageId = 'response-123';
+    client.model = 'primary-model';
+    client.options = {
+      req: {
+        user: { id: 'request-user' },
+        validatedClientRequestId: 'validated-request-456',
+      },
+      agent: { model_parameters: { model: 'fallback-model' } },
+      endpointTokenConfig: { input: 1, output: 2 },
+      endpointTokenConfigByAgentId: new Map(),
+      capabilityHubRunId: 'generation-job-123',
+    };
+
+    await client.recordCollectedUsage({
+      collectedUsage: [{ input_tokens: 100, output_tokens: 20, model: 'primary-model' }],
+    });
+
+    expect(mockRecordCollectedUsage).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        clientRequestId: 'validated-request-456',
+        capabilityHubRunId: 'generation-job-123',
+      }),
+    );
   });
 });
 

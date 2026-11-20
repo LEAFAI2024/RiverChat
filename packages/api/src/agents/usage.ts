@@ -206,11 +206,11 @@ export interface RecordUsageDeps {
 }
 
 /**
- * Authoritative USD cost of one model call. Reuses the exact billing
+ * Configured-rate USD estimate of one model call. Reuses the exact billing
  * functions (`prepareTokenSpend`/`prepareStructuredTokenSpend` → `getMultiplier`
  * with `inputTokenCount` for premium tiers) so the figure emitted to the
- * client matches what is charged against balance — the client must not
- * re-derive pricing from base rates. `tokenValue` is credits (USD × 1e6).
+ * configured token prices (premium tiers, cache rates); it is not a provider
+ * invoice. `tokenValue` is credits (USD × 1e6).
  */
 export function computeUsageCostUSD(
   usage: UsageMetadata,
@@ -246,6 +246,60 @@ export function computeUsageCostUSD(
   return credits / 1e6;
 }
 
+function hasReportedTokenCounts(usage: UsageMetadata): boolean {
+  const counts = [
+    usage.input_tokens,
+    usage.output_tokens,
+    usage.total_tokens,
+    usage.cache_creation_input_tokens,
+    usage.cache_read_input_tokens,
+    usage.cache_write_tokens,
+    usage.input_token_details?.cache_creation,
+    usage.input_token_details?.cache_read,
+    usage.input_token_details?.cache_write_tokens,
+    usage.output_token_details?.reasoning,
+    usage.output_token_details?.reasoning_tokens,
+    usage.output_token_details?.audio,
+  ];
+  return counts.some((count) => typeof count === 'number' && Number.isFinite(count));
+}
+
+function resolveEstimatedCallCostUsd(
+  usage: UsageMetadata,
+  pricing: PricingFns | undefined,
+  endpointTokenConfig: EndpointTokenConfig | undefined,
+  fallbackModel: string | undefined,
+): number | undefined {
+  if (!hasReportedTokenCounts(usage)) {
+    return undefined;
+  }
+
+  if (typeof usage.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0) {
+    return usage.cost;
+  }
+  if (!pricing) {
+    return undefined;
+  }
+
+  try {
+    const estimated = computeUsageCostUSD(
+      { ...usage, model: usage.model ?? fallbackModel },
+      pricing,
+      endpointTokenConfig,
+    );
+    return Number.isFinite(estimated) && estimated >= 0 ? estimated : undefined;
+  } catch (error) {
+    logger.warn('[packages/api #recordCollectedUsage] Could not estimate model call cost', {
+      model: usage.model ?? fallbackModel,
+      provider: usage.provider,
+      modelCallRunId: usage.runId,
+      modelCallSeq: usage.seq,
+      error: getSafeErrorMetadata(error),
+    });
+    return undefined;
+  }
+}
+
 /**
  * Aggregates the per-model-call `on_token_usage` payloads emitted for one
  * response into a single rollup, persisted on `responseMessage.metadata.usage`.
@@ -255,8 +309,8 @@ export function computeUsageCostUSD(
  * summing, so the rollup reproduces the live branch/total usage exactly even
  * when a turn mixes providers (e.g. a summarization or subagent call on a
  * different provider than the primary). `cost` is the additive sum of the
- * authoritative per-event cost, included only when at least one event carried
- * it (i.e. `interface.contextCost` was on).
+ * configured-rate per-event estimates, included only when at least one event
+ * carried it (i.e. `interface.contextCost` was on).
  */
 export function aggregateEmittedUsage(
   events: ReadonlyArray<TTokenUsageEvent>,
@@ -775,6 +829,8 @@ export interface RecordUsageParams {
   messageId?: string;
   /** Server-issued run identity; never sourced from the client request body. */
   capabilityHubRunId?: string;
+  /** Validated request identity copied from the server request admission path. */
+  clientRequestId?: string;
   balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: Partial<TTransactionsConfig>;
   endpointTokenConfig?: EndpointTokenConfig;
@@ -800,6 +856,7 @@ export interface DetachedSubagentUsageRecorderParams {
   model?: string;
   messageId?: string;
   capabilityHubRunId?: string;
+  clientRequestId?: string;
   balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: Partial<TTransactionsConfig>;
   endpointTokenConfig?: EndpointTokenConfig;
@@ -823,6 +880,7 @@ export async function recordCollectedUsage(
     balance,
     messageId,
     capabilityHubRunId,
+    clientRequestId,
     transactions,
     conversationId,
     collectedUsage,
@@ -842,7 +900,7 @@ export async function recordCollectedUsage(
    *  output total since their output never reaches the visible message */
   const sequentialUsages: UsageMetadata[] = [];
   for (const usage of collectedUsage) {
-    if (usage == null) {
+    if (usage == null || !hasReportedTokenCounts(usage)) {
       continue;
     }
     if (usage.usage_type === 'summarization') {
@@ -876,6 +934,16 @@ export async function recordCollectedUsage(
       }
 
       const { inputOnly, cacheCreation, cacheRead, completion } = splitUsage(usage);
+      const usageEndpointTokenConfig = resolveEndpointTokenConfig
+        ? resolveEndpointTokenConfig(usage)
+        : endpointTokenConfig;
+      const usageModel = usage.model ?? model;
+      const estimatedCallCostUsd = resolveEstimatedCallCostUsd(
+        usage,
+        pricing,
+        usageEndpointTokenConfig,
+        usageModel,
+      );
 
       if (options?.excludeFromOutputTotal !== true) {
         total_output_tokens += completion;
@@ -885,17 +953,25 @@ export async function recordCollectedUsage(
         user,
         balance,
         messageId,
-        capabilityHubRunId,
+        ...(capabilityHubRunId != null && { capabilityHubRunId }),
+        ...(clientRequestId != null && { clientRequestId }),
+        ...(usage.runId != null && { modelCallRunId: usage.runId }),
+        ...(usage.seq != null && { modelCallSeq: usage.seq }),
+        ...(usage.provider != null && { provider: usage.provider }),
+        usage_type: usage.usage_type ?? 'message',
+        costBasis:
+          estimatedCallCostUsd != null ? 'configured_rate_estimate' : 'unpriced',
+        ...(estimatedCallCostUsd != null && {
+          estimatedCallCostUsd,
+        }),
         transactions,
         conversationId,
         /** Price with the producing agent's endpoint config when a resolver is
          *  provided (multi-endpoint graphs); it owns the fallback to the primary
          *  config, so `undefined` here means built-in pricing, not the batch one. */
-        endpointTokenConfig: resolveEndpointTokenConfig
-          ? resolveEndpointTokenConfig(usage)
-          : endpointTokenConfig,
+        endpointTokenConfig: usageEndpointTokenConfig,
         context: usageContext,
-        model: usage.model ?? model,
+        model: usageModel,
       };
 
       if (useBulk) {
@@ -1013,6 +1089,7 @@ export function createDetachedSubagentUsageRecorder(
         context: 'subagent',
         messageId: billing.messageId,
         capabilityHubRunId: billing.capabilityHubRunId,
+        clientRequestId: billing.clientRequestId,
         balance: billing.balance,
         transactions: billing.transactions,
         endpointTokenConfig: billing.endpointTokenConfig,

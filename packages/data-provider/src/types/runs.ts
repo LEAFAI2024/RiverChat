@@ -322,7 +322,7 @@ export type TResponseUsage = {
   output: number;
   cacheWrite: number;
   cacheRead: number;
-  /** Authoritative USD cost; present only when `interface.contextCost` was on at save */
+  /** Configured-rate USD estimate; present only when `interface.contextCost` was on at save. */
   cost?: number;
 };
 
@@ -352,7 +352,7 @@ export type TTokenUsageEvent = {
   runId?: string;
   /** Per-run emission sequence; keeps identical payloads from distinct model calls unique */
   seq?: number;
-  /** Authoritative USD cost of this call from the backend (premium tiers, cache
+  /** Configured-rate USD estimate of this call from the backend (premium tiers, cache
    *  rates); present only when `interface.contextCost` is enabled. Clients sum
    *  this rather than re-deriving cost from base rates. */
   cost?: number;

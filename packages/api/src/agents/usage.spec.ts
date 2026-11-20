@@ -988,6 +988,8 @@ describe('recordCollectedUsage', () => {
           model: 'gpt-4',
           context: 'message',
           messageId: 'msg-123',
+          usage_type: 'message',
+          costBasis: 'unpriced',
           balance: { enabled: true },
           transactions: { enabled: true },
           endpointTokenConfig,
@@ -1266,6 +1268,162 @@ describe('recordCollectedUsage', () => {
           expect.objectContaining({ tokenType: 'completion', capabilityHubRunId }),
         ]),
       );
+    });
+
+    it('persists validated request and model-call attribution with one cost estimate per call', async () => {
+      const clientRequestId = 'request-browser-cost-1';
+      const capabilityHubRunId = 'job-browser-cost-1';
+      const modelCallRunId = 'model-run-1';
+      const modelCallSeq = 4;
+      const estimatedCallCostUsd = 0.0125;
+
+      await recordCollectedUsage(bulkDeps, {
+        ...baseParams,
+        clientRequestId,
+        capabilityHubRunId,
+        collectedUsage: [
+          {
+            input_tokens: 100,
+            output_tokens: 50,
+            model: 'gpt-4',
+            provider: 'openai',
+            usage_type: 'message',
+            runId: modelCallRunId,
+            seq: modelCallSeq,
+            cost: estimatedCallCostUsd,
+          },
+        ],
+      });
+
+      const insertedDocs = mockInsertMany.mock.calls[0][0];
+      expect(insertedDocs).toHaveLength(2);
+      expect(insertedDocs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            tokenType: 'prompt',
+            clientRequestId,
+            capabilityHubRunId,
+            modelCallRunId,
+            modelCallSeq,
+            provider: 'openai',
+            usage_type: 'message',
+            estimatedCallCostUsd,
+            costBasis: 'configured_rate_estimate',
+          }),
+          expect.objectContaining({
+            tokenType: 'completion',
+            clientRequestId,
+            capabilityHubRunId,
+            modelCallRunId,
+            modelCallSeq,
+            provider: 'openai',
+            usage_type: 'message',
+            costBasis: 'configured_rate_estimate',
+          }),
+        ]),
+      );
+      expect(insertedDocs.filter((doc: Record<string, unknown>) => 'estimatedCallCostUsd' in doc))
+        .toHaveLength(1);
+    });
+
+    it('keeps estimates and cost-basis markers distinct across multiple model calls', async () => {
+      await recordCollectedUsage(bulkDeps, {
+        ...baseParams,
+        collectedUsage: [
+          {
+            input_tokens: 100,
+            output_tokens: 50,
+            model: 'gpt-4',
+            provider: 'openai',
+            runId: 'model-call-a',
+            seq: 1,
+            cost: 0.002,
+          },
+          {
+            input_tokens: 200,
+            output_tokens: 75,
+            model: 'gpt-4',
+            provider: 'openai',
+            runId: 'model-call-b',
+            seq: 2,
+            cost: 0.003,
+          },
+        ],
+      });
+
+      const insertedDocs = mockInsertMany.mock.calls[0][0];
+      expect(insertedDocs).toHaveLength(4);
+      expect(
+        insertedDocs.filter(
+          (doc: Record<string, unknown>) => doc.costBasis === 'configured_rate_estimate',
+        ),
+      ).toHaveLength(4);
+      expect(
+        insertedDocs
+          .filter((doc: Record<string, unknown>) => 'estimatedCallCostUsd' in doc)
+          .map((doc: Record<string, unknown>) => [doc.modelCallRunId, doc.estimatedCallCostUsd])
+          .sort(),
+      ).toEqual([
+        ['model-call-a', 0.002],
+        ['model-call-b', 0.003],
+      ]);
+    });
+
+    it('does not invent a cost estimate when no configured pricing is available', async () => {
+      await recordCollectedUsage(deps, {
+        ...baseParams,
+        collectedUsage: [
+          {
+            input_tokens: 100,
+            output_tokens: 50,
+            model: 'unknown-provider-model',
+            provider: 'unknown-provider',
+          },
+        ],
+      });
+
+      expect(mockSpendTokens).toHaveBeenCalledTimes(1);
+      expect(mockSpendTokens.mock.calls[0][0]).not.toHaveProperty('estimatedCallCostUsd');
+      expect(mockSpendTokens.mock.calls[0][0]).toHaveProperty('costBasis', 'unpriced');
+    });
+
+    it('estimates call cost from configured prices when event cost is absent', async () => {
+      await recordCollectedUsage(bulkDeps, {
+        ...baseParams,
+        collectedUsage: [{ input_tokens: 100, output_tokens: 50, model: 'gpt-4' }],
+      });
+
+      const insertedDocs = mockInsertMany.mock.calls[0][0];
+      const costRows = insertedDocs.filter(
+        (doc: Record<string, unknown>) => 'estimatedCallCostUsd' in doc,
+      );
+      expect(costRows).toHaveLength(1);
+      expect(costRows[0]).toMatchObject({
+        tokenType: 'prompt',
+        estimatedCallCostUsd: 0.00015,
+        costBasis: 'configured_rate_estimate',
+      });
+    });
+
+    it('does not write a zero-cost row when a usage event has no token counts', async () => {
+      await recordCollectedUsage(bulkDeps, {
+        ...baseParams,
+        collectedUsage: [{ model: 'gpt-4', provider: 'openai' }],
+      });
+
+      expect(mockInsertMany).not.toHaveBeenCalled();
+      expect(mockUpdateBalance).not.toHaveBeenCalled();
+    });
+
+    it('does not persist cost rows when transaction recording is disabled', async () => {
+      await recordCollectedUsage(bulkDeps, {
+        ...baseParams,
+        transactions: { enabled: false },
+        collectedUsage: [{ input_tokens: 100, output_tokens: 50, model: 'gpt-4' }],
+      });
+
+      expect(mockInsertMany).not.toHaveBeenCalled();
+      expect(mockUpdateBalance).not.toHaveBeenCalled();
     });
 
     it('should call updateBalance once when balance is enabled', async () => {
