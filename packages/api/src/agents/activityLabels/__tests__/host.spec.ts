@@ -89,7 +89,9 @@ describe('resolveActivityConfig', () => {
    *  — it inherits every activity field via `agentsEndpointSchema`. */
   it('honors the public agents endpoint when the agent endpoint was rewritten', () => {
     const config = resolveActivityConfig(
-      appConfig({ agents: { activityLabel: true, activityModel: 'agents-mini' } }),
+      appConfig({
+        agents: { activityLabel: true, activityModel: 'agents-mini' },
+      }),
       'openAI',
       undefined,
       'agents',
@@ -102,7 +104,11 @@ describe('resolveActivityConfig', () => {
     const config = resolveActivityConfig(
       appConfig({
         agents: { activityModel: 'agents-mini' },
-        openAI: { activityLabel: true, activityModel: 'provider-mini', activityMaxPerRun: 3 },
+        openAI: {
+          activityLabel: true,
+          activityModel: 'provider-mini',
+          activityMaxPerRun: 3,
+        },
       }),
       'openAI',
       undefined,
@@ -229,7 +235,9 @@ describe('resolveActivityLabelModel model precedence', () => {
   const db = {} as EndpointDbMethods;
   const resolve = (endpointConfig: Record<string, unknown>) =>
     resolveActivityLabelModel({
-      req: { config: appConfig({ openAI: endpointConfig }) } as unknown as ServerRequest,
+      req: {
+        config: appConfig({ openAI: endpointConfig }),
+      } as unknown as ServerRequest,
       agent: { endpoint: 'openAI', model_parameters: { model: 'run-model' } },
       ids: {},
       db,
@@ -277,7 +285,11 @@ describe('resolveActivityLabelModel model precedence', () => {
   /** An EXPLICIT `activityModel: current_model` names the run model — a
    *  configured `titleModel` must not shadow it via the fallback chain. */
   it('resolves an explicit current_model sentinel to the run model over titleModel', async () => {
-    await resolve({ activityLabel: true, activityModel: 'current_model', titleModel: 'haiku' });
+    await resolve({
+      activityLabel: true,
+      activityModel: 'current_model',
+      titleModel: 'haiku',
+    });
     expect(mockGetOptions).toHaveBeenCalledWith(
       expect.objectContaining({ model_parameters: { model: 'run-model' } }),
     );
@@ -291,7 +303,11 @@ describe('resolveActivityLabelModel model precedence', () => {
   });
 
   it('prefers an explicit activityModel over everything', async () => {
-    await resolve({ activityLabel: true, activityModel: 'label-model', titleModel: 'haiku' });
+    await resolve({
+      activityLabel: true,
+      activityModel: 'label-model',
+      titleModel: 'haiku',
+    });
     expect(mockGetOptions).toHaveBeenCalledWith(
       expect.objectContaining({ model_parameters: { model: 'label-model' } }),
     );
@@ -311,7 +327,10 @@ describe('resolveActivityLabelModel model precedence', () => {
         clientOptions: { defaultHeaders: { 'x-proxy-key': 'abc' } },
       },
     } as never);
-    const resolved = await resolve({ activityLabel: true, activityModel: 'label-model' });
+    const resolved = await resolve({
+      activityLabel: true,
+      activityModel: 'label-model',
+    });
     const clientOptions = resolved.clientOptions as Record<string, unknown>;
     expect(clientOptions.thinking).toBeUndefined();
     expect(clientOptions.maxOutputTokens).toBeUndefined();
@@ -330,7 +349,10 @@ describe('resolveActivityLabelModel model precedence', () => {
     mockGetOptions.mockResolvedValueOnce({
       llmConfig: { model: 'resolved', maxTokens: 64_000 },
     } as never);
-    const resolved = await resolve({ activityLabel: true, activityModel: 'label-model' });
+    const resolved = await resolve({
+      activityLabel: true,
+      activityModel: 'label-model',
+    });
     expect((resolved.clientOptions as Record<string, unknown>).maxTokens).toBe(256);
   });
 
@@ -340,7 +362,10 @@ describe('resolveActivityLabelModel model precedence', () => {
     mockGetOptions.mockResolvedValueOnce({
       llmConfig: { model: 'gpt-5.2' },
     } as never);
-    const resolved = await resolve({ activityLabel: true, activityModel: 'gpt-5.2' });
+    const resolved = await resolve({
+      activityLabel: true,
+      activityModel: 'gpt-5.2',
+    });
     const clientOptions = resolved.clientOptions as Record<string, unknown>;
     expect(clientOptions.maxTokens).toBeUndefined();
     expect(clientOptions.modelKwargs).toEqual({ max_completion_tokens: 256 });
@@ -352,7 +377,10 @@ describe('resolveActivityLabelModel model precedence', () => {
     mockGetOptions.mockResolvedValueOnce({
       llmConfig: { model: 'o3-mini' },
     } as never);
-    const resolved = await resolve({ activityLabel: true, activityModel: 'o3-mini' });
+    const resolved = await resolve({
+      activityLabel: true,
+      activityModel: 'o3-mini',
+    });
     const clientOptions = resolved.clientOptions as Record<string, unknown>;
     expect(clientOptions.maxTokens).toBeUndefined();
     expect(clientOptions.modelKwargs).toBeUndefined();
@@ -364,11 +392,20 @@ describe('resolveActivityLabelModel model precedence', () => {
    *  so it must survive the strip even with no custom headers, and by the
    *  SAME reference. */
   it('preserves the SSRF-safe carrier even without defaultHeaders', async () => {
-    const carrier = { fetchOptions: { dispatcher: { kind: 'guarded' }, redirect: 'error' } };
+    const carrier = {
+      fetchOptions: { dispatcher: { kind: 'guarded' }, redirect: 'error' },
+    };
     mockGetOptions.mockResolvedValueOnce({
-      llmConfig: { model: 'resolved', thinking: { type: 'enabled' }, clientOptions: carrier },
+      llmConfig: {
+        model: 'resolved',
+        thinking: { type: 'enabled' },
+        clientOptions: carrier,
+      },
     } as never);
-    const resolved = await resolve({ activityLabel: true, activityModel: 'label-model' });
+    const resolved = await resolve({
+      activityLabel: true,
+      activityModel: 'label-model',
+    });
     expect((resolved.clientOptions as Record<string, unknown>).clientOptions).toBe(carrier);
   });
 });
@@ -402,7 +439,10 @@ describe('mapCollectedMetadataToUsage cache tokens', () => {
         },
       },
     ]);
-    expect(usage.input_token_details).toEqual({ cache_read: 40, cache_creation: undefined });
+    expect(usage.input_token_details).toEqual({
+      cache_read: 40,
+      cache_creation: undefined,
+    });
   });
 
   it('passes through LangChain-standard input_token_details', () => {
@@ -415,7 +455,10 @@ describe('mapCollectedMetadataToUsage cache tokens', () => {
         },
       },
     ]);
-    expect(usage.input_token_details).toEqual({ cache_read: 20, cache_creation: 4 });
+    expect(usage.input_token_details).toEqual({
+      cache_read: 20,
+      cache_creation: 4,
+    });
   });
 
   it('omits the details object entirely when no cache tokens are reported', () => {
@@ -424,5 +467,48 @@ describe('mapCollectedMetadataToUsage cache tokens', () => {
     ]);
     expect(usage).toEqual({ input_tokens: 10, output_tokens: 2 });
     expect('input_token_details' in usage).toBe(false);
+  });
+
+  it('preserves model-call identity and uses title/label call defaults when supplied', () => {
+    const [usage] = mapCollectedMetadataToUsage(
+      [
+        {
+          provider: 'provider-from-runtime',
+          model: 'model-from-runtime',
+          runId: 'runtime-run',
+          seq: 7,
+          usage_type: 'activity-label',
+          usage_metadata: { input_tokens: 18, output_tokens: 4 },
+        },
+      ],
+      {
+        provider: 'fallback-provider',
+        model: 'fallback-model',
+        usage_type: 'title',
+      },
+    );
+
+    expect(usage).toMatchObject({
+      input_tokens: 18,
+      output_tokens: 4,
+      provider: 'provider-from-runtime',
+      model: 'model-from-runtime',
+      runId: 'runtime-run',
+      seq: 7,
+      usage_type: 'activity-label',
+    });
+  });
+
+  it('supplies provider, model, and usage category when aggregated entries omit them', () => {
+    const [usage] = mapCollectedMetadataToUsage(
+      [{ usage_metadata: { input_tokens: 18, output_tokens: 4 } }],
+      { provider: 'openai', model: 'gpt-6-luna', usage_type: 'title' },
+    );
+
+    expect(usage).toMatchObject({
+      provider: 'openai',
+      model: 'gpt-6-luna',
+      usage_type: 'title',
+    });
   });
 });

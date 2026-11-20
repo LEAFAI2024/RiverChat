@@ -1,3 +1,4 @@
+const { randomUUID } = require('node:crypto');
 const { getMCPRequestContext } = require('~/server/services/MCPRequestContext');
 require('events').EventEmitter.defaultMaxListeners = 100;
 const { logger, MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH } = require('@librechat/data-schemas');
@@ -369,7 +370,10 @@ function captureRunContextMeta(client) {
 function getUserFacingRequestError(baseMessage, error, appConfig) {
   /** Carries no model or user content, so it is safe under every filter. */
   if (error?.name === 'ManualSummarizationSkippedError') {
-    return JSON.stringify({ type: ErrorTypes.COMPACTION_SKIPPED, reason: error.reason });
+    return JSON.stringify({
+      type: ErrorTypes.COMPACTION_SKIPPED,
+      reason: error.reason,
+    });
   }
   const protectionEnabled = hasModelBoundContentProtection(
     appConfig?.filters,
@@ -1068,7 +1072,10 @@ class AgentClient extends BaseClient {
           conversationId: this.conversationId,
           parentMessageId: this.parentMessageId,
         },
-        db: { getUserKey: db.getUserKey, getUserKeyValues: db.getUserKeyValues },
+        db: {
+          getUserKey: db.getUserKey,
+          getUserKeyValues: db.getUserKeyValues,
+        },
       }).catch((error) => {
         /** Never cache a rejection: a transient credential read failure would
          *  otherwise disable labels for the rest of the response. */
@@ -1091,7 +1098,10 @@ class AgentClient extends BaseClient {
           conversationId: this.conversationId,
           parentMessageId: this.parentMessageId,
         },
-        db: { getUserKey: db.getUserKey, getUserKeyValues: db.getUserKeyValues },
+        db: {
+          getUserKey: db.getUserKey,
+          getUserKeyValues: db.getUserKeyValues,
+        },
       }).catch((error) => {
         this.activityPhaseLabelLLMPromise = null;
         throw error;
@@ -1112,7 +1122,10 @@ class AgentClient extends BaseClient {
           conversationId: this.conversationId,
           parentMessageId: this.parentMessageId,
         },
-        db: { getUserKey: db.getUserKey, getUserKeyValues: db.getUserKeyValues },
+        db: {
+          getUserKey: db.getUserKey,
+          getUserKeyValues: db.getUserKeyValues,
+        },
       }).catch((error) => {
         this.reasoningLabelLLMPromise = null;
         throw error;
@@ -1250,7 +1263,10 @@ class AgentClient extends BaseClient {
         cost: includeCost
           ? computeUsageCostUSD(
               { ...usage, model, provider },
-              { getMultiplier: db.getMultiplier, getCacheMultiplier: db.getCacheMultiplier },
+              {
+                getMultiplier: db.getMultiplier,
+                getCacheMultiplier: db.getCacheMultiplier,
+              },
               labelTokenConfig,
             )
           : undefined,
@@ -1529,7 +1545,10 @@ class AgentClient extends BaseClient {
           sameEndpoint,
           undefined,
           provider,
-          () => ({ promptText: sdkPromptText ?? '', completionText: completionText ?? '' }),
+          () => ({
+            promptText: sdkPromptText ?? '',
+            completionText: completionText ?? '',
+          }),
           'activity-phase',
         ),
     };
@@ -1830,7 +1849,10 @@ class AgentClient extends BaseClient {
     const appConfig = this.options.req?.config;
     let customEndpointConfig;
     try {
-      customEndpointConfig = getCustomEndpointConfig({ endpoint: agentEndpoint, appConfig });
+      customEndpointConfig = getCustomEndpointConfig({
+        endpoint: agentEndpoint,
+        appConfig,
+      });
     } catch {
       customEndpointConfig = undefined;
     }
@@ -1916,7 +1938,10 @@ class AgentClient extends BaseClient {
     const appConfig = this.options.req?.config;
     let customEndpointConfig;
     try {
-      customEndpointConfig = getCustomEndpointConfig({ endpoint: agentEndpoint, appConfig });
+      customEndpointConfig = getCustomEndpointConfig({
+        endpoint: agentEndpoint,
+        appConfig,
+      });
     } catch {
       customEndpointConfig = undefined;
     }
@@ -2436,7 +2461,10 @@ class AgentClient extends BaseClient {
         pendingAgents.push(...graph.memberConfigs);
       }
     }
-    const allAgents = [...agentsById].map(([agentId, agent]) => ({ agent, agentId }));
+    const allAgents = [...agentsById].map(([agentId, agent]) => ({
+      agent,
+      agentId,
+    }));
     const endpointsByAgentId = new Map(
       allAgents.map(({ agent, agentId }) => [
         agentId,
@@ -2899,7 +2927,10 @@ class AgentClient extends BaseClient {
         const fullTokens = countFormattedMessageTokens({ role: 'user', content: media }, encoding);
         const bodyTokens = steerText
           ? countFormattedMessageTokens(
-              { role: 'user', content: [{ type: ContentTypes.TEXT, text: steerText }] },
+              {
+                role: 'user',
+                content: [{ type: ContentTypes.TEXT, text: steerText }],
+              },
               encoding,
             )
           : 0;
@@ -3378,7 +3409,10 @@ class AgentClient extends BaseClient {
         memoryConfig.agent?.model != null &&
         memoryConfig.agent?.provider != null
       ) {
-        prelimAgent = { id: Constants.EPHEMERAL_AGENT_ID, ...memoryConfig.agent };
+        prelimAgent = {
+          id: Constants.EPHEMERAL_AGENT_ID,
+          ...memoryConfig.agent,
+        };
       }
     } catch (error) {
       logger.error(
@@ -3874,8 +3908,14 @@ class AgentClient extends BaseClient {
       {
         spendTokens: db.spendTokens,
         spendStructuredTokens: db.spendStructuredTokens,
-        pricing: { getMultiplier: db.getMultiplier, getCacheMultiplier: db.getCacheMultiplier },
-        bulkWriteOps: { insertMany: db.bulkInsertTransactions, updateBalance: db.updateBalance },
+        pricing: {
+          getMultiplier: db.getMultiplier,
+          getCacheMultiplier: db.getCacheMultiplier,
+        },
+        bulkWriteOps: {
+          insertMany: db.bulkInsertTransactions,
+          updateBalance: db.updateBalance,
+        },
       },
       {
         user: this.user ?? this.options.req.user?.id,
@@ -3893,7 +3933,9 @@ class AgentClient extends BaseClient {
           : this.options.endpointTokenConfig,
         ...(overrideTokenConfig
           ? {}
-          : { resolveEndpointTokenConfig: (usage) => this.resolveAgentEndpointTokenConfig(usage) }),
+          : {
+              resolveEndpointTokenConfig: (usage) => this.resolveAgentEndpointTokenConfig(usage),
+            }),
       },
     );
 
@@ -3962,7 +4004,10 @@ class AgentClient extends BaseClient {
         cost: includeCost
           ? computeUsageCostUSD(
               usage,
-              { getMultiplier: db.getMultiplier, getCacheMultiplier: db.getCacheMultiplier },
+              {
+                getMultiplier: db.getMultiplier,
+                getCacheMultiplier: db.getCacheMultiplier,
+              },
               resolveAgentTokenConfig({
                 agentId: usage?.agentId,
                 byAgentId: endpointTokenConfigByAgentId,
@@ -4560,7 +4605,10 @@ class AgentClient extends BaseClient {
       // Calibration and fading state at the pause, so the resumed segment seeds
       // its rebuilt pruner from the same tiers and its provider projection of
       // history keeps the same bytes.
-      contextMeta: captureRunContextMeta({ run, getEncoding: () => this.getEncoding() }),
+      contextMeta: captureRunContextMeta({
+        run,
+        getEncoding: () => this.getEncoding(),
+      }),
     };
     if (this.eventActorInvocationId != null) {
       return;
@@ -4728,7 +4776,9 @@ class AgentClient extends BaseClient {
                 ),
                 ...(this.eventActorCheckpointId == null
                   ? {}
-                  : { [LIBRECHAT_LEGACY_CHECKPOINT_KEY]: this.eventActorCheckpointId }),
+                  : {
+                      [LIBRECHAT_LEGACY_CHECKPOINT_KEY]: this.eventActorCheckpointId,
+                    }),
                 event_actor_invocation_id: this.eventActorInvocationId,
                 event_actor_depth: 1,
               }),
@@ -5290,7 +5340,9 @@ class AgentClient extends BaseClient {
       const manualPrimed = this.options.agent?.manualSkillPrimes ?? [];
       if (manualPrimed.length > 0) {
         const runId = this.responseMessageId ?? 'skill-prime';
-        const manualParts = buildSkillPrimeContentParts(manualPrimed, { runId });
+        const manualParts = buildSkillPrimeContentParts(manualPrimed, {
+          runId,
+        });
         this.contentParts.unshift(...manualParts);
       }
 
@@ -5881,7 +5933,10 @@ class AgentClient extends BaseClient {
       // Seed code-env / skill tool sessions so an approved code/file/skill-backed tool
       // runs with the same uploaded-file context the pre-pause run had — the rebuilt
       // graph otherwise has no `Graph.sessions` entries (especially cross-replica).
-      const initialSessions = buildInitialToolSessions({ skillSessions, agents });
+      const initialSessions = buildInitialToolSessions({
+        skillSessions,
+        agents,
+      });
 
       const streamId = this.options.req?._resumableStreamId;
       const activityLabel = this.buildActivityLabelWiring(streamId, abortController.signal);
@@ -5947,7 +6002,9 @@ class AgentClient extends BaseClient {
         activityPhase,
         ...(this.compactionSemanticIndexSnapshot == null
           ? {}
-          : { compactionSemanticIndex: this.compactionSemanticIndexSnapshot.entries }),
+          : {
+              compactionSemanticIndex: this.compactionSemanticIndexSnapshot.entries,
+            }),
         // Replay deferred tools discovered before the pause. With `messages: []` the
         // discovery scan finds nothing, so these names restore the schemas to the
         // rebuilt model binding. Undefined/empty for non-deferred turns is a no-op.
@@ -6211,7 +6268,10 @@ class AgentClient extends BaseClient {
       model: agent.model || agent.model_parameters.model,
     };
 
-    let titleProviderConfig = getProviderConfig({ provider: endpoint, appConfig });
+    let titleProviderConfig = getProviderConfig({
+      provider: endpoint,
+      appConfig,
+    });
 
     /** @type {TEndpoint | undefined} */
     const endpointConfig =
@@ -6245,7 +6305,10 @@ class AgentClient extends BaseClient {
         );
         // Fall back to original provider config
         endpoint = agent.endpoint;
-        titleProviderConfig = getProviderConfig({ provider: endpoint, appConfig });
+        titleProviderConfig = getProviderConfig({
+          provider: endpoint,
+          appConfig,
+        });
       }
     }
 
@@ -6366,27 +6429,16 @@ class AgentClient extends BaseClient {
         },
       });
 
-      const collectedUsage = collectedMetadata.map((item) => {
-        let input_tokens, output_tokens;
-
-        if (item.usage) {
-          input_tokens =
-            item.usage.prompt_tokens || item.usage.input_tokens || item.usage.inputTokens;
-          output_tokens =
-            item.usage.completion_tokens || item.usage.output_tokens || item.usage.outputTokens;
-        } else if (item.tokenUsage) {
-          input_tokens = item.tokenUsage.promptTokens;
-          output_tokens = item.tokenUsage.completionTokens;
-        } else if (item.usage_metadata) {
-          input_tokens = item.usage_metadata.input_tokens;
-          output_tokens = item.usage_metadata.output_tokens;
-        }
-
-        return {
-          input_tokens: input_tokens,
-          output_tokens: output_tokens,
-        };
-      });
+      const titleRunId = `title:${randomUUID()}`;
+      const collectedUsage = mapCollectedMetadataToUsage(collectedMetadata, {
+        provider,
+        model: clientOptions.model,
+        usage_type: 'title',
+      }).map((usage, index) => ({
+        ...usage,
+        runId: usage.runId ?? titleRunId,
+        seq: usage.seq ?? index,
+      }));
 
       const balanceConfig = getBalanceConfig(appConfig);
       const transactionsConfig = getTransactionsConfig(appConfig);

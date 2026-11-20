@@ -5,6 +5,7 @@ import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { TEndpoint } from 'librechat-data-provider';
 import type { ClientOptions } from '@librechat/agents';
 import type { EndpointDbMethods, OpenAIConfiguration, ServerRequest } from '~/types';
+import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { ActivityLabelLLM } from './runtime';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { resolveRequestTenantId } from '~/middleware/tenant';
@@ -38,6 +39,11 @@ interface CacheTokenDetails {
 
 /** Aggregated LLM metadata entries (shape varies by provider SDK). */
 export interface CollectedMetadataEntry {
+  provider?: string;
+  model?: string;
+  runId?: string;
+  seq?: number;
+  usage_type?: UsageMetadata['usage_type'];
   usage?: {
     prompt_tokens?: number;
     input_tokens?: number;
@@ -62,6 +68,11 @@ export interface CollectedMetadataEntry {
 export interface ActivityLabelUsage {
   input_tokens?: number;
   output_tokens?: number;
+  provider?: string;
+  model?: string;
+  runId?: string;
+  seq?: number;
+  usage_type?: UsageMetadata['usage_type'];
   /** Normalized cache tokens — `computeUsageCostUSD` and the transaction
    *  path read this shape first, so carrying it prices cached label calls
    *  at cache rates instead of the ordinary input rate (or not at all). */
@@ -77,6 +88,7 @@ export interface ActivityLabelUsage {
  */
 export function mapCollectedMetadataToUsage(
   collected: CollectedMetadataEntry[],
+  defaults?: Pick<ActivityLabelUsage, 'provider' | 'model' | 'usage_type'>,
 ): ActivityLabelUsage[] {
   return collected.map((item) => {
     let input_tokens: number | undefined;
@@ -102,6 +114,15 @@ export function mapCollectedMetadataToUsage(
     return {
       input_tokens,
       output_tokens,
+      ...((item.provider ?? defaults?.provider)
+        ? { provider: item.provider ?? defaults?.provider }
+        : {}),
+      ...((item.model ?? defaults?.model) ? { model: item.model ?? defaults?.model } : {}),
+      ...(item.runId != null ? { runId: item.runId } : {}),
+      ...(item.seq != null ? { seq: item.seq } : {}),
+      ...((item.usage_type ?? defaults?.usage_type)
+        ? { usage_type: item.usage_type ?? defaults?.usage_type }
+        : {}),
       ...(cache_read != null || cache_creation != null
         ? { input_token_details: { cache_read, cache_creation } }
         : {}),
@@ -125,7 +146,11 @@ export interface ResolveActivityLabelModelParams {
    *  wins per field over the provider's. */
   publicEndpoint?: string;
   /** Request-scoped ids for header placeholder resolution. */
-  ids: { messageId?: string; conversationId?: string; parentMessageId?: string };
+  ids: {
+    messageId?: string;
+    conversationId?: string;
+    parentMessageId?: string;
+  };
   db: EndpointDbMethods;
 }
 
@@ -198,7 +223,9 @@ function pickEndpointField<K extends keyof ActivityEndpoint>(
   publicEndpoint?: string,
 ): ActivityEndpoint[K] | undefined {
   const endpoints = appConfig?.endpoints as
-    | (Record<string, ActivityEndpoint | undefined> & { all?: ActivityEndpoint })
+    | (Record<string, ActivityEndpoint | undefined> & {
+        all?: ActivityEndpoint;
+      })
     | undefined;
   const all = endpoints?.all as Partial<ActivityEndpoint> | undefined;
   /** The PUBLIC endpoint the request came in on, when it differs from the
@@ -297,7 +324,10 @@ export async function resolveActivityLabelModel({
 }): Promise<ActivityLabelLLM> {
   const appConfig = req.config as AppConfig | undefined;
   const agentEndpoint = agent.endpoint ?? '';
-  let providerConfig = getProviderConfig({ provider: agentEndpoint, appConfig });
+  let providerConfig = getProviderConfig({
+    provider: agentEndpoint,
+    appConfig,
+  });
   let activity: ResolvedActivityConfig | ResolvedActivityPhaseConfig | ResolvedReasoningLabelConfig;
   if (reasoning) {
     activity = resolveReasoningLabelConfig(
@@ -341,7 +371,10 @@ export async function resolveActivityLabelModel({
   let endpoint = agentEndpoint;
   if (activity.endpoint != null && activity.endpoint !== agentEndpoint) {
     try {
-      providerConfig = getProviderConfig({ provider: activity.endpoint, appConfig });
+      providerConfig = getProviderConfig({
+        provider: activity.endpoint,
+        appConfig,
+      });
       endpoint = activity.endpoint;
     } catch (error) {
       let endpointField = 'activityEndpoint';
@@ -354,7 +387,10 @@ export async function resolveActivityLabelModel({
         `[activityLabels] Unknown ${endpointField} "${activity.endpoint}", falling back to "${agentEndpoint}"`,
         error,
       );
-      providerConfig = getProviderConfig({ provider: agentEndpoint, appConfig });
+      providerConfig = getProviderConfig({
+        provider: agentEndpoint,
+        appConfig,
+      });
       endpoint = agentEndpoint;
     }
   }

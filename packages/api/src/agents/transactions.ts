@@ -46,6 +46,11 @@ interface BaseTxData {
   estimatedCallCostUsd?: number;
   costBasis?: 'configured_rate_estimate' | 'unpriced';
   conversationId: string;
+  capabilityId?: string;
+  capabilityExecutionId?: string;
+  operationId?: string;
+  subjectType?: string;
+  subjectId?: string;
   endpointTokenConfig?: EndpointTokenConfig;
   balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: Partial<TTransactionsConfig>;
@@ -81,7 +86,9 @@ function attachCallCostToOneEntry(entries: PreparedEntry[], txData: TxMetadata):
 
   const estimatedCallCostUsd = txData.estimatedCallCostUsd;
   const hasEstimate =
-    estimatedCallCostUsd != null && Number.isFinite(estimatedCallCostUsd) && estimatedCallCostUsd >= 0;
+    estimatedCallCostUsd != null &&
+    Number.isFinite(estimatedCallCostUsd) &&
+    estimatedCallCostUsd >= 0;
   const costBasis = hasEstimate ? 'configured_rate_estimate' : txData.costBasis;
   if (!costBasis) {
     return;
@@ -136,6 +143,14 @@ export interface TxMetadata {
   estimatedCallCostUsd?: number;
   costBasis?: 'configured_rate_estimate' | 'unpriced';
   conversationId: string;
+  /** Set only from trusted server-side capability execution context. */
+  capabilityId?: string;
+  capabilityExecutionId?: string;
+  /** Stable correlation key for transaction rows from one operation. */
+  operationId?: string;
+  /** Optional target identity for per-document/task/work-order cost reporting. */
+  subjectType?: string;
+  subjectId?: string;
   balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: Partial<TTransactionsConfig>;
   endpointTokenConfig?: EndpointTokenConfig;

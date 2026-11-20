@@ -823,6 +823,14 @@ export async function recordFallbackTokenUsage(
 export interface RecordUsageParams {
   user: string;
   conversationId: string;
+  /** Trusted server-side capability ID; never read from model arguments or prompt text. */
+  capabilityId?: string;
+  capabilityExecutionId?: string;
+  /** Correlates usage rows only when a trusted operation identity is available. */
+  operationId?: string;
+  /** Optional business object identity, such as a single work order or document. */
+  subjectType?: string;
+  subjectId?: string;
   collectedUsage: UsageMetadata[];
   model?: string;
   context?: string;
@@ -853,6 +861,11 @@ export interface RecordUsageResult {
 export interface DetachedSubagentUsageRecorderParams {
   user: string;
   conversationId: string;
+  capabilityId?: string;
+  capabilityExecutionId?: string;
+  operationId?: string;
+  subjectType?: string;
+  subjectId?: string;
   model?: string;
   messageId?: string;
   capabilityHubRunId?: string;
@@ -883,11 +896,19 @@ export async function recordCollectedUsage(
     clientRequestId,
     transactions,
     conversationId,
+    capabilityId,
+    capabilityExecutionId,
+    operationId,
+    subjectType,
+    subjectId,
     collectedUsage,
     endpointTokenConfig,
     resolveEndpointTokenConfig,
     context = 'message',
   } = params;
+  /** The server-issued Capability Hub run identity is also the stable operation
+   *  key for this generation job. Keep it separate from HTTP request IDs. */
+  const resolvedOperationId = operationId ?? capabilityHubRunId;
 
   if (!collectedUsage || !collectedUsage.length) {
     return;
@@ -959,13 +980,17 @@ export async function recordCollectedUsage(
         ...(usage.seq != null && { modelCallSeq: usage.seq }),
         ...(usage.provider != null && { provider: usage.provider }),
         usage_type: usage.usage_type ?? 'message',
-        costBasis:
-          estimatedCallCostUsd != null ? 'configured_rate_estimate' : 'unpriced',
+        costBasis: estimatedCallCostUsd != null ? 'configured_rate_estimate' : 'unpriced',
         ...(estimatedCallCostUsd != null && {
           estimatedCallCostUsd,
         }),
         transactions,
         conversationId,
+        capabilityId,
+        capabilityExecutionId,
+        operationId: resolvedOperationId,
+        subjectType,
+        subjectId,
         /** Price with the producing agent's endpoint config when a resolver is
          *  provided (multi-endpoint graphs); it owns the fallback to the primary
          *  config, so `undefined` here means built-in pricing, not the batch one. */
@@ -1084,6 +1109,11 @@ export function createDetachedSubagentUsageRecorder(
       await recordCollectedUsage(deps, {
         user: billing.user,
         conversationId: billing.conversationId,
+        capabilityId: billing.capabilityId,
+        capabilityExecutionId: billing.capabilityExecutionId,
+        operationId: billing.operationId,
+        subjectType: billing.subjectType,
+        subjectId: billing.subjectId,
         collectedUsage: [usage],
         model: billing.model,
         context: 'subagent',

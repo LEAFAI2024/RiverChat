@@ -24,4 +24,9 @@ export interface TransactionData {
   rateDetail?: Record<string, number>;
   groupId?: string;
   groupScopeType?: 'single' | 'multi';
+  capabilityId?: string;
+  capabilityExecutionId?: string;
+  operationId?: string;
+  subjectType?: string;
+  subjectId?: string;
 }

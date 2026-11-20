@@ -132,11 +132,18 @@ it('aggregates estimated spend by tenant, user, model, and UTC day', async () =>
           date: '2026-10-02',
           estimatedCostUsd: 3,
           conversationsWithRecordedCost: 1,
+          conversationsWithRecordedTokenUsage: 1,
+          conversationAttributedCostUsd: 3,
+          unpricedConversationRows: 0,
+          averageCostPerConversationUsd: 3,
         }),
         expect.objectContaining({
           date: '2026-10-03',
-          estimatedCostUsd: 0,
           conversationsWithRecordedCost: 0,
+          conversationsWithRecordedTokenUsage: 1,
+          conversationAttributedCostUsd: 0,
+          unpricedConversationRows: 1,
+          averageCostPerConversationUsd: null,
         }),
       ]),
     },
@@ -192,10 +199,191 @@ it('counts only distinct conversations with recorded cost separately on each UTC
 
   expect(result.breakdowns.days).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ date: '2026-10-02', conversationsWithRecordedCost: 1 }),
-      expect.objectContaining({ date: '2026-10-03', conversationsWithRecordedCost: 2 }),
+      expect.objectContaining({
+        date: '2026-10-02',
+        conversationsWithRecordedCost: 1,
+      }),
+      expect.objectContaining({
+        date: '2026-10-03',
+        conversationsWithRecordedCost: 2,
+      }),
     ]),
   );
+});
+
+it('uses one per-call estimate and never falls back for explicitly unpriced new rows', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  await runAsSystem(async () => {
+    await Transaction.collection.insertMany([
+      {
+        tenantId: TENANT_A,
+        user: userId,
+        conversationId: 'attributed-call',
+        tokenType: 'prompt',
+        model: 'gpt-6.1-luna',
+        clientRequestId: 'request-priced',
+        capabilityHubRunId: 'job-priced',
+        rawAmount: -1_000,
+        tokenValue: -200_000,
+        costBasis: 'configured_rate_estimate',
+        modelCallRunId: 'call-priced',
+        modelCallSeq: 0,
+        provider: 'openai',
+        usage_type: 'message',
+        estimatedCallCostUsd: 0.25,
+        createdAt: new Date('2026-10-02T10:00:00.000Z'),
+      },
+      {
+        tenantId: TENANT_A,
+        user: userId,
+        conversationId: 'attributed-call',
+        capabilityHubRunId: 'job-priced',
+        tokenType: 'completion',
+        model: 'gpt-6.1-luna',
+        rawAmount: -100,
+        tokenValue: -50_000,
+        costBasis: 'configured_rate_estimate',
+        modelCallRunId: 'call-priced',
+        modelCallSeq: 0,
+        provider: 'openai',
+        usage_type: 'message',
+        estimatedCallCostUsd: 0.25,
+        createdAt: new Date('2026-10-02T10:00:00.000Z'),
+      },
+      {
+        tenantId: TENANT_A,
+        user: userId,
+        conversationId: 'attributed-unpriced-call',
+        capabilityHubRunId: 'job-priced',
+        tokenType: 'prompt',
+        model: 'unknown-priced-model',
+        rawAmount: -500,
+        tokenValue: -8_000_000,
+        costBasis: 'unpriced',
+        modelCallRunId: 'call-unpriced',
+        modelCallSeq: 1,
+        provider: 'unknown-provider',
+        usage_type: 'summarization',
+        createdAt: new Date('2026-10-03T10:00:00.000Z'),
+      },
+      {
+        tenantId: TENANT_A,
+        user: userId,
+        conversationId: 'attributed-missing-estimate-call',
+        tokenType: 'prompt',
+        model: 'known-priced-model',
+        capabilityHubRunId: 'job-missing-estimate',
+        rawAmount: -50,
+        tokenValue: -5_000,
+        costBasis: 'configured_rate_estimate',
+        modelCallRunId: 'call-missing-estimate',
+        modelCallSeq: 2,
+        provider: 'openai',
+        usage_type: 'message',
+        createdAt: new Date('2026-10-04T10:00:00.000Z'),
+      },
+      {
+        tenantId: TENANT_A,
+        user: userId,
+        conversationId: 'attributed-unpriced-call',
+        capabilityHubRunId: 'job-priced',
+        tokenType: 'completion',
+        model: 'unknown-priced-model',
+        rawAmount: -100,
+        tokenValue: -2_000_000,
+        costBasis: 'unpriced',
+        modelCallRunId: 'call-unpriced',
+        modelCallSeq: 1,
+        provider: 'unknown-provider',
+        usage_type: 'summarization',
+        createdAt: new Date('2026-10-03T10:00:00.000Z'),
+      },
+    ]);
+  });
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+
+  expect(result.estimatedCostUsd).toBe(0.255);
+  expect(result.unpricedRows).toBe(2);
+  expect(result.breakdowns.modelCalls).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        modelCallRunId: 'call-priced',
+        modelCallSeq: 0,
+        clientRequestId: 'request-priced',
+        capabilityHubRunId: 'job-priced',
+        provider: 'openai',
+        usageType: 'message',
+        inputTokens: 1_000,
+        outputTokens: 100,
+        estimatedCostUsd: 0.25,
+        costBasis: 'configured_rate_estimate',
+      }),
+      expect.objectContaining({
+        modelCallRunId: 'call-unpriced',
+        modelCallSeq: 1,
+        estimatedCostUsd: null,
+        costBasis: 'unpriced',
+      }),
+      expect.objectContaining({
+        modelCallRunId: 'call-missing-estimate',
+        modelCallSeq: 2,
+        estimatedCostUsd: null,
+        costBasis: 'configured_rate_estimate',
+      }),
+    ]),
+  );
+  expect(result.breakdowns.modelCallJobs).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        capabilityHubRunId: 'job-priced',
+        modelCallCount: 2,
+        inputTokens: 1_500,
+        outputTokens: 200,
+        partialEstimatedCostUsd: 0.25,
+        estimatedCostUsd: null,
+        unpricedCalls: 1,
+      }),
+      expect.objectContaining({
+        capabilityHubRunId: 'job-missing-estimate',
+        modelCallCount: 1,
+        partialEstimatedCostUsd: 0,
+        estimatedCostUsd: null,
+        unpricedCalls: 1,
+      }),
+    ]),
+  );
+  expect(result.breakdowns.days).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        date: '2026-10-02',
+        estimatedCostUsd: 0.25,
+        conversationsWithRecordedTokenUsage: 1,
+        averageCostPerConversationUsd: 0.25,
+      }),
+      expect.objectContaining({
+        date: '2026-10-03',
+        estimatedCostUsd: 0,
+        unpricedConversationRows: 2,
+        averageCostPerConversationUsd: null,
+      }),
+    ]),
+  );
+
+  const nextPage = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({
+      scope: tenantAScope,
+      from,
+      to,
+      modelCallPage: 2,
+      modelCallPageSize: 1,
+    }),
+  );
+  expect(nextPage.breakdowns.modelCalls).toHaveLength(1);
+  expect(nextPage.breakdowns.modelCalls[0]?.modelCallRunId).toBe('call-priced');
+  expect(nextPage.breakdowns.modelCallsHasMore).toBe(false);
 });
 
 it('breaks out single-Group, multi-Group, and unattributed usage without double counting', async () => {
@@ -206,7 +394,7 @@ it('breaks out single-Group, multi-Group, and unattributed usage without double 
       conversationId: 'group-conversation',
       tokenType: 'prompt',
       model: 'gpt-6-luna',
-      groupId: '764',
+      groupId: 'project-a',
       groupScopeType: 'single',
       rawAmount: -100,
       tokenValue: -1_000_000,
@@ -239,25 +427,47 @@ it('breaks out single-Group, multi-Group, and unattributed usage without double 
     });
   });
 
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Transaction.create({
+      user: userId,
+      conversationId: 'legacy-untrusted-group-conversation',
+      tokenType: 'prompt',
+      model: 'gpt-6-luna',
+      groupId: 'legacy-untrusted-group',
+      rawAmount: -50,
+      tokenValue: -500_000,
+      createdAt: new Date('2026-10-05T10:00:00.000Z'),
+    });
+  });
+
   const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
     methods.getUsageMetrics({ scope: tenantAScope, from, to }),
   );
 
   expect(result.breakdowns.groups).toEqual([
-    expect.objectContaining({ groupId: '764', estimatedCostUsd: 1, transactionRows: 1 }),
+    expect.objectContaining({
+      groupId: 'project-a',
+      estimatedCostUsd: 1,
+      transactionRows: 1,
+    }),
   ]);
   expect(result.breakdowns.multiGroupScope).toMatchObject({
     estimatedCostUsd: 2,
     transactionRows: 1,
   });
   expect(result.breakdowns.unattributed).toMatchObject({
-    estimatedCostUsd: 3,
-    transactionRows: 1,
+    estimatedCostUsd: 3.5,
+    transactionRows: 2,
   });
-  expect(result.estimatedCostUsd).toBe(6);
+  expect(result.estimatedCostUsd).toBe(6.5);
 
   const filtered = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
-    methods.getUsageMetrics({ scope: tenantAScope, from, to, groupId: '764' }),
+    methods.getUsageMetrics({
+      scope: tenantAScope,
+      from,
+      to,
+      groupId: 'project-a',
+    }),
   );
   expect(filtered.estimatedCostUsd).toBe(1);
   expect(filtered.activity).toEqual({
@@ -265,10 +475,115 @@ it('breaks out single-Group, multi-Group, and unattributed usage without double 
     conversationsWithRecordedTokenUsage: 1,
   });
   expect(filtered.breakdowns.groups).toEqual([
-    expect.objectContaining({ groupId: '764', estimatedCostUsd: 1 }),
+    expect.objectContaining({ groupId: 'project-a', estimatedCostUsd: 1 }),
   ]);
-  expect(filtered.breakdowns.multiGroupScope.transactionRows).toBe(1);
-  expect(filtered.breakdowns.unattributed.transactionRows).toBe(1);
+  expect(filtered.breakdowns.multiGroupScope.transactionRows).toBe(0);
+  expect(filtered.breakdowns.unattributed.transactionRows).toBe(0);
+});
+
+it('runs only the model-call facet for a selected job detail page', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Transaction.create({
+      user: userId,
+      conversationId: 'detail-conversation',
+      capabilityHubRunId: 'detail-job',
+      modelCallRunId: 'provider-run',
+      modelCallSeq: 3,
+      provider: 'openai',
+      usage_type: 'title',
+      tokenType: 'prompt',
+      model: 'gpt-6-luna',
+      rawAmount: -12,
+      tokenValue: -1200,
+      costBasis: 'configured_rate_estimate',
+      estimatedCallCostUsd: 0.0012,
+      createdAt: new Date('2026-10-02T10:00:00.000Z'),
+    });
+  });
+
+  const aggregateSpy = jest.spyOn(Transaction, 'aggregate');
+  try {
+    const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+      methods.getUsageMetrics({
+        scope: tenantAScope,
+        from,
+        to,
+        capabilityHubRunId: 'detail-job',
+        view: 'model_calls',
+      }),
+    );
+
+    expect(result).toMatchObject({
+      view: 'model_calls',
+      transactionRows: 0,
+      breakdowns: {
+        modelCalls: [
+          expect.objectContaining({
+            modelCallRunId: 'provider-run',
+            modelCallSeq: 3,
+            provider: 'openai',
+            usageType: 'title',
+            estimatedCostUsd: 0.0012,
+          }),
+        ],
+      },
+    });
+    const pipeline = aggregateSpy.mock.calls[0]?.[0] as unknown as Array<Record<string, unknown>>;
+    const facets = pipeline[2]?.$facet as Record<string, unknown>;
+    expect(Object.keys(facets)).toEqual(['modelCalls']);
+    expect(pipeline[1]?.$set).not.toHaveProperty('__day');
+  } finally {
+    aggregateSpy.mockRestore();
+  }
+});
+
+it('runs only the model-call-job facet for a selected job-list page', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Transaction.create({
+      user: userId,
+      conversationId: 'job-page-conversation',
+      capabilityHubRunId: 'job-page-run',
+      modelCallRunId: 'provider-run',
+      modelCallSeq: 1,
+      tokenType: 'prompt',
+      model: 'gpt-6-luna',
+      rawAmount: -12,
+      tokenValue: -1200,
+      costBasis: 'configured_rate_estimate',
+      estimatedCallCostUsd: 0.0012,
+      createdAt: new Date('2026-10-02T10:00:00.000Z'),
+    });
+  });
+
+  const aggregateSpy = jest.spyOn(Transaction, 'aggregate');
+  try {
+    const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+      methods.getUsageMetrics({
+        scope: tenantAScope,
+        from,
+        to,
+        view: 'model_call_jobs',
+        modelCallJobsPage: 1,
+      }),
+    );
+
+    expect(result).toMatchObject({
+      view: 'model_call_jobs',
+      breakdowns: {
+        modelCallJobsPage: 1,
+        modelCallJobs: [],
+        modelCallJobsHasMore: false,
+      },
+    });
+    const pipeline = aggregateSpy.mock.calls[0]?.[0] as unknown as Array<Record<string, unknown>>;
+    const facets = pipeline[2]?.$facet as Record<string, unknown>;
+    expect(Object.keys(facets)).toEqual(['modelCallJobs']);
+    expect(pipeline[1]?.$set).not.toHaveProperty('__day');
+  } finally {
+    aggregateSpy.mockRestore();
+  }
 });
 
 it('counts distinct users and conversations per group from tenant-scoped token activity', async () => {
@@ -371,6 +686,64 @@ it('counts distinct users and conversations per group from tenant-scoped token a
   );
 });
 
+it('reports per-operation averages as unavailable when any attributed operation is unpriced', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Transaction.create([
+      {
+        user: userId,
+        conversationId: 'capability-conversation',
+        tokenType: 'prompt',
+        model: 'gpt-6-luna',
+        capabilityId: 'document.read',
+        capabilityExecutionId: 'execution-a',
+        operationId: 'operation-priced',
+        subjectType: 'document',
+        subjectId: 'document-a',
+        rawAmount: -100,
+        tokenValue: -1_000_000,
+        createdAt: new Date('2026-10-02T10:00:00.000Z'),
+      },
+      {
+        user: userId,
+        conversationId: 'capability-conversation',
+        tokenType: 'prompt',
+        model: 'gpt-6-luna',
+        capabilityId: 'document.read',
+        capabilityExecutionId: 'execution-b',
+        operationId: 'operation-unpriced',
+        subjectType: 'document',
+        subjectId: 'document-a',
+        rawAmount: -100,
+        createdAt: new Date('2026-10-02T10:01:00.000Z'),
+      },
+    ]);
+  });
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+
+  expect(result.breakdowns.capabilities).toEqual([
+    expect.objectContaining({
+      capabilityId: 'document.read',
+      operationCount: 2,
+      operationAttributedCostUsd: 1,
+      unpricedOperationCount: 1,
+      averageCostPerOperationUsd: null,
+    }),
+  ]);
+  expect(result.breakdowns.subjects).toEqual([
+    expect.objectContaining({
+      subjectType: 'document',
+      subjectId: 'document-a',
+      operationCount: 2,
+      unpricedOperationCount: 1,
+      averageCostPerOperationUsd: null,
+    }),
+  ]);
+});
+
 it('applies user/model filters and rejects an unscoped or system read', async () => {
   const userId = new mongoose.Types.ObjectId();
   await tenantStorage.run({ tenantId: TENANT_A }, async () => {
@@ -397,7 +770,9 @@ it('applies user/model filters and rejects an unscoped or system read', async ()
     transactionRows: 1,
     inputTokens: 12,
     outputTokens: 0,
-    breakdowns: { users: [expect.objectContaining({ userId: userId.toString() })] },
+    breakdowns: {
+      users: [expect.objectContaining({ userId: userId.toString() })],
+    },
   });
 
   await expect(
@@ -477,9 +852,16 @@ it('reads only tenant-field-absent legacy rows for the explicit legacy scope', a
     methods.getUsageMetrics({ scope: { kind: 'legacy_unscoped' }, from, to }),
   );
 
-  expect(result).toMatchObject({ tenantId: null, scope: 'legacy_unscoped', transactionRows: 1 });
+  expect(result).toMatchObject({
+    tenantId: null,
+    scope: 'legacy_unscoped',
+    transactionRows: 1,
+  });
   expect(result.breakdowns.users).toEqual([
-    expect.objectContaining({ userId: legacyUserId.toString(), name: 'Legacy User' }),
+    expect.objectContaining({
+      userId: legacyUserId.toString(),
+      name: 'Legacy User',
+    }),
   ]);
   expect(result.estimatedCostUsd).toBe(1);
 });

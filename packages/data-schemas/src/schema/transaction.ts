@@ -28,6 +28,15 @@ export interface ITransaction extends Document {
   tenantId?: string;
   groupId?: string;
   groupScopeType?: 'single' | 'multi';
+  /** Server-owned Capability Hub identifier; absent on legacy/unclassified usage. */
+  capabilityId?: string;
+  /** Unique server-side identity of one invocation of that capability. */
+  capabilityExecutionId?: string;
+  /** Correlates transaction rows produced by one server-side operation. */
+  operationId?: string;
+  /** Optional business object identity for per-document/task/work-order cost analysis. */
+  subjectType?: string;
+  subjectId?: string;
 }
 
 const transactionSchema: Schema<ITransaction> = new Schema(
@@ -85,6 +94,11 @@ const transactionSchema: Schema<ITransaction> = new Schema(
       type: String,
       enum: ['single', 'multi'],
     },
+    capabilityId: { type: String },
+    capabilityExecutionId: { type: String },
+    operationId: { type: String },
+    subjectType: { type: String },
+    subjectId: { type: String },
   },
   {
     timestamps: true,

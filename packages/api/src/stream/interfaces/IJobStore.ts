@@ -807,6 +807,7 @@ export interface UsageMetadata {
   /** Logical usage bucket for accounting/reporting. Defaults to model response usage. */
   usage_type?:
     | 'message'
+    | 'title'
     | 'summarization'
     | 'subagent'
     | 'sequential'
