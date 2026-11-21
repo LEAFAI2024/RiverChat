@@ -305,7 +305,7 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
     await supervisor.stop();
   });
 
-  it('cancels pending processing retries when the receiver stops', async () => {
+  it('reports undrained work and retains it for receiver restart', async () => {
     const children: FakeChild[] = [];
     const processPointer = jest.fn().mockResolvedValue({ status: 'pending' });
     const supervisor = createOpenIMAgentReceiverSupervisor({
@@ -337,9 +337,16 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
     await starting;
     children[0].emitLine(event('agent-b'));
     await waitFor(() => processPointer.mock.calls.length === 1);
-    await supervisor.stop();
+    await expect(supervisor.stop()).rejects.toThrow('OPENIM_AGENT_RECEIVER_DRAIN_UNCONFIRMED');
     await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(processPointer).toHaveBeenCalledTimes(1);
+    expect(processPointer).toHaveBeenCalledTimes(2);
+    processPointer.mockResolvedValue({ status: 'received' });
+    const restarting = supervisor.start();
+    await waitFor(() => children.length === 2);
+    children[1].emitLine({ type: 'receiver.ready', userId: 'agent-b' });
+    await restarting;
+    await waitFor(() => processPointer.mock.calls.length === 3);
+    await supervisor.stop();
   });
 
   it('reports a stable receiver startup failure without treating it as ready', async () => {
@@ -494,4 +501,89 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
     expect(onError).toHaveBeenCalledWith('OPENIM_AGENT_RECEIVER_TOKEN_INVALID_BEFORE_READY');
     expect(supervisor.isReady()).toBe(false);
   });
+  it.each([false, true])(
+    'drains persistence and final protocol data (exit before stop: %s)',
+    async (exitBeforeStop) => {
+      const children: FakeChild[] = [];
+      let finish: () => void = () => {
+        throw new Error('not started');
+      };
+      const first = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const processDirectMessage = jest
+        .fn()
+        .mockImplementationOnce(() => first)
+        .mockResolvedValue(undefined);
+      const supervisor = createOpenIMAgentReceiverSupervisor({
+        tenantId: 'tenant-1',
+        agentIds: ['agent-b'],
+        binaryPath: '/bin/receiver',
+        dataDirectory,
+        getSession: async () => ({
+          tenantId: 'tenant-1',
+          agentId: 'agent-b',
+          userID: 'im-user-b',
+          token: 'token',
+          apiAddr: 'http://openim:10002',
+          wsAddr: 'ws://openim:10001',
+        }),
+        processPointer: jest.fn(),
+        processDirectMessage,
+        spawn: (() => {
+          const child = new FakeChild();
+          children.push(child);
+          return child;
+        }) as never,
+        onError: jest.fn(),
+        startupTimeoutMs: 1000,
+      });
+      const starting = supervisor.start();
+      await waitFor(() => children.length === 1);
+      const child = children[0];
+      child.emitLine({ type: 'receiver.ready', userId: 'im-user-b' });
+      await starting;
+      const message = (id: string) => ({
+        type: 'openim.direct_message.received',
+        delivery: 'online',
+        openIMUserId: 'im-user-b',
+        senderOpenIMUserId: 'im-user-a',
+        clientMsgID: `client-${id}`,
+        serverMsgID: id,
+        sendTime: 1700000000000,
+        text: id,
+      });
+      child.emitLine(message('first'));
+      await waitFor(() => processDirectMessage.mock.calls.length === 1);
+      const originalKill = child.kill.bind(child);
+      if (exitBeforeStop) {
+        child.exitCode = 0;
+        child.emit('exit', 0, null);
+      } else {
+        jest.spyOn(child, 'kill').mockImplementation((signal) => {
+          child.emitLine(message('last'));
+          return originalKill(signal);
+        });
+      }
+      let stopped = false;
+      const stopping = supervisor.stop().then(() => {
+        stopped = true;
+      });
+      if (exitBeforeStop)
+        setImmediate(() => {
+          child.emitLine(message('last'));
+          child.emit('close', 0, null);
+        });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(stopped).toBe(false);
+      finish();
+      await stopping;
+      expect(processDirectMessage).toHaveBeenCalledTimes(2);
+      expect(processDirectMessage.mock.calls[1][1]).toMatchObject({
+        messageId: 'last',
+        text: 'last',
+      });
+      expect(supervisor.isReady()).toBe(false);
+    },
+  );
 });

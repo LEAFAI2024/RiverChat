@@ -48,6 +48,7 @@ type AgentState = {
   agentId: string;
   openIMUserId?: string;
   child?: ChildProcessWithoutNullStreams;
+  childClosed?: boolean;
   ready: boolean;
   started: boolean;
   restarting?: Promise<void>;
@@ -170,6 +171,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
   const restartTimers = new Set<ReturnType<typeof setTimeout>>();
   const processTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const processAttempts = new Map<string, number>();
+  const retryEvents = new Map<string, { agentId: string; event: AgentMessageEvent }>();
   let running = false;
   let stopping = false;
 
@@ -177,14 +179,14 @@ export function createOpenIMAgentReceiverSupervisor(input: {
   const eventKey = (agentId: string, eventType: string, messageId: string) =>
     JSON.stringify([input.tenantId, agentId, eventType, messageId]);
 
-  async function processEvent(agentId: string, event: AgentMessageEvent) {
-    if (!allReady()) {
+  async function processEvent(agentId: string, event: AgentMessageEvent, drain = false) {
+    if (!allReady() && !drain) {
       if (pendingEvents.length < 1_000) pendingEvents.push({ agentId, event });
       else input.onError('OPENIM_AGENT_RECEIVER_PENDING_LIMIT');
       return;
     }
     const state = states.get(agentId);
-    if (!state || !state.ready || event.openIMUserId !== state.openIMUserId) return;
+    if (!state || (!state.ready && !drain) || event.openIMUserId !== state.openIMUserId) return;
     const messageId =
       event.type === 'openim.pointer.received'
         ? event.pointer.hubMessageId
@@ -234,6 +236,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
           }
           const attempts = (processAttempts.get(key) ?? 0) + 1;
           processAttempts.set(key, attempts);
+          if (stopping) pendingEvents.push({ agentId, event });
           if (attempts >= 600) {
             processAttempts.delete(key);
             input.onError('OPENIM_AGENT_RECEIVER_PROCESS_TIMEOUT');
@@ -242,8 +245,10 @@ export function createOpenIMAgentReceiverSupervisor(input: {
           if (running && !stopping) {
             const timer = setTimeout(() => {
               processTimers.delete(key);
+              retryEvents.delete(key);
               void processEvent(agentId, event);
             }, processRetryDelayMs);
+            retryEvents.set(key, { agentId, event });
             processTimers.set(key, timer);
           }
           return;
@@ -261,7 +266,10 @@ export function createOpenIMAgentReceiverSupervisor(input: {
     try {
       await work;
     } catch {
-      if (event.type === 'openim.direct_message.received' && running && !stopping) {
+      if (stopping) {
+        pendingEvents.push({ agentId, event });
+        input.onError('OPENIM_AGENT_RECEIVER_DRAIN_UNCONFIRMED');
+      } else if (event.type === 'openim.direct_message.received' && running && !stopping) {
         const attempts = (processAttempts.get(key) ?? 0) + 1;
         processAttempts.set(key, attempts);
         if (attempts === 1) input.onError('OPENIM_AGENT_RECEIVER_PROCESS_RETRYING');
@@ -271,8 +279,10 @@ export function createOpenIMAgentReceiverSupervisor(input: {
         } else {
           const timer = setTimeout(() => {
             processTimers.delete(key);
+            retryEvents.delete(key);
             void processEvent(agentId, event);
           }, processRetryDelayMs);
+          retryEvents.set(key, { agentId, event });
           processTimers.set(key, timer);
         }
       } else {
@@ -292,22 +302,22 @@ export function createOpenIMAgentReceiverSupervisor(input: {
   function stopChild(state: AgentState): Promise<void> {
     const child = state.child;
     state.ready = false;
-    if (!child || child.exitCode !== null) {
+    if (!child || state.childClosed === true) {
       state.child = undefined;
       return Promise.resolve();
     }
-    return new Promise<void>((resolve) => {
+    return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         child.kill('SIGKILL');
-        resolve();
+        reject(new Error('OPENIM_AGENT_RECEIVER_SHUTDOWN_UNCONFIRMED'));
       }, shutdownTimeoutMs);
-      child.once('exit', () => {
+      child.once('close', () => {
         clearTimeout(timer);
         resolve();
       });
-      child.kill('SIGTERM');
+      if (child.exitCode === null) child.kill('SIGTERM');
     }).finally(() => {
-      if (state.child === child) state.child = undefined;
+      if (state.child === child && state.childClosed === true) state.child = undefined;
     });
   }
 
@@ -332,6 +342,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
       windowsHide: true,
     });
     state.child = child;
+    state.childClosed = false;
     let settled = false;
     let resolveReady!: () => void;
     let rejectReady!: (error: Error) => void;
@@ -486,6 +497,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
       state.ready = false;
     });
     child.once('close', () => {
+      if (state.child === child) state.childClosed = true;
       state.ready = false;
       output.close();
       if (!settled) {
@@ -552,6 +564,8 @@ export function createOpenIMAgentReceiverSupervisor(input: {
   return {
     async start(): Promise<void> {
       if (running) return;
+      if ([...states.values()].some((state) => state.child && state.childClosed !== true))
+        throw new Error('OPENIM_AGENT_RECEIVER_SHUTDOWN_UNCONFIRMED');
       running = true;
       stopping = false;
       try {
@@ -572,10 +586,16 @@ export function createOpenIMAgentReceiverSupervisor(input: {
       restartTimers.clear();
       for (const timer of processTimers.values()) clearTimeout(timer);
       processTimers.clear();
-      processAttempts.clear();
-      pendingEvents.length = 0;
       await Promise.all([...states.values()].map((state) => stopChild(state)));
+      // Child streams are closed before collecting their final queued events.
+      await Promise.allSettled([...inFlight.values()]);
+      const queued = [...pendingEvents.splice(0), ...retryEvents.values()];
+      retryEvents.clear();
+      for (const item of queued) await processEvent(item.agentId, item.event, true);
+      await Promise.allSettled([...inFlight.values()]);
+      processAttempts.clear();
       stopping = false;
+      if (pendingEvents.length) throw new Error('OPENIM_AGENT_RECEIVER_DRAIN_UNCONFIRMED');
     },
     isReady: (): boolean => allReady(),
   };
