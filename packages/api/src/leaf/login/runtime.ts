@@ -433,6 +433,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       sessionHash: string;
     },
   ) => Promise<boolean>;
+  withSocialRecipientSession: <T>(
+    req: Request,
+    userId: string,
+    sessionHash: string,
+    operation: () => Promise<T>,
+  ) => Promise<T>;
   router: Router;
   readRoleForRequest: (
     req: Request,
@@ -541,6 +547,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       verifySocialSourceConversation: async () => false,
       resolveSocialPinnedChat: async () => null,
       verifySocialPinnedChat: async () => false,
+      withSocialRecipientSession: async () => {
+        throw new FoundationError('SESSION_INVALID');
+      },
       resolveWorkspaceWakeAuthority: async () => {
         throw new FoundationError('SESSION_INVALID');
       },
@@ -3494,6 +3503,13 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       await ready;
       const sessionId = await bridge.resolveSessionReference(input.userId, input.sessionHash);
       return (await resolvePinnedChat(input.userId, sessionId, input)) === input.conversationId;
+    },
+    withSocialRecipientSession: async (request, userId, sessionHash, operation) => {
+      await ready;
+      if ((request as ServerRequest).user?.id !== userId)
+        throw new FoundationError('LEAF_ROLE_SCOPE_IDENTITY_INVALID');
+      const sessionId = await bridge.resolveSessionReference(userId, sessionHash);
+      return roleScope.withSocialSession(request, userId, sessionId, operation);
     },
     resolveWorkspaceWakeAuthority: async (nativeUserId, sessionHash) => {
       await ready;

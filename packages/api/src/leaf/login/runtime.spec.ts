@@ -219,6 +219,7 @@ async function createWorkRuntimeFixture(
     canUseSpecialAgent?: LeafRuntimeOptions['canUseSpecialAgent'];
     getOwnedConversation?: LeafRuntimeOptions['getOwnedConversation'];
     reportFailure?: jest.Mock;
+    skipWorkContext?: boolean;
     voiceBootstrapError?: Error;
     systemWorkSyncError?: Error;
     queryRefreshError?: Error;
@@ -670,9 +671,10 @@ async function createWorkRuntimeFixture(
   };
 
   try {
-    expect(await runtime.addConversationWorkContext(request, response, 'runtime-work-test')).toBe(
-      true,
-    );
+    if (!options.skipWorkContext)
+      expect(await runtime.addConversationWorkContext(request, response, 'runtime-work-test')).toBe(
+        true,
+      );
   } catch (error) {
     await dispose();
     throw error;
@@ -698,6 +700,42 @@ async function createWorkRuntimeFixture(
     workPushBootstrap,
   };
 }
+
+it('uses only the original Social recipient session for background role authorization', async () => {
+  const fixture = await createWorkRuntimeFixture(() => true, { skipWorkContext: true });
+  const user = fixture.request.user;
+  if (!user || !('id' in user) || typeof user.id !== 'string') {
+    throw new Error('Expected authenticated fixture user');
+  }
+  const userId = user.id;
+  const sessionId = fixture.request.cookies[LEAF_SESSION_COOKIE];
+  const req = Object.create(express.request) as Request;
+  req.user = user;
+  req.cookies = {};
+  const reference = jest
+    .spyOn(LeafLoginBridge.prototype, 'resolveSessionReference')
+    .mockResolvedValue(sessionId);
+  const roleRead = jest.fn(() => fixture.runtime.readRoleForRequest(req, 'USER'));
+  try {
+    await fixture.runtime.withSocialRecipientSession(req, userId, 'a'.repeat(64), roleRead);
+    expect(reference).toHaveBeenCalledWith(userId, 'a'.repeat(64));
+    expect(roleRead).toHaveBeenCalledTimes(1);
+    await expect(fixture.runtime.readRoleForRequest(req, 'USER')).rejects.toThrow(
+      'LEAF_ROLE_SCOPE_SESSION_INVALID',
+    );
+    await expect(
+      fixture.runtime.withSocialRecipientSession(req, 'other', 'a'.repeat(64), roleRead),
+    ).rejects.toThrow('LEAF_ROLE_SCOPE_IDENTITY_INVALID');
+    reference.mockRejectedValueOnce(new FoundationError('SESSION_INVALID'));
+    await expect(
+      fixture.runtime.withSocialRecipientSession(req, userId, 'a'.repeat(64), roleRead),
+    ).rejects.toThrow('SESSION_INVALID');
+    expect(roleRead).toHaveBeenCalledTimes(1);
+  } finally {
+    reference.mockRestore();
+    await fixture.dispose();
+  }
+});
 
 it('binds a Social send to the current user and rechecks the pinned chat on receipt', async () => {
   const canUseSpecialAgent = jest.fn(async () => true);

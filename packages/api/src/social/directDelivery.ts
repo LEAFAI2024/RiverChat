@@ -58,7 +58,12 @@ export function createDirectChatDelivery(deps: {
     tenantId: string,
     openIMUserId: string,
   ) => Promise<{ agentId: string; openIMUserId: string; name: string } | null>;
-  authorizeRecipient: (userId: string, tenantId: string, agentId: string) => Promise<boolean>;
+  authorizeRecipient: (
+    userId: string,
+    tenantId: string,
+    agentId: string,
+    sessionHash: string,
+  ) => Promise<boolean>;
   getConversation: (
     userId: string,
     conversationId: string,
@@ -131,10 +136,11 @@ export function createDirectChatDelivery(deps: {
         recipientOpenIMUserId: string;
         messageId: string;
         clientMsgID: string;
+        correlationId: string;
         text: string;
       },
     ): Promise<void> {
-      if (selector.tenantId !== deps.tenantId || !input.clientMsgID || !input.text)
+      if (selector.tenantId !== deps.tenantId || !input.correlationId || !input.text)
         throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
       const [sender, recipient] = await Promise.all([
         deps.getSender(selector.tenantId, input.senderOpenIMUserId),
@@ -148,7 +154,7 @@ export function createDirectChatDelivery(deps: {
             tenantId: selector.tenantId,
             senderAgentId: sender.agentId,
             recipientAgentId: recipient.agentId,
-            responseMessageId: input.clientMsgID,
+            responseMessageId: input.correlationId,
           },
           true,
         ),
@@ -184,6 +190,7 @@ export function createDirectChatDelivery(deps: {
           attempt.ownerUserId,
           selector.tenantId,
           recipient.agentId,
+          route.leafSessionHash,
         );
         if (
           !permitted ||
@@ -260,15 +267,28 @@ export function createDirectRecipientAuthorizer(
       getRole: (name: string) => Promise<unknown>,
     ) => Promise<boolean>;
     readRoleForRequest: (req: object, name: string) => Promise<unknown>;
+    withSocialRecipientSession: <T>(
+      req: object,
+      userId: string,
+      sessionHash: string,
+      operation: () => Promise<T>,
+    ) => Promise<T>;
   },
-): (userId: string, tenantId: string, agentId: string) => Promise<boolean> {
-  return async (userId: string, tenantId: string, agentId: string): Promise<boolean> => {
+): (userId: string, tenantId: string, agentId: string, sessionHash: string) => Promise<boolean> {
+  return async (
+    userId: string,
+    tenantId: string,
+    agentId: string,
+    sessionHash: string,
+  ): Promise<boolean> => {
     const leaf = getLeaf();
     const user = await leaf.findNativeUser(userId);
     if (!user || user.provider !== 'leaf' || (user.tenantId != null && user.tenantId !== tenantId))
       return false;
     const req = { user: { ...(user.toObject?.() ?? user), id: userId } };
     if (!(await canReceiveSocialForUser(leaf.checkBan, userId))) return false;
-    return leaf.canUseSpecialAgent(req, agentId, (name) => leaf.readRoleForRequest(req, name));
+    return leaf.withSocialRecipientSession(req, userId, sessionHash, () =>
+      leaf.canUseSpecialAgent(req, agentId, (name) => leaf.readRoleForRequest(req, name)),
+    );
   };
 }

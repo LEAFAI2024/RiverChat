@@ -62,6 +62,86 @@ function queuedRequest(): TestRequest {
 }
 
 describe('verified LEAF role scope', () => {
+  it('authorizes a Social background role read with its exact session and clears it afterward', async () => {
+    const req = request();
+    delete req.cookies.leaf_bridge;
+    const resolveContext = jest.fn(async () => context);
+    const resolve = createVerifiedLeafRoleScopeResolver({
+      tenantId: 'leaf-tenant',
+      resolveContext,
+    });
+    const getRoleByName = jest.fn(async () => ({ name: 'USER' }) as IRole);
+    const read = createLeafScopedRoleReader({
+      resolveScope: resolve,
+      getRoleByName,
+      tenantStorage,
+    });
+    await expect(
+      resolve.withSocialSession(req, 'user-a', sessionId, () => read(req, 'USER')),
+    ).resolves.toEqual({ name: 'USER' });
+    expect(resolveContext).toHaveBeenCalledTimes(2);
+    await expect(read(req, 'USER')).rejects.toThrow('LEAF_ROLE_SCOPE_SESSION_INVALID');
+    expect(getRoleByName).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a Social session for another owner or a present browser cookie', async () => {
+    const req = request();
+    const resolve = createVerifiedLeafRoleScopeResolver({
+      tenantId: 'leaf-tenant',
+      resolveContext: async () => context,
+    });
+    const operation = jest.fn();
+    await expect(resolve.withSocialSession(req, 'user-a', sessionId, operation)).rejects.toThrow(
+      'LEAF_ROLE_SCOPE_SESSION_INVALID',
+    );
+    delete req.cookies.leaf_bridge;
+    await expect(resolve.withSocialSession(req, 'user-b', sessionId, operation)).rejects.toThrow(
+      'LEAF_ROLE_SCOPE_SESSION_INVALID',
+    );
+    expect(operation).not.toHaveBeenCalled();
+  });
+
+  it('rejects revoked Social sessions before role access and after the operation', async () => {
+    const req = request();
+    delete req.cookies.leaf_bridge;
+    const resolveContext = jest.fn(async () => context);
+    const resolve = createVerifiedLeafRoleScopeResolver({
+      tenantId: 'leaf-tenant',
+      resolveContext,
+    });
+    const operation = jest.fn(async () => true);
+    resolveContext.mockRejectedValueOnce(new FoundationError('SESSION_INVALID'));
+    await expect(resolve.withSocialSession(req, 'user-a', sessionId, operation)).rejects.toThrow(
+      'LEAF_ROLE_SCOPE_SESSION_INVALID',
+    );
+    expect(operation).not.toHaveBeenCalled();
+    resolveContext
+      .mockResolvedValueOnce(context)
+      .mockRejectedValueOnce(new FoundationError('SESSION_INVALID'));
+    await expect(resolve.withSocialSession(req, 'user-a', sessionId, operation)).rejects.toThrow(
+      'SESSION_INVALID',
+    );
+    await expect(resolve(req)).rejects.toThrow('LEAF_ROLE_SCOPE_SESSION_INVALID');
+  });
+
+  it.each(['source', 'role'] as const)(
+    'rejects a %s change during a Social role operation',
+    async (field) => {
+      const req = request();
+      delete req.cookies.leaf_bridge;
+      Object.assign(req.user, { role: 'USER' });
+      const resolve = createVerifiedLeafRoleScopeResolver({
+        tenantId: 'leaf-tenant',
+        resolveContext: async () => context,
+      });
+      await expect(
+        resolve.withSocialSession(req, 'user-a', sessionId, async () => {
+          if (field === 'source') req.user.idOnTheSource = 'other';
+          else Object.assign(req.user, { role: 'ADMIN' });
+        }),
+      ).rejects.toThrow('LEAF_ROLE_SCOPE_IDENTITY_CHANGED');
+    },
+  );
   it('scopes only the LEAF role lookup and leaves local users on their original scope', async () => {
     const scope = jest.fn(async () => 'leaf-tenant');
     const seen: Array<string | undefined> = [];

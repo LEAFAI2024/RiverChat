@@ -58,6 +58,7 @@ describe('OpenIM platform API client', () => {
         recvID,
         groupID: '',
         clientMsgID,
+        ex: `riverchat-dm:${clientMsgID}`,
         sessionType: 1,
         contentType: 101,
         content: { content: 'hello' },

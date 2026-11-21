@@ -1,5 +1,5 @@
 import type { Request } from 'express';
-import { createDirectChatDelivery } from './directDelivery';
+import { createDirectChatDelivery, createDirectRecipientAuthorizer } from './directDelivery';
 
 function setup() {
   let attempt: Parameters<
@@ -24,7 +24,8 @@ function setup() {
         attempt.messageId = value.messageId;
         return 'accepted';
       },
-      findRoute: async () => attempt,
+      findRoute: async (selector) =>
+        attempt?.route?.responseMessageId === selector.responseMessageId ? attempt : null,
     },
     resolve: async () => ({
       userId: 'actual-user',
@@ -60,7 +61,8 @@ function setup() {
         senderOpenIMUserId: 'im-master',
         recipientOpenIMUserId: 'im-staff',
         messageId: 'server-1',
-        clientMsgID: 'client-1',
+        clientMsgID: 'openim-generated-id',
+        correlationId: 'client-1',
         text,
       },
     );
@@ -99,6 +101,32 @@ it('rechecks recipient permission at receipt', async () => {
   s.authorizeRecipient.mockResolvedValue(false);
   await expect(s.receive()).rejects.toThrow('UNAUTHORIZED');
   expect(s.write).not.toHaveBeenCalled();
+});
+
+it('uses the route owner session for recipient authorization', async () => {
+  const canUseSpecialAgent = jest.fn(async (_req, _agentId, getRole) => {
+    await getRole('USER');
+    return true;
+  });
+  const readRoleForRequest = jest.fn(async () => ({ name: 'USER' }));
+  const withSocialRecipientSession = jest.fn(async (_req, _user, _session, operation) =>
+    operation(),
+  );
+  const authorize = createDirectRecipientAuthorizer(() => ({
+    findNativeUser: async () => ({ provider: 'leaf', tenantId: 'tenant-1' }),
+    checkBan: (_req, _res, next) => next(),
+    canUseSpecialAgent,
+    readRoleForRequest,
+    withSocialRecipientSession,
+  }));
+  await expect(authorize('owner', 'tenant-1', 'staff', 'session-hash')).resolves.toBe(true);
+  expect(withSocialRecipientSession).toHaveBeenCalledWith(
+    expect.any(Object),
+    'owner',
+    'session-hash',
+    expect.any(Function),
+  );
+  expect(readRoleForRequest).toHaveBeenCalledWith(expect.any(Object), 'USER');
 });
 
 it('receives verified message before the sender marks acceptance', async () => {

@@ -37,6 +37,7 @@ type DirectMessageEvent = {
   openIMUserId: string;
   senderOpenIMUserId: string;
   clientMsgID: string;
+  correlationId: string;
   serverMsgID: string;
   sendTime: number;
   text: string;
@@ -97,6 +98,7 @@ function parseDirectMessageEvent(
     !validText(value.senderOpenIMUserId) ||
     value.senderOpenIMUserId === openIMUserId ||
     !validText(value.clientMsgID) ||
+    !validText(value.correlationId) ||
     !validText(value.serverMsgID) ||
     !Number.isSafeInteger(value.sendTime) ||
     Number(value.sendTime) <= 0 ||
@@ -126,6 +128,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
       recipientOpenIMUserId: string;
       messageId: string;
       clientMsgID: string;
+      correlationId: string;
       occurredAt: number;
       text: string;
     },
@@ -212,6 +215,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
             recipientOpenIMUserId: event.openIMUserId,
             messageId,
             clientMsgID: event.clientMsgID,
+            correlationId: event.correlationId,
             occurredAt: event.sendTime,
             text: event.text,
           },

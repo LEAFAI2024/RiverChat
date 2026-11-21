@@ -54,6 +54,7 @@ type directMessageEvent struct {
 	OpenIMUserID       string `json:"openIMUserId"`
 	SenderOpenIMUserID string `json:"senderOpenIMUserId"`
 	ClientMsgID        string `json:"clientMsgID"`
+	CorrelationID      string `json:"correlationId"`
 	ServerMsgID        string `json:"serverMsgID"`
 	SendTime           int64  `json:"sendTime"`
 	Text               string `json:"text"`
@@ -200,6 +201,7 @@ func parseDirectTextMessage(userID, raw, delivery string) (directMessageEvent, s
 		message.ContentType != 101 || message.SessionType != 1 || message.GroupID != "" ||
 		message.SendID == "" || message.SendID == userID || message.RecvID != userID ||
 		message.TextElem == nil || strings.TrimSpace(message.TextElem.Content) == "" ||
+		!strings.HasPrefix(message.Ex, "riverchat-dm:") || len(strings.TrimPrefix(message.Ex, "riverchat-dm:")) != 36 ||
 		len(message.TextElem.Content) > 4096 || message.SendTime <= 0 ||
 		(delivery != "online" && delivery != "offline") {
 		return directMessageEvent{}, "", false
@@ -214,8 +216,9 @@ func parseDirectTextMessage(userID, raw, delivery string) (directMessageEvent, s
 	return directMessageEvent{
 		Type: "openim.direct_message.received", Delivery: delivery, OpenIMUserID: userID,
 		SenderOpenIMUserID: message.SendID, ClientMsgID: message.ClientMsgID,
-		ServerMsgID: message.ServerMsgID, SendTime: message.SendTime,
-		Text:        message.TextElem.Content,
+		CorrelationID: strings.TrimPrefix(message.Ex, "riverchat-dm:"),
+		ServerMsgID:   message.ServerMsgID, SendTime: message.SendTime,
+		Text: message.TextElem.Content,
 	}, key, true
 }
 

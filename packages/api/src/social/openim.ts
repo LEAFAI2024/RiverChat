@@ -287,6 +287,7 @@ export function createOpenIMClient(
         recvID: input.recvID,
         groupID: '',
         clientMsgID: input.clientMsgID,
+        ex: `riverchat-dm:${input.clientMsgID}`,
         sessionType: 1,
         contentType: 101,
         content: { content: input.text },

@@ -70,6 +70,12 @@ function validId(value: unknown): value is string {
 export function createVerifiedLeafRoleScopeResolver(deps: LeafRoleScopeDependencies): {
   (req: Request): Promise<string>;
   withQueuedSession<T>(req: Request, sessionId: string, operation: () => Promise<T>): Promise<T>;
+  withSocialSession<T>(
+    req: Request,
+    userId: string,
+    sessionId: string,
+    operation: () => Promise<T>,
+  ): Promise<T>;
 } {
   if (!validId(deps.tenantId) || deps.tenantId === SYSTEM_TENANT_ID) {
     throw new FoundationError('LEAF_ROLE_SCOPE_CONFIG_INVALID');
@@ -187,5 +193,48 @@ export function createVerifiedLeafRoleScopeResolver(deps: LeafRoleScopeDependenc
       bindings.delete(req);
     }
   };
-  return Object.assign(resolve, { withQueuedSession });
+  /** The caller must obtain sessionId from a server-owned, verified delivery binding. */
+  const withSocialSession = async <T>(
+    req: Request,
+    userId: string,
+    sessionId: string,
+    operation: () => Promise<T>,
+  ): Promise<T> => {
+    const user = (req as ServerRequest).user;
+    if (
+      !validId(userId) ||
+      user?.id !== userId ||
+      req.cookies?.[LEAF_SESSION_COOKIE] !== undefined ||
+      getLeafRequestSessionId(req) !== undefined ||
+      !/^[a-f0-9]{64}$/.test(sessionId) ||
+      queued.has(req)
+    )
+      throw new FoundationError('LEAF_ROLE_SCOPE_SESSION_INVALID');
+    const principalUnchanged = nativePrincipalGuard(req);
+    const principalRole = user.role;
+    const unchanged = () =>
+      principalUnchanged() &&
+      user.role === principalRole &&
+      req.cookies?.[LEAF_SESSION_COOKIE] === undefined;
+    queued.set(req, { sessionId, unchanged });
+    try {
+      await resolve(req);
+      const result = await operation();
+      if (!unchanged()) throw new FoundationError('LEAF_ROLE_SCOPE_IDENTITY_CHANGED');
+      const context = await resolveContext(userId, sessionId);
+      if (
+        !unchanged() ||
+        context.tenantId !== tenantId ||
+        context.riverUserId !== userId ||
+        context.leafUserId !== user.idOnTheSource ||
+        context.sessionId !== sessionId
+      )
+        throw new FoundationError('LEAF_ROLE_SCOPE_IDENTITY_CHANGED');
+      return result;
+    } finally {
+      queued.delete(req);
+      bindings.delete(req);
+    }
+  };
+  return Object.assign(resolve, { withQueuedSession, withSocialSession });
 }

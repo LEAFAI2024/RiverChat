@@ -109,6 +109,7 @@ func TestParseDirectTextMessageForwardsOnlyOneToOneText(t *testing.T) {
 	message, err := json.Marshal(map[string]any{
 		"clientMsgID": "client-1", "serverMsgID": "server-1", "sendID": "agent-a",
 		"recvID": "agent-b", "sessionType": 1, "contentType": 101, "sendTime": int64(1_700_000_000_000),
+		"ex":       "riverchat-dm:47d66fb3-78ad-4582-bbc6-0c1f427d0240",
 		"textElem": map[string]string{"content": "hello"},
 	})
 	if err != nil {
@@ -116,7 +117,7 @@ func TestParseDirectTextMessageForwardsOnlyOneToOneText(t *testing.T) {
 	}
 
 	event, key, ok := parseDirectTextMessage("agent-b", string(message), "offline")
-	if !ok || key != "server-1" || event.Text != "hello" || event.SenderOpenIMUserID != "agent-a" || event.SendTime != 1_700_000_000_000 {
+	if !ok || key != "server-1" || event.Text != "hello" || event.SenderOpenIMUserID != "agent-a" || event.CorrelationID != "47d66fb3-78ad-4582-bbc6-0c1f427d0240" || event.SendTime != 1_700_000_000_000 {
 		t.Fatalf("expected direct text event, key=%q ok=%v event=%+v", key, ok, event)
 	}
 
@@ -125,6 +126,7 @@ func TestParseDirectTextMessageForwardsOnlyOneToOneText(t *testing.T) {
 		{"recvID": "agent-c"},
 		{"contentType": 110},
 		{"sessionType": 2},
+		{"ex": ""},
 	} {
 		var decoded map[string]any
 		if err := json.Unmarshal(message, &decoded); err != nil {
