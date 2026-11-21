@@ -9,10 +9,13 @@ const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { requireJwtAuth } = require('~/server/middleware');
 const configMiddleware = require('~/server/middleware/config/app');
 const db = require('~/models');
+const leaf = require('~/server/services/leaf');
 
 const router = express.Router();
 const handlers = createAdminUsageHandlers({
   getUsageMetrics: db.getUsageMetrics,
+  listLeafProjects: leaf.listLeafProjects,
+  systemProjectTenantId: process.env.LEAF_TENANT_ID,
   strictTenantIsolation: process.env.TENANT_ISOLATION_STRICT === 'true',
   // The router below requires the platform-level READ_USAGE grant when the caller has no tenant.
   allowSystemUsageScope: true,
@@ -30,6 +33,7 @@ router.get(
 
 router.use(requireCapability(SystemCapabilities.READ_USAGE));
 router.get('/context', createAdminContextHandler({ getContextSnapshots: db.getContextSnapshots }));
+router.get('/projects', handlers.listProjects);
 router.get('/', configMiddleware, handlers.getUsage);
 
 module.exports = router;

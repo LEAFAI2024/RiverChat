@@ -1,5 +1,9 @@
 import { getTenantId, logger, runAsSystem, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
-import type { UsageMetricsQuery, UsageMetricsSnapshot } from '@librechat/data-schemas';
+import type {
+  LeafProjectDirectoryEntry,
+  UsageMetricsQuery,
+  UsageMetricsSnapshot,
+} from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import { resolveRequestTenantId } from '~/middleware/tenant';
@@ -10,6 +14,9 @@ const MAX_PERIOD_DAYS = 366;
 
 export interface AdminUsageDeps {
   getUsageMetrics: (query: UsageMetricsQuery) => Promise<UsageMetricsSnapshot>;
+  listLeafProjects?: (tenantId: string) => Promise<LeafProjectDirectoryEntry[]>;
+  /** Trusted tenant used only for platform administrators viewing all usage groups. */
+  systemProjectTenantId?: string;
   strictTenantIsolation: boolean;
   /** Enabled only for the route protected by the platform-level READ_USAGE capability. */
   allowSystemUsageScope?: boolean;
@@ -319,7 +326,52 @@ function parseUsageQuery(query: QueryParams, now: Date): ParsedUsageQuery {
 
 export function createAdminUsageHandlers(deps: AdminUsageDeps): {
   getUsage: (req: ServerRequest, res: Response) => Promise<Response>;
+  listProjects: (req: ServerRequest, res: Response) => Promise<Response>;
 } {
+  async function listProjects(req: ServerRequest, res: Response): Promise<Response> {
+    const tenantId = resolveRequestTenantId(req);
+    const contextTenantId = getTenantId();
+    const systemUsageScope = tenantId == null && deps.allowSystemUsageScope === true;
+    const legacyUsageScope = tenantId == null && !systemUsageScope;
+    if (
+      tenantId === SYSTEM_TENANT_ID ||
+      (contextTenantId === SYSTEM_TENANT_ID && !systemUsageScope) ||
+      (tenantId != null && tenantId !== contextTenantId) ||
+      (tenantId == null && contextTenantId != null && contextTenantId !== SYSTEM_TENANT_ID) ||
+      (legacyUsageScope && deps.strictTenantIsolation)
+    ) {
+      return res.status(403).json({
+        code:
+          tenantId === contextTenantId
+            ? 'USAGE_TENANT_SCOPE_REQUIRED'
+            : 'USAGE_TENANT_SCOPE_MISMATCH',
+        message: 'Usage project filters are unavailable for this request scope.',
+      });
+    }
+
+    const projectTenantId = tenantId ?? (systemUsageScope ? deps.systemProjectTenantId : undefined);
+    if (!projectTenantId || !deps.listLeafProjects) {
+      return res.status(503).json({
+        code: 'USAGE_PROJECTS_UNAVAILABLE',
+        message: 'Usage project filters are temporarily unavailable.',
+      });
+    }
+
+    try {
+      const projects = await deps.listLeafProjects(projectTenantId);
+      return res.status(200).json({ projects });
+    } catch (error) {
+      logger.error(
+        '[adminUsage] Failed to read usage project filters',
+        getSafeErrorMetadata(error),
+      );
+      return res.status(503).json({
+        code: 'USAGE_PROJECTS_UNAVAILABLE',
+        message: 'Usage project filters are temporarily unavailable.',
+      });
+    }
+  }
+
   async function getUsage(req: ServerRequest, res: Response): Promise<Response> {
     const tenantId = resolveRequestTenantId(req);
     const contextTenantId = getTenantId();
@@ -406,5 +458,5 @@ export function createAdminUsageHandlers(deps: AdminUsageDeps): {
     }
   }
 
-  return { getUsage };
+  return { getUsage, listProjects };
 }

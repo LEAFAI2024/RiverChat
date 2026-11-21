@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type {
+  AdminUsageDay,
   AdminUsageSnapshot,
   AdminUsageCapability,
   AdminUsageCapabilityExecution,
@@ -11,9 +12,11 @@ import { validateAdminUsageSnapshot } from '../../../data-provider/Admin/usage';
 import AdminUsage from '../Usage';
 
 const mockUseAdminUsage = jest.fn();
+const mockUseAdminUsageProjects = jest.fn();
 
 jest.mock('~/data-provider/Admin', () => ({
   useAdminUsage: (...args: unknown[]) => mockUseAdminUsage(...args),
+  useAdminUsageProjects: (...args: unknown[]) => mockUseAdminUsageProjects(...args),
 }));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, variables?: Record<string, string | number>) =>
@@ -211,6 +214,7 @@ function mockResult(overrides: Record<string, unknown> = {}) {
     refetch: jest.fn(),
     ...overrides,
   });
+  mockUseAdminUsageProjects.mockReturnValue({ data: { projects: [] }, error: null });
 }
 
 describe('AdminUsage', () => {
@@ -244,6 +248,62 @@ describe('AdminUsage', () => {
     expect(screen.getAllByText('agent.general')).toHaveLength(2);
     expect(screen.getAllByText('agent.respond')).toHaveLength(2);
     expect(mockUseAdminUsage.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('shows project names and leaves unknown daily cost dates as chart gaps', () => {
+    const snapshot = createSnapshot();
+    const today = new Date();
+    const date = (daysAgo: number) => {
+      const value = new Date(today);
+      value.setUTCDate(value.getUTCDate() - daysAgo);
+      return value.toISOString().slice(0, 10);
+    };
+    const day: AdminUsageDay = {
+      date: date(0),
+      estimatedCostUsd: 0.02,
+      partialEstimatedCostUsd: 0.02,
+      inputTokens: 50,
+      outputTokens: 10,
+      transactionRows: 1,
+      unpricedRows: 0,
+      conversationsWithRecordedCost: 1,
+      conversationsWithRecordedTokenUsage: 1,
+      conversationAttributedCostUsd: 0.02,
+      partialConversationAttributedCostUsd: 0.02,
+      unpricedConversationRows: 0,
+      averageCostPerConversationUsd: 0.02,
+    };
+    snapshot.breakdowns.days = [
+      day,
+      { ...day, date: date(2), averageCostPerConversationUsd: 0.04 },
+    ];
+    mockResult({ data: snapshot });
+    mockUseAdminUsageProjects.mockReturnValue({
+      data: { projects: [{ groupId: 'project-group-1', name: 'Hillcrest' }] },
+      error: null,
+    });
+
+    render(<AdminUsage />);
+
+    expect(screen.getByRole('option', { name: 'Hillcrest (project-group-1)' })).toBeInTheDocument();
+    expect(screen.getByRole('row', { name: /Hillcrest project-group-1/ })).toBeInTheDocument();
+    const chart = screen.getByRole('img', { name: 'com_ui_usage_daily_chart' });
+    expect(chart.querySelectorAll('circle')).toHaveLength(2);
+    expect(chart.querySelectorAll('polyline')).toHaveLength(0);
+  });
+
+  it('shows a project directory failure while retaining group IDs', () => {
+    mockResult({ data: createSnapshot() });
+    mockUseAdminUsageProjects.mockReturnValue({
+      data: undefined,
+      error: new Error('private directory details'),
+    });
+
+    render(<AdminUsage />);
+
+    expect(screen.getByText('com_ui_usage_projects_unavailable')).toBeInTheDocument();
+    expect(screen.getAllByText('project-group-1')).toHaveLength(2);
+    expect(screen.queryByText('private directory details')).not.toBeInTheDocument();
   });
 
   it('shows unknown totals with the known partial amount when rows are unpriced', () => {

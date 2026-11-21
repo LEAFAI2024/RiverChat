@@ -129,6 +129,15 @@ export interface AdminUsageDay extends AdminUsageAmount {
   averageCostPerConversationUsd: number | null;
 }
 
+export interface AdminUsageProject {
+  groupId: string;
+  name: string;
+}
+
+export interface AdminUsageProjectDirectory {
+  projects: AdminUsageProject[];
+}
+
 export interface AdminUsageSnapshot extends AdminUsageAmount {
   /** Detail views run only their matching call/job facet; summary fields are placeholders. */
   view?: 'overview' | 'model_calls' | 'model_call_jobs';

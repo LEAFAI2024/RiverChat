@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { useQuery } from '@tanstack/react-query';
-import { adminUsage, QueryKeys, request } from 'librechat-data-provider';
-import type { AdminUsageQuery, AdminUsageSnapshot } from 'librechat-data-provider';
+import { adminUsage, adminUsageProjects, QueryKeys, request } from 'librechat-data-provider';
+import type {
+  AdminUsageProjectDirectory,
+  AdminUsageQuery,
+  AdminUsageSnapshot,
+} from 'librechat-data-provider';
+import { useAuthContext } from '~/hooks/AuthContext';
 
 const amountSchema = z.number().finite().nonnegative();
 const nullableText = z.string().nullable();
@@ -149,17 +154,31 @@ const snapshotSchema = z.object({
   }),
 });
 
+const projectsSchema = z.object({
+  projects: z.array(z.object({ groupId: z.string().min(1), name: z.string() })),
+});
+
 export function validateAdminUsageSnapshot(response: unknown): AdminUsageSnapshot {
   return snapshotSchema.parse(response);
 }
 
 export function useAdminUsage(query: AdminUsageQuery | undefined) {
+  const { user } = useAuthContext();
   return useQuery<AdminUsageSnapshot, Error>(
-    [QueryKeys.adminUsage, query],
+    [QueryKeys.adminUsage, user?.id, query],
     async () => {
       if (!query) throw new Error('Usage query is not enabled.');
       return validateAdminUsageSnapshot(await request.get(adminUsage(query)));
     },
-    { enabled: query != null, retry: false },
+    { enabled: query != null && user?.id != null, retry: false },
+  );
+}
+
+export function useAdminUsageProjects() {
+  const { user } = useAuthContext();
+  return useQuery<AdminUsageProjectDirectory, Error>(
+    [QueryKeys.adminUsageProjects, user?.id],
+    async () => projectsSchema.parse(await request.get(adminUsageProjects())),
+    { enabled: user?.id != null, retry: false },
   );
 }

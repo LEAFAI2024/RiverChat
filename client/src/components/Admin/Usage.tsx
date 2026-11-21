@@ -3,12 +3,13 @@ import { isAxiosError } from 'axios';
 import { Button, Input, Label } from '@librechat/client';
 import type {
   AdminUsageFilters,
+  AdminUsageDay,
   AdminUsageModelCall,
   AdminUsageModelCallJob,
   AdminUsageQuery,
 } from 'librechat-data-provider';
 import type { FormEvent } from 'react';
-import { useAdminUsage } from '~/data-provider/Admin';
+import { useAdminUsage, useAdminUsageProjects } from '~/data-provider/Admin';
 import { formatDisplayDateTime } from '~/utils/date';
 import { useLocalize } from '~/hooks';
 
@@ -64,6 +65,137 @@ function SummaryCard({ label, value }: { label: string; value: string | number }
     <div className="border-border-light rounded-lg border p-4">
       <p className="text-text-secondary text-sm">{label}</p>
       <p className="mt-1 text-xl font-semibold">{value}</p>
+    </div>
+  );
+}
+
+function DailyCostChart({
+  days,
+  from,
+  to,
+  localize,
+}: {
+  days: AdminUsageDay[];
+  from: string;
+  to: string;
+  localize: ReturnType<typeof useLocalize>;
+}) {
+  const valuesByDate = new Map(days.map((day) => [day.date, day]));
+  const dates: string[] = [];
+  const cursor = new Date(`${from}T00:00:00.000Z`);
+  const end = new Date(`${to}T00:00:00.000Z`);
+  for (let guard = 0; cursor <= end && guard < 367; guard += 1) {
+    dates.push(cursor.toISOString().slice(0, 10));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+
+  const width = Math.max(640, dates.length * 24);
+  const height = 220;
+  const padding = { top: 18, right: 18, bottom: 34, left: 72 };
+  const plotWidth = width - padding.left - padding.right;
+  const plotHeight = height - padding.top - padding.bottom;
+  const knownValues = dates.flatMap((date) => {
+    const value = valuesByDate.get(date)?.averageCostPerConversationUsd;
+    return value == null ? [] : [value];
+  });
+  const max = Math.max(0, ...knownValues);
+  const scaleMax = max || 1;
+  const y = (value: number) => padding.top + (1 - value / scaleMax) * plotHeight;
+  const points = dates.map((date, index) => {
+    const value = valuesByDate.get(date)?.averageCostPerConversationUsd ?? null;
+    const x =
+      dates.length <= 1
+        ? padding.left + plotWidth / 2
+        : padding.left + (index / (dates.length - 1)) * plotWidth;
+    return { date, value, x, y: value == null ? null : y(value) };
+  });
+  const segments: Array<Array<(typeof points)[number]>> = [];
+  for (const [index, point] of points.entries()) {
+    if (point.value == null) continue;
+    const previous = points[index - 1];
+    if (segments.length === 0 || previous?.value == null) segments.push([point]);
+    else segments[segments.length - 1].push(point);
+  }
+  const gridValues = [0, scaleMax / 2, scaleMax];
+  const labelIndexes = [...new Set([0, Math.floor((dates.length - 1) / 2), dates.length - 1])];
+
+  return (
+    <div
+      role="region"
+      tabIndex={0}
+      aria-label={localize('com_ui_usage_daily_chart')}
+      className="border-border-light overflow-x-auto rounded-md border"
+    >
+      <svg
+        role="img"
+        aria-label={localize('com_ui_usage_daily_chart')}
+        viewBox={`0 0 ${width} ${height}`}
+        className="block h-56 min-w-[640px]"
+      >
+        {gridValues.map((value, index) => {
+          const lineY = y(value);
+          return (
+            <g key={`${value}-${index}`}>
+              <line
+                x1={padding.left}
+                x2={width - padding.right}
+                y1={lineY}
+                y2={lineY}
+                stroke="currentColor"
+                strokeOpacity="0.15"
+              />
+              <text
+                x={padding.left - 8}
+                y={lineY + 4}
+                textAnchor="end"
+                fontSize="11"
+                fill="currentColor"
+              >
+                {formatUsd(value, localize('com_ui_usage_unknown'))}
+              </text>
+            </g>
+          );
+        })}
+        {segments.map((segment, index) =>
+          segment.length > 1 ? (
+            <polyline
+              key={`segment-${index}`}
+              points={segment.map((point) => `${point.x},${point.y}`).join(' ')}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.5"
+            />
+          ) : null,
+        )}
+        {points.map((point) =>
+          point.value == null ? null : (
+            <circle key={point.date} cx={point.x} cy={point.y ?? 0} r="3.5" fill="currentColor">
+              <title>
+                {point.date}: {formatUsd(point.value, localize('com_ui_usage_unknown'))}
+              </title>
+            </circle>
+          ),
+        )}
+        {labelIndexes.map((index) => {
+          const point = points[index];
+          if (!point) return null;
+          let textAnchor: 'start' | 'end' | 'middle' = 'middle';
+          if (index === 0) textAnchor = 'start';
+          else if (index === dates.length - 1) textAnchor = 'end';
+          return (
+            <text
+              key={point.date}
+              x={point.x}
+              y={height - 10}
+              textAnchor={textAnchor}
+              fontSize="11"
+              fill="currentColor"
+            >
+              {point.date}
+            </text>
+          );
+        })}
+      </svg>
     </div>
   );
 }
@@ -275,6 +407,7 @@ export default function AdminUsage() {
   const overview = useAdminUsage(baseQuery);
   const detail = useAdminUsage(detailQuery);
   const jobPageDetail = useAdminUsage(jobPageQuery);
+  const projectDirectory = useAdminUsageProjects();
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -295,8 +428,14 @@ export default function AdminUsage() {
   const jobPageUsage = jobPage === 0 ? usage : jobPageDetail.data;
   const visibleJobs = jobPageUsage?.breakdowns.modelCallJobs ?? [];
   const coverage = usage?.recordingCoverage?.status;
+  const projectNames = new Map(
+    (projectDirectory.data?.projects ?? []).map((project) => [project.groupId, project.name]),
+  );
   const projectOptions = new Map(
-    (overview.data?.breakdowns.groups ?? []).map((group) => [group.groupId, group.groupId]),
+    (overview.data?.breakdowns.groups ?? []).map((group) => [
+      group.groupId,
+      projectNames.get(group.groupId) ?? group.groupId,
+    ]),
   );
 
   return (
@@ -305,6 +444,12 @@ export default function AdminUsage() {
         <h1 className="text-2xl font-semibold">{localize('com_ui_usage_title')}</h1>
         <p className="text-text-secondary text-sm">{localize('com_ui_usage_description')}</p>
       </header>
+
+      {projectDirectory.error && (
+        <p role="status" className="text-text-secondary text-sm">
+          {localize('com_ui_usage_projects_unavailable')}
+        </p>
+      )}
 
       <form className="flex flex-wrap items-end gap-4" onSubmit={submit}>
         <div className="flex flex-col gap-1">
@@ -374,7 +519,7 @@ export default function AdminUsage() {
             <option value="">{localize('com_ui_usage_all_filter')}</option>
             {[...projectOptions.entries()].map(([groupId, projectName]) => (
               <option key={groupId} value={groupId}>
-                {projectName}
+                {projectName === groupId ? projectName : `${projectName} (${groupId})`}
               </option>
             ))}
           </select>
@@ -734,7 +879,7 @@ export default function AdminUsage() {
                   <thead>
                     <tr className="border-border-light text-text-secondary border-b">
                       <th scope="col" className="px-3 py-2 font-medium">
-                        {localize('com_ui_usage_project_group_id')}
+                        {localize('com_ui_usage_project')}
                       </th>
                       <th scope="col" className="px-3 py-2 text-right font-medium">
                         {localize('com_ui_usage_cost')}
@@ -754,7 +899,12 @@ export default function AdminUsage() {
                         className="border-border-light border-b last:border-0"
                       >
                         <th scope="row" className="px-3 py-2 font-medium">
-                          {group.groupId}
+                          {projectNames.get(group.groupId) ?? group.groupId}
+                          {projectNames.has(group.groupId) && (
+                            <span className="text-text-secondary block font-mono text-xs">
+                              {group.groupId}
+                            </span>
+                          )}
                         </th>
                         <td className="px-3 py-2 text-right">
                           {formatAggregateUsd(
@@ -790,50 +940,58 @@ export default function AdminUsage() {
                 {localize('com_ui_usage_no_recorded_usage')}
               </p>
             ) : (
-              <div className="border-border-light overflow-x-auto border-y">
-                <table className="w-full border-collapse text-left text-sm">
-                  <caption className="sr-only">
-                    {localize('com_ui_usage_daily_average_title')}
-                  </caption>
-                  <thead>
-                    <tr className="border-border-light text-text-secondary border-b">
-                      <th scope="col" className="px-3 py-2 font-medium">
-                        {localize('com_ui_usage_time')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_daily_conversations')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_daily_average_cost')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_daily_unpriced')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {usage.breakdowns.days.map((day) => (
-                      <tr key={day.date} className="border-border-light border-b last:border-0">
-                        <td className="px-3 py-2">{day.date}</td>
-                        <td className="px-3 py-2 text-right">
-                          {day.conversationsWithRecordedTokenUsage.toLocaleString()}
-                        </td>
-                        <td className="px-3 py-2 text-right">
-                          {formatAggregateUsd(
-                            day.averageCostPerConversationUsd,
-                            day.conversationsWithRecordedTokenUsage > 0
-                              ? day.partialConversationAttributedCostUsd /
-                                  day.conversationsWithRecordedTokenUsage
-                              : 0,
-                            localize,
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-right">{day.unpricedConversationRows}</td>
+              <>
+                <DailyCostChart
+                  days={usage.breakdowns.days}
+                  from={filter.from}
+                  to={filter.to}
+                  localize={localize}
+                />
+                <div className="border-border-light overflow-x-auto border-y">
+                  <table className="w-full border-collapse text-left text-sm">
+                    <caption className="sr-only">
+                      {localize('com_ui_usage_daily_average_title')}
+                    </caption>
+                    <thead>
+                      <tr className="border-border-light text-text-secondary border-b">
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          {localize('com_ui_usage_time')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_daily_conversations')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_daily_average_cost')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_daily_unpriced')}
+                        </th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {usage.breakdowns.days.map((day) => (
+                        <tr key={day.date} className="border-border-light border-b last:border-0">
+                          <td className="px-3 py-2">{day.date}</td>
+                          <td className="px-3 py-2 text-right">
+                            {day.conversationsWithRecordedTokenUsage.toLocaleString()}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            {formatAggregateUsd(
+                              day.averageCostPerConversationUsd,
+                              day.conversationsWithRecordedTokenUsage > 0
+                                ? day.partialConversationAttributedCostUsd /
+                                    day.conversationsWithRecordedTokenUsage
+                                : 0,
+                              localize,
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right">{day.unpricedConversationRows}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </section>
 

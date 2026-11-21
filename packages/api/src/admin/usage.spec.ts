@@ -1,4 +1,4 @@
-import { tenantStorage } from '@librechat/data-schemas';
+import { SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
 import type { UsageMetricsSnapshot } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
@@ -514,5 +514,84 @@ describe('createAdminUsageHandlers', () => {
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ code: 'USAGE_TENANT_SCOPE_MISMATCH' }),
     );
+  });
+
+  it('lists project names only for the active request tenant', async () => {
+    const listLeafProjects = jest
+      .fn()
+      .mockResolvedValue([{ groupId: 'group-1', name: 'Hillcrest' }]);
+    const handlers = createAdminUsageHandlers({
+      getUsageMetrics: jest.fn(),
+      listLeafProjects,
+      strictTenantIsolation: false,
+    });
+    const req = createRequest();
+    const res = createResponse();
+
+    await runWithRequestTenant(req, () => handlers.listProjects(req, res));
+
+    expect(listLeafProjects).toHaveBeenCalledWith('tenant-1');
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({
+      projects: [{ groupId: 'group-1', name: 'Hillcrest' }],
+    });
+  });
+
+  it('uses only the configured LEAF tenant for system-wide project names', async () => {
+    const listLeafProjects = jest.fn().mockResolvedValue([]);
+    const handlers = createAdminUsageHandlers({
+      getUsageMetrics: jest.fn(),
+      listLeafProjects,
+      systemProjectTenantId: 'leaf-tenant',
+      strictTenantIsolation: true,
+      allowSystemUsageScope: true,
+    });
+    const req = { query: {}, user: {} } as unknown as ServerRequest;
+    const res = createResponse();
+
+    await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, () => handlers.listProjects(req, res));
+
+    expect(listLeafProjects).toHaveBeenCalledWith('leaf-tenant');
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({ projects: [] });
+  });
+
+  it('rejects project lookup when request and active tenant scopes differ', async () => {
+    const listLeafProjects = jest.fn();
+    const handlers = createAdminUsageHandlers({
+      getUsageMetrics: jest.fn(),
+      listLeafProjects,
+      strictTenantIsolation: false,
+    });
+    const req = createRequest();
+    const res = createResponse();
+
+    await tenantStorage.run({ tenantId: 'tenant-2' }, () => handlers.listProjects(req, res));
+
+    expect(listLeafProjects).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'USAGE_TENANT_SCOPE_MISMATCH' }),
+    );
+  });
+
+  it('returns a safe unavailable response when project directory lookup fails', async () => {
+    const listLeafProjects = jest.fn().mockRejectedValue(new Error('private directory detail'));
+    const handlers = createAdminUsageHandlers({
+      getUsageMetrics: jest.fn(),
+      listLeafProjects,
+      strictTenantIsolation: false,
+    });
+    const req = createRequest();
+    const res = createResponse();
+
+    await runWithRequestTenant(req, () => handlers.listProjects(req, res));
+
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.json).toHaveBeenCalledWith({
+      code: 'USAGE_PROJECTS_UNAVAILABLE',
+      message: 'Usage project filters are temporarily unavailable.',
+    });
+    expect(JSON.stringify(res.json.mock.calls)).not.toContain('private directory detail');
   });
 });

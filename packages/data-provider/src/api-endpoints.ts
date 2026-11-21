@@ -771,6 +771,7 @@ export const adminUsage = (query: AdminUsageQuery) => {
   }
   return `${BASE_URL}/api/admin/usage?${params.toString()}`;
 };
+export const adminUsageProjects = () => `${BASE_URL}/api/admin/usage/projects`;
 export const adminRoleById = (roleId: string) =>
   `${adminRoles()}/by-id/${encodeURIComponent(roleId)}`;
 export const updateAdminRoleById = (roleId: string) => adminRoleById(roleId);
