@@ -36,6 +36,7 @@ interface BridgeRow {
   leaf_user_id: string;
   verified_name: string | null;
   protected_session: string;
+  authority_protected_session: string | null;
   expires_at: Date;
 }
 
@@ -114,6 +115,7 @@ export class LeafLoginBridge {
       );
       ALTER TABLE leaf_foundation.bridge_sessions ADD COLUMN IF NOT EXISTS verified_name text;
       ALTER TABLE leaf_foundation.bridge_sessions ADD COLUMN IF NOT EXISTS created_at timestamptz;
+      ALTER TABLE leaf_foundation.bridge_sessions ADD COLUMN IF NOT EXISTS authority_protected_session text;
       CREATE INDEX IF NOT EXISTS leaf_login_email
         ON leaf_foundation.identities(tenant_id,lower(email));
       CREATE TABLE IF NOT EXISTS leaf_foundation.authority_login_attempts (
@@ -228,8 +230,26 @@ export class LeafLoginBridge {
     return credential.leafToken;
   }
 
+  /** The separate import envelope keeps pre-cutover readers on their original token. */
+  private sessionCredential(
+    row: Pick<BridgeRow, 'protected_session' | 'authority_protected_session'>,
+  ): z.infer<typeof protectedSession> {
+    if (
+      this.options.authority &&
+      row.authority_protected_session !== null &&
+      row.authority_protected_session !== undefined
+    ) {
+      const imported = this.unprotect(row.authority_protected_session);
+      const original = this.unprotect(row.protected_session);
+      if (!('authorityProof' in imported) || imported.sessionId !== original.sessionId)
+        throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
+      return imported;
+    }
+    return this.unprotect(row.protected_session);
+  }
+
   private async checkAuthoritySession(row: BridgeRow, sessionId: string): Promise<void> {
-    const credential = this.unprotect(row.protected_session);
+    const credential = this.sessionCredential(row);
     if (credential.sessionId !== sessionId)
       throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
     if (!('authorityProof' in credential)) throw new FoundationError('AUTH_REAUTH_REQUIRED');
@@ -261,13 +281,15 @@ export class LeafLoginBridge {
         [this.options.tenantId, hash(previousSessionId), email],
       );
       if (previous.rows.length === 1) {
-        const credential = this.unprotect(previous.rows[0].protected_session);
+        const credential = this.sessionCredential(previous.rows[0]);
         if (credential.sessionId !== previousSessionId)
           throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
         if ('authorityProof' in credential) {
           previousProof = credential.authorityProof;
           reusable = previousSessionId;
-          protectedPrevious = previous.rows[0].protected_session;
+          protectedPrevious = this.protectCredential(credential.sessionId, {
+            authorityProof: credential.authorityProof,
+          });
         }
       }
     }
@@ -369,6 +391,12 @@ export class LeafLoginBridge {
         const old = this.unprotect(row.protected_session);
         if (hash(old.sessionId) !== row.session_hash)
           throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
+        if (row.authority_protected_session !== null) {
+          const imported = this.sessionCredential(row);
+          if (imported.sessionId !== old.sessionId || !('authorityProof' in imported))
+            throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
+          continue;
+        }
         if ('authorityProof' in old) continue;
         attempted++;
         await this.identityLease(row.leaf_user_id, async (fence) => {
@@ -382,9 +410,10 @@ export class LeafLoginBridge {
             throw new FoundationError('LOGIN_IDENTITY_MISMATCH');
           await this.withIdentityFence(row.leaf_user_id, fence, async (connection) => {
             const updated = await connection.query(
-              `UPDATE leaf_foundation.bridge_sessions SET protected_session=$4
+              `UPDATE leaf_foundation.bridge_sessions SET authority_protected_session=$4
                WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3
-               AND protected_session=$5 AND revoked_at IS NULL AND expires_at>clock_timestamp()`,
+               AND protected_session=$5 AND authority_protected_session IS NULL
+               AND revoked_at IS NULL AND expires_at>clock_timestamp()`,
               [
                 this.options.tenantId,
                 row.river_user_id,
@@ -843,7 +872,7 @@ export class LeafLoginBridge {
       (tenant_id,river_user_id,leaf_user_id,session_hash,protected_session,verified_name,expires_at,last_attempt_at,created_at)
       VALUES ($1,$2,$3,$4,$5,$6,$7,clock_timestamp(),clock_timestamp())
       ON CONFLICT(tenant_id,session_hash) DO UPDATE SET
-        protected_session=EXCLUDED.protected_session,verified_name=EXCLUDED.verified_name,
+        protected_session=EXCLUDED.protected_session,authority_protected_session=NULL,verified_name=EXCLUDED.verified_name,
         expires_at=EXCLUDED.expires_at,last_attempt_at=clock_timestamp()
       WHERE leaf_foundation.bridge_sessions.river_user_id=EXCLUDED.river_user_id
         AND leaf_foundation.bridge_sessions.revoked_at IS NULL`,
@@ -870,7 +899,7 @@ export class LeafLoginBridge {
         await connection.query('BEGIN');
         await connection.query(
           `UPDATE leaf_foundation.bridge_sessions
-          SET revoked_at=clock_timestamp(),protected_session='' WHERE tenant_id=$1 AND session_hash=$2`,
+          SET revoked_at=clock_timestamp(),protected_session='',authority_protected_session=NULL WHERE tenant_id=$1 AND session_hash=$2`,
           [context.tenantId, hash(sessionId)],
         );
         await connection.query(
@@ -900,7 +929,7 @@ export class LeafLoginBridge {
     requireId(riverUserId);
     if (!/^[a-f0-9]{64}$/.test(sessionHash)) throw new FoundationError('SESSION_INVALID');
     const result = await this.options.pool.query<BridgeRow>(
-      `SELECT b.tenant_id,b.river_user_id,b.leaf_user_id,b.verified_name,b.protected_session,b.expires_at
+      `SELECT b.tenant_id,b.river_user_id,b.leaf_user_id,b.verified_name,b.protected_session,b.authority_protected_session,b.expires_at
        FROM leaf_foundation.bridge_sessions b
        JOIN leaf_foundation.sessions s ON s.tenant_id=b.tenant_id
          AND s.river_user_id=b.river_user_id AND s.session_hash=b.session_hash
@@ -910,7 +939,7 @@ export class LeafLoginBridge {
       [this.options.tenantId, riverUserId, sessionHash],
     );
     if (result.rows.length !== 1) throw new FoundationError('SESSION_INVALID');
-    const session = this.unprotect(result.rows[0].protected_session);
+    const session = this.sessionCredential(result.rows[0]);
     if (hash(session.sessionId) !== sessionHash) {
       throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
     }
@@ -927,7 +956,7 @@ export class LeafLoginBridge {
       throw new FoundationError('SESSION_INVALID');
     const values = [context.tenantId, context.riverUserId, hash(context.sessionId)];
     const bridge = await client.query<BridgeRow>(
-      `SELECT leaf_user_id,protected_session FROM leaf_foundation.bridge_sessions
+      `SELECT leaf_user_id,protected_session,authority_protected_session FROM leaf_foundation.bridge_sessions
        WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3
        AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR SHARE`,
       values,
@@ -953,7 +982,7 @@ export class LeafLoginBridge {
     if (!/^[a-f0-9]{64}$/.test(sessionId)) throw new FoundationError('SESSION_INVALID');
     const result = await (client ?? this.options.pool).query<BridgeRow>(
       `
-      SELECT b.tenant_id,b.river_user_id,b.leaf_user_id,b.verified_name,b.protected_session,b.expires_at
+      SELECT b.tenant_id,b.river_user_id,b.leaf_user_id,b.verified_name,b.protected_session,b.authority_protected_session,b.expires_at
       FROM leaf_foundation.bridge_sessions b
       JOIN leaf_foundation.sessions s ON s.tenant_id=b.tenant_id
         AND s.river_user_id=b.river_user_id AND s.session_hash=b.session_hash
@@ -1016,12 +1045,12 @@ export class LeafLoginBridge {
     await this.context(context.riverUserId, context.sessionId);
     const result = await this.options.pool.query<BridgeRow>(
       `
-      SELECT tenant_id,river_user_id,leaf_user_id,protected_session,expires_at
+      SELECT tenant_id,river_user_id,leaf_user_id,protected_session,authority_protected_session,expires_at
       FROM leaf_foundation.bridge_sessions WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3`,
       [context.tenantId, context.riverUserId, hash(context.sessionId)],
     );
     if (result.rows.length !== 1) throw new FoundationError('SESSION_INVALID');
-    const session = this.unprotect(result.rows[0].protected_session);
+    const session = this.sessionCredential(result.rows[0]);
     if (session.sessionId !== context.sessionId)
       throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
     try {
@@ -1074,7 +1103,7 @@ export class LeafLoginBridge {
       );
       if (row.rows.length !== 1 || row.rows[0].leaf_user_id !== context.leafUserId)
         throw new FoundationError('INVALID_CONTEXT');
-      const credential = this.unprotect(row.rows[0].protected_session);
+      const credential = this.sessionCredential(row.rows[0]);
       if (credential.sessionId !== context.sessionId)
         throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
       if ('authorityProof' in credential)
@@ -1093,7 +1122,7 @@ export class LeafLoginBridge {
       }
       await connection.query(
         `UPDATE leaf_foundation.bridge_sessions
-        SET revoked_at=clock_timestamp(),protected_session='' WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3`,
+        SET revoked_at=clock_timestamp(),protected_session='',authority_protected_session=NULL WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3`,
         [context.tenantId, context.riverUserId, hash(context.sessionId)],
       );
       await connection.query(
@@ -1131,7 +1160,7 @@ export class LeafLoginBridge {
       locked = lock.rows[0].locked;
       if (!locked) return { attempted: 0, failures: [] };
       const due = await leader.query<BridgeRow>(
-        `SELECT tenant_id,river_user_id,leaf_user_id,protected_session,expires_at
+        `SELECT tenant_id,river_user_id,leaf_user_id,protected_session,authority_protected_session,expires_at
         FROM leaf_foundation.bridge_sessions WHERE tenant_id=$1 AND revoked_at IS NULL
         AND expires_at>clock_timestamp() AND last_attempt_at<=clock_timestamp()-interval '24 hours'
         ORDER BY last_attempt_at LIMIT 100`,
@@ -1140,7 +1169,7 @@ export class LeafLoginBridge {
       const failures: string[] = [];
       for (const row of due.rows) {
         try {
-          const credentials = this.unprotect(row.protected_session);
+          const credentials = this.sessionCredential(row);
           const result = await this.refresh(
             {
               tenantId: row.tenant_id,

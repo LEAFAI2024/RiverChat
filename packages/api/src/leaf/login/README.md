@@ -75,7 +75,13 @@ are operational evidence, not a claim that every account recovered. Replay a
 failed batch from its original cursor to retry failed rows. The authority verifies
 the supplied legacy token's exact LEAF subject and idempotently imports each
 session hash without applying the new-device cap. The bridge then encrypts the
-proof into that exact existing session, preserving native user and cookie IDs.
+proof into the separate nullable `authority_protected_session` column for that exact
+session, preserving native user and cookie IDs. The original `protected_session`
+is unchanged, so the old reader continues to work before atomic image cutover.
+Central readers prefer the explicit import column; malformed or mismatched import
+envelopes fail closed without falling back to the retained LEAF token. A later
+login/renewal writes the current proof to the main envelope and clears the import
+column, avoiding stale proof selection.
 Invalid or unavailable legacy tokens remain untouched and need explicit re-login.
 Old shared credential records remain preserved for a separately reviewed cleanup;
 new authority-mode logins do not update or use them outside explicit migration.
