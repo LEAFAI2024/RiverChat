@@ -1296,6 +1296,8 @@ class AgentClient extends BaseClient {
     await this.recordCollectedUsage({
       collectedUsage,
       context: usageType,
+      moduleCode: 'agent',
+      actionCode: 'activity_label',
       model,
       endpointTokenConfig: labelTokenConfig,
       /** The label ran elsewhere, so its config governs even when undefined. */
@@ -3865,6 +3867,8 @@ class AgentClient extends BaseClient {
    */
   async recordCollectedUsage({
     model,
+    moduleCode,
+    actionCode,
     balance,
     transactions,
     context = 'message',
@@ -3921,6 +3925,8 @@ class AgentClient extends BaseClient {
         user: this.user ?? this.options.req.user?.id,
         conversationId: this.conversationId,
         collectedUsage,
+        moduleCode,
+        actionCode,
         model: model ?? this.model ?? this.options.agent.model_parameters.model,
         context,
         messageId: this.responseMessageId,
@@ -4073,6 +4079,8 @@ class AgentClient extends BaseClient {
       model: this.model ?? options?.agent?.model_parameters?.model,
       endpointTokenConfig: options?.endpointTokenConfig,
       endpointTokenConfigByAgentId: options?.endpointTokenConfigByAgentId,
+      moduleCode: 'agent',
+      actionCode: 'subagent',
     };
     return createDetachedSubagentUsageRecorder(
       {
@@ -5467,6 +5475,8 @@ class AgentClient extends BaseClient {
          *  A stopped turn is labelled as such on its transactions. */
         await this.recordCollectedUsage({
           context: resolveRunUsageContext(abortController?.signal?.aborted === true),
+          moduleCode: 'agent',
+          actionCode: 'general',
           balance: balanceConfig,
           transactions: transactionsConfig,
         });
@@ -6178,6 +6188,8 @@ class AgentClient extends BaseClient {
       try {
         await this.recordCollectedUsage({
           context: resolveRunUsageContext(abortController?.signal?.aborted === true),
+          moduleCode: 'agent',
+          actionCode: 'general',
           balance: balanceConfig,
           transactions: transactionsConfig,
         });
@@ -6445,6 +6457,8 @@ class AgentClient extends BaseClient {
       await this.recordCollectedUsage({
         collectedUsage,
         context: 'title',
+        moduleCode: 'agent',
+        actionCode: 'title',
         model: clientOptions.model,
         balance: balanceConfig,
         transactions: transactionsConfig,
@@ -6499,6 +6513,8 @@ class AgentClient extends BaseClient {
           model,
           balance,
           transactions,
+          moduleCode: 'agent',
+          actionCode: 'general',
           messageId: this.responseMessageId,
           capabilityHubRunId: this.options.capabilityHubRunId,
           conversationId: this.conversationId,

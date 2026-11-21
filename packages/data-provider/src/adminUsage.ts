@@ -35,6 +35,8 @@ export interface AdminUsageModelCall {
   modelCallSeq: number;
   provider: string | null;
   usageType: string | null;
+  moduleCode: string;
+  actionCode: string;
   model: string | null;
   conversationId: string | null;
   createdAt: string;
@@ -42,6 +44,20 @@ export interface AdminUsageModelCall {
   outputTokens: number;
   estimatedCostUsd: number | null;
   costBasis: 'configured_rate_estimate' | 'unpriced' | null;
+}
+
+export interface AdminUsageSourceBreakdown {
+  moduleCode: string;
+  actionCode: string;
+  estimatedCostUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  transactionRows: number;
+  unpricedRows: number;
+  modelCalls: number;
+  unpricedModelCalls: number;
+  transactionRowsWithoutCallId: number;
+  unpricedRowsWithoutCallId: number;
 }
 
 export interface AdminUsageModelCallJob {
@@ -131,6 +147,7 @@ export interface AdminUsageSnapshot {
     groupsTruncated: boolean;
     capabilities: AdminUsageCapability[];
     capabilitiesTruncated: boolean;
+    sourceBreakdowns: AdminUsageSourceBreakdown[];
     executions: AdminUsageCapabilityExecution[];
     executionsTruncated: boolean;
     days: AdminUsageDay[];

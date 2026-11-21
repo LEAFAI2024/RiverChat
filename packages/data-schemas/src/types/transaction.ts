@@ -17,6 +17,8 @@ export interface TransactionData {
   modelCallRunId?: string;
   modelCallSeq?: number;
   provider?: string;
+  moduleCode?: string;
+  actionCode?: string;
   usage_type?: string;
   estimatedCallCostUsd?: number;
   costBasis?: 'configured_rate_estimate' | 'unpriced';

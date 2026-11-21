@@ -54,6 +54,7 @@ function createSnapshot(): UsageMetricsSnapshot {
       contexts: [],
       capabilities: [],
       capabilitiesTruncated: false,
+      sourceBreakdowns: [],
       capabilityDays: [],
       subjects: [],
       subjectsTruncated: false,

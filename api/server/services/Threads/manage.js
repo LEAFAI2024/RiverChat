@@ -583,6 +583,8 @@ const recordUsage = async ({
   conversationId,
   context = 'message',
   transactions,
+  moduleCode = 'chat.assistant',
+  actionCode = 'assistant.run',
 }) => {
   await spendTokens(
     {
@@ -590,6 +592,8 @@ const recordUsage = async ({
       model,
       context,
       conversationId,
+      moduleCode,
+      actionCode,
       transactions,
     },
     { promptTokens: prompt_tokens, completionTokens: completion_tokens },

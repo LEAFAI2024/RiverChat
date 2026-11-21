@@ -12,6 +12,8 @@ const modelCallSchema = z.object({
   modelCallSeq: z.number().int().nonnegative(),
   provider: nullableText,
   usageType: z.string().nullable(),
+  moduleCode: z.string().min(1),
+  actionCode: z.string().min(1),
   model: z.string().nullable(),
   conversationId: nullableText,
   createdAt: z.string().datetime({ offset: true }),
@@ -55,6 +57,19 @@ const executionSchema = amountBreakdownSchema.extend({
   capabilityId: z.string().min(1),
   capabilityExecutionId: z.string().min(1),
   operationId: z.string().min(1),
+});
+const sourceBreakdownSchema = z.object({
+  moduleCode: z.string().min(1),
+  actionCode: z.string().min(1),
+  estimatedCostUsd: amountSchema,
+  inputTokens: amountSchema,
+  outputTokens: amountSchema,
+  transactionRows: z.number().int().nonnegative(),
+  unpricedRows: z.number().int().nonnegative(),
+  modelCalls: z.number().int().nonnegative(),
+  unpricedModelCalls: z.number().int().nonnegative(),
+  transactionRowsWithoutCallId: z.number().int().nonnegative(),
+  unpricedRowsWithoutCallId: z.number().int().nonnegative(),
 });
 const snapshotSchema = z.object({
   view: z.enum(['overview', 'model_calls', 'model_call_jobs']).optional(),
@@ -105,6 +120,7 @@ const snapshotSchema = z.object({
     groupsTruncated: z.boolean(),
     capabilities: z.array(capabilitySchema),
     capabilitiesTruncated: z.boolean(),
+    sourceBreakdowns: z.array(sourceBreakdownSchema),
     executions: z.array(executionSchema),
     executionsTruncated: z.boolean(),
     days: z.array(daySchema),

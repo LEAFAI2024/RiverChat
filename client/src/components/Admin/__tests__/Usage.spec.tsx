@@ -1,8 +1,10 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type {
   AdminUsageSnapshot,
   AdminUsageCapability,
   AdminUsageCapabilityExecution,
+  AdminUsageModelCall,
+  AdminUsageModelCallJob,
 } from 'librechat-data-provider';
 import type { ButtonHTMLAttributes, InputHTMLAttributes, LabelHTMLAttributes } from 'react';
 import AdminUsage from '../Usage';
@@ -88,6 +90,34 @@ function createSnapshot(): AdminUsageSnapshot {
     transactionRows: 0,
     unpricedRows: 0,
   };
+  const modelCall: AdminUsageModelCall = {
+    clientRequestId: 'request-1',
+    capabilityHubRunId: 'job-1',
+    modelCallRunId: 'call-1',
+    modelCallSeq: 0,
+    provider: 'openai',
+    usageType: 'message',
+    moduleCode: 'agent.general',
+    actionCode: 'agent.respond',
+    model: 'gpt-6.1-luna',
+    conversationId: 'conversation-1',
+    createdAt: '2026-11-21T10:00:00.000Z',
+    inputTokens: 100,
+    outputTokens: 20,
+    estimatedCostUsd: 0.015,
+    costBasis: 'configured_rate_estimate',
+  };
+  const modelCallJob: AdminUsageModelCallJob = {
+    capabilityHubRunId: 'job-1',
+    conversationId: 'conversation-1',
+    modelCallCount: 1,
+    inputTokens: 100,
+    outputTokens: 20,
+    partialEstimatedCostUsd: 0.015,
+    estimatedCostUsd: 0.015,
+    unpricedCalls: 0,
+    latestCallAt: '2026-11-21T10:00:00.000Z',
+  };
 
   return {
     estimatedCostUsd: 0.025,
@@ -121,11 +151,26 @@ function createSnapshot(): AdminUsageSnapshot {
       groupsTruncated: false,
       capabilities: [module, unclassifiedModule],
       capabilitiesTruncated: false,
+      sourceBreakdowns: [
+        {
+          moduleCode: 'agent.general',
+          actionCode: 'agent.respond',
+          estimatedCostUsd: 0.015,
+          inputTokens: 100,
+          outputTokens: 20,
+          transactionRows: 2,
+          unpricedRows: 0,
+          modelCalls: 1,
+          unpricedModelCalls: 0,
+          transactionRowsWithoutCallId: 0,
+          unpricedRowsWithoutCallId: 0,
+        },
+      ],
       executions: [action, unclassifiedAction],
       executionsTruncated: false,
       days: [],
-      modelCalls: [],
-      modelCallJobs: [],
+      modelCalls: [modelCall],
+      modelCallJobs: [modelCallJob],
       modelCallJobsPage: 0,
       modelCallJobsHasMore: false,
       unassignedToJob: emptyAmount,
@@ -165,12 +210,21 @@ describe('AdminUsage', () => {
 
     expect(screen.getByRole('region', { name: 'com_ui_usage_modules_table' })).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'com_ui_usage_actions_table' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('region', { name: 'com_ui_usage_source_costs_table' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('agent.general')).toBeInTheDocument();
+    expect(screen.getByText('agent.respond')).toBeInTheDocument();
     expect(screen.getAllByText('browser.search').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('search')).toBeInTheDocument();
     expect(screen.getAllByText('com_ui_usage_unclassified').length).toBeGreaterThan(0);
     expect(screen.getByText('com_ui_usage_action_attribution_note')).toBeInTheDocument();
     expect(screen.getAllByText('project-group-1')).toHaveLength(2);
-    expect(mockUseAdminUsage).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_usage_view_calls' }));
+    expect(screen.getAllByText('com_ui_usage_calls_title').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('agent.general')).toHaveLength(2);
+    expect(screen.getAllByText('agent.respond')).toHaveLength(2);
+    expect(mockUseAdminUsage.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 
   it('shows a retryable failure without leaking server diagnostics', () => {

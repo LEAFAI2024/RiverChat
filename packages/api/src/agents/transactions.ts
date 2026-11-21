@@ -40,6 +40,10 @@ interface BaseTxData {
   modelCallSeq?: number;
   /** Provider that reported this model call. */
   provider?: string;
+  /** Stable server-owned source module for this model call. */
+  moduleCode?: string;
+  /** Stable server-owned source action for this model call. */
+  actionCode?: string;
   /** Usage category for reporting. */
   usage_type?: string;
   /** Configured-rate cost estimate in USD for this model call, stored on one row only. */

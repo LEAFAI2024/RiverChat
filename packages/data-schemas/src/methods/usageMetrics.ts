@@ -111,6 +111,8 @@ export interface UsageMetricsModelCall {
   modelCallSeq: number;
   provider: string | null;
   usageType: string | null;
+  moduleCode: string;
+  actionCode: string;
   model: string | null;
   conversationId: string | null;
   createdAt: string;
@@ -118,6 +120,20 @@ export interface UsageMetricsModelCall {
   outputTokens: number;
   estimatedCostUsd: number | null;
   costBasis: 'configured_rate_estimate' | 'unpriced' | null;
+}
+
+export interface UsageMetricsSourceBreakdown {
+  moduleCode: string;
+  actionCode: string;
+  estimatedCostUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  transactionRows: number;
+  unpricedRows: number;
+  modelCalls: number;
+  unpricedModelCalls: number;
+  transactionRowsWithoutCallId: number;
+  unpricedRowsWithoutCallId: number;
 }
 
 export interface UsageMetricsModelCallJob {
@@ -168,6 +184,7 @@ export interface UsageMetricsSnapshot extends UsageMetricsAmount {
     executions: UsageMetricsCapabilityExecution[];
     executionsTruncated: boolean;
     modelCalls: UsageMetricsModelCall[];
+    sourceBreakdowns: UsageMetricsSourceBreakdown[];
     modelCallJobs: UsageMetricsModelCallJob[];
     modelCallJobsPage: number;
     modelCallJobsHasMore: boolean;
@@ -271,6 +288,7 @@ interface UsageMetricsFacets {
   subjects: AggregateSubject[];
   executions: AggregateCapabilityExecution[];
   subjectOperations: AggregateSubjectOperationCount[];
+  sourceBreakdowns: Array<UsageMetricsSourceBreakdown>;
   modelCalls: Array<{
     clientRequestId: string | null;
     capabilityHubRunId: string | null;
@@ -278,6 +296,8 @@ interface UsageMetricsFacets {
     modelCallSeq: number;
     provider: string | null;
     usageType: string | null;
+    moduleCode: string;
+    actionCode: string;
     model: string | null;
     conversationId: string | null;
     createdAt: Date;
@@ -1091,6 +1111,179 @@ export function createUsageMetricsMethods(
               },
             },
           ],
+          sourceBreakdowns: [
+            ...groupFilter,
+            {
+              $group: {
+                _id: {
+                  moduleCode: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$moduleCode' }, 'string'] },
+                          { $ne: ['$moduleCode', ''] },
+                        ],
+                      },
+                      '$moduleCode',
+                      'unclassified',
+                    ],
+                  },
+                  actionCode: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$actionCode' }, 'string'] },
+                          { $ne: ['$actionCode', ''] },
+                        ],
+                      },
+                      '$actionCode',
+                      'unclassified',
+                    ],
+                  },
+                  hasModelCall: {
+                    $and: [
+                      { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                      { $ne: ['$modelCallRunId', ''] },
+                      { $isNumber: '$modelCallSeq' },
+                    ],
+                  },
+                  runId: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                          { $ne: ['$modelCallRunId', ''] },
+                          { $isNumber: '$modelCallSeq' },
+                        ],
+                      },
+                      '$modelCallRunId',
+                      null,
+                    ],
+                  },
+                  seq: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                          { $ne: ['$modelCallRunId', ''] },
+                          { $isNumber: '$modelCallSeq' },
+                        ],
+                      },
+                      '$modelCallSeq',
+                      null,
+                    ],
+                  },
+                  legacyRowId: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                          { $ne: ['$modelCallRunId', ''] },
+                          { $isNumber: '$modelCallSeq' },
+                        ],
+                      },
+                      null,
+                      '$_id',
+                    ],
+                  },
+                },
+                configuredCallCostUsd: { $max: '$estimatedCallCostUsd' },
+                legacyEstimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                costBases: { $addToSet: '$costBasis' },
+                inputTokens: {
+                  $sum: {
+                    $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
+                  },
+                },
+                outputTokens: {
+                  $sum: {
+                    $cond: [{ $eq: ['$tokenType', 'completion'] }, '$__tokens', 0],
+                  },
+                },
+                transactionRows: { $sum: 1 },
+                unpricedRows: { $sum: '$__unpriced' },
+              },
+            },
+            {
+              $set: {
+                estimatedCostUsd: {
+                  $cond: [
+                    {
+                      $and: [
+                        { $in: ['configured_rate_estimate', '$costBases'] },
+                        { $isNumber: '$configuredCallCostUsd' },
+                      ],
+                    },
+                    '$configuredCallCostUsd',
+                    '$legacyEstimatedCostUsd',
+                  ],
+                },
+                unpricedModelCalls: {
+                  $cond: [
+                    {
+                      $and: [
+                        '$_id.hasModelCall',
+                        {
+                          $or: [
+                            { $in: ['unpriced', '$costBases'] },
+                            { $gt: ['$unpricedRows', 0] },
+                            {
+                              $and: [
+                                { $in: ['configured_rate_estimate', '$costBases'] },
+                                { $not: [{ $isNumber: '$configuredCallCostUsd' }] },
+                              ],
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                    1,
+                    0,
+                  ],
+                },
+                transactionRowsWithoutCallId: {
+                  $cond: ['$_id.hasModelCall', 0, '$transactionRows'],
+                },
+                unpricedRowsWithoutCallId: {
+                  $cond: ['$_id.hasModelCall', 0, '$unpricedRows'],
+                },
+              },
+            },
+            {
+              $group: {
+                _id: {
+                  moduleCode: '$_id.moduleCode',
+                  actionCode: '$_id.actionCode',
+                },
+                estimatedCostUsd: { $sum: '$estimatedCostUsd' },
+                inputTokens: { $sum: '$inputTokens' },
+                outputTokens: { $sum: '$outputTokens' },
+                transactionRows: { $sum: '$transactionRows' },
+                unpricedRows: { $sum: '$unpricedRows' },
+                modelCalls: { $sum: { $cond: ['$_id.hasModelCall', 1, 0] } },
+                unpricedModelCalls: { $sum: '$unpricedModelCalls' },
+                transactionRowsWithoutCallId: { $sum: '$transactionRowsWithoutCallId' },
+                unpricedRowsWithoutCallId: { $sum: '$unpricedRowsWithoutCallId' },
+              },
+            },
+            { $sort: { estimatedCostUsd: -1, '_id.moduleCode': 1, '_id.actionCode': 1 } },
+            {
+              $project: {
+                _id: 0,
+                moduleCode: '$_id.moduleCode',
+                actionCode: '$_id.actionCode',
+                estimatedCostUsd: 1,
+                inputTokens: 1,
+                outputTokens: 1,
+                transactionRows: 1,
+                unpricedRows: 1,
+                modelCalls: 1,
+                unpricedModelCalls: 1,
+                transactionRowsWithoutCallId: 1,
+                unpricedRowsWithoutCallId: 1,
+              },
+            },
+          ],
           modelCalls: [
             ...groupFilter,
             {
@@ -1106,6 +1299,34 @@ export function createUsageMetricsMethods(
                 capabilityHubRunId: { $first: '$capabilityHubRunId' },
                 provider: { $first: '$provider' },
                 usageType: { $first: '$usage_type' },
+                moduleCode: {
+                  $first: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$moduleCode' }, 'string'] },
+                          { $ne: ['$moduleCode', ''] },
+                        ],
+                      },
+                      '$moduleCode',
+                      'unclassified',
+                    ],
+                  },
+                },
+                actionCode: {
+                  $first: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$actionCode' }, 'string'] },
+                          { $ne: ['$actionCode', ''] },
+                        ],
+                      },
+                      '$actionCode',
+                      'unclassified',
+                    ],
+                  },
+                },
                 model: { $first: '$model' },
                 conversationId: { $first: '$conversationId' },
                 createdAt: { $min: '$createdAt' },
@@ -1160,6 +1381,8 @@ export function createUsageMetricsMethods(
                 modelCallSeq: '$_id.seq',
                 provider: { $ifNull: ['$provider', null] },
                 usageType: { $ifNull: ['$usageType', null] },
+                moduleCode: { $ifNull: ['$moduleCode', 'unclassified'] },
+                actionCode: { $ifNull: ['$actionCode', 'unclassified'] },
                 model: { $ifNull: ['$model', null] },
                 conversationId: { $ifNull: ['$conversationId', null] },
                 createdAt: 1,
@@ -1415,6 +1638,8 @@ export function createUsageMetricsMethods(
       modelCallSeq: amount(call.modelCallSeq),
       provider: call.provider,
       usageType: call.usageType,
+      moduleCode: call.moduleCode,
+      actionCode: call.actionCode,
       model: call.model,
       conversationId: call.conversationId,
       createdAt: call.createdAt.toISOString(),
@@ -1471,6 +1696,7 @@ export function createUsageMetricsMethods(
           contexts: [],
           capabilities: [],
           capabilitiesTruncated: false,
+          sourceBreakdowns: [],
           capabilityDays: [],
           subjects: [],
           subjectsTruncated: false,
@@ -1591,6 +1817,19 @@ export function createUsageMetricsMethods(
             };
           }),
         capabilitiesTruncated: (facets?.capabilities ?? []).length > MAX_USAGE_BREAKDOWN_ROWS,
+        sourceBreakdowns: (facets?.sourceBreakdowns ?? []).map((source) => ({
+          moduleCode: source.moduleCode,
+          actionCode: source.actionCode,
+          estimatedCostUsd: amount(source.estimatedCostUsd),
+          inputTokens: amount(source.inputTokens),
+          outputTokens: amount(source.outputTokens),
+          transactionRows: amount(source.transactionRows),
+          unpricedRows: amount(source.unpricedRows),
+          modelCalls: amount(source.modelCalls),
+          unpricedModelCalls: amount(source.unpricedModelCalls),
+          transactionRowsWithoutCallId: amount(source.transactionRowsWithoutCallId),
+          unpricedRowsWithoutCallId: amount(source.unpricedRowsWithoutCallId),
+        })),
         capabilityDays: (facets?.capabilityDays ?? []).map((entry) => ({
           ...normalizeAmount(entry),
           date: entry.date,

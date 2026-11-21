@@ -198,6 +198,8 @@ describe('recordCollectedUsage', () => {
   const baseParams: Omit<RecordUsageParams, 'collectedUsage'> = {
     user: 'user-123',
     conversationId: 'convo-123',
+    moduleCode: 'agent',
+    actionCode: 'general',
     model: 'gpt-4',
     context: 'message',
     balance: { enabled: true },
@@ -253,10 +255,35 @@ describe('recordCollectedUsage', () => {
           conversationId: 'convo-123',
           model: 'gpt-4',
           context: 'message',
+          moduleCode: 'agent',
+          actionCode: 'general',
         }),
         { promptTokens: 100, completionTokens: 50 },
       );
       expect(result).toEqual({ input_tokens: 100, output_tokens: 50 });
+    });
+
+    it('rejects billable usage without valid server-owned source codes before writing', async () => {
+      const collectedUsage: UsageMetadata[] = [
+        { input_tokens: 100, output_tokens: 25, model: 'gpt-4' },
+      ];
+
+      await expect(
+        recordCollectedUsage(deps, {
+          user: 'user-123',
+          conversationId: 'convo-123',
+          collectedUsage,
+        } as unknown as RecordUsageParams),
+      ).rejects.toThrow('Invalid or missing server-owned model usage source');
+      await expect(
+        recordCollectedUsage(deps, {
+          ...baseParams,
+          moduleCode: 'Agent prompt',
+          collectedUsage,
+        }),
+      ).rejects.toThrow('Invalid or missing server-owned model usage source');
+      expect(mockSpendTokens).not.toHaveBeenCalled();
+      expect(mockSpendStructuredTokens).not.toHaveBeenCalled();
     });
 
     it('should skip null entries in collectedUsage', async () => {
@@ -987,9 +1014,15 @@ describe('recordCollectedUsage', () => {
           conversationId: 'convo-123',
           model: 'gpt-4',
           context: 'message',
+          moduleCode: 'agent',
+          actionCode: 'general',
           messageId: 'msg-123',
           usage_type: 'message',
           costBasis: 'unpriced',
+          capabilityId: undefined,
+          capabilityExecutionId: undefined,
+          subjectType: undefined,
+          subjectId: undefined,
           balance: { enabled: true },
           transactions: { enabled: true },
           endpointTokenConfig,
@@ -1075,6 +1108,8 @@ describe('recordCollectedUsage', () => {
       ];
 
       await recordCollectedUsage(deps, {
+        moduleCode: 'agent',
+        actionCode: 'general',
         user: 'user-123',
         conversationId: 'convo-123',
         collectedUsage,
@@ -1152,6 +1187,8 @@ describe('recordCollectedUsage', () => {
       ];
 
       await recordCollectedUsage(deps, {
+        moduleCode: 'agent',
+        actionCode: 'general',
         user: 'user-123',
         conversationId: 'convo-123',
         collectedUsage,
@@ -1270,7 +1307,7 @@ describe('recordCollectedUsage', () => {
       );
     });
 
-    it('persists validated request and model-call attribution with one cost estimate per call', async () => {
+    it('persists source and model-call attribution in the same write with one cost estimate per call', async () => {
       const clientRequestId = 'request-browser-cost-1';
       const capabilityHubRunId = 'job-browser-cost-1';
       const modelCallRunId = 'model-run-1';
@@ -1279,6 +1316,8 @@ describe('recordCollectedUsage', () => {
 
       await recordCollectedUsage(bulkDeps, {
         ...baseParams,
+        moduleCode: 'chat',
+        actionCode: 'general',
         clientRequestId,
         capabilityHubRunId,
         collectedUsage: [
@@ -1301,6 +1340,8 @@ describe('recordCollectedUsage', () => {
         expect.arrayContaining([
           expect.objectContaining({
             tokenType: 'prompt',
+            moduleCode: 'chat',
+            actionCode: 'general',
             clientRequestId,
             capabilityHubRunId,
             modelCallRunId,
@@ -1312,6 +1353,8 @@ describe('recordCollectedUsage', () => {
           }),
           expect.objectContaining({
             tokenType: 'completion',
+            moduleCode: 'chat',
+            actionCode: 'general',
             clientRequestId,
             capabilityHubRunId,
             modelCallRunId,
@@ -1995,6 +2038,8 @@ describe('createSubagentUsageSink', () => {
       {
         user: 'user-123',
         conversationId: 'convo-123',
+        moduleCode: 'agent',
+        actionCode: 'general',
         model: 'gpt-4',
         collectedUsage,
       },
@@ -2742,6 +2787,8 @@ describe('createDetachedSubagentUsageRecorder', () => {
       {
         user: 'user-1',
         conversationId: 'parent-1',
+        moduleCode: 'agent',
+        actionCode: 'subagent',
         messageId: 'response-1',
         capabilityHubRunId: 'run-detached-child',
         model: 'parent-model',
@@ -2788,6 +2835,8 @@ describe('createDetachedSubagentUsageRecorder', () => {
       {
         user: 'deleted-user',
         conversationId: 'parent-1',
+        moduleCode: 'agent',
+        actionCode: 'subagent',
         messageId: 'response-1',
         model: 'child-model',
       },

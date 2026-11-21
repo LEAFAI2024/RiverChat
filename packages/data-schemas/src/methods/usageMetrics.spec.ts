@@ -223,6 +223,8 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
         model: 'gpt-6.1-luna',
         clientRequestId: 'request-priced',
         capabilityHubRunId: 'job-priced',
+        moduleCode: 'agent.general',
+        actionCode: 'agent.respond',
         rawAmount: -1_000,
         tokenValue: -200_000,
         costBasis: 'configured_rate_estimate',
@@ -240,6 +242,8 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
         capabilityHubRunId: 'job-priced',
         tokenType: 'completion',
         model: 'gpt-6.1-luna',
+        moduleCode: 'agent.general',
+        actionCode: 'agent.respond',
         rawAmount: -100,
         tokenValue: -50_000,
         costBasis: 'configured_rate_estimate',
@@ -316,6 +320,8 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
         capabilityHubRunId: 'job-priced',
         provider: 'openai',
         usageType: 'message',
+        moduleCode: 'agent.general',
+        actionCode: 'agent.respond',
         inputTokens: 1_000,
         outputTokens: 100,
         estimatedCostUsd: 0.25,
@@ -335,6 +341,31 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
       }),
     ]),
   );
+  expect(result.breakdowns.sourceBreakdowns).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        moduleCode: 'agent.general',
+        actionCode: 'agent.respond',
+        estimatedCostUsd: 0.25,
+        transactionRows: 2,
+        modelCalls: 1,
+        unpricedModelCalls: 0,
+        transactionRowsWithoutCallId: 0,
+      }),
+      expect.objectContaining({
+        moduleCode: 'unclassified',
+        actionCode: 'unclassified',
+        estimatedCostUsd: 0.005,
+        transactionRows: 3,
+        modelCalls: 2,
+        unpricedModelCalls: 2,
+        transactionRowsWithoutCallId: 0,
+      }),
+    ]),
+  );
+  expect(
+    result.breakdowns.sourceBreakdowns.reduce((sum, row) => sum + row.estimatedCostUsd, 0),
+  ).toBeCloseTo(result.estimatedCostUsd);
   expect(result.breakdowns.modelCallJobs).toEqual(
     expect.arrayContaining([
       expect.objectContaining({

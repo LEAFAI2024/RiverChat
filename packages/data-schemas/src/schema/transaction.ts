@@ -20,6 +20,10 @@ export interface ITransaction extends Document {
   modelCallRunId?: string;
   modelCallSeq?: number;
   provider?: string;
+  /** Server-owned model-call source; absent on historical rows. */
+  moduleCode?: string;
+  /** Server-owned model-call action; absent on historical rows. */
+  actionCode?: string;
   usage_type?: string;
   estimatedCallCostUsd?: number;
   costBasis?: 'configured_rate_estimate' | 'unpriced';
@@ -79,6 +83,8 @@ const transactionSchema: Schema<ITransaction> = new Schema(
     modelCallRunId: { type: String },
     modelCallSeq: { type: Number },
     provider: { type: String },
+    moduleCode: { type: String, maxlength: 32, match: /^[a-z0-9][a-z0-9._-]{0,31}$/ },
+    actionCode: { type: String, maxlength: 32, match: /^[a-z0-9][a-z0-9._-]{0,31}$/ },
     usage_type: { type: String },
     estimatedCallCostUsd: { type: Number, min: 0 },
     costBasis: { type: String, enum: ['configured_rate_estimate', 'unpriced'] },

@@ -823,6 +823,10 @@ export async function recordFallbackTokenUsage(
 export interface RecordUsageParams {
   user: string;
   conversationId: string;
+  /** Server-owned source for the provider call; never derive from prompt/job/context/model. */
+  moduleCode: string;
+  /** Server-owned source action for the provider call. */
+  actionCode: string;
   /** Trusted server-side capability ID; never read from model arguments or prompt text. */
   capabilityId?: string;
   capabilityExecutionId?: string;
@@ -861,6 +865,8 @@ export interface RecordUsageResult {
 export interface DetachedSubagentUsageRecorderParams {
   user: string;
   conversationId: string;
+  moduleCode: string;
+  actionCode: string;
   capabilityId?: string;
   capabilityExecutionId?: string;
   operationId?: string;
@@ -896,6 +902,8 @@ export async function recordCollectedUsage(
     clientRequestId,
     transactions,
     conversationId,
+    moduleCode,
+    actionCode,
     capabilityId,
     capabilityExecutionId,
     operationId,
@@ -908,6 +916,21 @@ export async function recordCollectedUsage(
   } = params;
   if (!collectedUsage || !collectedUsage.length) {
     return;
+  }
+
+  const hasBillableUsage = collectedUsage.some(
+    (usage) => usage != null && hasReportedTokenCounts(usage),
+  );
+  if (hasBillableUsage) {
+    const sourceCodePattern = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+    if (
+      typeof moduleCode !== 'string' ||
+      !sourceCodePattern.test(moduleCode) ||
+      typeof actionCode !== 'string' ||
+      !sourceCodePattern.test(actionCode)
+    ) {
+      throw new Error('Invalid or missing server-owned model usage source');
+    }
   }
 
   const messageUsages: UsageMetadata[] = [];
@@ -975,6 +998,8 @@ export async function recordCollectedUsage(
         ...(usage.runId != null && { modelCallRunId: usage.runId }),
         ...(usage.seq != null && { modelCallSeq: usage.seq }),
         ...(usage.provider != null && { provider: usage.provider }),
+        moduleCode,
+        actionCode,
         usage_type: usage.usage_type ?? 'message',
         costBasis: estimatedCallCostUsd != null ? 'configured_rate_estimate' : 'unpriced',
         ...(estimatedCallCostUsd != null && {
@@ -1105,6 +1130,8 @@ export function createDetachedSubagentUsageRecorder(
       await recordCollectedUsage(deps, {
         user: billing.user,
         conversationId: billing.conversationId,
+        moduleCode: billing.moduleCode,
+        actionCode: billing.actionCode,
         capabilityId: billing.capabilityId,
         capabilityExecutionId: billing.capabilityExecutionId,
         operationId: billing.operationId,

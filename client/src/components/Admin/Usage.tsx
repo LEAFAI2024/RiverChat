@@ -141,6 +141,12 @@ function CallRows({
             <th scope="col" className="px-3 py-2 font-medium">
               {localize('com_ui_usage_type')}
             </th>
+            <th scope="col" className="px-3 py-2 font-medium">
+              {localize('com_ui_usage_module')}
+            </th>
+            <th scope="col" className="px-3 py-2 font-medium">
+              {localize('com_ui_usage_source_action')}
+            </th>
             <th scope="col" className="px-3 py-2 text-right font-medium">
               {localize('com_ui_usage_tokens')}
             </th>
@@ -161,6 +167,16 @@ function CallRows({
               <td className="px-3 py-2">{call.model ?? '—'}</td>
               <td className="px-3 py-2">{call.provider ?? '—'}</td>
               <td className="px-3 py-2">{call.usageType ?? '—'}</td>
+              <td className="px-3 py-2 font-mono text-xs">
+                {call.moduleCode === 'unclassified'
+                  ? localize('com_ui_usage_unclassified')
+                  : call.moduleCode}
+              </td>
+              <td className="px-3 py-2 font-mono text-xs">
+                {call.actionCode === 'unclassified'
+                  ? localize('com_ui_usage_unclassified')
+                  : call.actionCode}
+              </td>
               <td className="px-3 py-2 text-right whitespace-nowrap">
                 {call.inputTokens.toLocaleString()} / {call.outputTokens.toLocaleString()}
               </td>
@@ -572,6 +588,89 @@ export default function AdminUsage() {
               <p role="note" className="text-text-secondary text-sm">
                 {localize('com_ui_usage_breakdown_limit_note')}
               </p>
+            )}
+          </section>
+
+          <section aria-labelledby="usage-source-costs-heading" className="space-y-3">
+            <h2 id="usage-source-costs-heading" className="font-medium">
+              {localize('com_ui_usage_source_costs_title')}
+            </h2>
+            <p className="text-text-secondary text-sm">
+              {localize('com_ui_usage_source_costs_note')}
+            </p>
+            {usage.breakdowns.sourceBreakdowns.length === 0 ? (
+              <p role="status" className="border-border-light border-t py-4">
+                {localize('com_ui_usage_no_recorded_usage')}
+              </p>
+            ) : (
+              <div
+                role="region"
+                tabIndex={0}
+                aria-label={localize('com_ui_usage_source_costs_table')}
+                className="border-border-light overflow-x-auto border-y"
+              >
+                <table className="w-full border-collapse text-left text-sm">
+                  <caption className="sr-only">
+                    {localize('com_ui_usage_source_costs_title')}
+                  </caption>
+                  <thead>
+                    <tr className="border-border-light text-text-secondary border-b">
+                      <th scope="col" className="px-3 py-2 font-medium">
+                        {localize('com_ui_usage_module')}
+                      </th>
+                      <th scope="col" className="px-3 py-2 font-medium">
+                        {localize('com_ui_usage_source_action')}
+                      </th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">
+                        {localize('com_ui_usage_cost')}
+                      </th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">
+                        {localize('com_ui_usage_model_calls')}
+                      </th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">
+                        {localize('com_ui_usage_unpriced_calls')}
+                      </th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">
+                        {localize('com_ui_usage_rows_without_call_id')}
+                      </th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">
+                        {localize('com_ui_usage_token_io')}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {usage.breakdowns.sourceBreakdowns.map((source) => (
+                      <tr
+                        key={`${source.moduleCode}|${source.actionCode}`}
+                        className="border-border-light border-b last:border-0"
+                      >
+                        <th scope="row" className="px-3 py-2 font-mono text-xs font-medium">
+                          {source.moduleCode === 'unclassified'
+                            ? localize('com_ui_usage_unclassified')
+                            : source.moduleCode}
+                        </th>
+                        <td className="px-3 py-2 font-mono text-xs">
+                          {source.actionCode === 'unclassified'
+                            ? localize('com_ui_usage_unclassified')
+                            : source.actionCode}
+                        </td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          {formatUsd(source.estimatedCostUsd, localize('com_ui_usage_unknown'))}
+                        </td>
+                        <td className="px-3 py-2 text-right">{source.modelCalls}</td>
+                        <td className="px-3 py-2 text-right">{source.unpricedModelCalls}</td>
+                        <td className="px-3 py-2 text-right">
+                          {source.transactionRowsWithoutCallId}
+                        </td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          {source.inputTokens.toLocaleString()} /{' '}
+                          {source.outputTokens.toLocaleString()}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </section>
 
