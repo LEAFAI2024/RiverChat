@@ -11,6 +11,7 @@ const mockPrincipal = { getActivePlatform: jest.fn(), getActivePlatformByOpenIMU
 const mockGetAppConfig = jest.fn();
 const mockCheckDirectAgentCapability = jest.fn();
 const mockDb = {
+  findUser: jest.fn(),
   getAgent: jest.fn(),
   getConvo: jest.fn(),
   getMessage: jest.fn(),
@@ -20,6 +21,9 @@ const mockDb = {
   appendConvoMessageReference: jest.fn(),
   saveConvo: jest.fn(),
 };
+const mockCheckBan = jest.fn((_req, _res, next) => next());
+const mockAgentAccess = jest.fn(async () => true);
+const mockAgentAccessFactory = jest.fn(() => mockAgentAccess);
 const mockJob = jest.fn();
 const mockSubmit = jest.fn();
 const mockSendEvidence = { value: null };
@@ -151,6 +155,8 @@ it('persists a protected incoming turn before scheduling and retains it when sch
     .update(JSON.stringify(['master', 'staff', original]))
     .digest('hex');
   const previousKey = process.env.CREDS_KEY;
+  const leaf = require('~/server/services/leaf');
+  const savedLeafMethods = [leaf.findNativeUser, leaf.checkBan, leaf.canUseSpecialAgent];
   process.env.CREDS_KEY = 'ab'.repeat(32);
   try {
     mockGetAppConfig.mockResolvedValue({
@@ -167,7 +173,9 @@ it('persists a protected incoming turn before scheduling and retains it when sch
         },
       },
     });
-    require('~/server/services/leaf').checkBan.mockImplementation((_req, _res, next) => next());
+    delete leaf.findNativeUser;
+    delete leaf.checkBan;
+    delete leaf.canUseSpecialAgent;
     mockPrincipal.getActivePlatformByOpenIMUserId.mockResolvedValue({
       instanceId: 'master',
       openIMUserId: 'im-master',
@@ -244,7 +252,27 @@ it('persists a protected incoming turn before scheduling and retains it when sch
     );
     expect(JSON.stringify(mockEnqueueTrigger.mock.calls[0][0])).not.toContain('alice@example.com');
     expect(mockEnqueueTrigger.mock.calls[0][0].event.payload.sourceHash).toBe(sourceHash);
+    expect(mockCheckBan).toHaveBeenCalledTimes(1);
+    expect(mockAgentAccess).toHaveBeenCalledWith({ agentId: 'staff', endpoint: 'agents' });
+    expect(mockDb.findUser).toHaveBeenCalledWith({ _id: owner });
+    mockCheckBan.mockImplementation((_req, res) => res.status(403).json({}));
+    await expect(
+      processOpenIMDirectMessage(
+        { tenantId: 'tenant', agentId: 'staff' },
+        {
+          senderOpenIMUserId: 'im-master',
+          recipientOpenIMUserId: 'im-staff',
+          messageId: 'server',
+          clientMsgID: 'generated',
+          correlationId: 'client',
+          occurredAt: 1000,
+          text: original,
+        },
+      ),
+    ).rejects.toThrow('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
+    expect(mockDb.saveMessage).toHaveBeenCalledTimes(1);
   } finally {
+    [leaf.findNativeUser, leaf.checkBan, leaf.canUseSpecialAgent] = savedLeafMethods;
     if (previousKey === undefined) delete process.env.CREDS_KEY;
     else process.env.CREDS_KEY = previousKey;
   }
@@ -264,6 +292,10 @@ jest.mock('~/server/services/Agents/triggers', () => ({
   registerSocialAgentService: jest.fn(),
 }));
 jest.mock('~/server/middleware', () => ({ checkBan: jest.fn() }));
+jest.mock('~/server/middleware/checkBan', () => mockCheckBan);
+jest.mock('~/server/controllers/agents/steer', () => ({
+  createAgentAccessCheck: (...args) => mockAgentAccessFactory(...args),
+}));
 jest.mock('~/server/services/UserErasureAuthority', () =>
   jest.fn(async () => ({ kind: 'tenant', tenantId: 'tenant' })),
 );
@@ -369,6 +401,15 @@ process.env.OPENIM_ADMIN_USER_ID = 'openim-admin';
 process.env.OPENIM_SECRET = 'test-secret';
 beforeEach(() => {
   jest.clearAllMocks();
+  mockDb.findUser.mockImplementation(async ({ _id }) => ({
+    _id,
+    provider: 'leaf',
+    tenantId: 'tenant',
+    idOnTheSource: 'leaf-owner',
+    role: 'USER',
+  }));
+  mockCheckBan.mockImplementation((_req, _res, next) => next());
+  mockAgentAccess.mockResolvedValue(true);
   let stored = null;
   mockAttempts.get.mockImplementation(async () => stored);
   mockAttempts.begin.mockImplementation(async (input) => {
@@ -623,6 +664,10 @@ it('authorizes legacy LEAF chats without stored tenant fields only in the config
 it('rechecks OpenIM recipient permission under the original owner session', async () => {
   const owner = '507f1f77bcf86cd799439011';
   const leaf = require('~/server/services/leaf');
+  const savedLeafMethods = [leaf.findNativeUser, leaf.checkBan, leaf.canUseSpecialAgent];
+  delete leaf.findNativeUser;
+  delete leaf.checkBan;
+  delete leaf.canUseSpecialAgent;
   mockDb.getConvo.mockImplementation(async (user, conversationId) => ({
     user,
     conversationId,
@@ -639,16 +684,34 @@ it('rechecks OpenIM recipient permission under the original owner session', asyn
     senderAgentId: 'master',
     sessionHash: 'a'.repeat(64),
   };
-  const { authorizeSocialContinuation } = require('./socialAgents');
-  await expect(authorizeSocialContinuation(proof)).resolves.toBe(true);
-  expect(leaf.withSocialRecipientSession).toHaveBeenCalledWith(
-    expect.any(Object),
-    owner,
-    proof.sessionHash,
-    expect.any(Function),
-  );
-  leaf.withSocialRecipientSession.mockRejectedValueOnce(new Error('SESSION_INVALID'));
-  await expect(authorizeSocialContinuation(proof)).rejects.toThrow('SESSION_INVALID');
+  try {
+    const { authorizeSocialContinuation } = require('./socialAgents');
+    await expect(authorizeSocialContinuation(proof)).resolves.toBe(true);
+    expect(mockDb.findUser).toHaveBeenCalledWith({ _id: owner });
+    expect(mockAgentAccess).toHaveBeenCalledWith({ agentId: 'staff', endpoint: 'agents' });
+    const [request, readRole] = mockAgentAccessFactory.mock.calls[0];
+    await readRole('USER');
+    expect(leaf.readRoleForRequest).toHaveBeenCalledWith(request, 'USER');
+    expect(leaf.withSocialRecipientSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: expect.objectContaining({
+          id: owner,
+          provider: 'leaf',
+          idOnTheSource: 'leaf-owner',
+          role: 'USER',
+        }),
+      }),
+      owner,
+      proof.sessionHash,
+      expect.any(Function),
+    );
+    mockAgentAccess.mockResolvedValueOnce(false);
+    await expect(authorizeSocialContinuation(proof)).resolves.toBe(false);
+    leaf.withSocialRecipientSession.mockRejectedValueOnce(new Error('SESSION_INVALID'));
+    await expect(authorizeSocialContinuation(proof)).rejects.toThrow('SESSION_INVALID');
+  } finally {
+    [leaf.findNativeUser, leaf.checkBan, leaf.canUseSpecialAgent] = savedLeafMethods;
+  }
 });
 
 it('persists a routed Hub message in the recipient Agent chat before its connector receipt', async () => {

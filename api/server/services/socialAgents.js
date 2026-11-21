@@ -692,6 +692,22 @@ const directAttempts = createSocialReplyAttemptMethods(
   async () => true,
 );
 
+/** Bind OpenIM's background checks to the same server-owned user, ban and Agent ACL as chat. */
+function getOpenIMLeafAdapter() {
+  const leaf = require('~/server/services/leaf');
+  const checkBan = require('~/server/middleware/checkBan');
+  const { createAgentAccessCheck } = require('~/server/controllers/agents/steer');
+  return {
+    findNativeUser: (id) => db.findUser({ _id: id }),
+    checkBan,
+    canUseSpecialAgent: (req, agentId, readRole) =>
+      createAgentAccessCheck(req, readRole)({ agentId, endpoint: 'agents' }),
+    readRoleForRequest: (...args) => leaf.readRoleForRequest(...args),
+    withSocialRecipientSession: (...args) => leaf.withSocialRecipientSession(...args),
+    verifySocialPinnedChat: (...args) => leaf.verifySocialPinnedChat(...args),
+  };
+}
+
 function runDirectIngress(middleware, request) {
   return new Promise((resolve, reject) => {
     const response = {
@@ -713,8 +729,7 @@ function runDirectIngress(middleware, request) {
 }
 
 async function persistOpenIMInput(input, parentMessageId) {
-  const leaf = require('~/server/services/leaf');
-  const native = await leaf.findNativeUser(input.userId);
+  const native = await db.findUser({ _id: input.userId });
   if (!native || native.provider !== 'leaf') throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
   const user = { ...(native.toObject?.() ?? native), id: input.userId };
   const { getAppConfig } = require('~/server/services/Config');
@@ -796,7 +811,7 @@ const directChatDelivery = createDirectChatDelivery({
   send: sendOpenIMDirectMessage,
   getPeer: (tenantId, id) => getOpenIMSavedAgent(tenantId, id).then(toDirectPeer),
   getSender: (tenantId, id) => getOpenIMSavedAgentByOpenIMUserId(tenantId, id).then(toDirectPeer),
-  authorizeRecipient: createDirectRecipientAuthorizer(() => require('~/server/services/leaf')),
+  authorizeRecipient: createDirectRecipientAuthorizer(getOpenIMLeafAdapter),
   getConversation: db.getConvo,
   getMessages: db.getMessages,
   getJob: (conversationId) => GenerationJobManager.getJob(conversationId),
@@ -1001,7 +1016,7 @@ async function loadSocialContinuationProof(envelope, context) {
 }
 
 async function authorizeSocialContinuation(proof) {
-  const leaf = require('~/server/services/leaf');
+  const leaf = proof.kind === 'openim' ? getOpenIMLeafAdapter() : require('~/server/services/leaf');
   return withSocialOwnerNativeScope(proof.ownerUserId, proof.tenantId, async () => {
     const [user, target, source] = await Promise.all([
       leaf.findNativeUser(proof.ownerUserId),
@@ -1026,7 +1041,8 @@ async function authorizeSocialContinuation(proof) {
       source.agent_id !== proof.senderAgentId
     )
       return false;
-    const request = { user: { ...user.toObject?.(), id: proof.ownerUserId } };
+    const nativeUser = proof.kind === 'openim' ? (user.toObject?.() ?? user) : user.toObject?.();
+    const request = { user: { ...nativeUser, id: proof.ownerUserId } };
     const checkAgent = () =>
       leaf.canUseSpecialAgent(request, proof.agentId, (name) =>
         leaf.readRoleForRequest(request, name),
