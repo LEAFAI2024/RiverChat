@@ -1,0 +1,4 @@
+ARG ADMIN_BASE_IMAGE
+FROM ${ADMIN_BASE_IMAGE}
+COPY apply-projects-schema.mjs /opt/leaf-admin/apply-projects-schema.mjs
+RUN bun /opt/leaf-admin/apply-projects-schema.mjs /app
