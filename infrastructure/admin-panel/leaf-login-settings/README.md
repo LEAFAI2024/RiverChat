@@ -3,7 +3,12 @@
 This layer preserves the installed Admin application and adds `/login-settings`.
 Its backend routes reuse the existing sealed Admin session, bearer refresh and
 API authorization through TanStack's exported `requestHandler`. HTML retains the
-existing response security headers. PUT and DELETE require a matching Origin.
+existing response security headers. The SSR navigation adapter consumes the Bun
+SSR response as text before rewriting it; piping the original SSR stream through
+HTMLRewriter is not supported by the installed Bun runtime. The rebuilt response
+preserves status, security headers and session cookies, and removes body-derived
+Content-Length and ETag headers. SSR read failures propagate instead of returning
+an incomplete page. PUT and DELETE require a matching Origin.
 
 The page reads and updates `/api/admin/leaf-login-policy`, searches the existing
 `/api/admin/users/search` endpoint, and lists/revokes exact-account sessions through
@@ -28,6 +33,9 @@ the patch checks.
 ## Verification
 
 - Run `node --test apply-projects-schema.test.mjs apply-login-settings.test.mjs`.
+- Mount this directory read-only in the candidate and run
+  `bun test <mount>/apply-login-settings.stream.test.ts` for chunked SSR, response
+  metadata, non-HTML requests and stream failure regressions.
 - Mount `leafLoginSettings.test.ts` at `/app/src/server/leafLoginSettings.test.ts`
   in the candidate and run `bun test` on that path with `--network none`.
 - Mount `page.test.ts` at `/app/src/server/page.test.ts` and run it using jsdom

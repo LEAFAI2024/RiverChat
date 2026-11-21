@@ -32,11 +32,20 @@ export function updateAdminServer(source) {
       }),`);
   updated = updated.replace(responseMarker, `      let patched = new Response(res.body, res);
       if (req.method === 'GET' && (patched.headers.get('Content-Type') || '').startsWith('text/html')) {
-        patched = new HTMLRewriter().on('body', {
+        const html = await patched.text();
+        const rewritten = new HTMLRewriter().on('body', {
           element(body) {
             body.append(\x60<script src="\x24{BASE_PATH}/assets/leaf-login-settings-navigation.js" defer></script>\x60, { html: true });
           },
-        }).transform(patched);
+        }).transform(html);
+        const headers = new Headers(patched.headers);
+        headers.delete('Content-Length');
+        headers.delete('ETag');
+        patched = new Response(rewritten, {
+          status: patched.status,
+          statusText: patched.statusText,
+          headers,
+        });
       }`);
   return updated;
 }
