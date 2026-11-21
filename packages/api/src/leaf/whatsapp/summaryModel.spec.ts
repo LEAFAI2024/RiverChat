@@ -1,6 +1,11 @@
 import { whatsappSummarySource } from 'librechat-data-provider';
 import type { WhatsAppMessage } from 'librechat-data-provider';
-import { createSummaryModel, projectSummarySource, createOpenAISummaryModel } from './summaryModel';
+import {
+  createSummaryModel,
+  projectSummarySource,
+  createOpenAISummaryModel,
+  getFailedSummaryProviderCalls,
+} from './summaryModel';
 import { eligibleSummaryDate, localSummaryDate, summaryDateSchema } from './summary';
 import { FoundationError } from '../foundation/types';
 
@@ -219,9 +224,11 @@ test('installed OpenAI adapter uses fixed model, authority-separated prompt, bou
 test('truncated OpenAI completions are rejected instead of being stored as successful summaries', async () => {
   const external = jest.spyOn(Completions.prototype, 'create').mockResolvedValue({
     id: 'synthetic-completion',
+    _request_id: 'req_synthetic-truncated',
     object: 'chat.completion',
     created: 1,
     model: 'gpt-4o',
+    usage: { prompt_tokens: 19, completion_tokens: 4, total_tokens: 23 },
     choices: [
       {
         index: 0,
@@ -232,15 +239,69 @@ test('truncated OpenAI completions are rejected instead of being stored as succe
     ],
   });
   try {
-    await expect(
-      createOpenAISummaryModel('synthetic-test-key-no-network').summarize(
+    let failure: unknown;
+    try {
+      await createOpenAISummaryModel('synthetic-test-key-no-network').summarize(
         [message('one')],
         async () => {},
-      ),
-    ).rejects.toThrow('WHATSAPP_SUMMARY_MODEL_OUTPUT_INVALID');
+      );
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(FoundationError);
+    expect(failure).toMatchObject({ code: 'WHATSAPP_SUMMARY_MODEL_OUTPUT_INVALID' });
+    expect(getFailedSummaryProviderCalls(failure)).toEqual([
+      expect.objectContaining({
+        providerCallId: 'synthetic-completion',
+        providerRequestId: 'req_synthetic-truncated',
+        nativeUsage: { prompt_tokens: 19, completion_tokens: 4, total_tokens: 23 },
+        costBasis: 'unpriced',
+      }),
+    ]);
   } finally {
     external.mockRestore();
   }
+});
+
+test('terminal failure preserves prior successes and the final invalid-output provider usage', async () => {
+  const providerCall = (id: string) => ({
+    moduleCode: 'whatsapp' as const,
+    actionCode: 'summary' as const,
+    provider: 'openai' as const,
+    providerCallId: `synthetic-${id}`,
+    providerRequestId: `req-${id}`,
+    model: 'gpt-4o',
+    nativeUsage: { prompt_tokens: 17, completion_tokens: 3, total_tokens: 20 },
+    costBasis: 'unpriced' as const,
+  });
+  let count = 0;
+  const call = jest.fn(async (input: string) => {
+    count++;
+    if (count === 1) {
+      const refs = (
+        JSON.parse(input) as Array<{ sourceRef: { chatId: string; messageId: string } }>
+      ).map(({ sourceRef }) => sourceRef);
+      return {
+        content: JSON.stringify({ text: 'Synthetic first batch', sourceRefs: [refs[0]] }),
+        providerCall: providerCall('first'),
+      };
+    }
+    return { content: 'invalid-json', providerCall: providerCall('terminal-invalid') };
+  });
+  const messages = Array.from({ length: 6 }, (_, i) => message(`large-${i}`, 'x'.repeat(5000)));
+  let failure: unknown;
+  try {
+    await createSummaryModel(call).summarize(messages, async () => {});
+  } catch (error) {
+    failure = error;
+  }
+  expect(failure).toBeInstanceOf(FoundationError);
+  expect(failure).toMatchObject({ code: 'WHATSAPP_SUMMARY_MODEL_OUTPUT_INVALID' });
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(getFailedSummaryProviderCalls(failure)).toEqual([
+    providerCall('first'),
+    providerCall('terminal-invalid'),
+  ]);
 });
 
 test('keeps all long source fragments and every message, uses bounded reduction and validates citations', async () => {

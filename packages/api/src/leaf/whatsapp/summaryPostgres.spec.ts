@@ -8,6 +8,7 @@ import type { WhatsAppBinding } from './types';
 import {
   createSummaryModel,
   createOpenAISummaryModel,
+  getFailedSummaryProviderCalls,
   type SummaryModelCallResult,
 } from './summaryModel';
 import { createWhatsAppSummaryRouter } from './summaryHttp';
@@ -443,12 +444,54 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
       .mockImplementationOnce(async (input) => {
         const units: Array<{ sourceRef: { chatId: string; messageId: string } }> =
           JSON.parse(input);
-        return JSON.stringify({ text: 'Synthetic first chunk', sourceRefs: [units[0].sourceRef] });
+        return {
+          content: JSON.stringify({
+            text: 'Synthetic first chunk',
+            sourceRefs: [units[0].sourceRef],
+          }),
+          providerCall: {
+            moduleCode: 'whatsapp',
+            actionCode: 'summary',
+            provider: 'openai',
+            providerCallId: 'synthetic-first-chunk',
+            providerRequestId: 'req-synthetic-first-chunk',
+            model: 'gpt-4o',
+            nativeUsage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+            costBasis: 'unpriced',
+          },
+        };
       })
-      .mockRejectedValueOnce(new Error('Synthetic later chunk failure'));
-    await expect(
-      summaries.generate(account, account.accountId, '2026-01-03', model, authorize),
-    ).rejects.toThrow('WHATSAPP_SUMMARY_MODEL_FAILED');
+      .mockImplementationOnce(async () => ({
+        content: 'not-json',
+        providerCall: {
+          moduleCode: 'whatsapp',
+          actionCode: 'summary',
+          provider: 'openai',
+          providerCallId: 'synthetic-invalid-chunk',
+          providerRequestId: 'req-synthetic-invalid-chunk',
+          model: 'gpt-4o',
+          nativeUsage: { prompt_tokens: 80, completion_tokens: 3, total_tokens: 83 },
+          costBasis: 'unpriced',
+        },
+      }));
+    let failure: unknown;
+    try {
+      await summaries.generate(account, account.accountId, '2026-01-03', model, authorize);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(FoundationError);
+    expect(failure).toMatchObject({ code: 'WHATSAPP_SUMMARY_MODEL_OUTPUT_INVALID' });
+    expect(getFailedSummaryProviderCalls(failure)).toEqual([
+      expect.objectContaining({
+        providerCallId: 'synthetic-first-chunk',
+        nativeUsage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+      }),
+      expect.objectContaining({
+        providerCallId: 'synthetic-invalid-chunk',
+        nativeUsage: { prompt_tokens: 80, completion_tokens: 3, total_tokens: 83 },
+      }),
+    ]);
     expect((await summaries.list(account, account.accountId, authorize)).items).toEqual([]);
     expect(modelCall).toHaveBeenCalledTimes(2);
   });
