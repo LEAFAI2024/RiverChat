@@ -104,6 +104,43 @@ describe('canAccessAgentFromBody middleware', () => {
   });
 
   describe('primary agent checks', () => {
+    test.each([true, false])(
+      'checks the social recipient ACL with a different enforced default (allowed=%s)',
+      async (allowed) => {
+        const staff = await createAgent({
+          id: 'agent_staff',
+          name: 'Staff',
+          provider: 'openai',
+          model: 'gpt-4',
+          author: otherUser._id,
+        });
+        if (allowed) {
+          await AclEntry.create({
+            principalType: PrincipalType.USER,
+            principalId: testUser._id,
+            principalModel: PrincipalModel.USER,
+            resourceType: ResourceType.AGENT,
+            resourceId: staff._id,
+            permBits: 1,
+            grantedBy: otherUser._id,
+          });
+        }
+        req.user.provider = 'leaf';
+        req._isSocialAgentTrigger = true;
+        req.body.agent_id = staff.id;
+        req.config = {
+          modelSpecs: {
+            enforce: true,
+            list: [{ name: 'default', preset: { endpoint: 'agents', agent_id: 'agent_master' } }],
+          },
+        };
+        await canAccessAgentFromBody({ requiredPermission: 1 })(req, res, next);
+        expect(next).toHaveBeenCalledTimes(allowed ? 1 : 0);
+        if (allowed)
+          expect(req.socialAuthorizedAgentModel).toEqual({ provider: 'openai', model: 'gpt-4' });
+        else expect(res.status).toHaveBeenCalledWith(403);
+      },
+    );
     test('returns 400 when agent_id is missing on agents endpoint', async () => {
       req.body.agent_id = undefined;
       const middleware = canAccessAgentFromBody({ requiredPermission: 1 });

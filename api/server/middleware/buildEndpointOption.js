@@ -23,7 +23,7 @@ const azureAssistants = require('~/server/services/Endpoints/azureAssistants');
 const assistants = require('~/server/services/Endpoints/assistants');
 const { getEndpointsConfig } = require('~/server/services/Config');
 const agents = require('~/server/services/Endpoints/agents');
-const { updateFilesUsage } = require('~/models');
+const { updateFilesUsage, getAgentWithVersionCount } = require('~/models');
 
 const buildFunction = {
   [EModelEndpoint.agents]: agents.buildOptions,
@@ -60,12 +60,22 @@ function inspectResolvedCurrentUser(req, promptPrefixTemplate) {
 }
 
 async function buildEndpointOption(req, res, next) {
+  const defaultAgentId = req.config?.modelSpecs?.list?.[0]?.preset?.agent_id;
+  const defaultAgent =
+    req._isSocialAgentTrigger === true &&
+    req.user?.provider === 'leaf' &&
+    req.config?.modelSpecs?.enforce === true &&
+    req.config.modelSpecs.list.length === 1 &&
+    typeof defaultAgentId === 'string'
+      ? await getAgentWithVersionCount({ id: defaultAgentId })
+      : undefined;
   const modelFailure =
     req._isSocialAgentTrigger === true && req.user?.provider === 'leaf'
       ? enforcedModelSelectionError(
           req.config?.modelSpecs,
           req.body,
           req.socialAuthorizedAgentModel,
+          defaultAgent,
         )
       : leafModelSelectionError(req.user?.provider, req.config?.modelSpecs, req.body);
   if (modelFailure) {

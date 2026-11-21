@@ -48,8 +48,9 @@ jest.mock('~/server/services/Endpoints/agents', () => ({
 
 jest.mock('~/models', () => ({
   updateFilesUsage: jest.fn(),
+  getAgentWithVersionCount: jest.fn(),
 }));
-const { updateFilesUsage } = require('~/models');
+const { updateFilesUsage, getAgentWithVersionCount } = require('~/models');
 
 const mockGetEndpointsConfig = jest.fn();
 jest.mock('~/server/services/Config', () => ({
@@ -84,6 +85,35 @@ const createRes = () => ({
 describe('buildEndpointOption - defaultParamsEndpoint parsing', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('keeps the authenticated social recipient when the enforced spec names the master', async () => {
+    getAgentWithVersionCount.mockResolvedValue({ provider: 'openAI', model: 'gpt-6-luna' });
+    mockAgentBuildOptions.mockImplementationOnce((_req, endpoint, parsedBody) => ({
+      ...parsedBody,
+      endpoint,
+      agent: Promise.resolve({ id: 'staff' }),
+    }));
+    const req = createReq(
+      { endpoint: 'agents', agent_id: 'staff' },
+      {
+        modelSpecs: {
+          enforce: true,
+          list: [{ name: 'default', preset: { endpoint: 'agents', agent_id: 'master' } }],
+        },
+      },
+    );
+    req.baseUrl = '/api/agents/chat';
+    req.user = { provider: 'leaf' };
+    req._isAgentTrigger = true;
+    req._isSocialAgentTrigger = true;
+    req.socialAuthorizedAgentModel = { provider: 'openAI', model: 'gpt-6-luna' };
+    const res = createRes();
+    const next = jest.fn();
+    await buildEndpointOption(req, res, next);
+    expect(getAgentWithVersionCount).toHaveBeenCalledWith({ id: 'master' });
+    expect(mockAgentBuildOptions.mock.calls[0][2].agent_id).toBe('staff');
+    expect(next).toHaveBeenCalledTimes(1);
   });
 
   it('should pass defaultParamsEndpoint to parseCompactConvo and preserve maxOutputTokens', async () => {

@@ -28,13 +28,23 @@ export function enforcedModelSelectionError(
   specs: TSpecsConfig | undefined,
   selection: Selection,
   authorizedAgentModel?: AuthorizedAgentModel,
+  defaultAgentModel?: AuthorizedAgentModel,
 ): string | undefined {
   if (specs?.enforce !== true || specs.list?.length !== 1) return 'LEAF_MODEL_POLICY_REQUIRED';
   const spec = specs.list[0];
-  if (!spec.preset.model || !spec.preset.endpoint || spec.preset.agent_id)
+  const agentPreset = spec.preset.endpoint === 'agents' && !!spec.preset.agent_id;
+  const expectedProvider = agentPreset
+    ? defaultAgentModel?.provider
+    : resolveModelSpecEndpoint(spec);
+  const expectedModel = agentPreset ? defaultAgentModel?.model : spec.preset.model;
+  if (
+    !spec.preset.endpoint ||
+    !expectedModel ||
+    !expectedProvider ||
+    (spec.preset.agent_id && !agentPreset)
+  )
     return 'LEAF_MODEL_POLICY_REQUIRED';
   if (selection.endpoint === 'agents') {
-    const expectedProvider = resolveModelSpecEndpoint(spec);
     const storedProvider = authorizedAgentModel?.provider;
     const storedModel = authorizedAgentModel?.model;
     if (
@@ -45,7 +55,7 @@ export function enforcedModelSelectionError(
       typeof storedModel !== 'string' ||
       !storedModel ||
       storedProvider.toLowerCase() !== expectedProvider.toLowerCase() ||
-      storedModel !== spec.preset.model
+      storedModel !== expectedModel
     ) {
       return 'LEAF_MODEL_SELECTION_DENIED';
     }

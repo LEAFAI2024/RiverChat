@@ -1,5 +1,5 @@
 import type { TSpecsConfig } from 'librechat-data-provider';
-import { leafModelSelectionError } from './models';
+import { enforcedModelSelectionError, leafModelSelectionError } from './models';
 
 const specs: TSpecsConfig = {
   enforce: true,
@@ -15,6 +15,21 @@ const specs: TSpecsConfig = {
 const selection = { spec: 'synthetic-managed', endpoint: 'openAI', model: 'synthetic-chat' };
 
 describe('server-owned LEAF model selection; synthetic config values only', () => {
+  test('social recipient uses the model of the server configured default agent', () => {
+    const agentSpecs = {
+      ...specs,
+      list: [{ ...specs.list[0], preset: { endpoint: 'agents', agent_id: 'master' } }],
+    };
+    const request = { endpoint: 'agents', agent_id: 'staff' };
+    const approved = { provider: 'openAI', model: 'synthetic-chat' };
+    expect(enforcedModelSelectionError(agentSpecs, request, approved, approved)).toBeUndefined();
+    expect(
+      enforcedModelSelectionError(agentSpecs, request, { ...approved, model: 'other' }, approved),
+    ).toBe('LEAF_MODEL_SELECTION_DENIED');
+    expect(enforcedModelSelectionError(agentSpecs, request, approved)).toBe(
+      'LEAF_MODEL_POLICY_REQUIRED',
+    );
+  });
   test('native providers do not inherit LEAF policy', () => {
     expect(leafModelSelectionError('local', undefined, selection)).toBeUndefined();
   });
@@ -52,11 +67,11 @@ describe('server-owned LEAF model selection; synthetic config values only', () =
       leafModelSelectionError('leaf', specs, { ...selection, model: 'stale-client-model' }),
     ).toBeUndefined();
   });
-  test('a stored-agent specification is not claimed enforced by this direct-model gate', () => {
+  test('a stored-agent specification rejects a direct-model selection', () => {
     const agents = {
       ...specs,
       list: [{ ...specs.list[0], preset: { endpoint: 'agents', agent_id: 'synthetic-agent' } }],
     };
-    expect(leafModelSelectionError('leaf', agents, selection)).toBe('LEAF_MODEL_POLICY_REQUIRED');
+    expect(leafModelSelectionError('leaf', agents, selection)).toBe('LEAF_MODEL_SELECTION_DENIED');
   });
 });

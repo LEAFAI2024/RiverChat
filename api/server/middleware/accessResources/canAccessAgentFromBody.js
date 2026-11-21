@@ -192,7 +192,10 @@ const canAccessAgentFromBody = (options) => {
   return async (req, res, next) => {
     try {
       const { endpoint, agent_id } = req.body;
-      let agentId = resolveEnforcedAgentId(req, endpoint) ?? agent_id;
+      let agentId =
+        req._isSocialAgentTrigger === true
+          ? agent_id
+          : (resolveEnforcedAgentId(req, endpoint) ?? agent_id);
 
       if (!isAgentsEndpoint(endpoint)) {
         agentId = Constants.EPHEMERAL_AGENT_ID;
