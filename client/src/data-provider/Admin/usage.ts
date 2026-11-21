@@ -6,6 +6,8 @@ import type { AdminUsageQuery, AdminUsageSnapshot } from 'librechat-data-provide
 const amountSchema = z.number().finite().nonnegative();
 const nullableText = z.string().nullable();
 const modelCallSchema = z.object({
+  tenantId: nullableText,
+  userId: nullableText,
   clientRequestId: nullableText,
   capabilityHubRunId: nullableText,
   modelCallRunId: z.string().min(1),
@@ -21,8 +23,11 @@ const modelCallSchema = z.object({
   outputTokens: amountSchema,
   estimatedCostUsd: amountSchema.nullable(),
   costBasis: z.enum(['configured_rate_estimate', 'unpriced']).nullable(),
+  attributionConflict: z.boolean(),
 });
 const jobSchema = z.object({
+  tenantId: nullableText,
+  userId: nullableText,
   capabilityHubRunId: z.string().min(1),
   conversationId: nullableText,
   modelCallCount: z.number().int().nonnegative(),

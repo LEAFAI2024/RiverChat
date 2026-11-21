@@ -245,6 +245,7 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
         user: userId,
         conversationId: 'attributed-call',
         capabilityHubRunId: 'job-priced',
+        clientRequestId: 'request-priced',
         tokenType: 'completion',
         model: 'gpt-6.1-luna',
         moduleCode: 'agent.general',
@@ -572,9 +573,11 @@ it('runs only the model-call facet for a selected job detail page', async () => 
       },
     });
     const pipeline = aggregateSpy.mock.calls[0]?.[0] as unknown as Array<Record<string, unknown>>;
-    const facets = pipeline[2]?.$facet as Record<string, unknown>;
+    const facetStage = pipeline.find((stage) => stage.$facet != null);
+    const facets = facetStage?.$facet as Record<string, unknown>;
     expect(Object.keys(facets)).toEqual(['modelCalls']);
     expect(pipeline[1]?.$set).not.toHaveProperty('__day');
+    expect(pipeline.some((stage) => stage.$setWindowFields != null)).toBe(true);
   } finally {
     aggregateSpy.mockRestore();
   }
@@ -620,9 +623,11 @@ it('runs only the model-call-job facet for a selected job-list page', async () =
       },
     });
     const pipeline = aggregateSpy.mock.calls[0]?.[0] as unknown as Array<Record<string, unknown>>;
-    const facets = pipeline[2]?.$facet as Record<string, unknown>;
+    const facetStage = pipeline.find((stage) => stage.$facet != null);
+    const facets = facetStage?.$facet as Record<string, unknown>;
     expect(Object.keys(facets)).toEqual(['modelCallJobs']);
     expect(pipeline[1]?.$set).not.toHaveProperty('__day');
+    expect(pipeline.some((stage) => stage.$setWindowFields != null)).toBe(true);
   } finally {
     aggregateSpy.mockRestore();
   }

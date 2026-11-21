@@ -2,6 +2,10 @@ export interface AdminUsageQuery {
   view?: 'overview' | 'model_calls' | 'model_call_jobs';
   from: string;
   to: string;
+  usageTenantId?: string;
+  usageTenantUnscoped?: boolean;
+  usageUserId?: string;
+  usageUserUnassigned?: boolean;
   userId?: string;
   model?: string;
   groupId?: string;
@@ -38,6 +42,8 @@ export interface AdminUsageAmount {
 }
 
 export interface AdminUsageModelCall {
+  tenantId: string | null;
+  userId: string | null;
   clientRequestId: string | null;
   capabilityHubRunId: string | null;
   modelCallRunId: string;
@@ -53,6 +59,7 @@ export interface AdminUsageModelCall {
   outputTokens: number;
   estimatedCostUsd: number | null;
   costBasis: 'configured_rate_estimate' | 'unpriced' | null;
+  attributionConflict: boolean;
 }
 
 export interface AdminUsageSourceBreakdown extends AdminUsageAmount {
@@ -65,6 +72,8 @@ export interface AdminUsageSourceBreakdown extends AdminUsageAmount {
 }
 
 export interface AdminUsageModelCallJob {
+  tenantId: string | null;
+  userId: string | null;
   capabilityHubRunId: string;
   conversationId: string | null;
   modelCallCount: number;

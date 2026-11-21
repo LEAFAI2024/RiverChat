@@ -14,6 +14,10 @@ export interface UsageMetricsQuery {
   scope: UsageMetricsScope;
   from: Date;
   to: Date;
+  usageTenantId?: string;
+  usageTenantUnscoped?: boolean;
+  usageUserId?: string;
+  usageUserUnassigned?: boolean;
   userId?: string;
   model?: string;
   groupId?: string;
@@ -109,6 +113,8 @@ export interface UsageMetricsCapabilityExecution extends UsageMetricsAmount {
 }
 
 export interface UsageMetricsModelCall {
+  tenantId: string | null;
+  userId: string | null;
   clientRequestId: string | null;
   capabilityHubRunId: string | null;
   modelCallRunId: string;
@@ -124,6 +130,7 @@ export interface UsageMetricsModelCall {
   outputTokens: number;
   estimatedCostUsd: number | null;
   costBasis: 'configured_rate_estimate' | 'unpriced' | null;
+  attributionConflict: boolean;
 }
 
 export interface UsageMetricsSourceBreakdown {
@@ -142,6 +149,8 @@ export interface UsageMetricsSourceBreakdown {
 }
 
 export interface UsageMetricsModelCallJob {
+  tenantId: string | null;
+  userId: string | null;
   capabilityHubRunId: string;
   conversationId: string | null;
   modelCallCount: number;
@@ -308,6 +317,8 @@ interface UsageMetricsFacets {
     capabilityHubRunId: string | null;
     modelCallRunId: string;
     modelCallSeq: number;
+    tenantId: string | null;
+    userId: string | null;
     provider: string | null;
     usageType: string | null;
     moduleCode: string;
@@ -320,8 +331,12 @@ interface UsageMetricsFacets {
     estimatedCostUsd: number;
     costBasis: string | null;
     unpricedRows: number;
+    attributionConflict: number;
+    jobAttributionConflict: number;
   }>;
   modelCallJobs: Array<{
+    tenantId: string | null;
+    userId: string | null;
     capabilityHubRunId: string;
     conversationId: string | null;
     modelCallCount: number;
@@ -398,6 +413,29 @@ export function createUsageMetricsMethods(
     } else {
       throw new Error('USAGE_METRICS_TENANT_SCOPE_REQUIRED');
     }
+    if (query.usageTenantId) {
+      if (query.scope.kind === 'legacy_unscoped' || query.usageTenantUnscoped) {
+        throw new Error('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
+      }
+      if (query.scope.kind === 'tenant' && query.scope.tenantId !== query.usageTenantId) {
+        throw new Error('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
+      }
+      tenantMatch = { tenantId: query.usageTenantId };
+      userTenantMatch = { tenantId: query.usageTenantId };
+    }
+    if (query.usageTenantUnscoped) {
+      if (query.scope.kind === 'tenant') {
+        throw new Error('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
+      }
+      tenantMatch =
+        query.scope.kind === 'legacy_unscoped'
+          ? { tenantId: { $exists: false } }
+          : { $or: [{ tenantId: null }, { tenantId: { $exists: false } }] };
+      userTenantMatch = { ...tenantMatch };
+    }
+    if (query.usageUserId && query.usageUserUnassigned) {
+      throw new Error('USAGE_METRICS_USER_SCOPE_MISMATCH');
+    }
     if (
       !(query.from instanceof Date) ||
       Number.isNaN(query.from.getTime()) ||
@@ -424,6 +462,15 @@ export function createUsageMetricsMethods(
       }
       match.user = new mongoose.Types.ObjectId(query.userId);
     }
+    if (query.usageUserId) {
+      if (!mongoose.isObjectIdOrHexString(query.usageUserId)) {
+        throw new Error('USAGE_METRICS_USER_ID_INVALID');
+      }
+      match.user = new mongoose.Types.ObjectId(query.usageUserId);
+    }
+    if (query.usageUserUnassigned) {
+      match.user = null;
+    }
     if (query.model) {
       match.model = query.model;
     }
@@ -443,7 +490,11 @@ export function createUsageMetricsMethods(
     if (query.subjectId) {
       match.subjectId = query.subjectId;
     }
-    if (query.capabilityHubRunId) {
+    if (
+      query.capabilityHubRunId &&
+      query.view !== 'model_calls' &&
+      query.view !== 'model_call_jobs'
+    ) {
       match.capabilityHubRunId = query.capabilityHubRunId;
     }
     if (query.clientRequestId) {
@@ -573,6 +624,8 @@ export function createUsageMetricsMethods(
       });
     }
 
+    // Keep the date match before the window to bound the scan. If a call's cost row is
+    // outside the selected period, its remaining rows stay unknown instead of implying zero.
     const pipeline: PipelineStage[] = [
       { $match: match },
       {
@@ -632,6 +685,8 @@ export function createUsageMetricsMethods(
       {
         $setWindowFields: {
           partitionBy: {
+            tenantId: { $ifNull: ['$tenantId', null] },
+            user: { $ifNull: ['$user', null] },
             hasCallId: {
               $and: [
                 { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
@@ -673,16 +728,116 @@ export function createUsageMetricsMethods(
               $max: {
                 $cond: [{ $isNumber: '$estimatedCallCostUsd' }, '$estimatedCallCostUsd', null],
               },
+              window: { documents: ['unbounded', 'unbounded'] },
             },
             __callHasConfiguredCostBasis: {
               $max: {
                 $cond: [{ $eq: ['$costBasis', 'configured_rate_estimate'] }, 1, 0],
               },
+              window: { documents: ['unbounded', 'unbounded'] },
             },
             __callHasUnpricedCostBasis: {
               $max: { $cond: [{ $eq: ['$costBasis', 'unpriced'] }, 1, 0] },
+              window: { documents: ['unbounded', 'unbounded'] },
             },
-            __callLegacyEstimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+            __callLegacyEstimatedCostUsd: {
+              $sum: '$__estimatedCostUsd',
+              window: { documents: ['unbounded', 'unbounded'] },
+            },
+            __callSourceSignatures: {
+              $addToSet: {
+                moduleCode: {
+                  $cond: [
+                    {
+                      $and: [
+                        { $eq: [{ $type: '$moduleCode' }, 'string'] },
+                        { $ne: ['$moduleCode', ''] },
+                      ],
+                    },
+                    '$moduleCode',
+                    'unclassified',
+                  ],
+                },
+                actionCode: {
+                  $cond: [
+                    {
+                      $and: [
+                        { $eq: [{ $type: '$actionCode' }, 'string'] },
+                        { $ne: ['$actionCode', ''] },
+                      ],
+                    },
+                    '$actionCode',
+                    'unclassified',
+                  ],
+                },
+              },
+              window: { documents: ['unbounded', 'unbounded'] },
+            },
+            __callAttributionSignatures: {
+              $addToSet: {
+                moduleCode: { $ifNull: ['$moduleCode', null] },
+                actionCode: { $ifNull: ['$actionCode', null] },
+                groupId: { $ifNull: ['$groupId', null] },
+                groupScopeType: { $ifNull: ['$groupScopeType', null] },
+                conversationId: { $ifNull: ['$conversationId', null] },
+                capabilityHubRunId: { $ifNull: ['$capabilityHubRunId', null] },
+                clientRequestId: { $ifNull: ['$clientRequestId', null] },
+                capabilityId: { $ifNull: ['$capabilityId', null] },
+                capabilityExecutionId: { $ifNull: ['$capabilityExecutionId', null] },
+                operationId: { $ifNull: ['$operationId', null] },
+                subjectType: { $ifNull: ['$subjectType', null] },
+                subjectId: { $ifNull: ['$subjectId', null] },
+                context: { $ifNull: ['$context', null] },
+                model: { $ifNull: ['$model', null] },
+                provider: { $ifNull: ['$provider', null] },
+                usageType: { $ifNull: ['$usage_type', null] },
+              },
+              window: { documents: ['unbounded', 'unbounded'] },
+            },
+            __callJobIds: {
+              $addToSet: { $ifNull: ['$capabilityHubRunId', null] },
+              window: { documents: ['unbounded', 'unbounded'] },
+            },
+            __callEstimateMin: {
+              $min: {
+                $cond: [{ $isNumber: '$estimatedCallCostUsd' }, '$estimatedCallCostUsd', null],
+              },
+              window: { documents: ['unbounded', 'unbounded'] },
+            },
+            __callEstimateMax: {
+              $max: {
+                $cond: [{ $isNumber: '$estimatedCallCostUsd' }, '$estimatedCallCostUsd', null],
+              },
+              window: { documents: ['unbounded', 'unbounded'] },
+            },
+          },
+        },
+      },
+      {
+        $set: {
+          __callHasSourceConflict: {
+            $cond: [{ $gt: [{ $size: '$__callSourceSignatures' }, 1] }, 1, 0],
+          },
+          __callHasJobConflict: {
+            $cond: [{ $gt: [{ $size: '$__callJobIds' }, 1] }, 1, 0],
+          },
+          __callHasAttributionConflict: {
+            $cond: [
+              {
+                $or: [
+                  { $gt: [{ $size: '$__callAttributionSignatures' }, 1] },
+                  {
+                    $and: [
+                      { $eq: ['$__callHasConfiguredCostBasis', 1] },
+                      { $eq: ['$__callHasUnpricedCostBasis', 1] },
+                    ],
+                  },
+                  { $ne: ['$__callEstimateMin', '$__callEstimateMax'] },
+                ],
+              },
+              1,
+              0,
+            ],
           },
         },
       },
@@ -690,65 +845,77 @@ export function createUsageMetricsMethods(
         $set: {
           __canonicalEstimatedCostUsd: {
             $cond: [
-              {
-                $and: [
-                  { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
-                  { $ne: ['$modelCallRunId', ''] },
-                  { $isNumber: '$modelCallSeq' },
-                ],
-              },
+              { $eq: ['$__callHasAttributionConflict', 1] },
+              0,
               {
                 $cond: [
-                  { $eq: ['$__callHasConfiguredCostBasis', 1] },
                   {
-                    $cond: [
-                      {
-                        $and: [
-                          { $eq: ['$__callRowNumber', 1] },
-                          { $isNumber: '$__callEstimateUsd' },
-                        ],
-                      },
-                      '$__callEstimateUsd',
-                      0,
+                    $and: [
+                      { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                      { $ne: ['$modelCallRunId', ''] },
+                      { $isNumber: '$modelCallSeq' },
                     ],
                   },
                   {
                     $cond: [
-                      { $eq: ['$__callHasUnpricedCostBasis', 1] },
-                      0,
+                      { $eq: ['$__callHasConfiguredCostBasis', 1] },
                       {
                         $cond: [
-                          { $eq: ['$__callRowNumber', 1] },
-                          '$__callLegacyEstimatedCostUsd',
+                          {
+                            $and: [
+                              { $eq: ['$__callRowNumber', 1] },
+                              { $isNumber: '$__callEstimateUsd' },
+                            ],
+                          },
+                          '$__callEstimateUsd',
                           0,
                         ],
                       },
+                      {
+                        $cond: [
+                          { $eq: ['$__callHasUnpricedCostBasis', 1] },
+                          0,
+                          {
+                            $cond: [
+                              { $eq: ['$__callRowNumber', 1] },
+                              '$__callLegacyEstimatedCostUsd',
+                              0,
+                            ],
+                          },
+                        ],
+                      },
                     ],
                   },
+                  '$__estimatedCostUsd',
                 ],
               },
-              '$__estimatedCostUsd',
             ],
           },
           __unpriced: {
             $cond: [
-              {
-                $and: [
-                  { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
-                  { $ne: ['$modelCallRunId', ''] },
-                  { $isNumber: '$modelCallSeq' },
-                ],
-              },
+              { $eq: ['$__callHasAttributionConflict', 1] },
+              1,
               {
                 $cond: [
-                  { $eq: ['$__callHasConfiguredCostBasis', 1] },
-                  { $cond: [{ $isNumber: '$__callEstimateUsd' }, 0, 1] },
                   {
-                    $cond: [{ $eq: ['$__callHasUnpricedCostBasis', 1] }, 1, '$__unpriced'],
+                    $and: [
+                      { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                      { $ne: ['$modelCallRunId', ''] },
+                      { $isNumber: '$modelCallSeq' },
+                    ],
                   },
+                  {
+                    $cond: [
+                      { $eq: ['$__callHasConfiguredCostBasis', 1] },
+                      { $cond: [{ $isNumber: '$__callEstimateUsd' }, 0, 1] },
+                      {
+                        $cond: [{ $eq: ['$__callHasUnpricedCostBasis', 1] }, 1, '$__unpriced'],
+                      },
+                    ],
+                  },
+                  '$__unpriced',
                 ],
               },
-              '$__unpriced',
             ],
           },
         },
@@ -1124,6 +1291,8 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: {
+                  tenantId: { $ifNull: ['$tenantId', null] },
+                  user: { $ifNull: ['$user', null] },
                   capabilityId: { $ifNull: ['$capabilityId', 'unclassified'] },
                   operationId: '$operationId',
                 },
@@ -1257,28 +1426,64 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: {
+                  tenantId: { $ifNull: ['$tenantId', null] },
+                  user: { $ifNull: ['$user', null] },
                   moduleCode: {
                     $cond: [
                       {
                         $and: [
-                          { $eq: [{ $type: '$moduleCode' }, 'string'] },
-                          { $ne: ['$moduleCode', ''] },
+                          {
+                            $and: [
+                              { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                              { $ne: ['$modelCallRunId', ''] },
+                              { $isNumber: '$modelCallSeq' },
+                            ],
+                          },
+                          { $eq: ['$__callHasSourceConflict', 1] },
                         ],
                       },
-                      '$moduleCode',
                       'unclassified',
+                      {
+                        $cond: [
+                          {
+                            $and: [
+                              { $eq: [{ $type: '$moduleCode' }, 'string'] },
+                              { $ne: ['$moduleCode', ''] },
+                            ],
+                          },
+                          '$moduleCode',
+                          'unclassified',
+                        ],
+                      },
                     ],
                   },
                   actionCode: {
                     $cond: [
                       {
                         $and: [
-                          { $eq: [{ $type: '$actionCode' }, 'string'] },
-                          { $ne: ['$actionCode', ''] },
+                          {
+                            $and: [
+                              { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                              { $ne: ['$modelCallRunId', ''] },
+                              { $isNumber: '$modelCallSeq' },
+                            ],
+                          },
+                          { $eq: ['$__callHasSourceConflict', 1] },
                         ],
                       },
-                      '$actionCode',
                       'unclassified',
+                      {
+                        $cond: [
+                          {
+                            $and: [
+                              { $eq: [{ $type: '$actionCode' }, 'string'] },
+                              { $ne: ['$actionCode', ''] },
+                            ],
+                          },
+                          '$actionCode',
+                          'unclassified',
+                        ],
+                      },
                     ],
                   },
                   hasModelCall: {
@@ -1330,6 +1535,7 @@ export function createUsageMetricsMethods(
                 },
                 configuredCallCostUsd: { $max: '$estimatedCallCostUsd' },
                 legacyEstimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                attributionConflicts: { $max: '$__callHasAttributionConflict' },
                 costBases: { $addToSet: '$costBasis' },
                 inputTokens: {
                   $sum: {
@@ -1349,18 +1555,24 @@ export function createUsageMetricsMethods(
               $set: {
                 estimatedCostUsd: {
                   $cond: [
-                    {
-                      $and: [
-                        { $in: ['configured_rate_estimate', '$costBases'] },
-                        { $isNumber: '$configuredCallCostUsd' },
-                      ],
-                    },
-                    '$configuredCallCostUsd',
+                    { $gt: ['$attributionConflicts', 0] },
+                    0,
                     {
                       $cond: [
-                        { $in: ['configured_rate_estimate', '$costBases'] },
-                        0,
-                        '$legacyEstimatedCostUsd',
+                        {
+                          $and: [
+                            { $in: ['configured_rate_estimate', '$costBases'] },
+                            { $isNumber: '$configuredCallCostUsd' },
+                          ],
+                        },
+                        '$configuredCallCostUsd',
+                        {
+                          $cond: [
+                            { $in: ['configured_rate_estimate', '$costBases'] },
+                            0,
+                            '$legacyEstimatedCostUsd',
+                          ],
+                        },
                       ],
                     },
                   ],
@@ -1372,6 +1584,7 @@ export function createUsageMetricsMethods(
                         '$_id.hasModelCall',
                         {
                           $or: [
+                            { $gt: ['$attributionConflicts', 0] },
                             { $in: ['unpriced', '$costBases'] },
                             { $gt: ['$unpricedRows', 0] },
                             {
@@ -1433,6 +1646,19 @@ export function createUsageMetricsMethods(
           ],
           modelCalls: [
             ...groupFilter,
+            ...(query.capabilityHubRunId
+              ? [
+                  {
+                    $match:
+                      query.capabilityHubRunId === 'unattributed'
+                        ? { __callHasJobConflict: 1 }
+                        : {
+                            capabilityHubRunId: query.capabilityHubRunId,
+                            __callHasJobConflict: 0,
+                          },
+                  },
+                ]
+              : []),
             {
               $match: {
                 modelCallRunId: { $type: 'string', $ne: '' },
@@ -1441,36 +1667,56 @@ export function createUsageMetricsMethods(
             },
             {
               $group: {
-                _id: { runId: '$modelCallRunId', seq: '$modelCallSeq' },
+                _id: {
+                  tenantId: { $ifNull: ['$tenantId', null] },
+                  user: { $ifNull: ['$user', null] },
+                  runId: '$modelCallRunId',
+                  seq: '$modelCallSeq',
+                },
                 clientRequestId: { $first: '$clientRequestId' },
                 capabilityHubRunId: { $first: '$capabilityHubRunId' },
+                jobAttributionConflict: { $max: '$__callHasJobConflict' },
+                attributionConflict: { $max: '$__callHasAttributionConflict' },
+                sourceConflict: { $max: '$__callHasSourceConflict' },
                 provider: { $first: '$provider' },
                 usageType: { $first: '$usage_type' },
                 moduleCode: {
                   $first: {
                     $cond: [
+                      { $eq: ['$__callHasSourceConflict', 1] },
+                      'unclassified',
                       {
-                        $and: [
-                          { $eq: [{ $type: '$moduleCode' }, 'string'] },
-                          { $ne: ['$moduleCode', ''] },
+                        $cond: [
+                          {
+                            $and: [
+                              { $eq: [{ $type: '$moduleCode' }, 'string'] },
+                              { $ne: ['$moduleCode', ''] },
+                            ],
+                          },
+                          '$moduleCode',
+                          'unclassified',
                         ],
                       },
-                      '$moduleCode',
-                      'unclassified',
                     ],
                   },
                 },
                 actionCode: {
                   $first: {
                     $cond: [
+                      { $eq: ['$__callHasSourceConflict', 1] },
+                      'unclassified',
                       {
-                        $and: [
-                          { $eq: [{ $type: '$actionCode' }, 'string'] },
-                          { $ne: ['$actionCode', ''] },
+                        $cond: [
+                          {
+                            $and: [
+                              { $eq: [{ $type: '$actionCode' }, 'string'] },
+                              { $ne: ['$actionCode', ''] },
+                            ],
+                          },
+                          '$actionCode',
+                          'unclassified',
                         ],
                       },
-                      '$actionCode',
-                      'unclassified',
                     ],
                   },
                 },
@@ -1497,17 +1743,29 @@ export function createUsageMetricsMethods(
               $set: {
                 estimatedCostUsd: {
                   $cond: [
-                    { $in: ['configured_rate_estimate', '$costBases'] },
-                    '$configuredCallCostUsd',
-                    '$legacyEstimatedCostUsd',
+                    { $gt: ['$attributionConflict', 0] },
+                    0,
+                    {
+                      $cond: [
+                        { $in: ['configured_rate_estimate', '$costBases'] },
+                        '$configuredCallCostUsd',
+                        '$legacyEstimatedCostUsd',
+                      ],
+                    },
                   ],
                 },
                 unpricedRows: {
                   $cond: [
                     {
-                      $and: [
-                        { $in: ['configured_rate_estimate', '$costBases'] },
-                        { $not: [{ $isNumber: '$configuredCallCostUsd' }] },
+                      $or: [
+                        { $gt: ['$attributionConflict', 0] },
+                        { $gt: ['$jobAttributionConflict', 0] },
+                        {
+                          $and: [
+                            { $in: ['configured_rate_estimate', '$costBases'] },
+                            { $not: [{ $isNumber: '$configuredCallCostUsd' }] },
+                          ],
+                        },
                       ],
                     },
                     { $max: ['$unpricedRows', 1] },
@@ -1516,16 +1774,41 @@ export function createUsageMetricsMethods(
                 },
               },
             },
-            { $sort: { createdAt: -1, '_id.runId': -1, '_id.seq': -1 } },
+            {
+              $sort: {
+                createdAt: -1,
+                '_id.runId': -1,
+                '_id.seq': -1,
+                '_id.tenantId': 1,
+                '_id.user': 1,
+              },
+            },
             { $skip: modelCallPage * modelCallPageSize },
             { $limit: modelCallPageSize + 1 },
             {
               $project: {
                 _id: 0,
                 clientRequestId: { $ifNull: ['$clientRequestId', null] },
-                capabilityHubRunId: { $ifNull: ['$capabilityHubRunId', null] },
+                capabilityHubRunId: {
+                  $cond: [
+                    { $gt: ['$jobAttributionConflict', 0] },
+                    null,
+                    { $ifNull: ['$capabilityHubRunId', null] },
+                  ],
+                },
                 modelCallRunId: '$_id.runId',
                 modelCallSeq: '$_id.seq',
+                tenantId: {
+                  $convert: {
+                    input: '$_id.tenantId',
+                    to: 'string',
+                    onError: null,
+                    onNull: null,
+                  },
+                },
+                userId: {
+                  $convert: { input: '$_id.user', to: 'string', onError: null, onNull: null },
+                },
                 provider: { $ifNull: ['$provider', null] },
                 usageType: { $ifNull: ['$usageType', null] },
                 moduleCode: { $ifNull: ['$moduleCode', 'unclassified'] },
@@ -1536,8 +1819,16 @@ export function createUsageMetricsMethods(
                 inputTokens: 1,
                 outputTokens: 1,
                 estimatedCostUsd: 1,
-                costBasis: { $arrayElemAt: ['$costBases', 0] },
+                costBasis: {
+                  $cond: [
+                    { $gt: ['$attributionConflict', 0] },
+                    'unpriced',
+                    { $arrayElemAt: ['$costBases', 0] },
+                  ],
+                },
                 unpricedRows: 1,
+                attributionConflict: 1,
+                jobAttributionConflict: 1,
               },
             },
           ],
@@ -1545,18 +1836,37 @@ export function createUsageMetricsMethods(
             ...groupFilter,
             {
               $match: {
-                capabilityHubRunId: { $type: 'string', $ne: '' },
-                modelCallRunId: { $type: 'string', $ne: '' },
-                modelCallSeq: { $type: 'number' },
+                $expr: {
+                  $and: [
+                    { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                    { $ne: ['$modelCallRunId', ''] },
+                    { $isNumber: '$modelCallSeq' },
+                    {
+                      $or: [
+                        {
+                          $and: [
+                            { $eq: [{ $type: '$capabilityHubRunId' }, 'string'] },
+                            { $ne: ['$capabilityHubRunId', ''] },
+                          ],
+                        },
+                        { $eq: ['$__callHasJobConflict', 1] },
+                      ],
+                    },
+                  ],
+                },
               },
             },
             {
               $group: {
                 _id: {
-                  capabilityHubRunId: '$capabilityHubRunId',
+                  tenantId: { $ifNull: ['$tenantId', null] },
+                  user: { $ifNull: ['$user', null] },
                   runId: '$modelCallRunId',
                   seq: '$modelCallSeq',
                 },
+                capabilityHubRunId: { $first: '$capabilityHubRunId' },
+                jobAttributionConflict: { $max: '$__callHasJobConflict' },
+                attributionConflict: { $max: '$__callHasAttributionConflict' },
                 conversationId: { $first: '$conversationId' },
                 inputTokens: {
                   $sum: {
@@ -1577,19 +1887,38 @@ export function createUsageMetricsMethods(
             },
             {
               $set: {
+                reportedJobId: {
+                  $cond: [
+                    { $gt: ['$jobAttributionConflict', 0] },
+                    'unattributed',
+                    '$capabilityHubRunId',
+                  ],
+                },
                 estimatedCostUsd: {
                   $cond: [
-                    { $in: ['configured_rate_estimate', '$costBases'] },
-                    '$configuredCallCostUsd',
-                    '$legacyEstimatedCostUsd',
+                    { $gt: ['$attributionConflict', 0] },
+                    0,
+                    {
+                      $cond: [
+                        { $in: ['configured_rate_estimate', '$costBases'] },
+                        '$configuredCallCostUsd',
+                        '$legacyEstimatedCostUsd',
+                      ],
+                    },
                   ],
                 },
                 unpricedRows: {
                   $cond: [
                     {
-                      $and: [
-                        { $in: ['configured_rate_estimate', '$costBases'] },
-                        { $not: [{ $isNumber: '$configuredCallCostUsd' }] },
+                      $or: [
+                        { $gt: ['$attributionConflict', 0] },
+                        { $gt: ['$jobAttributionConflict', 0] },
+                        {
+                          $and: [
+                            { $in: ['configured_rate_estimate', '$costBases'] },
+                            { $not: [{ $isNumber: '$configuredCallCostUsd' }] },
+                          ],
+                        },
                       ],
                     },
                     { $max: ['$unpricedRows', 1] },
@@ -1598,9 +1927,22 @@ export function createUsageMetricsMethods(
                 },
               },
             },
+            ...(query.capabilityHubRunId
+              ? [
+                  {
+                    $match: {
+                      reportedJobId: query.capabilityHubRunId,
+                    },
+                  },
+                ]
+              : []),
             {
               $group: {
-                _id: '$_id.capabilityHubRunId',
+                _id: {
+                  tenantId: '$_id.tenantId',
+                  user: '$_id.user',
+                  capabilityHubRunId: '$reportedJobId',
+                },
                 conversationId: { $first: '$conversationId' },
                 modelCallCount: { $sum: 1 },
                 inputTokens: { $sum: '$inputTokens' },
@@ -1610,7 +1952,12 @@ export function createUsageMetricsMethods(
                   $sum: {
                     $cond: [
                       {
-                        $or: [{ $gt: ['$unpricedRows', 0] }, { $in: ['unpriced', '$costBases'] }],
+                        $or: [
+                          { $gt: ['$unpricedRows', 0] },
+                          { $in: ['unpriced', '$costBases'] },
+                          { $gt: ['$attributionConflict', 0] },
+                          { $gt: ['$jobAttributionConflict', 0] },
+                        ],
                       },
                       1,
                       0,
@@ -1620,13 +1967,31 @@ export function createUsageMetricsMethods(
                 latestCallAt: { $max: '$latestCallAt' },
               },
             },
-            { $sort: { latestCallAt: -1, _id: 1 } },
+            {
+              $sort: {
+                latestCallAt: -1,
+                '_id.capabilityHubRunId': 1,
+                '_id.tenantId': 1,
+                '_id.user': 1,
+              },
+            },
             { $skip: modelCallJobsPage * modelCallPageSize },
             { $limit: modelCallPageSize + 1 },
             {
               $project: {
                 _id: 0,
-                capabilityHubRunId: '$_id',
+                capabilityHubRunId: '$_id.capabilityHubRunId',
+                tenantId: {
+                  $convert: {
+                    input: '$_id.tenantId',
+                    to: 'string',
+                    onError: null,
+                    onNull: null,
+                  },
+                },
+                userId: {
+                  $convert: { input: '$_id.user', to: 'string', onError: null, onNull: null },
+                },
                 conversationId: { $ifNull: ['$conversationId', null] },
                 modelCallCount: 1,
                 inputTokens: 1,
@@ -1649,6 +2014,8 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: {
+                  tenantId: { $ifNull: ['$tenantId', null] },
+                  user: { $ifNull: ['$user', null] },
                   capabilityId: { $ifNull: ['$capabilityId', 'unclassified'] },
                   subjectType: '$subjectType',
                   subjectId: '$subjectId',
@@ -1767,18 +2134,22 @@ export function createUsageMetricsMethods(
 
     let aggregationPipeline = pipeline;
     if (query.view === 'model_calls' || query.view === 'model_call_jobs') {
-      const facetStage = pipeline[pipeline.length - 1] as PipelineStage.Facet;
+      const facetStageIndex = pipeline.length - 1;
+      const facetStage = pipeline[facetStageIndex] as PipelineStage.Facet;
       const normalizeStage = pipeline[1] as PipelineStage.Set;
       const { __day: _unusedDay, ...modelCallNormalization } = normalizeStage.$set;
       const facetKey = query.view === 'model_calls' ? 'modelCalls' : 'modelCallJobs';
       aggregationPipeline = [
         pipeline[0],
         { $set: modelCallNormalization },
+        ...pipeline.slice(2, facetStageIndex),
         { $facet: { [facetKey]: facetStage.$facet[facetKey] } },
       ];
     }
     const [facets] = await Transaction.aggregate<UsageMetricsFacets>(aggregationPipeline).exec();
     const modelCalls = (facets?.modelCalls ?? []).slice(0, modelCallPageSize).map((call) => ({
+      tenantId: call.tenantId,
+      userId: call.userId,
       clientRequestId: call.clientRequestId,
       capabilityHubRunId: call.capabilityHubRunId,
       modelCallRunId: call.modelCallRunId,
@@ -1796,10 +2167,13 @@ export function createUsageMetricsMethods(
         call.costBasis === 'configured_rate_estimate' && call.unpricedRows === 0
           ? amount(call.estimatedCostUsd)
           : null,
-      costBasis: normalizeCostBasis(call.costBasis),
+      costBasis: call.attributionConflict > 0 ? 'unpriced' : normalizeCostBasis(call.costBasis),
+      attributionConflict: call.attributionConflict > 0,
     }));
     const modelCallsHasMore = (facets?.modelCalls ?? []).length > modelCallPageSize;
     const modelCallJobs = (facets?.modelCallJobs ?? []).slice(0, modelCallPageSize).map((job) => ({
+      tenantId: job.tenantId,
+      userId: job.userId,
       capabilityHubRunId: job.capabilityHubRunId,
       conversationId: job.conversationId,
       modelCallCount: amount(job.modelCallCount),

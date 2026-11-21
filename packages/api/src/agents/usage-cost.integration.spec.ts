@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createModels, createMethods, tenantStorage } from '@librechat/data-schemas';
+import { createModels, createMethods, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import { createAdminUsageHandlers } from '~/admin/usage';
@@ -347,5 +347,444 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
         ],
       },
     });
+  });
+
+  it('keeps identical call and job IDs separate across tenant and user identities', async () => {
+    const makeRows = (tenantId: string, userId: string, requestId: string, costs: number[]) =>
+      costs.flatMap((cost, seq) =>
+        (['prompt', 'completion'] as const).map((tokenType) => ({
+          tenantId,
+          user: new mongoose.Types.ObjectId(userId),
+          context: 'message',
+          conversationId: 'conversation-shared-job',
+          capabilityHubRunId: 'shared-job-id',
+          clientRequestId: requestId,
+          capabilityId: 'browser.search',
+          capabilityExecutionId: 'execution-search',
+          operationId: 'search',
+          subjectType: 'task',
+          subjectId: 'shared-job-id',
+          moduleCode: 'unclassified',
+          actionCode: 'agent.respond',
+          tokenType,
+          model: 'fixture-model',
+          provider: 'openai',
+          usage_type: 'message',
+          rawAmount: -100,
+          tokenValue: -100,
+          costBasis: 'configured_rate_estimate',
+          modelCallRunId: `model-call-shared-job-id-${seq}`,
+          modelCallSeq: seq,
+          estimatedCallCostUsd: cost,
+          createdAt: new Date(`${FROM}T10:00:00.000Z`),
+        })),
+      );
+    await mongoose.models.Transaction.collection.insertMany([
+      ...makeRows(TENANT_A, userA, 'request-a', [0.0125, 0.0075]),
+      ...makeRows(TENANT_B, userB, 'request-b', [9, 9]),
+    ]);
+
+    const result = await runAsSystem(() =>
+      methods.getUsageMetrics({
+        scope: { kind: 'system' },
+        from: new Date(`${FROM}T00:00:00.000Z`),
+        to: new Date('2026-11-22T00:00:00.000Z'),
+      }),
+    );
+    expect(result.estimatedCostUsd).toBeCloseTo(18.02);
+    expect(result.partialEstimatedCostUsd).toBeCloseTo(18.02);
+    expect(result.breakdowns.sourceBreakdowns).toEqual([
+      expect.objectContaining({
+        estimatedCostUsd: 18.02,
+        partialEstimatedCostUsd: 18.02,
+        modelCalls: 4,
+        unpricedModelCalls: 0,
+      }),
+    ]);
+    expect(result.breakdowns.modelCalls).toHaveLength(4);
+    expect(result.breakdowns.modelCalls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          tenantId: TENANT_A,
+          userId: userA,
+          modelCallRunId: 'model-call-shared-job-id-0',
+          estimatedCostUsd: 0.0125,
+        }),
+        expect.objectContaining({
+          tenantId: TENANT_B,
+          userId: userB,
+          modelCallRunId: 'model-call-shared-job-id-0',
+          estimatedCostUsd: 9,
+        }),
+      ]),
+    );
+    expect(result.breakdowns.modelCallJobs).toHaveLength(2);
+    expect(result.breakdowns.modelCallJobs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          tenantId: TENANT_A,
+          userId: userA,
+          capabilityHubRunId: 'shared-job-id',
+          partialEstimatedCostUsd: 0.02,
+        }),
+        expect.objectContaining({
+          tenantId: TENANT_B,
+          userId: userB,
+          capabilityHubRunId: 'shared-job-id',
+          partialEstimatedCostUsd: 18,
+        }),
+      ]),
+    );
+  });
+
+  it('filters a selected job by its exact tenant and user identity, including unassigned identity', async () => {
+    const callId = 'call-shared-job-identity';
+    const makeRows = (
+      identity: { tenantId?: string; user?: mongoose.Types.ObjectId },
+      estimate: number,
+    ) =>
+      (['prompt', 'completion'] as const).map((tokenType) => ({
+        ...identity,
+        context: 'message',
+        conversationId: `conversation-${estimate}`,
+        capabilityHubRunId: 'job-shared-identity',
+        clientRequestId: `request-${estimate}`,
+        moduleCode: 'browser.search',
+        actionCode: 'browser.search',
+        tokenType,
+        model: 'fixture-model',
+        provider: 'fixture-provider',
+        usage_type: 'message',
+        rawAmount: -100,
+        tokenValue: -100,
+        costBasis: 'configured_rate_estimate',
+        modelCallRunId: callId,
+        modelCallSeq: 0,
+        estimatedCallCostUsd: estimate,
+        createdAt: new Date(`${FROM}T10:00:00.000Z`),
+      }));
+    await mongoose.models.Transaction.collection.insertMany([
+      ...makeRows({ tenantId: TENANT_A, user: new mongoose.Types.ObjectId(userA) }, 0.03),
+      ...makeRows({ tenantId: TENANT_A, user: new mongoose.Types.ObjectId(userB) }, 0.04),
+      ...makeRows({ tenantId: TENANT_A }, 0.05),
+      ...makeRows({}, 0.06),
+    ]);
+
+    const getDetail = (identity: {
+      usageTenantId?: string;
+      usageTenantUnscoped?: boolean;
+      usageUserId?: string;
+      usageUserUnassigned?: boolean;
+    }) =>
+      runAsSystem(() =>
+        methods.getUsageMetrics({
+          scope: { kind: 'system' },
+          from: new Date(`${FROM}T00:00:00.000Z`),
+          to: new Date('2026-11-22T00:00:00.000Z'),
+          ...identity,
+          capabilityHubRunId: 'job-shared-identity',
+          view: 'model_calls',
+        }),
+      );
+
+    const userACalls = await getDetail({ usageTenantId: TENANT_A, usageUserId: userA });
+    expect(userACalls.breakdowns.modelCalls).toEqual([
+      expect.objectContaining({
+        tenantId: TENANT_A,
+        userId: userA,
+        modelCallRunId: callId,
+        estimatedCostUsd: 0.03,
+      }),
+    ]);
+
+    const tenantUnassignedCalls = await getDetail({
+      usageTenantId: TENANT_A,
+      usageUserUnassigned: true,
+    });
+    expect(tenantUnassignedCalls.breakdowns.modelCalls).toEqual([
+      expect.objectContaining({
+        tenantId: TENANT_A,
+        userId: null,
+        modelCallRunId: callId,
+        estimatedCostUsd: 0.05,
+      }),
+    ]);
+
+    const legacyUnassignedCalls = await getDetail({
+      usageTenantUnscoped: true,
+      usageUserUnassigned: true,
+    });
+    expect(legacyUnassignedCalls.breakdowns.modelCalls).toEqual([
+      expect.objectContaining({
+        tenantId: null,
+        userId: null,
+        modelCallRunId: callId,
+        estimatedCostUsd: 0.06,
+      }),
+    ]);
+  });
+
+  it('does not broaden a legacy unscoped detail filter to explicit null tenant rows', async () => {
+    const makeRows = (callId: string, tenantId: string | null | undefined, estimate: number) =>
+      (['prompt', 'completion'] as const).map((tokenType) => ({
+        ...(tenantId === undefined ? {} : { tenantId }),
+        context: 'message',
+        conversationId: `conversation-${callId}`,
+        capabilityHubRunId: 'job-legacy-scope',
+        clientRequestId: `request-${callId}`,
+        moduleCode: 'browser.search',
+        actionCode: 'browser.search',
+        tokenType,
+        model: 'fixture-model',
+        provider: 'fixture-provider',
+        usage_type: 'message',
+        rawAmount: -100,
+        tokenValue: -100,
+        costBasis: 'configured_rate_estimate',
+        modelCallRunId: callId,
+        modelCallSeq: 0,
+        estimatedCallCostUsd: estimate,
+        createdAt: new Date(`${FROM}T10:00:00.000Z`),
+      }));
+    await mongoose.models.Transaction.collection.insertMany([
+      ...makeRows('call-legacy-tenant-missing', undefined, 0.03),
+      ...makeRows('call-tenant-explicit-null', null, 0.04),
+    ]);
+
+    const result = await tenantStorage.run({ tenantId: undefined }, () =>
+      methods.getUsageMetrics({
+        scope: { kind: 'legacy_unscoped' },
+        from: new Date(`${FROM}T00:00:00.000Z`),
+        to: new Date('2026-11-22T00:00:00.000Z'),
+        usageTenantUnscoped: true,
+        capabilityHubRunId: 'job-legacy-scope',
+        view: 'model_calls',
+      }),
+    );
+
+    expect(result.breakdowns.modelCalls).toEqual([
+      expect.objectContaining({
+        tenantId: null,
+        modelCallRunId: 'call-legacy-tenant-missing',
+        estimatedCostUsd: 0.03,
+      }),
+    ]);
+  });
+
+  it('keeps conflicting source attribution unknown and out of source cost totals', async () => {
+    const conflictCall = 'call-attribution-conflict';
+    const knownCall = 'call-known-after-conflict';
+    const makeRows = (
+      callId: string,
+      estimate: number,
+      source: { moduleCode: string; actionCode: string; groupId: string; groupScopeType: string },
+      capabilityHubRunId = 'job-attribution-check',
+    ) =>
+      (['prompt', 'completion'] as const).map((tokenType) => ({
+        tenantId: TENANT_A,
+        user: new mongoose.Types.ObjectId(userA),
+        context: 'message',
+        conversationId: `conversation-${callId}`,
+        capabilityHubRunId,
+        clientRequestId: `request-${callId}`,
+        capabilityId: 'browser.search',
+        capabilityExecutionId: 'execution-search',
+        operationId: 'search',
+        subjectType: 'task',
+        subjectId: `subject-${callId}`,
+        ...source,
+        tokenType,
+        model: 'fixture-model',
+        provider: 'fixture-provider',
+        usage_type: 'message',
+        rawAmount: -1000,
+        tokenValue: -1000,
+        costBasis: 'configured_rate_estimate',
+        modelCallRunId: callId,
+        modelCallSeq: 0,
+        estimatedCallCostUsd: estimate,
+        createdAt: new Date(`${FROM}T10:00:00.000Z`),
+      }));
+
+    await mongoose.models.Transaction.collection.insertMany([
+      ...makeRows(conflictCall, 0.05, {
+        moduleCode: 'browser.search',
+        actionCode: 'browser.search',
+        groupId: 'project-a',
+        groupScopeType: 'single',
+      }),
+      ...makeRows(
+        conflictCall,
+        0.05,
+        {
+          moduleCode: 'browser.navigate',
+          actionCode: 'browser.navigate',
+          groupId: 'project-b',
+          groupScopeType: 'multi',
+        },
+        'job-other-attribution-check',
+      ),
+      ...makeRows(knownCall, 0.01, {
+        moduleCode: 'known-module',
+        actionCode: 'known-action',
+        groupId: 'project-known',
+        groupScopeType: 'single',
+      }),
+    ]);
+
+    const result = await tenantStorage.run({ tenantId: TENANT_A }, () =>
+      methods.getUsageMetrics({
+        scope: { kind: 'tenant', tenantId: TENANT_A },
+        from: new Date(`${FROM}T00:00:00.000Z`),
+        to: new Date('2026-11-22T00:00:00.000Z'),
+      }),
+    );
+    expect(result.estimatedCostUsd).toBeNull();
+    expect(result.partialEstimatedCostUsd).toBeCloseTo(0.01);
+    expect(result.breakdowns.sourceBreakdowns).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          moduleCode: 'unclassified',
+          actionCode: 'unclassified',
+          estimatedCostUsd: null,
+          partialEstimatedCostUsd: 0,
+          modelCalls: 1,
+          unpricedModelCalls: 1,
+        }),
+        expect.objectContaining({
+          moduleCode: 'known-module',
+          actionCode: 'known-action',
+          estimatedCostUsd: 0.01,
+          partialEstimatedCostUsd: 0.01,
+          modelCalls: 1,
+          unpricedModelCalls: 0,
+        }),
+      ]),
+    );
+    expect(result.breakdowns.modelCalls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          modelCallRunId: conflictCall,
+          capabilityHubRunId: null,
+          moduleCode: 'unclassified',
+          actionCode: 'unclassified',
+          estimatedCostUsd: null,
+          costBasis: 'unpriced',
+          attributionConflict: true,
+        }),
+        expect.objectContaining({
+          modelCallRunId: knownCall,
+          estimatedCostUsd: 0.01,
+          attributionConflict: false,
+        }),
+      ]),
+    );
+    expect(result.breakdowns.modelCallJobs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          capabilityHubRunId: 'unattributed',
+          modelCallCount: 1,
+          partialEstimatedCostUsd: 0,
+          estimatedCostUsd: null,
+          unpricedCalls: 1,
+        }),
+        expect.objectContaining({
+          capabilityHubRunId: 'job-attribution-check',
+          modelCallCount: 1,
+          partialEstimatedCostUsd: 0.01,
+          estimatedCostUsd: 0.01,
+          unpricedCalls: 0,
+        }),
+      ]),
+    );
+    const unattributedCalls = await tenantStorage.run({ tenantId: TENANT_A }, () =>
+      methods.getUsageMetrics({
+        scope: { kind: 'tenant', tenantId: TENANT_A },
+        from: new Date(`${FROM}T00:00:00.000Z`),
+        to: new Date('2026-11-22T00:00:00.000Z'),
+        capabilityHubRunId: 'unattributed',
+        view: 'model_calls',
+      }),
+    );
+    expect(unattributedCalls.breakdowns.modelCalls).toEqual([
+      expect.objectContaining({
+        modelCallRunId: conflictCall,
+        estimatedCostUsd: null,
+        attributionConflict: true,
+      }),
+    ]);
+  });
+
+  it('keeps a split-date call unknown when the selected period excludes its cost row', async () => {
+    const user = new mongoose.Types.ObjectId(userA);
+    await mongoose.models.Transaction.collection.insertMany([
+      {
+        tenantId: TENANT_A,
+        user,
+        context: 'message',
+        conversationId: 'conversation-split-date',
+        capabilityHubRunId: 'job-split-date',
+        clientRequestId: 'request-split-date',
+        moduleCode: 'browser.search',
+        actionCode: 'browser.search',
+        tokenType: 'prompt',
+        model: 'fixture-model',
+        provider: 'fixture-provider',
+        usage_type: 'message',
+        rawAmount: -1000,
+        tokenValue: -1000,
+        costBasis: 'configured_rate_estimate',
+        modelCallRunId: 'call-split-date',
+        modelCallSeq: 0,
+        estimatedCallCostUsd: 0.04,
+        createdAt: new Date('2026-11-20T23:59:00.000Z'),
+      },
+      {
+        tenantId: TENANT_A,
+        user,
+        context: 'message',
+        conversationId: 'conversation-split-date',
+        capabilityHubRunId: 'job-split-date',
+        clientRequestId: 'request-split-date',
+        moduleCode: 'browser.search',
+        actionCode: 'browser.search',
+        tokenType: 'completion',
+        model: 'fixture-model',
+        provider: 'fixture-provider',
+        usage_type: 'message',
+        rawAmount: -1000,
+        tokenValue: -1000,
+        costBasis: 'configured_rate_estimate',
+        modelCallRunId: 'call-split-date',
+        modelCallSeq: 0,
+        createdAt: new Date(`${FROM}T00:01:00.000Z`),
+      },
+    ]);
+
+    const result = await tenantStorage.run({ tenantId: TENANT_A }, () =>
+      methods.getUsageMetrics({
+        scope: { kind: 'tenant', tenantId: TENANT_A },
+        from: new Date(`${FROM}T00:00:00.000Z`),
+        to: new Date('2026-11-22T00:00:00.000Z'),
+      }),
+    );
+
+    expect(result.estimatedCostUsd).toBeNull();
+    expect(result.partialEstimatedCostUsd).toBe(0);
+    expect(result.breakdowns.modelCalls).toEqual([
+      expect.objectContaining({
+        modelCallRunId: 'call-split-date',
+        estimatedCostUsd: null,
+        costBasis: 'configured_rate_estimate',
+      }),
+    ]);
+    expect(result.breakdowns.modelCallJobs).toEqual([
+      expect.objectContaining({
+        capabilityHubRunId: 'job-split-date',
+        partialEstimatedCostUsd: 0,
+        estimatedCostUsd: null,
+        unpricedCalls: 1,
+      }),
+    ]);
   });
 });

@@ -19,6 +19,10 @@ export interface AdminUsageDeps {
 type QueryParams = {
   from?: unknown;
   to?: unknown;
+  usageTenantId?: unknown;
+  usageTenantUnscoped?: unknown;
+  usageUserId?: unknown;
+  usageUserUnassigned?: unknown;
   userId?: unknown;
   model?: unknown;
   groupId?: unknown;
@@ -137,6 +141,38 @@ function parseUsageQuery(query: QueryParams, now: Date): ParsedUsageQuery {
   };
   const operationIdResult = parseOptionalId(query.operationId, 'operationId');
   if (!operationIdResult.ok) return { ok: false, error: operationIdResult.error };
+  const usageTenantIdResult = parseOptionalId(query.usageTenantId, 'usageTenantId');
+  if (!usageTenantIdResult.ok) return { ok: false, error: usageTenantIdResult.error };
+  const usageUserIdResult = parseOptionalId(query.usageUserId, 'usageUserId');
+  if (!usageUserIdResult.ok) return { ok: false, error: usageUserIdResult.error };
+  if (usageUserIdResult.value && !/^[a-f\d]{24}$/i.test(usageUserIdResult.value)) {
+    return { ok: false, error: 'usageUserId must be a valid account ID.' };
+  }
+  const parseOptionalFlag = (
+    value: unknown,
+    field: string,
+  ): { ok: true; value: boolean } | { ok: false; error: string } => {
+    if (value == null) return { ok: true, value: false };
+    if (value === 'true' || value === true) return { ok: true, value: true };
+    if (value === 'false' || value === false) return { ok: true, value: false };
+    return { ok: false, error: `${field} must be true or false.` };
+  };
+  const usageTenantUnscopedResult = parseOptionalFlag(
+    query.usageTenantUnscoped,
+    'usageTenantUnscoped',
+  );
+  if (!usageTenantUnscopedResult.ok) return { ok: false, error: usageTenantUnscopedResult.error };
+  const usageUserUnassignedResult = parseOptionalFlag(
+    query.usageUserUnassigned,
+    'usageUserUnassigned',
+  );
+  if (!usageUserUnassignedResult.ok) return { ok: false, error: usageUserUnassignedResult.error };
+  if (usageTenantIdResult.value && usageTenantUnscopedResult.value) {
+    return { ok: false, error: 'Choose one usage tenant identity filter.' };
+  }
+  if (usageUserIdResult.value && usageUserUnassignedResult.value) {
+    return { ok: false, error: 'Choose one usage user identity filter.' };
+  }
   const capabilityExecutionIdResult = parseOptionalId(
     query.capabilityExecutionId,
     'capabilityExecutionId',
@@ -228,6 +264,10 @@ function parseUsageQuery(query: QueryParams, now: Date): ParsedUsageQuery {
     value: {
       from: parsedFrom,
       to: exclusiveTo,
+      usageTenantId: usageTenantIdResult.value,
+      usageTenantUnscoped: usageTenantUnscopedResult.value,
+      usageUserId: usageUserIdResult.value,
+      usageUserUnassigned: usageUserUnassignedResult.value,
       userId,
       model,
       groupId,
@@ -277,6 +317,22 @@ export function createAdminUsageHandlers(deps: AdminUsageDeps): {
     const parsed = parseUsageQuery(req.query as QueryParams, (deps.now ?? (() => new Date()))());
     if (!parsed.ok) {
       return res.status(400).json({ code: 'USAGE_QUERY_INVALID', message: parsed.error });
+    }
+    if (
+      parsed.value.usageTenantId != null &&
+      !systemUsageScope &&
+      parsed.value.usageTenantId !== tenantId
+    ) {
+      return res.status(403).json({
+        code: 'USAGE_TENANT_SCOPE_MISMATCH',
+        message: 'Usage metrics are unavailable for this request scope.',
+      });
+    }
+    if (parsed.value.usageTenantUnscoped && tenantId != null) {
+      return res.status(403).json({
+        code: 'USAGE_TENANT_SCOPE_MISMATCH',
+        message: 'Usage metrics are unavailable for this request scope.',
+      });
     }
 
     try {

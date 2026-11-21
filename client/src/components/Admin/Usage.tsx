@@ -173,7 +173,7 @@ function CallRows({
         <tbody>
           {calls.map((call) => (
             <tr
-              key={`${call.modelCallRunId}-${call.modelCallSeq}`}
+              key={`${call.tenantId ?? 'legacy'}-${call.userId ?? 'unknown'}-${call.modelCallRunId}-${call.modelCallSeq}`}
               className="border-border-light border-b last:border-0"
             >
               <td className="px-3 py-2 whitespace-nowrap">
@@ -222,7 +222,7 @@ export default function AdminUsage() {
     capabilityId: '',
   });
   const [appliedFilters, setAppliedFilters] = useState<AdminUsageFilters>({});
-  const [selectedRunId, setSelectedRunId] = useState<string>();
+  const [selectedJob, setSelectedJob] = useState<AdminUsageModelCallJob>();
   const [modelCallPage, setModelCallPage] = useState(0);
   const [jobPage, setJobPage] = useState(0);
   const baseQuery = useMemo<AdminUsageQuery>(
@@ -235,17 +235,21 @@ export default function AdminUsage() {
   );
   const detailQuery = useMemo<AdminUsageQuery | undefined>(
     () =>
-      selectedRunId
+      selectedJob
         ? {
             ...filter,
             ...compactFilters(appliedFilters),
-            capabilityHubRunId: selectedRunId,
+            usageTenantId: selectedJob.tenantId ?? undefined,
+            usageTenantUnscoped: selectedJob.tenantId == null,
+            usageUserId: selectedJob.userId ?? undefined,
+            usageUserUnassigned: selectedJob.userId == null,
+            capabilityHubRunId: selectedJob.capabilityHubRunId,
             view: 'model_calls',
             modelCallPage,
             modelCallPageSize: PAGE_SIZE,
           }
         : undefined,
-    [appliedFilters, filter, modelCallPage, selectedRunId],
+    [appliedFilters, filter, modelCallPage, selectedJob],
   );
   const jobPageQuery = useMemo<AdminUsageQuery | undefined>(
     () =>
@@ -266,20 +270,20 @@ export default function AdminUsage() {
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSelectedRunId(undefined);
+    setSelectedJob(undefined);
     setModelCallPage(0);
     setJobPage(0);
     setFilter(range);
     setAppliedFilters(compactFilters(draftFilters));
   }
 
-  function selectJob(runId: string) {
-    setSelectedRunId(runId);
+  function selectJob(job: AdminUsageModelCallJob) {
+    setSelectedJob(job);
     setModelCallPage(0);
   }
 
   const usage = overview.data;
-  const detailData = selectedRunId ? detail.data : undefined;
+  const detailData = selectedJob ? detail.data : undefined;
   const jobPageUsage = jobPage === 0 ? usage : jobPageDetail.data;
   const visibleJobs = jobPageUsage?.breakdowns.modelCallJobs ?? [];
   const coverage = usage?.recordingCoverage?.status;
@@ -888,11 +892,16 @@ export default function AdminUsage() {
                   <tbody>
                     {visibleJobs.map((job) => (
                       <JobRow
-                        key={job.capabilityHubRunId}
+                        key={`${job.tenantId ?? 'legacy'}-${job.userId ?? 'unknown'}-${job.capabilityHubRunId}`}
                         job={job}
-                        selected={job.capabilityHubRunId === selectedRunId}
+                        selected={
+                          selectedJob != null &&
+                          job.tenantId === selectedJob.tenantId &&
+                          job.userId === selectedJob.userId &&
+                          job.capabilityHubRunId === selectedJob.capabilityHubRunId
+                        }
                         localize={localize}
-                        onSelect={() => selectJob(job.capabilityHubRunId)}
+                        onSelect={() => selectJob(job)}
                       />
                     ))}
                   </tbody>
@@ -923,16 +932,20 @@ export default function AdminUsage() {
             )}
           </section>
 
-          {selectedRunId && (
+          {selectedJob && (
             <section aria-labelledby="usage-calls-heading" className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 id="usage-calls-heading" className="font-medium">
                     {localize('com_ui_usage_calls_title')}
                   </h2>
-                  <p className="text-text-secondary font-mono text-xs">{selectedRunId}</p>
+                  <p className="text-text-secondary font-mono text-xs">
+                    {selectedJob.capabilityHubRunId === 'unattributed'
+                      ? localize('com_ui_usage_unclassified')
+                      : selectedJob.capabilityHubRunId}
+                  </p>
                 </div>
-                <Button type="button" variant="outline" onClick={() => setSelectedRunId(undefined)}>
+                <Button type="button" variant="outline" onClick={() => setSelectedJob(undefined)}>
                   {localize('com_ui_usage_back_to_jobs')}
                 </Button>
               </div>

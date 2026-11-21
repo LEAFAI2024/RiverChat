@@ -99,6 +99,8 @@ function createSnapshot(): AdminUsageSnapshot {
     unpricedRows: 0,
   };
   const modelCall: AdminUsageModelCall = {
+    tenantId: 'tenant-1',
+    userId: '0123456789abcdef01234567',
     clientRequestId: 'request-1',
     capabilityHubRunId: 'job-1',
     modelCallRunId: 'call-1',
@@ -114,8 +116,11 @@ function createSnapshot(): AdminUsageSnapshot {
     outputTokens: 20,
     estimatedCostUsd: 0.015,
     costBasis: 'configured_rate_estimate',
+    attributionConflict: false,
   };
   const modelCallJob: AdminUsageModelCallJob = {
+    tenantId: 'tenant-1',
+    userId: '0123456789abcdef01234567',
     capabilityHubRunId: 'job-1',
     conversationId: 'conversation-1',
     modelCallCount: 1,

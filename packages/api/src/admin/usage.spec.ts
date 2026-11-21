@@ -215,6 +215,10 @@ describe('createAdminUsageHandlers', () => {
     const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
     const handlers = createHandlers(getUsageMetrics);
     const req = createRequest({
+      usageTenantId: 'tenant-1',
+      usageTenantUnscoped: 'false',
+      usageUserId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+      usageUserUnassigned: 'false',
       capabilityHubRunId: 'job-run-1',
       clientRequestId: 'office-request-1',
       modelCallRunId: 'provider-run-1',
@@ -230,6 +234,10 @@ describe('createAdminUsageHandlers', () => {
     expect(getUsageMetrics).toHaveBeenCalledWith(
       expect.objectContaining({
         scope: { kind: 'tenant', tenantId: 'tenant-1' },
+        usageTenantId: 'tenant-1',
+        usageTenantUnscoped: false,
+        usageUserId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+        usageUserUnassigned: false,
         capabilityHubRunId: 'job-run-1',
         clientRequestId: 'office-request-1',
         modelCallRunId: 'provider-run-1',
@@ -240,6 +248,30 @@ describe('createAdminUsageHandlers', () => {
         modelCallPageSize: 40,
       }),
     );
+  });
+
+  it('rejects a tenant-detail filter that would cross the active tenant boundary', async () => {
+    const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
+    const handlers = createHandlers(getUsageMetrics);
+    const req = createRequest({ usageTenantId: 'tenant-2' });
+    const res = createResponse();
+
+    await runWithRequestTenant(req, () => handlers.getUsage(req, res));
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(getUsageMetrics).not.toHaveBeenCalled();
+  });
+
+  it('rejects unscoped tenant identity selection from a tenant request', async () => {
+    const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
+    const handlers = createHandlers(getUsageMetrics);
+    const req = createRequest({ usageTenantUnscoped: 'true' });
+    const res = createResponse();
+
+    await runWithRequestTenant(req, () => handlers.getUsage(req, res));
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(getUsageMetrics).not.toHaveBeenCalled();
   });
 
   it('requires a job identifier for the optimized model-call detail view', async () => {
