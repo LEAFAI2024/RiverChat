@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
+import * as directDelivery from './directDelivery';
 import { createOpenIMAgentReceiverSupervisor } from './openIMAgentReceiver';
 
 class FakeChild extends EventEmitter {
@@ -136,6 +137,9 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
   });
 
   it('maps a distinct OpenIM user ID back to the saved Agent for one-way DM execution', async () => {
+    const stage = jest
+      .spyOn(directDelivery, 'getDirectReceiveFailureStage')
+      .mockReturnValue('AUTH');
     const children: FakeChild[] = [];
     const processDirectMessage = jest
       .fn()
@@ -197,7 +201,10 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
     );
     expect(processDirectMessage.mock.calls[1]).toEqual(processDirectMessage.mock.calls[0]);
     expect(onError).toHaveBeenCalledWith('OPENIM_AGENT_RECEIVER_PROCESS_RETRYING');
+    expect(onError).toHaveBeenCalledWith('OPENIM_AGENT_RECEIVER_STAGE_AUTH');
+    expect(JSON.stringify(onError.mock.calls)).not.toContain('temporary persistence failure');
     await supervisor.stop();
+    stage.mockRestore();
   });
 
   it('drops a recipient mismatch and deduplicates a message while it is processing', async () => {

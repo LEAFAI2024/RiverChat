@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
+import { getDirectReceiveFailureStage } from './directDelivery';
 
 export type OpenIMAgentSession = {
   tenantId: string;
@@ -269,14 +270,18 @@ export function createOpenIMAgentReceiverSupervisor(input: {
     state.queue = work.catch(() => {});
     try {
       await work;
-    } catch {
+    } catch (error) {
       if (stopping) {
         pendingEvents.push({ agentId, event });
         input.onError('OPENIM_AGENT_RECEIVER_DRAIN_UNCONFIRMED');
       } else if (event.type === 'openim.direct_message.received' && running && !stopping) {
         const attempts = (processAttempts.get(key) ?? 0) + 1;
         processAttempts.set(key, attempts);
-        if (attempts === 1) input.onError('OPENIM_AGENT_RECEIVER_PROCESS_RETRYING');
+        if (attempts === 1) {
+          input.onError('OPENIM_AGENT_RECEIVER_PROCESS_RETRYING');
+          const stage = getDirectReceiveFailureStage(error);
+          if (stage) input.onError(`OPENIM_AGENT_RECEIVER_STAGE_${stage}`);
+        }
         if (attempts >= 600) {
           processAttempts.delete(key);
           input.onError('OPENIM_AGENT_RECEIVER_PROCESS_TIMEOUT');

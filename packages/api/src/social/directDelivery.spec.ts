@@ -1,5 +1,9 @@
 import type { Request } from 'express';
-import { createDirectChatDelivery, createDirectRecipientAuthorizer } from './directDelivery';
+import {
+  createDirectChatDelivery,
+  createDirectRecipientAuthorizer,
+  getDirectReceiveFailureStage,
+} from './directDelivery';
 
 function setup() {
   let attempt: Parameters<
@@ -105,6 +109,21 @@ it('rechecks recipient permission at receipt', async () => {
   await expect(s.receive()).rejects.toThrow('UNAUTHORIZED');
   expect(s.write).not.toHaveBeenCalled();
 });
+
+it.each(['AUTH', 'SESSION', 'JOB'] as const)(
+  'preserves the original exception and records only its fixed %s stage',
+  async (stage) => {
+    const s = setup();
+    await s.send();
+    const error = new Error('private body and token');
+    if (stage === 'AUTH') s.authorizeRecipient.mockRejectedValueOnce(error);
+    else if (stage === 'SESSION') s.verify.mockRejectedValueOnce(error);
+    else s.getJob.mockRejectedValueOnce(error);
+    await expect(s.receive()).rejects.toBe(error);
+    expect(getDirectReceiveFailureStage(error)).toBe(stage);
+    expect(s.write).not.toHaveBeenCalled();
+  },
+);
 
 it('uses the route owner session for recipient authorization', async () => {
   const canUseSpecialAgent = jest.fn(async (_req, _agentId, getRole) => {

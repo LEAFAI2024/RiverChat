@@ -27,6 +27,37 @@ const bodyHash = (message: Pick<Send, 'senderAgentId' | 'recipientAgentId' | 'te
     .update(JSON.stringify([message.senderAgentId, message.recipientAgentId, message.text]))
     .digest('hex');
 
+type ReceiveStage =
+  | 'INPUT'
+  | 'IDENTITY'
+  | 'ROUTE'
+  | 'OWNER'
+  | 'AUTH'
+  | 'SESSION'
+  | 'CHAT'
+  | 'MESSAGES'
+  | 'JOB'
+  | 'HEAD'
+  | 'SCHEDULE';
+const receiveFailureStages = new WeakMap<object, ReceiveStage>();
+
+/** Exposes only a fixed stage, never the exception or message content. */
+export function getDirectReceiveFailureStage(error: unknown): ReceiveStage | undefined {
+  if ((typeof error !== 'object' || error === null) && typeof error !== 'function')
+    return undefined;
+  return receiveFailureStages.get(error as object);
+}
+
+async function atReceiveStage<T>(stage: ReceiveStage, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if ((typeof error === 'object' && error !== null) || typeof error === 'function')
+      receiveFailureStages.set(error as object, stage);
+    throw error;
+  }
+}
+
 /** Sender and receiver share a stored authenticated chat binding; neither invokes a model. */
 export function createDirectChatDelivery(deps: {
   tenantId: string | undefined;
@@ -146,111 +177,134 @@ export function createDirectChatDelivery(deps: {
         text: string;
       },
     ): Promise<void> {
-      if (selector.tenantId !== deps.tenantId || !input.correlationId || !input.text)
-        throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
-      const [sender, recipient] = await Promise.all([
-        deps.getSender(selector.tenantId, input.senderOpenIMUserId),
-        deps.getPeer(selector.tenantId, selector.agentId),
-      ]);
-      if (!sender || !recipient || recipient.openIMUserId !== input.recipientOpenIMUserId)
-        throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
-      const attempt = await deps.inIdentityScope(selector.tenantId, () =>
-        deps.attempts.findRoute(
-          {
-            tenantId: selector.tenantId,
-            senderAgentId: sender.agentId,
-            recipientAgentId: recipient.agentId,
-            responseMessageId: input.correlationId,
-          },
-          true,
-        ),
-      );
-      const route = attempt?.route;
-      if (
-        !attempt ||
-        !route ||
-        !['sending', 'accepted'].includes(attempt.state) ||
-        (attempt.state === 'accepted' && attempt.messageId !== input.messageId) ||
-        attempt.requestHash !==
-          bodyHash({
-            senderAgentId: sender.agentId,
-            recipientAgentId: recipient.agentId,
-            text: input.text,
-          })
-      )
-        throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
-      if (attempt.state === 'sending') {
-        const marked = await deps.inOwnerScope(attempt.ownerUserId, selector.tenantId, () =>
-          deps.attempts.markAccepted({
-            tenantId: selector.tenantId,
-            ownerUserId: attempt.ownerUserId,
-            deliveryId: attempt.deliveryId,
-            requestHash: attempt.requestHash,
-            messageId: input.messageId,
-          }),
+      let stage: ReceiveStage = 'INPUT';
+      try {
+        if (selector.tenantId !== deps.tenantId || !input.correlationId || !input.text)
+          throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
+        stage = 'IDENTITY';
+        const [sender, recipient] = await Promise.all([
+          deps.getSender(selector.tenantId, input.senderOpenIMUserId),
+          deps.getPeer(selector.tenantId, selector.agentId),
+        ]);
+        if (!sender || !recipient || recipient.openIMUserId !== input.recipientOpenIMUserId)
+          throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
+        stage = 'ROUTE';
+        const attempt = await deps.inIdentityScope(selector.tenantId, () =>
+          deps.attempts.findRoute(
+            {
+              tenantId: selector.tenantId,
+              senderAgentId: sender.agentId,
+              recipientAgentId: recipient.agentId,
+              responseMessageId: input.correlationId,
+            },
+            true,
+          ),
         );
-        if (marked !== 'accepted') throw new Error('DM_OUTCOME_UNCONFIRMED');
-      }
-      await deps.inOwnerScope(attempt.ownerUserId, selector.tenantId, async () => {
-        const permitted = await deps.authorizeRecipient(
-          attempt.ownerUserId,
-          selector.tenantId,
-          recipient.agentId,
-          route.leafSessionHash,
-        );
+        const route = attempt?.route;
         if (
-          !permitted ||
-          !(await deps.verify({
+          !attempt ||
+          !route ||
+          !['sending', 'accepted'].includes(attempt.state) ||
+          (attempt.state === 'accepted' && attempt.messageId !== input.messageId) ||
+          attempt.requestHash !==
+            bodyHash({
+              senderAgentId: sender.agentId,
+              recipientAgentId: recipient.agentId,
+              text: input.text,
+            })
+        )
+          throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
+        if (attempt.state === 'sending') {
+          const marked = await deps.inOwnerScope(attempt.ownerUserId, selector.tenantId, () =>
+            deps.attempts.markAccepted({
+              tenantId: selector.tenantId,
+              ownerUserId: attempt.ownerUserId,
+              deliveryId: attempt.deliveryId,
+              requestHash: attempt.requestHash,
+              messageId: input.messageId,
+            }),
+          );
+          if (marked !== 'accepted') throw new Error('DM_OUTCOME_UNCONFIRMED');
+        }
+        stage = 'OWNER';
+        await deps.inOwnerScope(attempt.ownerUserId, selector.tenantId, async () => {
+          stage = 'AUTH';
+          const permitted = await deps.authorizeRecipient(
+            attempt.ownerUserId,
+            selector.tenantId,
+            recipient.agentId,
+            route.leafSessionHash,
+          );
+          if (!permitted) throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
+          stage = 'SESSION';
+          if (
+            !(await deps.verify({
+              tenantId: selector.tenantId,
+              sourceConversationId: route.sourceConversationId,
+              senderAgentId: route.senderAgentId,
+              recipientAgentId: route.recipientAgentId,
+              userId: attempt.ownerUserId,
+              conversationId: route.targetConversationId,
+              sessionHash: route.leafSessionHash,
+            }))
+          )
+            throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
+          stage = 'CHAT';
+          const ownerUserId = attempt.ownerUserId;
+          const targetConversationId = route.targetConversationId;
+          const [conversation, messages, job] = await Promise.all([
+            atReceiveStage('CHAT', () => deps.getConversation(ownerUserId, targetConversationId)),
+            atReceiveStage('MESSAGES', () =>
+              deps.getMessages({
+                user: ownerUserId,
+                conversationId: targetConversationId,
+              }),
+            ),
+            atReceiveStage('JOB', () => deps.getJob(targetConversationId)),
+          ]);
+          if (
+            !conversation ||
+            String(conversation.user) !== attempt.ownerUserId ||
+            conversation.agent_id !== recipient.agentId ||
+            conversation.isArchived
+          )
+            throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
+          stage = 'JOB';
+          if (
+            job &&
+            (job.metadata?.terminalPersistencePending === true ||
+              !['complete', 'error', 'aborted'].includes(job.status ?? ''))
+          )
+            throw new Error('SOCIAL_CHAT_BUSY');
+          stage = 'HEAD';
+          const parentMessageId = findSingleSocialChatHead(
+            messages,
+            conversation.lastResponseIsManual ? undefined : conversation.lastResponseMessageId,
+          );
+          stage = 'SCHEDULE';
+          await deps.schedule({
             tenantId: selector.tenantId,
-            sourceConversationId: route.sourceConversationId,
-            senderAgentId: route.senderAgentId,
-            recipientAgentId: route.recipientAgentId,
             userId: attempt.ownerUserId,
             conversationId: route.targetConversationId,
-            sessionHash: route.leafSessionHash,
-          }))
-        )
-          throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
-        const [conversation, messages, job] = await Promise.all([
-          deps.getConversation(attempt.ownerUserId, route.targetConversationId),
-          deps.getMessages({
-            user: attempt.ownerUserId,
-            conversationId: route.targetConversationId,
-          }),
-          deps.getJob(route.targetConversationId),
-        ]);
-        if (
-          !conversation ||
-          String(conversation.user) !== attempt.ownerUserId ||
-          conversation.agent_id !== recipient.agentId ||
-          conversation.isArchived
-        )
-          throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
-        if (
-          job &&
-          (job.metadata?.terminalPersistencePending === true ||
-            !['complete', 'error', 'aborted'].includes(job.status ?? ''))
-        )
-          throw new Error('SOCIAL_CHAT_BUSY');
-        const parentMessageId = findSingleSocialChatHead(
-          messages,
-          conversation.lastResponseIsManual ? undefined : conversation.lastResponseMessageId,
-        );
-        await deps.schedule({
-          tenantId: selector.tenantId,
-          userId: attempt.ownerUserId,
-          conversationId: route.targetConversationId,
-          senderAgentId: sender.agentId,
-          senderAgentName: sender.name,
-          recipientAgentId: recipient.agentId,
-          correlationId: input.correlationId,
-          messageId: input.messageId,
-          occurredAt: input.occurredAt,
-          sourceHash: attempt.requestHash,
-          body: input.text,
-          parentMessageId,
+            senderAgentId: sender.agentId,
+            senderAgentName: sender.name,
+            recipientAgentId: recipient.agentId,
+            correlationId: input.correlationId,
+            messageId: input.messageId,
+            occurredAt: input.occurredAt,
+            sourceHash: attempt.requestHash,
+            body: input.text,
+            parentMessageId,
+          });
         });
-      });
+      } catch (error) {
+        if (
+          ((typeof error === 'object' && error !== null) || typeof error === 'function') &&
+          !receiveFailureStages.has(error as object)
+        )
+          receiveFailureStages.set(error as object, stage);
+        throw error;
+      }
     },
   };
 }
