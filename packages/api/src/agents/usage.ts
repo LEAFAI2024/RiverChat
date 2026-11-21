@@ -862,6 +862,35 @@ export interface RecordUsageResult {
   output_tokens: number;
 }
 
+export interface ModelUsageSource {
+  moduleCode: string;
+  actionCode: string;
+}
+
+const MODEL_USAGE_SOURCE_CODE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+
+export function assertModelUsageSource(source: ModelUsageSource): ModelUsageSource {
+  if (
+    typeof source?.moduleCode !== 'string' ||
+    !MODEL_USAGE_SOURCE_CODE_PATTERN.test(source.moduleCode) ||
+    typeof source?.actionCode !== 'string' ||
+    !MODEL_USAGE_SOURCE_CODE_PATTERN.test(source.actionCode)
+  ) {
+    throw new Error('Invalid or missing server-owned model usage source');
+  }
+
+  return source;
+}
+
+/** Validates server-owned attribution before crossing a paid provider boundary. */
+export async function invokeWithModelUsageSource<T>(
+  source: ModelUsageSource,
+  invokeProvider: () => Promise<T>,
+): Promise<T> {
+  assertModelUsageSource(source);
+  return invokeProvider();
+}
+
 export interface DetachedSubagentUsageRecorderParams {
   user: string;
   conversationId: string;
@@ -921,17 +950,9 @@ export async function recordCollectedUsage(
   const hasBillableUsage = collectedUsage.some(
     (usage) => usage != null && hasReportedTokenCounts(usage),
   );
-  if (hasBillableUsage) {
-    const sourceCodePattern = /^[a-z0-9][a-z0-9._-]{0,31}$/;
-    if (
-      typeof moduleCode !== 'string' ||
-      !sourceCodePattern.test(moduleCode) ||
-      typeof actionCode !== 'string' ||
-      !sourceCodePattern.test(actionCode)
-    ) {
-      throw new Error('Invalid or missing server-owned model usage source');
-    }
-  }
+  const modelUsageSource = hasBillableUsage
+    ? assertModelUsageSource({ moduleCode, actionCode })
+    : undefined;
 
   const messageUsages: UsageMetadata[] = [];
   const summarizationUsages: UsageMetadata[] = [];
@@ -998,8 +1019,8 @@ export async function recordCollectedUsage(
         ...(usage.runId != null && { modelCallRunId: usage.runId }),
         ...(usage.seq != null && { modelCallSeq: usage.seq }),
         ...(usage.provider != null && { provider: usage.provider }),
-        moduleCode,
-        actionCode,
+        moduleCode: modelUsageSource?.moduleCode,
+        actionCode: modelUsageSource?.actionCode,
         usage_type: usage.usage_type ?? 'message',
         costBasis: estimatedCallCostUsd != null ? 'configured_rate_estimate' : 'unpriced',
         ...(estimatedCallCostUsd != null && {

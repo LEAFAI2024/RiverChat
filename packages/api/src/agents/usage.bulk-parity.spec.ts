@@ -23,6 +23,8 @@ describe('recordCollectedUsage — bulk path parity', () => {
   const baseParams: Omit<RecordUsageParams, 'collectedUsage'> = {
     user: 'user-123',
     conversationId: 'convo-123',
+    moduleCode: 'test',
+    actionCode: 'bulk_parity',
     model: 'gpt-4',
     context: 'message',
     balance: { enabled: true },
@@ -435,6 +437,8 @@ describe('recordCollectedUsage — bulk path parity', () => {
       await recordCollectedUsage(deps, {
         user: 'user-123',
         conversationId: 'convo-123',
+        moduleCode: 'test',
+        actionCode: 'default_context',
         collectedUsage,
       });
 
@@ -508,6 +512,8 @@ describe('recordCollectedUsage — bulk path parity', () => {
       await recordCollectedUsage(deps, {
         user: 'user-123',
         conversationId: 'convo-123',
+        moduleCode: 'test',
+        actionCode: 'missing_message_id',
         collectedUsage,
       });
 

@@ -922,6 +922,8 @@ describe('AgentClient - detached subagent usage', () => {
     expect(billing).toEqual({
       user: 'user-123',
       conversationId: 'conversation-123',
+      moduleCode: 'agent',
+      actionCode: 'subagent',
       model: 'primary-model',
       messageId: 'response-123',
       clientRequestId: 'validated-request-123',
@@ -4780,6 +4782,8 @@ describe('AgentClient - titleConvo', () => {
       expect(client.recordCollectedUsage).toHaveBeenCalledWith({
         model: 'gpt-3.5-turbo',
         context: 'title',
+        moduleCode: 'agent',
+        actionCode: 'title',
         collectedUsage: expect.any(Array),
         balance: {
           enabled: false,

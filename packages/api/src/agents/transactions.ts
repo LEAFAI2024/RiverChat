@@ -131,6 +131,10 @@ export interface TxMetadata {
   model?: string;
   context: string;
   messageId?: string;
+  /** Stable server-owned source module for this model call. */
+  moduleCode?: string;
+  /** Stable server-owned source action for this model call. */
+  actionCode?: string;
   /** Server-issued generation/job run identity (legacy field name) used to join token cost to MCP/browser work. */
   capabilityHubRunId?: string;
   /** Validated request identity copied from the server request admission path. */

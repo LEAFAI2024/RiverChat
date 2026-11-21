@@ -28,6 +28,7 @@ const {
   injectSkillPrimes,
   extractManualSkills,
   recordCollectedUsage,
+  invokeWithModelUsageSource,
   createSubagentUsageSink,
   getTransactionsConfig,
   resolveAgentTokenConfig,
@@ -1395,13 +1396,15 @@ const executeResponse = async (envelope, { req, res }) => {
           version: 'v2',
         };
 
-        await run.processStream({ messages: formattedMessages }, config, {
-          callbacks: {
-            [Callback.TOOL_ERROR]: (graph, error, toolId) => {
-              logger.error(`[Responses API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+        await invokeWithModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, () =>
+          run.processStream({ messages: formattedMessages }, config, {
+            callbacks: {
+              [Callback.TOOL_ERROR]: (graph, error, toolId) => {
+                logger.error(`[Responses API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+              },
             },
-          },
-        });
+          }),
+        );
 
         // Record token usage against balance
         const balanceConfig = getBalanceConfig(appConfig);
@@ -1640,13 +1643,15 @@ const executeResponse = async (envelope, { req, res }) => {
           version: 'v2',
         };
 
-        await run.processStream({ messages: formattedMessages }, config, {
-          callbacks: {
-            [Callback.TOOL_ERROR]: (graph, error, toolId) => {
-              logger.error(`[Responses API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+        await invokeWithModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, () =>
+          run.processStream({ messages: formattedMessages }, config, {
+            callbacks: {
+              [Callback.TOOL_ERROR]: (graph, error, toolId) => {
+                logger.error(`[Responses API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+              },
             },
-          },
-        });
+          }),
+        );
 
         // Record token usage against balance
         const balanceConfig = getBalanceConfig(appConfig);

@@ -24,6 +24,7 @@ const {
   applyContextToAgent,
   isMemoryAgentEnabled,
   recordCollectedUsage,
+  assertModelUsageSource,
   resolveRunUsageContext,
   getScheduleMCPExecution,
   createScheduledMCPPolicyRecorder,
@@ -1415,6 +1416,7 @@ class AgentClient extends BaseClient {
       deferUsage(recordUsage);
     }
     try {
+      assertModelUsageSource({ moduleCode: 'agent', actionCode: 'activity_label' });
       const { label } = await this.run.generateActivityLabel({
         provider,
         clientOptions,
@@ -1506,6 +1508,7 @@ class AgentClient extends BaseClient {
     };
     let label;
     try {
+      assertModelUsageSource({ moduleCode: 'agent', actionCode: 'activity_label' });
       ({ label } = await this.run.generateActivityPhaseLabel({
         provider,
         clientOptions,
@@ -1568,6 +1571,7 @@ class AgentClient extends BaseClient {
     prompt,
     signal,
   }) {
+    assertModelUsageSource({ moduleCode: 'agent', actionCode: 'activity_label' });
     return generateReasoningLabelRevision({
       payload: {
         visibleReasoning,
@@ -5281,6 +5285,7 @@ class AgentClient extends BaseClient {
         const invocationMessages = invocationMessagesResult.value;
         try {
           this.options.startupTelemetry?.mark('process_stream_entered');
+          assertModelUsageSource({ moduleCode: 'agent', actionCode: 'general' });
           await run.processStream({ messages: invocationMessages }, config, {
             callbacks: {
               [Callback.TOOL_ERROR]: logToolError,
@@ -6418,6 +6423,7 @@ class AgentClient extends BaseClient {
 
     try {
       await requirePrivateTextAdmission(req, abortController.signal);
+      assertModelUsageSource({ moduleCode: 'agent', actionCode: 'title' });
       const titleResult = await this.run.generateTitle({
         provider,
         clientOptions,

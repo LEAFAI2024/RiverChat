@@ -14,6 +14,7 @@ import {
   hasRecordedProviderUsage,
   hasRecordedPrimaryUsage,
   recordFallbackTokenUsage,
+  invokeWithModelUsageSource,
   buildPersistedContextUsage,
   buildAbortedResponseMetadata,
   computeSummaryUsedTokens,
@@ -263,18 +264,23 @@ describe('recordCollectedUsage', () => {
       expect(result).toEqual({ input_tokens: 100, output_tokens: 50 });
     });
 
-    it('rejects billable usage without valid server-owned source codes before writing', async () => {
+    it('rejects invalid attribution before a provider request starts', async () => {
+      const providerRequest = jest.fn().mockResolvedValue({ usage: { input_tokens: 1 } });
+
+      await expect(
+        invokeWithModelUsageSource(
+          { moduleCode: 'Agent prompt', actionCode: 'general' },
+          providerRequest,
+        ),
+      ).rejects.toThrow('Invalid or missing server-owned model usage source');
+      expect(providerRequest).not.toHaveBeenCalled();
+    });
+
+    it('rejects billable usage when a source code is invalid or missing', async () => {
       const collectedUsage: UsageMetadata[] = [
         { input_tokens: 100, output_tokens: 25, model: 'gpt-4' },
       ];
 
-      await expect(
-        recordCollectedUsage(deps, {
-          user: 'user-123',
-          conversationId: 'convo-123',
-          collectedUsage,
-        } as unknown as RecordUsageParams),
-      ).rejects.toThrow('Invalid or missing server-owned model usage source');
       await expect(
         recordCollectedUsage(deps, {
           ...baseParams,
@@ -282,6 +288,14 @@ describe('recordCollectedUsage', () => {
           collectedUsage,
         }),
       ).rejects.toThrow('Invalid or missing server-owned model usage source');
+      await expect(
+        recordCollectedUsage(deps, {
+          ...baseParams,
+          actionCode: undefined as unknown as string,
+          collectedUsage,
+        }),
+      ).rejects.toThrow('Invalid or missing server-owned model usage source');
+
       expect(mockSpendTokens).not.toHaveBeenCalled();
       expect(mockSpendStructuredTokens).not.toHaveBeenCalled();
     });
