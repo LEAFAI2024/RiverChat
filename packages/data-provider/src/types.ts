@@ -796,6 +796,8 @@ export type TRegisterUser = {
 export type TLoginUser = {
   email: string;
   password: string;
+  /** Stable for an unchanged LEAF sign-in attempt, including retries. */
+  requestId?: string;
   provider?: 'leaf';
   token?: string;
   backupCode?: string;

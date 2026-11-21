@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useRef, useState, useEffect, useContext } from 'react';
+import { v4 } from 'uuid';
 import { useForm } from 'react-hook-form';
 import { Turnstile } from '@marsidev/react-turnstile';
 import {
@@ -41,6 +42,7 @@ const LoginForm: React.FC<TLoginFormProps> = ({
   } = useForm<TLoginUser>();
   const [showResendLink, setShowResendLink] = useState<boolean>(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const loginRequestId = useRef<string>();
 
   const { data: config } = useGetStartupConfig();
   const useUsernameLogin = config?.ldap?.username;
@@ -105,7 +107,15 @@ const LoginForm: React.FC<TLoginFormProps> = ({
         className="mt-6"
         aria-label="Login form"
         method="POST"
-        onSubmit={handleSubmit((data) => onSubmit(data))}
+        onChangeCapture={(event) => {
+          const name = (event.target as HTMLInputElement).name;
+          if (name === 'email' || name === 'password') loginRequestId.current = undefined;
+        }}
+        onSubmit={handleSubmit((data) => {
+          if (!startupConfig.leafLoginEnabled) return onSubmit(data);
+          loginRequestId.current ??= v4();
+          onSubmit({ ...data, requestId: loginRequestId.current });
+        })}
       >
         <div className="mb-4">
           <div className="relative">

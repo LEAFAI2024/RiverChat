@@ -145,6 +145,30 @@ test('submits login form', async () => {
   expect(mockLogin).toHaveBeenCalledWith({ email: 'test@example.com', password: 'password' });
 });
 
+test('LEAF retries reuse the attempt ID until credentials change', async () => {
+  const { getByLabelText } = render(
+    <Login
+      onSubmit={mockLogin}
+      startupConfig={{ ...mockStartupConfig, leafLoginEnabled: true }}
+      error={undefined}
+      setError={jest.fn()}
+    />,
+  );
+  await userEvent.type(getByLabelText(/email/i), 'test@example.com');
+  const passwordInput = getByLabelText(/password/i);
+  await userEvent.type(passwordInput, 'password');
+  const submitButton = getByTestId(document.body, 'login-button');
+  await userEvent.click(submitButton);
+  await userEvent.click(submitButton);
+  const first = mockLogin.mock.calls[0][0];
+  expect(first.requestId).toMatch(/^[a-f0-9-]{36}$/);
+  expect(mockLogin.mock.calls[1][0].requestId).toBe(first.requestId);
+  await userEvent.type(passwordInput, '2');
+  await userEvent.click(submitButton);
+  expect(mockLogin.mock.calls[2][0].requestId).not.toBe(first.requestId);
+  expect(mockLogin.mock.calls[2][0].password).toBe('password2');
+});
+
 test('pending login retains a visible signing-in label and prevents duplicate submission', async () => {
   const { getByRole } = render(
     <Login
