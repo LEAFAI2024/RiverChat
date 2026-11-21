@@ -950,9 +950,22 @@ export async function recordCollectedUsage(
   const hasBillableUsage = collectedUsage.some(
     (usage) => usage != null && hasReportedTokenCounts(usage),
   );
+  const moduleCodeIsValid =
+    typeof moduleCode === 'string' && MODEL_USAGE_SOURCE_CODE_PATTERN.test(moduleCode);
+  const actionCodeIsValid =
+    typeof actionCode === 'string' && MODEL_USAGE_SOURCE_CODE_PATTERN.test(actionCode);
   const modelUsageSource = hasBillableUsage
-    ? assertModelUsageSource({ moduleCode, actionCode })
+    ? {
+        moduleCode: moduleCodeIsValid ? moduleCode : 'unclassified',
+        actionCode: actionCodeIsValid ? actionCode : 'unclassified',
+      }
     : undefined;
+  if (hasBillableUsage && (!moduleCodeIsValid || !actionCodeIsValid)) {
+    logger.error(
+      '[packages/api #recordCollectedUsage] Model usage source attribution is missing or invalid',
+      { moduleCodeIsValid, actionCodeIsValid },
+    );
+  }
 
   const messageUsages: UsageMetadata[] = [];
   const summarizationUsages: UsageMetadata[] = [];

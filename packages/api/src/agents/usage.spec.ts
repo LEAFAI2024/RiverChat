@@ -276,28 +276,45 @@ describe('recordCollectedUsage', () => {
       expect(providerRequest).not.toHaveBeenCalled();
     });
 
-    it('rejects billable usage when a source code is invalid or missing', async () => {
+    it('preserves completed billable usage and cost when source attribution is invalid', async () => {
       const collectedUsage: UsageMetadata[] = [
-        { input_tokens: 100, output_tokens: 25, model: 'gpt-4' },
+        { input_tokens: 100, output_tokens: 25, model: 'gpt-4', cost: 0.0125 },
       ];
 
-      await expect(
-        recordCollectedUsage(deps, {
-          ...baseParams,
-          moduleCode: 'Agent prompt',
-          collectedUsage,
-        }),
-      ).rejects.toThrow('Invalid or missing server-owned model usage source');
-      await expect(
-        recordCollectedUsage(deps, {
-          ...baseParams,
-          actionCode: undefined as unknown as string,
-          collectedUsage,
-        }),
-      ).rejects.toThrow('Invalid or missing server-owned model usage source');
+      const result = await recordCollectedUsage(deps, {
+        ...baseParams,
+        moduleCode: 'Agent prompt',
+        collectedUsage,
+      } as unknown as RecordUsageParams);
+      await recordCollectedUsage(deps, {
+        ...baseParams,
+        actionCode: undefined as unknown as string,
+        collectedUsage,
+      } as unknown as RecordUsageParams);
 
-      expect(mockSpendTokens).not.toHaveBeenCalled();
+      expect(mockSpendTokens).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          moduleCode: 'unclassified',
+          actionCode: 'general',
+          estimatedCallCostUsd: 0.0125,
+          costBasis: 'configured_rate_estimate',
+        }),
+        { promptTokens: 100, completionTokens: 25 },
+      );
+      expect(mockSpendTokens).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          moduleCode: 'agent',
+          actionCode: 'unclassified',
+          estimatedCallCostUsd: 0.0125,
+          costBasis: 'configured_rate_estimate',
+        }),
+        { promptTokens: 100, completionTokens: 25 },
+      );
+      expect(mockSpendTokens).toHaveBeenCalledTimes(2);
       expect(mockSpendStructuredTokens).not.toHaveBeenCalled();
+      expect(result).toEqual({ input_tokens: 100, output_tokens: 25 });
     });
 
     it('should skip null entries in collectedUsage', async () => {
