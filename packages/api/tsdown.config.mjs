@@ -12,6 +12,7 @@ export default defineConfig({
     credentials: 'src/credentials.ts',
     'leaf/work/sql-worker': 'src/leaf/work/sql-worker.ts',
     'agents/files/edit-worker': 'src/agents/files/edit-worker.ts',
+    'leaf/login/authority-server': 'src/leaf/login/authority-server.ts',
   },
   format: ['cjs'],
   platform: 'node',
