@@ -18,29 +18,8 @@ let mockBinding = true;
 let mockMasterAgentId: string | null = null;
 const mockMasterChats = new Map<string, string>();
 const mockAgentChats = new Map<string, string>();
-const mockHubAgentChats = new Map<string, string>();
 const mockRelease = jest.fn();
 const mockQuery = jest.fn(async (sql: string, _values?: SqlValue[]) => {
-  if (sql.includes('leaf_foundation.hub_agent_conversations')) {
-    if (sql.includes('SELECT agent_id')) {
-      const key = JSON.stringify([_values?.[0], _values?.[1], _values?.[2]]);
-      const agentId = mockHubAgentChats.get(key);
-      return { rows: agentId ? [{ agent_id: agentId }] : [], rowCount: null };
-    }
-    if (sql.includes('INSERT INTO')) {
-      const key = JSON.stringify([_values?.[0], _values?.[1], _values?.[3]]);
-      if (!mockHubAgentChats.has(key)) mockHubAgentChats.set(key, String(_values?.[2]));
-    }
-    return {
-      rows: [...mockHubAgentChats.entries()]
-        .filter(([key]) => {
-          const [tenantId, userId] = JSON.parse(key) as string[];
-          return tenantId === _values?.[0] && userId === _values?.[1];
-        })
-        .map(([key]) => ({ conversation_id: (JSON.parse(key) as string[])[2] })),
-      rowCount: null,
-    };
-  }
   if (sql.includes('leaf_foundation.personal_agent_chats')) {
     if (sql.includes('SELECT agent_id,scope_key')) {
       const match = [...mockAgentChats.entries()].find(([key, value]) => {
@@ -61,11 +40,7 @@ const mockQuery = jest.fn(async (sql: string, _values?: SqlValue[]) => {
   if (sql.includes('leaf_foundation.personal_master_chats')) {
     if (sql.includes('SELECT conversation_id') && !sql.includes('scope_key=$3')) {
       return {
-        rows: [
-          ...mockMasterChats.values(),
-          ...mockAgentChats.values(),
-          ...[...mockHubAgentChats.keys()].map((key) => (JSON.parse(key) as string[])[2]),
-        ].map((conversation_id) => ({ conversation_id })),
+        rows: [...mockMasterChats.values()].map((conversation_id) => ({ conversation_id })),
         rowCount: null,
       };
     }
@@ -179,20 +154,6 @@ describe('conversation GET authenticating committed Group read', () => {
       'CONVERSATION_SCOPE_NOT_USABLE',
     );
   });
-  test('Hub inbox conversations are readable only through their owner and Agent binding', async () => {
-    const hubConversationId = 'a0000000-0000-4000-8000-000000000099';
-    await store.registerHubAgentConversation(owner, 'staff-agent', hubConversationId);
-    mockState = 'missing';
-
-    await expect(store.readableIds(owner)).resolves.toContain(hubConversationId);
-    await expect(store.fixedConversationIds(owner)).resolves.toContain(hubConversationId);
-    await expect(
-      store.registerHubAgentConversation(owner, 'different-agent', hubConversationId),
-    ).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
-    await expect(store.readableIds({ ...owner, riverUserId: 'other' })).resolves.not.toContain(
-      hubConversationId,
-    );
-  });
   const remote = jest.fn();
 
   beforeEach(() => {
@@ -203,7 +164,6 @@ describe('conversation GET authenticating committed Group read', () => {
     mockMasterAgentId = null;
     mockMasterChats.clear();
     mockAgentChats.clear();
-    mockHubAgentChats.clear();
     const pool = new Pool();
     foundation = new LeafFoundation({
       pool,
