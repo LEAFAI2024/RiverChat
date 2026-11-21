@@ -1,0 +1,26 @@
+{
+  "baseline_files_compared": 2490,
+  "changed": [
+    {
+      "path": "packages/api/src/leaf/login/authority-client.ts",
+      "baseline_sha256": null,
+      "candidate_sha256": "4916313d3562b349e47196823f8eb85def7c66344c100195e8c0f0dea3f153d9"
+    },
+    {
+      "path": "packages/api/src/leaf/login/bridge.ts",
+      "baseline_sha256": "eabaaaaaafd5bfa978bbefb336a1cdafddc8e9737010683ba47808201558bb51",
+      "candidate_sha256": "5761d18cf17fd46d25b6cee3263cfd4bc6d156ce13c73ac6fd3d481fa031866d"
+    },
+    {
+      "path": "packages/api/src/leaf/login/http.ts",
+      "baseline_sha256": "548d0b18fbcb93c0f4f02b11b5727063760fa780cced35444cb8b158807b93b5",
+      "candidate_sha256": "0ba770d7271095503a82bb32559086f74015335ed373ae4dc1e68075f343a20b"
+    },
+    {
+      "path": "packages/api/src/leaf/login/runtime.ts",
+      "baseline_sha256": "abcf4061730f659a0fd5fc1a56d9dba5f1a02bf79868e319275bfeb6a250b6c2",
+      "candidate_sha256": "e0e5fcfaa9045a13ef46b8359b6718cde9aec0b37d36d5b349bfff57d85ed0d0"
+    }
+  ],
+  "upstream_consumer_commit": "91545b61df19aac36bbb2ece7754c20a4e08cb04"
+}
