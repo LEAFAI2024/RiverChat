@@ -77,6 +77,26 @@ export interface AdminUsageGroup {
 
 export interface AdminUsageCapability {
   capabilityId: string;
+  estimatedCostUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  transactionRows: number;
+  unpricedRows: number;
+  operationCount: number;
+  operationAttributedCostUsd: number;
+  unpricedOperationCount: number;
+  averageCostPerOperationUsd: number | null;
+}
+
+export interface AdminUsageCapabilityExecution {
+  capabilityId: string;
+  capabilityExecutionId: string;
+  operationId: string;
+  estimatedCostUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  transactionRows: number;
+  unpricedRows: number;
 }
 
 export interface AdminUsageDay {
@@ -84,15 +104,6 @@ export interface AdminUsageDay {
   conversationsWithRecordedTokenUsage: number;
   averageCostPerConversationUsd: number | null;
   unpricedConversationRows: number;
-}
-
-export interface AdminUsageProject {
-  groupId: string;
-  name: string;
-}
-
-export interface AdminUsageProjectDirectory {
-  projects: AdminUsageProject[];
 }
 
 export interface AdminUsageSnapshot {
@@ -119,6 +130,9 @@ export interface AdminUsageSnapshot {
     groups: AdminUsageGroup[];
     groupsTruncated: boolean;
     capabilities: AdminUsageCapability[];
+    capabilitiesTruncated: boolean;
+    executions: AdminUsageCapabilityExecution[];
+    executionsTruncated: boolean;
     days: AdminUsageDay[];
     modelCalls: AdminUsageModelCall[];
     modelCallJobs: AdminUsageModelCallJob[];

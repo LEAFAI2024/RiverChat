@@ -130,7 +130,6 @@ export enum QueryKeys {
   adminUserSearch = 'adminUserSearch',
   adminErrorLogs = 'adminErrorLogs',
   adminUsage = 'adminUsage',
-  adminUsageProjects = 'adminUsageProjects',
   adminCompanyMailboxes = 'adminCompanyMailboxes',
   filexFiles = 'filexFiles',
   filexNativeSession = 'filexNativeSession',

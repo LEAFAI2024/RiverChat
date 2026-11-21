@@ -744,6 +744,96 @@ it('reports per-operation averages as unavailable when any attributed operation 
   ]);
 });
 
+it('keeps missing module and action identifiers visible and reconciles their known costs', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Transaction.create([
+      {
+        user: userId,
+        conversationId: 'module-action-costs',
+        tokenType: 'prompt',
+        model: 'gpt-6-luna',
+        capabilityId: 'browser.search',
+        capabilityExecutionId: 'execution-1',
+        operationId: 'search',
+        rawAmount: -100,
+        tokenValue: -1_000_000,
+        createdAt: new Date('2026-10-02T10:00:00.000Z'),
+      },
+      {
+        user: userId,
+        conversationId: 'module-action-costs',
+        tokenType: 'prompt',
+        model: 'gpt-6-luna',
+        capabilityId: 'browser.search',
+        rawAmount: -50,
+        tokenValue: -500_000,
+        createdAt: new Date('2026-10-02T10:01:00.000Z'),
+      },
+      {
+        user: userId,
+        conversationId: 'module-action-costs',
+        tokenType: 'prompt',
+        model: 'gpt-6-luna',
+        rawAmount: -25,
+        tokenValue: -250_000,
+        createdAt: new Date('2026-10-02T10:02:00.000Z'),
+      },
+    ]);
+  });
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+  const moduleCost = result.breakdowns.capabilities.reduce(
+    (total, module) => total + module.estimatedCostUsd,
+    0,
+  );
+  const actionCost = result.breakdowns.executions.reduce(
+    (total, action) => total + action.estimatedCostUsd,
+    0,
+  );
+
+  expect(moduleCost).toBeCloseTo(result.estimatedCostUsd);
+  expect(actionCost).toBeCloseTo(result.estimatedCostUsd);
+  expect(result.breakdowns.capabilities).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        capabilityId: 'browser.search',
+        estimatedCostUsd: 1.5,
+        transactionRows: 2,
+      }),
+      expect.objectContaining({
+        capabilityId: 'unclassified',
+        estimatedCostUsd: 0.25,
+        transactionRows: 1,
+      }),
+    ]),
+  );
+  expect(result.breakdowns.executions).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        capabilityId: 'browser.search',
+        capabilityExecutionId: 'execution-1',
+        operationId: 'search',
+        estimatedCostUsd: 1,
+      }),
+      expect.objectContaining({
+        capabilityId: 'browser.search',
+        capabilityExecutionId: 'unclassified',
+        operationId: 'unclassified',
+        estimatedCostUsd: 0.5,
+      }),
+      expect.objectContaining({
+        capabilityId: 'unclassified',
+        capabilityExecutionId: 'unclassified',
+        operationId: 'unclassified',
+        estimatedCostUsd: 0.25,
+      }),
+    ]),
+  );
+});
+
 it('applies user/model filters and rejects an unscoped or system read', async () => {
   const userId = new mongoose.Types.ObjectId();
   await tenantStorage.run({ tenantId: TENANT_A }, async () => {

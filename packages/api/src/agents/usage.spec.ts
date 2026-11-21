@@ -1322,8 +1322,12 @@ describe('recordCollectedUsage', () => {
           }),
         ]),
       );
-      expect(insertedDocs.filter((doc: Record<string, unknown>) => 'estimatedCallCostUsd' in doc))
-        .toHaveLength(1);
+      expect(
+        insertedDocs.filter((doc: Record<string, unknown>) => 'estimatedCallCostUsd' in doc),
+      ).toHaveLength(1);
+      expect(insertedDocs.every((doc: Record<string, unknown>) => !('operationId' in doc))).toBe(
+        true,
+      );
     });
 
     it('keeps estimates and cost-basis markers distinct across multiple model calls', async () => {

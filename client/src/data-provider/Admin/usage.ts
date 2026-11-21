@@ -1,11 +1,7 @@
 import { z } from 'zod';
 import { useQuery } from '@tanstack/react-query';
-import { adminUsage, adminUsageProjects, QueryKeys, request } from 'librechat-data-provider';
-import type {
-  AdminUsageProjectDirectory,
-  AdminUsageQuery,
-  AdminUsageSnapshot,
-} from 'librechat-data-provider';
+import { adminUsage, QueryKeys, request } from 'librechat-data-provider';
+import type { AdminUsageQuery, AdminUsageSnapshot } from 'librechat-data-provider';
 
 const amountSchema = z.number().finite().nonnegative();
 const nullableText = z.string().nullable();
@@ -40,6 +36,25 @@ const daySchema = z.object({
   conversationsWithRecordedTokenUsage: z.number().int().nonnegative(),
   averageCostPerConversationUsd: amountSchema.nullable(),
   unpricedConversationRows: z.number().int().nonnegative(),
+});
+const amountBreakdownSchema = z.object({
+  estimatedCostUsd: amountSchema,
+  inputTokens: amountSchema,
+  outputTokens: amountSchema,
+  transactionRows: z.number().int().nonnegative(),
+  unpricedRows: z.number().int().nonnegative(),
+});
+const capabilitySchema = amountBreakdownSchema.extend({
+  capabilityId: z.string().min(1),
+  operationCount: z.number().int().nonnegative(),
+  operationAttributedCostUsd: amountSchema,
+  unpricedOperationCount: z.number().int().nonnegative(),
+  averageCostPerOperationUsd: amountSchema.nullable(),
+});
+const executionSchema = amountBreakdownSchema.extend({
+  capabilityId: z.string().min(1),
+  capabilityExecutionId: z.string().min(1),
+  operationId: z.string().min(1),
 });
 const snapshotSchema = z.object({
   view: z.enum(['overview', 'model_calls', 'model_call_jobs']).optional(),
@@ -88,7 +103,10 @@ const snapshotSchema = z.object({
       }),
     ),
     groupsTruncated: z.boolean(),
-    capabilities: z.array(z.object({ capabilityId: z.string().min(1) })),
+    capabilities: z.array(capabilitySchema),
+    capabilitiesTruncated: z.boolean(),
+    executions: z.array(executionSchema),
+    executionsTruncated: z.boolean(),
     days: z.array(daySchema),
     modelCalls: z.array(modelCallSchema),
     modelCallJobs: z.array(jobSchema),
@@ -120,9 +138,6 @@ const snapshotSchema = z.object({
     }),
   }),
 });
-const projectsSchema = z.object({
-  projects: z.array(z.object({ groupId: z.string().min(1), name: z.string() })),
-});
 
 export function validateAdminUsageSnapshot(response: unknown): AdminUsageSnapshot {
   return snapshotSchema.parse(response);
@@ -136,13 +151,5 @@ export function useAdminUsage(query: AdminUsageQuery | undefined) {
       return validateAdminUsageSnapshot(await request.get(adminUsage(query)));
     },
     { enabled: query != null, retry: false },
-  );
-}
-
-export function useAdminUsageProjects() {
-  return useQuery<AdminUsageProjectDirectory, Error>(
-    [QueryKeys.adminUsageProjects],
-    async () => projectsSchema.parse(await request.get(adminUsageProjects())),
-    { retry: false },
   );
 }

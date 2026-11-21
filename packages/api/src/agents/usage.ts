@@ -906,10 +906,6 @@ export async function recordCollectedUsage(
     resolveEndpointTokenConfig,
     context = 'message',
   } = params;
-  /** The server-issued Capability Hub run identity is also the stable operation
-   *  key for this generation job. Keep it separate from HTTP request IDs. */
-  const resolvedOperationId = operationId ?? capabilityHubRunId;
-
   if (!collectedUsage || !collectedUsage.length) {
     return;
   }
@@ -988,7 +984,7 @@ export async function recordCollectedUsage(
         conversationId,
         capabilityId,
         capabilityExecutionId,
-        operationId: resolvedOperationId,
+        ...(operationId != null && { operationId }),
         subjectType,
         subjectId,
         /** Price with the producing agent's endpoint config when a resolver is

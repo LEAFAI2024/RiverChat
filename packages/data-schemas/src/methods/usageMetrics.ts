@@ -391,7 +391,8 @@ export function createUsageMetricsMethods(
       match.model = query.model;
     }
     if (query.capabilityId) {
-      match.capabilityId = query.capabilityId === 'unclassified' ? null : query.capabilityId;
+      match.capabilityId =
+        query.capabilityId === 'unclassified' ? { $in: [null, ''] } : query.capabilityId;
     }
     if (query.capabilityExecutionId) {
       match.capabilityExecutionId = query.capabilityExecutionId;
@@ -883,7 +884,13 @@ export function createUsageMetricsMethods(
             ...groupFilter,
             {
               $group: {
-                _id: { $ifNull: ['$capabilityId', 'unclassified'] },
+                _id: {
+                  $cond: [
+                    { $eq: ['$capabilityId', ''] },
+                    'unclassified',
+                    { $ifNull: ['$capabilityId', 'unclassified'] },
+                  ],
+                },
                 estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
                 inputTokens: {
                   $sum: {
@@ -1029,18 +1036,29 @@ export function createUsageMetricsMethods(
           executions: [
             ...groupFilter,
             {
-              $match: {
-                capabilityId: { $type: 'string', $ne: '' },
-                capabilityExecutionId: { $type: 'string', $ne: '' },
-                operationId: { $type: 'string', $ne: '' },
-              },
-            },
-            {
               $group: {
                 _id: {
-                  capabilityId: '$capabilityId',
-                  capabilityExecutionId: '$capabilityExecutionId',
-                  operationId: '$operationId',
+                  capabilityId: {
+                    $cond: [
+                      { $eq: ['$capabilityId', ''] },
+                      'unclassified',
+                      { $ifNull: ['$capabilityId', 'unclassified'] },
+                    ],
+                  },
+                  capabilityExecutionId: {
+                    $cond: [
+                      { $eq: ['$capabilityExecutionId', ''] },
+                      'unclassified',
+                      { $ifNull: ['$capabilityExecutionId', 'unclassified'] },
+                    ],
+                  },
+                  operationId: {
+                    $cond: [
+                      { $eq: ['$operationId', ''] },
+                      'unclassified',
+                      { $ifNull: ['$operationId', 'unclassified'] },
+                    ],
+                  },
                 },
                 estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
                 inputTokens: {

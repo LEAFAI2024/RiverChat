@@ -84,7 +84,6 @@ export {
   apiBaseUrl,
   adminErrorLogs,
   adminUsage,
-  adminUsageProjects,
   leafPrivateEmailConnect,
   leafPrivateEmailMailboxes,
   leafPrivateEmailStatus,
