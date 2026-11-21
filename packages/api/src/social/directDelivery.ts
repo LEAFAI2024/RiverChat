@@ -89,7 +89,7 @@ export function createDirectChatDelivery(deps: {
   }) => Promise<void>;
 }) {
   return {
-    async send(req: Request, message: Send) {
+    async send(req: Request, message: Send): Promise<{ serverMsgID: string; clientMsgID: string }> {
       if (message.tenantId !== deps.tenantId) throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
       const selection = {
         tenantId: message.tenantId,
@@ -133,7 +133,7 @@ export function createDirectChatDelivery(deps: {
         clientMsgID: string;
         text: string;
       },
-    ) {
+    ): Promise<void> {
       if (selector.tenantId !== deps.tenantId || !input.clientMsgID || !input.text)
         throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
       const [sender, recipient] = await Promise.all([
@@ -239,7 +239,7 @@ export function createDirectChatDelivery(deps: {
 
 export function toDirectPeer(
   record: { savedAgent: { id: string; name?: string }; principal: { openIMUserId: string } } | null,
-) {
+): { agentId: string; name: string; openIMUserId: string } | null {
   if (!record?.savedAgent.name || !record.principal.openIMUserId) return null;
   return {
     agentId: record.savedAgent.id,
@@ -261,8 +261,8 @@ export function createDirectRecipientAuthorizer(
     ) => Promise<boolean>;
     readRoleForRequest: (req: object, name: string) => Promise<unknown>;
   },
-) {
-  return async (userId: string, tenantId: string, agentId: string) => {
+): (userId: string, tenantId: string, agentId: string) => Promise<boolean> {
+  return async (userId: string, tenantId: string, agentId: string): Promise<boolean> => {
     const leaf = getLeaf();
     const user = await leaf.findNativeUser(userId);
     if (!user || user.provider !== 'leaf' || (user.tenantId != null && user.tenantId !== tenantId))
