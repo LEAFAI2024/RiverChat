@@ -500,6 +500,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   ) => Promise<{ leafUserId: string; readableConversationIds: string[] }>;
   authorizeWhatsAppTranscription: (request: Request, accountId: string) => Promise<void>;
   canUseOpenAIModel: (request: Request, model: string) => Promise<boolean>;
+  registerHubAgentConversation: (
+    request: Request,
+    agentId: string,
+    conversationId: string,
+  ) => Promise<void>;
   authorizeMessageMutation: (
     req: Request,
     res: Response,
@@ -594,6 +599,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         throw new FoundationError('WHATSAPP_TRANSCRIPTION_UNAVAILABLE');
       },
       canUseOpenAIModel: async () => false,
+      registerHubAgentConversation: async () => {
+        throw new FoundationError('LEAF_LOGIN_DISABLED');
+      },
       authorizeMessageMutation: async (req, res, _conversationId) => {
         if (req.method !== 'PUT' && req.method !== 'DELETE') return false;
         const protocol = req.get('X-LibreChat-Generation-Protocol') === '2' ? 2 : 1;
@@ -3449,6 +3457,20 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     logout,
     authorizeWhatsAppTranscription,
     canUseOpenAIModel: options.canUseOpenAIModel ?? (async () => false),
+    registerHubAgentConversation: async (request, agentId, conversationId) => {
+      await ready;
+      if (!options.isLeafUser(request)) return;
+      const nativeUserId = options.getNativeUserId(request);
+      const sessionId = getLeafRequestSessionId(request);
+      if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+      const context = await bridge.context(nativeUserId, sessionId);
+      const authorized = await options.canUseSpecialAgent?.(request, agentId, (name) =>
+        readRoleForRequest(request, name),
+      );
+      if (!authorized || options.getNativeUserId(request) !== nativeUserId)
+        throw new FoundationError('SPECIAL_AGENT_ACCESS_DENIED');
+      await conversations.registerHubAgentConversation(context, agentId, conversationId);
+    },
     authorizeMessageMutation: async (req, res, conversationId) => {
       if (req.method !== 'PUT' && req.method !== 'DELETE') return false;
       const protocol = req.get('X-LibreChat-Generation-Protocol') === '2' ? 2 : 1;

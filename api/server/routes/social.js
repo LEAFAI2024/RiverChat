@@ -260,6 +260,9 @@ router.post(
         req.user.id,
         req.body.pointer,
       );
+      if (leaf && req.user?.provider === 'leaf') {
+        await leaf.registerHubAgentConversation(req, req.params.agentId, result.conversationId);
+      }
       res.status(200).json(result);
     } catch (error) {
       const code = error instanceof Error ? error.message : '';

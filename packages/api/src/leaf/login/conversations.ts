@@ -51,6 +51,12 @@ export class LeafConversationStore {
           REFERENCES leaf_foundation.conversations (tenant_id, river_user_id, conversation_id)
           ON DELETE CASCADE
       )`);
+      await connection.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.hub_agent_conversations (
+        tenant_id text NOT NULL, river_user_id text NOT NULL, agent_id text NOT NULL,
+        conversation_id uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY (tenant_id, river_user_id, conversation_id),
+        FOREIGN KEY (tenant_id, river_user_id) REFERENCES leaf_foundation.identities
+      )`);
       await connection.query('COMMIT');
     } catch (error) {
       await connection.query('ROLLBACK');
@@ -252,10 +258,36 @@ export class LeafConversationStore {
       `SELECT conversation_id FROM leaf_foundation.personal_master_chats
        WHERE tenant_id=$1 AND river_user_id=$2
        UNION SELECT conversation_id FROM leaf_foundation.personal_agent_chats
+       WHERE tenant_id=$1 AND river_user_id=$2
+       UNION SELECT conversation_id FROM leaf_foundation.hub_agent_conversations
        WHERE tenant_id=$1 AND river_user_id=$2`,
       [context.tenantId, context.riverUserId],
     );
     return result.rows.map((row) => row.conversation_id);
+  }
+
+  /** Bind an unscoped Hub inbox chat to its receiving user and authorized Agent. */
+  async registerHubAgentConversation(
+    context: AuthContext,
+    agentId: string,
+    conversationId: string,
+  ): Promise<void> {
+    if (!agentId.trim()) throw new FoundationError('INVALID_AGENT_ID');
+    if (!z.string().uuid().safeParse(conversationId).success)
+      throw new FoundationError('INVALID_CONVERSATION_ID');
+    await this.pool.query(
+      `INSERT INTO leaf_foundation.hub_agent_conversations
+        (tenant_id,river_user_id,agent_id,conversation_id)
+       VALUES ($1,$2,$3,$4) ON CONFLICT (tenant_id,river_user_id,conversation_id) DO NOTHING`,
+      [context.tenantId, context.riverUserId, agentId, conversationId],
+    );
+    const result = await this.pool.query<{ agent_id: string }>(
+      `SELECT agent_id FROM leaf_foundation.hub_agent_conversations
+       WHERE tenant_id=$1 AND river_user_id=$2 AND conversation_id=$3`,
+      [context.tenantId, context.riverUserId, conversationId],
+    );
+    if (result.rows[0]?.agent_id !== agentId)
+      throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
   }
 
   /** Resolve the Master binding against a scope already admitted for this request. */
@@ -283,14 +315,21 @@ export class LeafConversationStore {
   /** Native history must constrain its database query before cursor pagination. */
   async readableIds(context: AuthContext, groupIds?: readonly string[]): Promise<string[]> {
     const groups = await this.foundation.listGroupsForHistory(context);
-    const rows = await this.pool.query<{
-      conversation_id: string;
-      definition: z.infer<typeof definition>;
-    }>(
-      `SELECT conversation_id,definition FROM leaf_foundation.conversations
-       WHERE tenant_id=$1 AND river_user_id=$2 ORDER BY conversation_id`,
-      [context.tenantId, context.riverUserId],
-    );
+    const [rows, hubRows] = await Promise.all([
+      this.pool.query<{
+        conversation_id: string;
+        definition: z.infer<typeof definition>;
+      }>(
+        `SELECT conversation_id,definition FROM leaf_foundation.conversations
+         WHERE tenant_id=$1 AND river_user_id=$2 ORDER BY conversation_id`,
+        [context.tenantId, context.riverUserId],
+      ),
+      this.pool.query<{ conversation_id: string }>(
+        `SELECT conversation_id FROM leaf_foundation.hub_agent_conversations
+         WHERE tenant_id=$1 AND river_user_id=$2 ORDER BY conversation_id`,
+        [context.tenantId, context.riverUserId],
+      ),
+    ]);
     const usable = new Set(
       groups
         .filter((group) => group.snapshot && ['FRESH', 'CACHED'].includes(group.state))
@@ -300,7 +339,7 @@ export class LeafConversationStore {
       throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
     }
     const selected = groupIds ? new Set(groupIds) : undefined;
-    return rows.rows.flatMap((row) => {
+    const scopedIds = rows.rows.flatMap((row) => {
       const room = definition.parse(row.definition);
       if (
         new Set(room.groupIds).size !== room.groupIds.length ||
@@ -313,6 +352,7 @@ export class LeafConversationStore {
         ? [row.conversation_id]
         : [];
     });
+    return [...new Set([...scopedIds, ...hubRows.rows.map((row) => row.conversation_id)])];
   }
 
   async capture(
