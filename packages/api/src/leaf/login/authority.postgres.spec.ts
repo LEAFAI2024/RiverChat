@@ -366,4 +366,14 @@ integration('AWS login authority with real PostgreSQL and deterministic HTTP LEA
     expect((await aws.listSessions('981')).sessions).toHaveLength(1);
     await expect(aws.verify(first.proof)).resolves.toHaveProperty('leafUserId', '981');
   });
+  it('fails visibly when the central policy row is missing and preserves admitted devices', async () => {
+    const first = await login();
+    await pool.query('DELETE FROM leaf_login_authority.policy');
+    await expect(aws.getPolicy()).rejects.toMatchObject({ code: 'AUTHORITY_UNAVAILABLE' });
+    await expect(login(local)).rejects.toMatchObject({ code: 'AUTHORITY_UNAVAILABLE' });
+    expect(logins).toBe(1);
+    await expect(aws.check(first.proof)).resolves.toHaveProperty('leafUserId', '981');
+    await authority.bootstrap();
+    expect(await aws.getPolicy()).toEqual({ maxDevices: 3 });
+  });
 });
