@@ -34,6 +34,21 @@ function formatUsd(value: number | null, unknownLabel: string) {
   }).format(value);
 }
 
+function formatAggregateUsd(
+  value: number | null,
+  partialValue: number,
+  localize: ReturnType<typeof useLocalize>,
+) {
+  const unknown = localize('com_ui_usage_unknown');
+  if (value !== null) return formatUsd(value, unknown);
+  if (partialValue > 0) {
+    return `${unknown} (${localize('com_ui_usage_partial', {
+      0: formatUsd(partialValue, unknown),
+    })})`;
+  }
+  return unknown;
+}
+
 function errorMessage(error: Error, localize: ReturnType<typeof useLocalize>) {
   if (isAxiosError(error) && error.response?.status === 403) {
     return localize('com_ui_usage_forbidden');
@@ -413,7 +428,11 @@ export default function AdminUsage() {
               value={
                 usage.transactionRows === 0
                   ? localize('com_ui_usage_no_recorded_usage')
-                  : formatUsd(usage.estimatedCostUsd, localize('com_ui_usage_unknown'))
+                  : formatAggregateUsd(
+                      usage.estimatedCostUsd,
+                      usage.partialEstimatedCostUsd,
+                      localize,
+                    )
               }
             />
             <SummaryCard label={localize('com_ui_usage_model_jobs')} value={visibleJobs.length} />
@@ -427,16 +446,18 @@ export default function AdminUsage() {
             />
             <SummaryCard
               label={localize('com_ui_usage_multi_project_cost')}
-              value={formatUsd(
+              value={formatAggregateUsd(
                 usage.breakdowns.multiGroupScope.estimatedCostUsd,
-                localize('com_ui_usage_unknown'),
+                usage.breakdowns.multiGroupScope.partialEstimatedCostUsd,
+                localize,
               )}
             />
             <SummaryCard
               label={localize('com_ui_usage_unattributed_cost')}
-              value={formatUsd(
+              value={formatAggregateUsd(
                 usage.breakdowns.unattributed.estimatedCostUsd,
-                localize('com_ui_usage_unknown'),
+                usage.breakdowns.unattributed.partialEstimatedCostUsd,
+                localize,
               )}
             />
           </section>
@@ -489,7 +510,11 @@ export default function AdminUsage() {
                             : module.capabilityId}
                         </th>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {formatUsd(module.estimatedCostUsd, localize('com_ui_usage_unknown'))}
+                          {formatAggregateUsd(
+                            module.estimatedCostUsd,
+                            module.partialEstimatedCostUsd,
+                            localize,
+                          )}
                         </td>
                         <td className="px-3 py-2 text-right">{module.transactionRows}</td>
                         <td className="px-3 py-2 text-right">{module.unpricedRows}</td>
@@ -575,7 +600,11 @@ export default function AdminUsage() {
                             : action.operationId}
                         </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {formatUsd(action.estimatedCostUsd, localize('com_ui_usage_unknown'))}
+                          {formatAggregateUsd(
+                            action.estimatedCostUsd,
+                            action.partialEstimatedCostUsd,
+                            localize,
+                          )}
                         </td>
                         <td className="px-3 py-2 text-right">{action.unpricedRows}</td>
                       </tr>
@@ -655,7 +684,11 @@ export default function AdminUsage() {
                             : source.actionCode}
                         </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {formatUsd(source.estimatedCostUsd, localize('com_ui_usage_unknown'))}
+                          {formatAggregateUsd(
+                            source.estimatedCostUsd,
+                            source.partialEstimatedCostUsd,
+                            localize,
+                          )}
                         </td>
                         <td className="px-3 py-2 text-right">{source.modelCalls}</td>
                         <td className="px-3 py-2 text-right">{source.unpricedModelCalls}</td>
@@ -712,7 +745,11 @@ export default function AdminUsage() {
                           {group.groupId}
                         </th>
                         <td className="px-3 py-2 text-right">
-                          {formatUsd(group.estimatedCostUsd, localize('com_ui_usage_unknown'))}
+                          {formatAggregateUsd(
+                            group.estimatedCostUsd,
+                            group.partialEstimatedCostUsd,
+                            localize,
+                          )}
                         </td>
                         <td className="px-3 py-2 text-right">{group.unpricedRows}</td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
@@ -770,9 +807,13 @@ export default function AdminUsage() {
                           {day.conversationsWithRecordedTokenUsage.toLocaleString()}
                         </td>
                         <td className="px-3 py-2 text-right">
-                          {formatUsd(
+                          {formatAggregateUsd(
                             day.averageCostPerConversationUsd,
-                            localize('com_ui_usage_unknown'),
+                            day.conversationsWithRecordedTokenUsage > 0
+                              ? day.partialConversationAttributedCostUsd /
+                                  day.conversationsWithRecordedTokenUsage
+                              : 0,
+                            localize,
                           )}
                         </td>
                         <td className="px-3 py-2 text-right">{day.unpricedConversationRows}</td>
@@ -790,9 +831,10 @@ export default function AdminUsage() {
               <p className="mt-2">
                 {localize('com_ui_usage_unassigned_job_count', {
                   0: usage.breakdowns.unassignedToJob.transactionRows,
-                  1: formatUsd(
+                  1: formatAggregateUsd(
                     usage.breakdowns.unassignedToJob.estimatedCostUsd,
-                    localize('com_ui_usage_unknown'),
+                    usage.breakdowns.unassignedToJob.partialEstimatedCostUsd,
+                    localize,
                   ),
                   2: usage.breakdowns.unassignedToJob.unpricedRows,
                 })}

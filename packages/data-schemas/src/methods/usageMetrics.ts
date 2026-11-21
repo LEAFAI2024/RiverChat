@@ -39,7 +39,8 @@ export type UsageMetricsScope =
   | { kind: 'system' };
 
 export interface UsageMetricsAmount {
-  estimatedCostUsd: number;
+  estimatedCostUsd: number | null;
+  partialEstimatedCostUsd: number;
   inputTokens: number;
   outputTokens: number;
   transactionRows: number;
@@ -60,7 +61,8 @@ export interface UsageMetricsDay extends UsageMetricsAmount {
   date: string;
   conversationsWithRecordedCost: number;
   conversationsWithRecordedTokenUsage: number;
-  conversationAttributedCostUsd: number;
+  conversationAttributedCostUsd: number | null;
+  partialConversationAttributedCostUsd: number;
   unpricedConversationRows: number;
   averageCostPerConversationUsd: number | null;
 }
@@ -78,7 +80,8 @@ export interface UsageMetricsContext extends UsageMetricsAmount {
 export interface UsageMetricsCapability extends UsageMetricsAmount {
   capabilityId: string;
   operationCount: number;
-  operationAttributedCostUsd: number;
+  operationAttributedCostUsd: number | null;
+  partialOperationAttributedCostUsd: number;
   unpricedOperationCount: number;
   averageCostPerOperationUsd: number | null;
 }
@@ -93,7 +96,8 @@ export interface UsageMetricsSubject extends UsageMetricsAmount {
   subjectId: string;
   capabilityId: string;
   operationCount: number;
-  operationAttributedCostUsd: number;
+  operationAttributedCostUsd: number | null;
+  partialOperationAttributedCostUsd: number;
   unpricedOperationCount: number;
   averageCostPerOperationUsd: number | null;
 }
@@ -125,7 +129,8 @@ export interface UsageMetricsModelCall {
 export interface UsageMetricsSourceBreakdown {
   moduleCode: string;
   actionCode: string;
-  estimatedCostUsd: number;
+  estimatedCostUsd: number | null;
+  partialEstimatedCostUsd: number;
   inputTokens: number;
   outputTokens: number;
   transactionRows: number;
@@ -257,6 +262,15 @@ interface AggregateCapabilityExecution extends AggregateAmount {
   operationId: string;
 }
 
+interface AggregateSourceBreakdown extends AggregateAmount {
+  moduleCode: string;
+  actionCode: string;
+  modelCalls?: number;
+  unpricedModelCalls?: number;
+  transactionRowsWithoutCallId?: number;
+  unpricedRowsWithoutCallId?: number;
+}
+
 interface AggregateOperationCount {
   _id: string;
   count: number;
@@ -288,7 +302,7 @@ interface UsageMetricsFacets {
   subjects: AggregateSubject[];
   executions: AggregateCapabilityExecution[];
   subjectOperations: AggregateSubjectOperationCount[];
-  sourceBreakdowns: Array<UsageMetricsSourceBreakdown>;
+  sourceBreakdowns: AggregateSourceBreakdown[];
   modelCalls: Array<{
     clientRequestId: string | null;
     capabilityHubRunId: string | null;
@@ -331,12 +345,15 @@ function amount(value: number | undefined): number {
 }
 
 function normalizeAmount(value: AggregateAmount): UsageMetricsAmount {
+  const partialEstimatedCostUsd = amount(value.estimatedCostUsd);
+  const unpricedRows = amount(value.unpricedRows);
   return {
-    estimatedCostUsd: amount(value.estimatedCostUsd),
+    estimatedCostUsd: unpricedRows > 0 ? null : partialEstimatedCostUsd,
+    partialEstimatedCostUsd,
     inputTokens: amount(value.inputTokens),
     outputTokens: amount(value.outputTokens),
     transactionRows: amount(value.transactionRows),
-    unpricedRows: amount(value.unpricedRows),
+    unpricedRows,
   };
 }
 
@@ -476,7 +493,7 @@ export function createUsageMetricsMethods(
       {
         $group: {
           _id: '$user',
-          estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+          estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
           inputTokens: {
             $sum: {
               $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
@@ -613,6 +630,130 @@ export function createUsageMetricsMethods(
         },
       },
       {
+        $setWindowFields: {
+          partitionBy: {
+            hasCallId: {
+              $and: [
+                { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                { $ne: ['$modelCallRunId', ''] },
+                { $isNumber: '$modelCallSeq' },
+              ],
+            },
+            runId: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                    { $ne: ['$modelCallRunId', ''] },
+                    { $isNumber: '$modelCallSeq' },
+                  ],
+                },
+                '$modelCallRunId',
+                '$_id',
+              ],
+            },
+            seq: {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                    { $ne: ['$modelCallRunId', ''] },
+                    { $isNumber: '$modelCallSeq' },
+                  ],
+                },
+                '$modelCallSeq',
+                null,
+              ],
+            },
+          },
+          sortBy: { _id: 1 },
+          output: {
+            __callRowNumber: { $documentNumber: {} },
+            __callEstimateUsd: {
+              $max: {
+                $cond: [{ $isNumber: '$estimatedCallCostUsd' }, '$estimatedCallCostUsd', null],
+              },
+            },
+            __callHasConfiguredCostBasis: {
+              $max: {
+                $cond: [{ $eq: ['$costBasis', 'configured_rate_estimate'] }, 1, 0],
+              },
+            },
+            __callHasUnpricedCostBasis: {
+              $max: { $cond: [{ $eq: ['$costBasis', 'unpriced'] }, 1, 0] },
+            },
+            __callLegacyEstimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+          },
+        },
+      },
+      {
+        $set: {
+          __canonicalEstimatedCostUsd: {
+            $cond: [
+              {
+                $and: [
+                  { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                  { $ne: ['$modelCallRunId', ''] },
+                  { $isNumber: '$modelCallSeq' },
+                ],
+              },
+              {
+                $cond: [
+                  { $eq: ['$__callHasConfiguredCostBasis', 1] },
+                  {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: ['$__callRowNumber', 1] },
+                          { $isNumber: '$__callEstimateUsd' },
+                        ],
+                      },
+                      '$__callEstimateUsd',
+                      0,
+                    ],
+                  },
+                  {
+                    $cond: [
+                      { $eq: ['$__callHasUnpricedCostBasis', 1] },
+                      0,
+                      {
+                        $cond: [
+                          { $eq: ['$__callRowNumber', 1] },
+                          '$__callLegacyEstimatedCostUsd',
+                          0,
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+              '$__estimatedCostUsd',
+            ],
+          },
+          __unpriced: {
+            $cond: [
+              {
+                $and: [
+                  { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                  { $ne: ['$modelCallRunId', ''] },
+                  { $isNumber: '$modelCallSeq' },
+                ],
+              },
+              {
+                $cond: [
+                  { $eq: ['$__callHasConfiguredCostBasis', 1] },
+                  { $cond: [{ $isNumber: '$__callEstimateUsd' }, 0, 1] },
+                  {
+                    $cond: [{ $eq: ['$__callHasUnpricedCostBasis', 1] }, 1, '$__unpriced'],
+                  },
+                ],
+              },
+              '$__unpriced',
+            ],
+          },
+        },
+      },
+      {
         $facet: {
           usersWithRecordedTokenUsage: [
             ...groupFilter,
@@ -631,7 +772,7 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: null,
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
                   $sum: {
                     $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
@@ -653,7 +794,7 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: '$model',
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
                   $sum: {
                     $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
@@ -701,7 +842,7 @@ export function createUsageMetricsMethods(
                     ],
                   },
                 },
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 conversationAttributedCostUsd: {
                   $sum: {
                     $cond: [
@@ -711,7 +852,7 @@ export function createUsageMetricsMethods(
                           { $ne: ['$conversationId', ''] },
                         ],
                       },
-                      '$__estimatedCostUsd',
+                      '$__canonicalEstimatedCostUsd',
                       0,
                     ],
                   },
@@ -810,7 +951,7 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: '$groupId',
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
                   $sum: {
                     $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
@@ -872,7 +1013,7 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: { $ifNull: ['$context', 'unclassified'] },
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
                   $sum: {
                     $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
@@ -911,7 +1052,7 @@ export function createUsageMetricsMethods(
                     { $ifNull: ['$capabilityId', 'unclassified'] },
                   ],
                 },
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
                   $sum: {
                     $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
@@ -948,7 +1089,7 @@ export function createUsageMetricsMethods(
                   date: '$__day',
                   capabilityId: { $ifNull: ['$capabilityId', 'unclassified'] },
                 },
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
                   $sum: {
                     $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
@@ -986,7 +1127,7 @@ export function createUsageMetricsMethods(
                   capabilityId: { $ifNull: ['$capabilityId', 'unclassified'] },
                   operationId: '$operationId',
                 },
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 unpricedRows: { $sum: '$__unpriced' },
               },
             },
@@ -1016,7 +1157,7 @@ export function createUsageMetricsMethods(
                   subjectType: '$subjectType',
                   subjectId: '$subjectId',
                 },
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
                   $sum: {
                     $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
@@ -1080,7 +1221,7 @@ export function createUsageMetricsMethods(
                     ],
                   },
                 },
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
                   $sum: {
                     $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
@@ -1215,7 +1356,13 @@ export function createUsageMetricsMethods(
                       ],
                     },
                     '$configuredCallCostUsd',
-                    '$legacyEstimatedCostUsd',
+                    {
+                      $cond: [
+                        { $in: ['configured_rate_estimate', '$costBases'] },
+                        0,
+                        '$legacyEstimatedCostUsd',
+                      ],
+                    },
                   ],
                 },
                 unpricedModelCalls: {
@@ -1507,7 +1654,7 @@ export function createUsageMetricsMethods(
                   subjectId: '$subjectId',
                   operationId: '$operationId',
                 },
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 unpricedRows: { $sum: '$__unpriced' },
               },
             },
@@ -1544,7 +1691,7 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: null,
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
                   $sum: {
                     $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
@@ -1566,7 +1713,7 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: null,
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
                   $sum: {
                     $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
@@ -1598,7 +1745,7 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: null,
-                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
                   $sum: {
                     $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
@@ -1777,7 +1924,11 @@ export function createUsageMetricsMethods(
           date: day.date,
           conversationsWithRecordedCost: amount(day.conversationsWithRecordedCost),
           conversationsWithRecordedTokenUsage: amount(day.conversationsWithRecordedTokenUsage),
-          conversationAttributedCostUsd: amount(day.conversationAttributedCostUsd),
+          conversationAttributedCostUsd:
+            amount(day.unpricedConversationRows) > 0
+              ? null
+              : amount(day.conversationAttributedCostUsd),
+          partialConversationAttributedCostUsd: amount(day.conversationAttributedCostUsd),
           unpricedConversationRows: amount(day.unpricedConversationRows),
           averageCostPerConversationUsd:
             amount(day.conversationsWithRecordedTokenUsage) > 0 &&
@@ -1802,25 +1953,31 @@ export function createUsageMetricsMethods(
           .map((capability) => {
             const operationMetrics = capabilityOperationCounts.get(capability.capabilityId);
             const operationCount = operationMetrics?.count ?? 0;
-            const operationAttributedCostUsd = operationMetrics?.attributedCostUsd ?? 0;
+            const partialOperationAttributedCostUsd = operationMetrics?.attributedCostUsd ?? 0;
             const unpricedOperationCount = operationMetrics?.unpricedCount ?? 0;
             return {
               ...normalizeAmount(capability),
               capabilityId: capability.capabilityId,
               operationCount,
-              operationAttributedCostUsd,
+              operationAttributedCostUsd:
+                unpricedOperationCount > 0 ? null : partialOperationAttributedCostUsd,
+              partialOperationAttributedCostUsd,
               unpricedOperationCount,
               averageCostPerOperationUsd:
                 operationCount === 0 || unpricedOperationCount > 0
                   ? null
-                  : operationAttributedCostUsd / operationCount,
+                  : partialOperationAttributedCostUsd / operationCount,
             };
           }),
         capabilitiesTruncated: (facets?.capabilities ?? []).length > MAX_USAGE_BREAKDOWN_ROWS,
         sourceBreakdowns: (facets?.sourceBreakdowns ?? []).map((source) => ({
           moduleCode: source.moduleCode,
           actionCode: source.actionCode,
-          estimatedCostUsd: amount(source.estimatedCostUsd),
+          estimatedCostUsd:
+            amount(source.unpricedRows) > 0 || amount(source.unpricedModelCalls) > 0
+              ? null
+              : amount(source.estimatedCostUsd),
+          partialEstimatedCostUsd: amount(source.estimatedCostUsd),
           inputTokens: amount(source.inputTokens),
           outputTokens: amount(source.outputTokens),
           transactionRows: amount(source.transactionRows),
@@ -1840,7 +1997,7 @@ export function createUsageMetricsMethods(
             `${subject.capabilityId}\u0000${subject.subjectType}\u0000${subject.subjectId}`,
           );
           const operationCount = operationMetrics?.count ?? 0;
-          const operationAttributedCostUsd = operationMetrics?.attributedCostUsd ?? 0;
+          const partialOperationAttributedCostUsd = operationMetrics?.attributedCostUsd ?? 0;
           const unpricedOperationCount = operationMetrics?.unpricedCount ?? 0;
           return {
             ...normalizeAmount(subject),
@@ -1848,12 +2005,14 @@ export function createUsageMetricsMethods(
             subjectType: subject.subjectType,
             subjectId: subject.subjectId,
             operationCount,
-            operationAttributedCostUsd,
+            operationAttributedCostUsd:
+              unpricedOperationCount > 0 ? null : partialOperationAttributedCostUsd,
+            partialOperationAttributedCostUsd,
             unpricedOperationCount,
             averageCostPerOperationUsd:
               operationCount === 0 || unpricedOperationCount > 0
                 ? null
-                : operationAttributedCostUsd / operationCount,
+                : partialOperationAttributedCostUsd / operationCount,
           };
         }),
         subjectsTruncated: (facets?.subjects ?? []).length > MAX_USAGE_BREAKDOWN_ROWS,

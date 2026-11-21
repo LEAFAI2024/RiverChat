@@ -35,12 +35,22 @@ const jobSchema = z.object({
 });
 const daySchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  estimatedCostUsd: amountSchema.nullable(),
+  partialEstimatedCostUsd: amountSchema,
+  inputTokens: amountSchema,
+  outputTokens: amountSchema,
+  transactionRows: z.number().int().nonnegative(),
+  unpricedRows: z.number().int().nonnegative(),
+  conversationsWithRecordedCost: z.number().int().nonnegative(),
   conversationsWithRecordedTokenUsage: z.number().int().nonnegative(),
+  conversationAttributedCostUsd: amountSchema.nullable(),
+  partialConversationAttributedCostUsd: amountSchema,
   averageCostPerConversationUsd: amountSchema.nullable(),
   unpricedConversationRows: z.number().int().nonnegative(),
 });
 const amountBreakdownSchema = z.object({
-  estimatedCostUsd: amountSchema,
+  estimatedCostUsd: amountSchema.nullable(),
+  partialEstimatedCostUsd: amountSchema,
   inputTokens: amountSchema,
   outputTokens: amountSchema,
   transactionRows: z.number().int().nonnegative(),
@@ -49,7 +59,8 @@ const amountBreakdownSchema = z.object({
 const capabilitySchema = amountBreakdownSchema.extend({
   capabilityId: z.string().min(1),
   operationCount: z.number().int().nonnegative(),
-  operationAttributedCostUsd: amountSchema,
+  operationAttributedCostUsd: amountSchema.nullable(),
+  partialOperationAttributedCostUsd: amountSchema,
   unpricedOperationCount: z.number().int().nonnegative(),
   averageCostPerOperationUsd: amountSchema.nullable(),
 });
@@ -61,7 +72,8 @@ const executionSchema = amountBreakdownSchema.extend({
 const sourceBreakdownSchema = z.object({
   moduleCode: z.string().min(1),
   actionCode: z.string().min(1),
-  estimatedCostUsd: amountSchema,
+  estimatedCostUsd: amountSchema.nullable(),
+  partialEstimatedCostUsd: amountSchema,
   inputTokens: amountSchema,
   outputTokens: amountSchema,
   transactionRows: z.number().int().nonnegative(),
@@ -73,7 +85,8 @@ const sourceBreakdownSchema = z.object({
 });
 const snapshotSchema = z.object({
   view: z.enum(['overview', 'model_calls', 'model_call_jobs']).optional(),
-  estimatedCostUsd: amountSchema,
+  estimatedCostUsd: amountSchema.nullable(),
+  partialEstimatedCostUsd: amountSchema,
   inputTokens: amountSchema,
   outputTokens: amountSchema,
   transactionRows: z.number().int().nonnegative(),
@@ -100,23 +113,14 @@ const snapshotSchema = z.object({
     .optional(),
   breakdowns: z.object({
     users: z.array(
-      z.object({
+      amountBreakdownSchema.extend({
         userId: z.string().min(1),
         name: z.string(),
         username: nullableText,
       }),
     ),
-    models: z.array(z.object({ model: z.string().nullable() })),
-    groups: z.array(
-      z.object({
-        groupId: z.string().min(1),
-        estimatedCostUsd: amountSchema,
-        inputTokens: amountSchema,
-        outputTokens: amountSchema,
-        transactionRows: z.number().int().nonnegative(),
-        unpricedRows: z.number().int().nonnegative(),
-      }),
-    ),
+    models: z.array(amountBreakdownSchema.extend({ model: z.string().nullable() })),
+    groups: z.array(amountBreakdownSchema.extend({ groupId: z.string().min(1) })),
     groupsTruncated: z.boolean(),
     capabilities: z.array(capabilitySchema),
     capabilitiesTruncated: z.boolean(),
@@ -128,30 +132,12 @@ const snapshotSchema = z.object({
     modelCallJobs: z.array(jobSchema),
     modelCallJobsPage: z.number().int().nonnegative(),
     modelCallJobsHasMore: z.boolean(),
-    unassignedToJob: z.object({
-      estimatedCostUsd: amountSchema,
-      inputTokens: amountSchema,
-      outputTokens: amountSchema,
-      transactionRows: z.number().int().nonnegative(),
-      unpricedRows: z.number().int().nonnegative(),
-    }),
+    unassignedToJob: amountBreakdownSchema,
     modelCallsPage: z.number().int().nonnegative(),
     modelCallsPageSize: z.number().int().positive(),
     modelCallsHasMore: z.boolean(),
-    multiGroupScope: z.object({
-      estimatedCostUsd: amountSchema,
-      inputTokens: amountSchema,
-      outputTokens: amountSchema,
-      transactionRows: z.number().int().nonnegative(),
-      unpricedRows: z.number().int().nonnegative(),
-    }),
-    unattributed: z.object({
-      estimatedCostUsd: amountSchema,
-      inputTokens: amountSchema,
-      outputTokens: amountSchema,
-      transactionRows: z.number().int().nonnegative(),
-      unpricedRows: z.number().int().nonnegative(),
-    }),
+    multiGroupScope: amountBreakdownSchema,
+    unattributed: amountBreakdownSchema,
   }),
 });
 

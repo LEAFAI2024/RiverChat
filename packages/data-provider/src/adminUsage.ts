@@ -28,6 +28,15 @@ export interface AdminUsageFilters {
   capabilityId?: string;
 }
 
+export interface AdminUsageAmount {
+  estimatedCostUsd: number | null;
+  partialEstimatedCostUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  transactionRows: number;
+  unpricedRows: number;
+}
+
 export interface AdminUsageModelCall {
   clientRequestId: string | null;
   capabilityHubRunId: string | null;
@@ -46,14 +55,9 @@ export interface AdminUsageModelCall {
   costBasis: 'configured_rate_estimate' | 'unpriced' | null;
 }
 
-export interface AdminUsageSourceBreakdown {
+export interface AdminUsageSourceBreakdown extends AdminUsageAmount {
   moduleCode: string;
   actionCode: string;
-  estimatedCostUsd: number;
-  inputTokens: number;
-  outputTokens: number;
-  transactionRows: number;
-  unpricedRows: number;
   modelCalls: number;
   unpricedModelCalls: number;
   transactionRowsWithoutCallId: number;
@@ -72,64 +76,48 @@ export interface AdminUsageModelCallJob {
   latestCallAt: string;
 }
 
-export interface AdminUsageUser {
+export interface AdminUsageUser extends AdminUsageAmount {
   userId: string;
   name: string;
   username: string | null;
 }
 
-export interface AdminUsageModel {
+export interface AdminUsageModel extends AdminUsageAmount {
   model: string | null;
 }
 
-export interface AdminUsageGroup {
+export interface AdminUsageGroup extends AdminUsageAmount {
   groupId: string;
-  estimatedCostUsd: number;
-  inputTokens: number;
-  outputTokens: number;
-  transactionRows: number;
-  unpricedRows: number;
 }
 
-export interface AdminUsageCapability {
+export interface AdminUsageCapability extends AdminUsageAmount {
   capabilityId: string;
-  estimatedCostUsd: number;
-  inputTokens: number;
-  outputTokens: number;
-  transactionRows: number;
-  unpricedRows: number;
   operationCount: number;
-  operationAttributedCostUsd: number;
+  operationAttributedCostUsd: number | null;
+  partialOperationAttributedCostUsd: number;
   unpricedOperationCount: number;
   averageCostPerOperationUsd: number | null;
 }
 
-export interface AdminUsageCapabilityExecution {
+export interface AdminUsageCapabilityExecution extends AdminUsageAmount {
   capabilityId: string;
   capabilityExecutionId: string;
   operationId: string;
-  estimatedCostUsd: number;
-  inputTokens: number;
-  outputTokens: number;
-  transactionRows: number;
-  unpricedRows: number;
 }
 
-export interface AdminUsageDay {
+export interface AdminUsageDay extends AdminUsageAmount {
   date: string;
+  conversationsWithRecordedCost: number;
   conversationsWithRecordedTokenUsage: number;
-  averageCostPerConversationUsd: number | null;
+  conversationAttributedCostUsd: number | null;
+  partialConversationAttributedCostUsd: number;
   unpricedConversationRows: number;
+  averageCostPerConversationUsd: number | null;
 }
 
-export interface AdminUsageSnapshot {
+export interface AdminUsageSnapshot extends AdminUsageAmount {
   /** Detail views run only their matching call/job facet; summary fields are placeholders. */
   view?: 'overview' | 'model_calls' | 'model_call_jobs';
-  estimatedCostUsd: number;
-  inputTokens: number;
-  outputTokens: number;
-  transactionRows: number;
-  unpricedRows: number;
   tenantId: string | null;
   scope: string;
   currency: 'USD';
@@ -155,29 +143,11 @@ export interface AdminUsageSnapshot {
     modelCallJobs: AdminUsageModelCallJob[];
     modelCallJobsPage: number;
     modelCallJobsHasMore: boolean;
-    unassignedToJob: {
-      estimatedCostUsd: number;
-      inputTokens: number;
-      outputTokens: number;
-      transactionRows: number;
-      unpricedRows: number;
-    };
+    unassignedToJob: AdminUsageAmount;
     modelCallsPage: number;
     modelCallsPageSize: number;
     modelCallsHasMore: boolean;
-    multiGroupScope: {
-      estimatedCostUsd: number;
-      inputTokens: number;
-      outputTokens: number;
-      transactionRows: number;
-      unpricedRows: number;
-    };
-    unattributed: {
-      estimatedCostUsd: number;
-      inputTokens: number;
-      outputTokens: number;
-      transactionRows: number;
-      unpricedRows: number;
-    };
+    multiGroupScope: AdminUsageAmount;
+    unattributed: AdminUsageAmount;
   };
 }

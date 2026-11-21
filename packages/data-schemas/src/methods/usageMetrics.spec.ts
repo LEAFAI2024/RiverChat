@@ -106,7 +106,8 @@ it('aggregates estimated spend by tenant, user, model, and UTC day', async () =>
     tenantId: TENANT_A,
     source: 'recorded_transactions',
     estimated: true,
-    estimatedCostUsd: 3,
+    estimatedCostUsd: null,
+    partialEstimatedCostUsd: 3,
     inputTokens: 120,
     outputTokens: 10,
     transactionRows: 3,
@@ -121,7 +122,8 @@ it('aggregates estimated spend by tenant, user, model, and UTC day', async () =>
           userId: userIdA.toString(),
           name: 'Tenant A User',
           username: 'tenant-a-user',
-          estimatedCostUsd: 3,
+          estimatedCostUsd: null,
+          partialEstimatedCostUsd: 3,
         }),
       ],
       models: expect.arrayContaining([
@@ -139,9 +141,12 @@ it('aggregates estimated spend by tenant, user, model, and UTC day', async () =>
         }),
         expect.objectContaining({
           date: '2026-10-03',
+          estimatedCostUsd: null,
+          partialEstimatedCostUsd: 0,
           conversationsWithRecordedCost: 0,
           conversationsWithRecordedTokenUsage: 1,
-          conversationAttributedCostUsd: 0,
+          conversationAttributedCostUsd: null,
+          partialConversationAttributedCostUsd: 0,
           unpricedConversationRows: 1,
           averageCostPerConversationUsd: null,
         }),
@@ -309,8 +314,9 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
     methods.getUsageMetrics({ scope: tenantAScope, from, to }),
   );
 
-  expect(result.estimatedCostUsd).toBe(0.255);
-  expect(result.unpricedRows).toBe(2);
+  expect(result.estimatedCostUsd).toBeNull();
+  expect(result.partialEstimatedCostUsd).toBe(0.25);
+  expect(result.unpricedRows).toBe(3);
   expect(result.breakdowns.modelCalls).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -347,6 +353,7 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
         moduleCode: 'agent.general',
         actionCode: 'agent.respond',
         estimatedCostUsd: 0.25,
+        partialEstimatedCostUsd: 0.25,
         transactionRows: 2,
         modelCalls: 1,
         unpricedModelCalls: 0,
@@ -355,7 +362,8 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
       expect.objectContaining({
         moduleCode: 'unclassified',
         actionCode: 'unclassified',
-        estimatedCostUsd: 0.005,
+        estimatedCostUsd: null,
+        partialEstimatedCostUsd: 0,
         transactionRows: 3,
         modelCalls: 2,
         unpricedModelCalls: 2,
@@ -364,8 +372,8 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
     ]),
   );
   expect(
-    result.breakdowns.sourceBreakdowns.reduce((sum, row) => sum + row.estimatedCostUsd, 0),
-  ).toBeCloseTo(result.estimatedCostUsd);
+    result.breakdowns.sourceBreakdowns.reduce((sum, row) => sum + row.partialEstimatedCostUsd, 0),
+  ).toBeCloseTo(result.partialEstimatedCostUsd);
   expect(result.breakdowns.modelCallJobs).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -396,7 +404,10 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
       }),
       expect.objectContaining({
         date: '2026-10-03',
-        estimatedCostUsd: 0,
+        estimatedCostUsd: null,
+        partialEstimatedCostUsd: 0,
+        conversationAttributedCostUsd: null,
+        partialConversationAttributedCostUsd: 0,
         unpricedConversationRows: 2,
         averageCostPerConversationUsd: null,
       }),
@@ -759,7 +770,8 @@ it('reports per-operation averages as unavailable when any attributed operation 
     expect.objectContaining({
       capabilityId: 'document.read',
       operationCount: 2,
-      operationAttributedCostUsd: 1,
+      operationAttributedCostUsd: null,
+      partialOperationAttributedCostUsd: 1,
       unpricedOperationCount: 1,
       averageCostPerOperationUsd: null,
     }),
@@ -817,16 +829,16 @@ it('keeps missing module and action identifiers visible and reconciles their kno
     methods.getUsageMetrics({ scope: tenantAScope, from, to }),
   );
   const moduleCost = result.breakdowns.capabilities.reduce(
-    (total, module) => total + module.estimatedCostUsd,
+    (total, module) => total + module.partialEstimatedCostUsd,
     0,
   );
   const actionCost = result.breakdowns.executions.reduce(
-    (total, action) => total + action.estimatedCostUsd,
+    (total, action) => total + action.partialEstimatedCostUsd,
     0,
   );
 
-  expect(moduleCost).toBeCloseTo(result.estimatedCostUsd);
-  expect(actionCost).toBeCloseTo(result.estimatedCostUsd);
+  expect(moduleCost).toBeCloseTo(result.partialEstimatedCostUsd);
+  expect(actionCost).toBeCloseTo(result.partialEstimatedCostUsd);
   expect(result.breakdowns.capabilities).toEqual(
     expect.arrayContaining([
       expect.objectContaining({

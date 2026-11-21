@@ -35,6 +35,7 @@ function createSnapshot(): UsageMetricsSnapshot {
     source: 'recorded_transactions',
     estimated: true,
     estimatedCostUsd: 1,
+    partialEstimatedCostUsd: 1,
     inputTokens: 2,
     outputTokens: 3,
     transactionRows: 2,
@@ -66,6 +67,7 @@ function createSnapshot(): UsageMetricsSnapshot {
       modelCallJobsHasMore: false,
       unassignedToJob: {
         estimatedCostUsd: 0,
+        partialEstimatedCostUsd: 0,
         inputTokens: 0,
         outputTokens: 0,
         transactionRows: 0,
@@ -76,6 +78,7 @@ function createSnapshot(): UsageMetricsSnapshot {
       modelCallsHasMore: false,
       multiGroupScope: {
         estimatedCostUsd: 0,
+        partialEstimatedCostUsd: 0,
         inputTokens: 0,
         outputTokens: 0,
         transactionRows: 0,
@@ -83,6 +86,7 @@ function createSnapshot(): UsageMetricsSnapshot {
       },
       unattributed: {
         estimatedCostUsd: 0,
+        partialEstimatedCostUsd: 0,
         inputTokens: 0,
         outputTokens: 0,
         transactionRows: 0,

@@ -7,6 +7,7 @@ import type {
   AdminUsageModelCallJob,
 } from 'librechat-data-provider';
 import type { ButtonHTMLAttributes, InputHTMLAttributes, LabelHTMLAttributes } from 'react';
+import { validateAdminUsageSnapshot } from '../../../data-provider/Admin/usage';
 import AdminUsage from '../Usage';
 
 const mockUseAdminUsage = jest.fn();
@@ -15,7 +16,8 @@ jest.mock('~/data-provider/Admin', () => ({
   useAdminUsage: (...args: unknown[]) => mockUseAdminUsage(...args),
 }));
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, variables?: Record<string, string | number>) =>
+    variables?.[0] == null ? key : `${key}:${variables[0]}`,
 }));
 jest.mock('~/utils/date', () => ({
   formatDisplayDateTime: (date: Date) => date.toISOString(),
@@ -50,12 +52,14 @@ function createSnapshot(): AdminUsageSnapshot {
   const module: AdminUsageCapability = {
     capabilityId: 'browser.search',
     estimatedCostUsd: 0.015,
+    partialEstimatedCostUsd: 0.015,
     inputTokens: 100,
     outputTokens: 20,
     transactionRows: 2,
     unpricedRows: 0,
     operationCount: 1,
     operationAttributedCostUsd: 0.015,
+    partialOperationAttributedCostUsd: 0.015,
     unpricedOperationCount: 0,
     averageCostPerOperationUsd: 0.015,
   };
@@ -63,6 +67,7 @@ function createSnapshot(): AdminUsageSnapshot {
     ...module,
     capabilityId: 'unclassified',
     estimatedCostUsd: 0.01,
+    partialEstimatedCostUsd: 0.01,
     transactionRows: 1,
   };
   const action: AdminUsageCapabilityExecution = {
@@ -70,6 +75,7 @@ function createSnapshot(): AdminUsageSnapshot {
     capabilityExecutionId: 'execution-1',
     operationId: 'search',
     estimatedCostUsd: 0.015,
+    partialEstimatedCostUsd: 0.015,
     inputTokens: 100,
     outputTokens: 20,
     transactionRows: 2,
@@ -81,10 +87,12 @@ function createSnapshot(): AdminUsageSnapshot {
     capabilityExecutionId: 'unclassified',
     operationId: 'unclassified',
     estimatedCostUsd: 0.01,
+    partialEstimatedCostUsd: 0.01,
     transactionRows: 1,
   };
   const emptyAmount = {
     estimatedCostUsd: 0,
+    partialEstimatedCostUsd: 0,
     inputTokens: 0,
     outputTokens: 0,
     transactionRows: 0,
@@ -121,6 +129,7 @@ function createSnapshot(): AdminUsageSnapshot {
 
   return {
     estimatedCostUsd: 0.025,
+    partialEstimatedCostUsd: 0.025,
     inputTokens: 200,
     outputTokens: 40,
     transactionRows: 3,
@@ -142,6 +151,7 @@ function createSnapshot(): AdminUsageSnapshot {
         {
           groupId: 'project-group-1',
           estimatedCostUsd: 0.025,
+          partialEstimatedCostUsd: 0.025,
           inputTokens: 200,
           outputTokens: 40,
           transactionRows: 3,
@@ -156,6 +166,7 @@ function createSnapshot(): AdminUsageSnapshot {
           moduleCode: 'agent.general',
           actionCode: 'agent.respond',
           estimatedCostUsd: 0.015,
+          partialEstimatedCostUsd: 0.015,
           inputTokens: 100,
           outputTokens: 20,
           transactionRows: 2,
@@ -225,6 +236,26 @@ describe('AdminUsage', () => {
     expect(screen.getAllByText('agent.general')).toHaveLength(2);
     expect(screen.getAllByText('agent.respond')).toHaveLength(2);
     expect(mockUseAdminUsage.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('shows unknown totals with the known partial amount when rows are unpriced', () => {
+    const snapshot = createSnapshot();
+    snapshot.estimatedCostUsd = null;
+    snapshot.unpricedRows = 1;
+    snapshot.breakdowns.capabilities[0].estimatedCostUsd = null;
+    snapshot.breakdowns.capabilities[0].partialEstimatedCostUsd = 0.015;
+    snapshot.breakdowns.capabilities[0].unpricedRows = 1;
+    mockResult({ data: snapshot });
+
+    render(<AdminUsage />);
+
+    expect(
+      screen.getAllByText(/com_ui_usage_unknown \(com_ui_usage_partial:/).length,
+    ).toBeGreaterThan(0);
+    expect(validateAdminUsageSnapshot(snapshot)).toMatchObject({
+      estimatedCostUsd: null,
+      partialEstimatedCostUsd: 0.025,
+    });
   });
 
   it('shows a retryable failure without leaking server diagnostics', () => {
