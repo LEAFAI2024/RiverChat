@@ -100,6 +100,7 @@ function createSnapshot(): AdminUsageSnapshot {
   };
   const modelCall: AdminUsageModelCall = {
     tenantId: 'tenant-1',
+    tenantIdMissing: false,
     userId: '0123456789abcdef01234567',
     clientRequestId: 'request-1',
     capabilityHubRunId: 'job-1',
@@ -120,8 +121,10 @@ function createSnapshot(): AdminUsageSnapshot {
   };
   const modelCallJob: AdminUsageModelCallJob = {
     tenantId: 'tenant-1',
+    tenantIdMissing: false,
     userId: '0123456789abcdef01234567',
     capabilityHubRunId: 'job-1',
+    jobAttributionConflict: false,
     conversationId: 'conversation-1',
     modelCallCount: 1,
     inputTokens: 100,
@@ -261,6 +264,36 @@ describe('AdminUsage', () => {
       estimatedCostUsd: null,
       partialEstimatedCostUsd: 0.025,
     });
+  });
+
+  it('opens conflicting-job details with explicit identity and conflict filters', () => {
+    const snapshot = createSnapshot();
+    snapshot.breakdowns.modelCallJobs = [
+      {
+        ...snapshot.breakdowns.modelCallJobs[0],
+        tenantId: null,
+        tenantIdMissing: true,
+        capabilityHubRunId: null,
+        jobAttributionConflict: true,
+      },
+    ];
+    mockResult({ data: snapshot });
+
+    render(<AdminUsage />);
+
+    const viewButtons = screen.getAllByRole('button', { name: 'com_ui_usage_view_calls' });
+    fireEvent.click(viewButtons[viewButtons.length - 1]);
+
+    const detailQuery = mockUseAdminUsage.mock.calls
+      .map(([query]) => query)
+      .find((query) => query?.view === 'model_calls');
+    expect(detailQuery).toMatchObject({
+      usageTenantUnscoped: true,
+      usageTenantExplicitNull: false,
+      unattributedJob: true,
+      view: 'model_calls',
+    });
+    expect(detailQuery).not.toHaveProperty('capabilityHubRunId');
   });
 
   it('shows a retryable failure without leaking server diagnostics', () => {

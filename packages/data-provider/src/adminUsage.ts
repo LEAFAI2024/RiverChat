@@ -4,8 +4,10 @@ export interface AdminUsageQuery {
   to: string;
   usageTenantId?: string;
   usageTenantUnscoped?: boolean;
+  usageTenantExplicitNull?: boolean;
   usageUserId?: string;
   usageUserUnassigned?: boolean;
+  unattributedJob?: boolean;
   userId?: string;
   model?: string;
   groupId?: string;
@@ -43,6 +45,7 @@ export interface AdminUsageAmount {
 
 export interface AdminUsageModelCall {
   tenantId: string | null;
+  tenantIdMissing: boolean;
   userId: string | null;
   clientRequestId: string | null;
   capabilityHubRunId: string | null;
@@ -73,8 +76,10 @@ export interface AdminUsageSourceBreakdown extends AdminUsageAmount {
 
 export interface AdminUsageModelCallJob {
   tenantId: string | null;
+  tenantIdMissing: boolean;
   userId: string | null;
-  capabilityHubRunId: string;
+  capabilityHubRunId: string | null;
+  jobAttributionConflict: boolean;
   conversationId: string | null;
   modelCallCount: number;
   inputTokens: number;

@@ -571,6 +571,85 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
     ]);
   });
 
+  it('keeps missing and explicit-null tenant identities separate within a shared call ID', async () => {
+    const makeRows = (tenantId: string | null | undefined, estimate: number) =>
+      (['prompt', 'completion'] as const).map((tokenType) => ({
+        ...(tenantId === undefined ? {} : { tenantId }),
+        context: 'message',
+        conversationId: 'conversation-shared-tenant-identity',
+        capabilityHubRunId: 'job-shared-tenant-identity',
+        clientRequestId: 'request-shared-tenant-identity',
+        moduleCode: 'browser.search',
+        actionCode: 'browser.search',
+        tokenType,
+        model: 'fixture-model',
+        provider: 'fixture-provider',
+        usage_type: 'message',
+        rawAmount: -100,
+        tokenValue: -100,
+        costBasis: 'configured_rate_estimate',
+        modelCallRunId: 'call-shared-tenant-identity',
+        modelCallSeq: 0,
+        estimatedCallCostUsd: estimate,
+        createdAt: new Date(`${FROM}T10:00:00.000Z`),
+      }));
+
+    await mongoose.models.Transaction.collection.insertMany([
+      ...makeRows(undefined, 0.06),
+      ...makeRows(null, 0.07),
+    ]);
+
+    const getDetail = (identity: {
+      usageTenantUnscoped?: boolean;
+      usageTenantExplicitNull?: boolean;
+    }) =>
+      runAsSystem(() =>
+        methods.getUsageMetrics({
+          scope: { kind: 'system' },
+          from: new Date(`${FROM}T00:00:00.000Z`),
+          to: new Date('2026-11-22T00:00:00.000Z'),
+          ...identity,
+          capabilityHubRunId: 'job-shared-tenant-identity',
+          view: 'model_calls',
+        }),
+      );
+
+    const legacyCalls = await getDetail({ usageTenantUnscoped: true });
+    expect(legacyCalls.breakdowns.modelCalls).toEqual([
+      expect.objectContaining({
+        tenantId: null,
+        tenantIdMissing: true,
+        modelCallRunId: 'call-shared-tenant-identity',
+        estimatedCostUsd: 0.06,
+      }),
+    ]);
+
+    const explicitNullCalls = await getDetail({ usageTenantExplicitNull: true });
+    expect(explicitNullCalls.breakdowns.modelCalls).toEqual([
+      expect.objectContaining({
+        tenantId: null,
+        tenantIdMissing: false,
+        modelCallRunId: 'call-shared-tenant-identity',
+        estimatedCostUsd: 0.07,
+      }),
+    ]);
+
+    const jobRows = await runAsSystem(() =>
+      methods.getUsageMetrics({
+        scope: { kind: 'system' },
+        from: new Date(`${FROM}T00:00:00.000Z`),
+        to: new Date('2026-11-22T00:00:00.000Z'),
+        view: 'model_call_jobs',
+      }),
+    );
+    expect(jobRows.breakdowns.modelCallJobs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ tenantId: null, tenantIdMissing: true }),
+        expect.objectContaining({ tenantId: null, tenantIdMissing: false }),
+      ]),
+    );
+  });
+
   it('keeps conflicting source attribution unknown and out of source cost totals', async () => {
     const conflictCall = 'call-attribution-conflict';
     const knownCall = 'call-known-after-conflict';
@@ -579,6 +658,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
       estimate: number,
       source: { moduleCode: string; actionCode: string; groupId: string; groupScopeType: string },
       capabilityHubRunId = 'job-attribution-check',
+      clientRequestId = `request-${callId}`,
     ) =>
       (['prompt', 'completion'] as const).map((tokenType) => ({
         tenantId: TENANT_A,
@@ -586,7 +666,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
         context: 'message',
         conversationId: `conversation-${callId}`,
         capabilityHubRunId,
-        clientRequestId: `request-${callId}`,
+        clientRequestId,
         capabilityId: 'browser.search',
         capabilityExecutionId: 'execution-search',
         operationId: 'search',
@@ -623,6 +703,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
           groupScopeType: 'multi',
         },
         'job-other-attribution-check',
+        'request-filter-visible',
       ),
       ...makeRows(knownCall, 0.01, {
         moduleCode: 'known-module',
@@ -682,7 +763,8 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
     expect(result.breakdowns.modelCallJobs).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          capabilityHubRunId: 'unattributed',
+          capabilityHubRunId: null,
+          jobAttributionConflict: true,
           modelCallCount: 1,
           partialEstimatedCostUsd: 0,
           estimatedCostUsd: null,
@@ -702,13 +784,117 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
         scope: { kind: 'tenant', tenantId: TENANT_A },
         from: new Date(`${FROM}T00:00:00.000Z`),
         to: new Date('2026-11-22T00:00:00.000Z'),
-        capabilityHubRunId: 'unattributed',
+        unattributedJob: true,
         view: 'model_calls',
       }),
     );
     expect(unattributedCalls.breakdowns.modelCalls).toEqual([
       expect.objectContaining({
         modelCallRunId: conflictCall,
+        estimatedCostUsd: null,
+        attributionConflict: true,
+      }),
+    ]);
+
+    const filteredConflict = await tenantStorage.run({ tenantId: TENANT_A }, () =>
+      methods.getUsageMetrics({
+        scope: { kind: 'tenant', tenantId: TENANT_A },
+        from: new Date(`${FROM}T00:00:00.000Z`),
+        to: new Date('2026-11-22T00:00:00.000Z'),
+        clientRequestId: 'request-filter-visible',
+      }),
+    );
+    expect(filteredConflict.estimatedCostUsd).toBeNull();
+    expect(filteredConflict.partialEstimatedCostUsd).toBe(0);
+    expect(filteredConflict.breakdowns.modelCalls).toEqual([
+      expect.objectContaining({
+        modelCallRunId: conflictCall,
+        estimatedCostUsd: null,
+        attributionConflict: true,
+      }),
+    ]);
+    expect(filteredConflict.breakdowns.sourceBreakdowns).toEqual([
+      expect.objectContaining({ unpricedModelCalls: 1, estimatedCostUsd: null }),
+    ]);
+  });
+
+  it('keeps a real job named unattributed distinct from conflicting job attribution', async () => {
+    const makeRows = (callId: string, jobId: string, estimate: number) =>
+      (['prompt', 'completion'] as const).map((tokenType) => ({
+        tenantId: TENANT_A,
+        user: new mongoose.Types.ObjectId(userA),
+        context: 'message',
+        conversationId: `conversation-${callId}`,
+        capabilityHubRunId: jobId,
+        clientRequestId: `request-${callId}`,
+        moduleCode: 'browser.search',
+        actionCode: 'browser.search',
+        tokenType,
+        model: 'fixture-model',
+        provider: 'fixture-provider',
+        usage_type: 'message',
+        rawAmount: -100,
+        tokenValue: -100,
+        costBasis: 'configured_rate_estimate',
+        modelCallRunId: callId,
+        modelCallSeq: 0,
+        estimatedCallCostUsd: estimate,
+        createdAt: new Date(`${FROM}T10:00:00.000Z`),
+      }));
+
+    await mongoose.models.Transaction.collection.insertMany([
+      ...makeRows('call-real-unattributed-job', 'unattributed', 0.08),
+      ...makeRows('call-conflicting-job-id', 'job-conflict-a', 0.09),
+      ...makeRows('call-conflicting-job-id', 'job-conflict-b', 0.09),
+    ]);
+
+    const overview = await tenantStorage.run({ tenantId: TENANT_A }, () =>
+      methods.getUsageMetrics({
+        scope: { kind: 'tenant', tenantId: TENANT_A },
+        from: new Date(`${FROM}T00:00:00.000Z`),
+        to: new Date('2026-11-22T00:00:00.000Z'),
+        view: 'model_call_jobs',
+      }),
+    );
+    expect(overview.breakdowns.modelCallJobs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          capabilityHubRunId: 'unattributed',
+          jobAttributionConflict: false,
+          partialEstimatedCostUsd: 0.08,
+          estimatedCostUsd: 0.08,
+        }),
+        expect.objectContaining({
+          capabilityHubRunId: null,
+          jobAttributionConflict: true,
+          partialEstimatedCostUsd: 0,
+          estimatedCostUsd: null,
+        }),
+      ]),
+    );
+
+    const getDetail = (query: { capabilityHubRunId?: string; unattributedJob?: boolean }) =>
+      tenantStorage.run({ tenantId: TENANT_A }, () =>
+        methods.getUsageMetrics({
+          scope: { kind: 'tenant', tenantId: TENANT_A },
+          from: new Date(`${FROM}T00:00:00.000Z`),
+          to: new Date('2026-11-22T00:00:00.000Z'),
+          ...query,
+          view: 'model_calls',
+        }),
+      );
+    const realJobCalls = await getDetail({ capabilityHubRunId: 'unattributed' });
+    expect(realJobCalls.breakdowns.modelCalls).toEqual([
+      expect.objectContaining({
+        modelCallRunId: 'call-real-unattributed-job',
+        estimatedCostUsd: 0.08,
+        attributionConflict: false,
+      }),
+    ]);
+    const conflictingCalls = await getDetail({ unattributedJob: true });
+    expect(conflictingCalls.breakdowns.modelCalls).toEqual([
+      expect.objectContaining({
+        modelCallRunId: 'call-conflicting-job-id',
         estimatedCostUsd: null,
         attributionConflict: true,
       }),

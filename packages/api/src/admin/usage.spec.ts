@@ -96,10 +96,15 @@ function createSnapshot(): UsageMetricsSnapshot {
   };
 }
 
-function createHandlers(getUsageMetrics: jest.Mock, strictTenantIsolation = false) {
+function createHandlers(
+  getUsageMetrics: jest.Mock,
+  strictTenantIsolation = false,
+  allowSystemUsageScope = false,
+) {
   return createAdminUsageHandlers({
     getUsageMetrics,
     strictTenantIsolation,
+    allowSystemUsageScope,
     now: () => new Date('2026-10-20T09:00:00.000Z'),
   });
 }
@@ -217,6 +222,7 @@ describe('createAdminUsageHandlers', () => {
     const req = createRequest({
       usageTenantId: 'tenant-1',
       usageTenantUnscoped: 'false',
+      usageTenantExplicitNull: 'false',
       usageUserId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
       usageUserUnassigned: 'false',
       capabilityHubRunId: 'job-run-1',
@@ -236,6 +242,7 @@ describe('createAdminUsageHandlers', () => {
         scope: { kind: 'tenant', tenantId: 'tenant-1' },
         usageTenantId: 'tenant-1',
         usageTenantUnscoped: false,
+        usageTenantExplicitNull: false,
         usageUserId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
         usageUserUnassigned: false,
         capabilityHubRunId: 'job-run-1',
@@ -274,6 +281,34 @@ describe('createAdminUsageHandlers', () => {
     expect(getUsageMetrics).not.toHaveBeenCalled();
   });
 
+  it('allows explicit-null tenant selection only through system usage scope', async () => {
+    const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
+    const handlers = createHandlers(getUsageMetrics, false, true);
+    const req = {
+      query: { usageTenantExplicitNull: 'true' },
+      user: {},
+    } as unknown as ServerRequest;
+    const res = createResponse();
+
+    await runWithRequestTenant(req, () => handlers.getUsage(req, res));
+
+    expect(getUsageMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { kind: 'system' },
+        usageTenantExplicitNull: true,
+      }),
+    );
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const tenantScopedMetrics = jest.fn().mockResolvedValue(createSnapshot());
+    const tenantHandlers = createHandlers(tenantScopedMetrics);
+    const tenantReq = createRequest({ usageTenantExplicitNull: 'true' });
+    const tenantRes = createResponse();
+    await runWithRequestTenant(tenantReq, () => tenantHandlers.getUsage(tenantReq, tenantRes));
+    expect(tenantScopedMetrics).not.toHaveBeenCalled();
+    expect(tenantRes.status).toHaveBeenCalledWith(403);
+  });
+
   it('requires a job identifier for the optimized model-call detail view', async () => {
     const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
     const handlers = createHandlers(getUsageMetrics);
@@ -297,6 +332,23 @@ describe('createAdminUsageHandlers', () => {
     const missingJobResponse = createResponse();
     await runWithRequestTenant(missingJob, () => handlers.getUsage(missingJob, missingJobResponse));
     expect(missingJobResponse.status).toHaveBeenCalledWith(400);
+
+    const unclassified = createRequest({ view: 'model_calls', unattributedJob: 'true' });
+    const unclassifiedResponse = createResponse();
+    await runWithRequestTenant(unclassified, () =>
+      handlers.getUsage(unclassified, unclassifiedResponse),
+    );
+    expect(getUsageMetrics).toHaveBeenLastCalledWith(
+      expect.objectContaining({ view: 'model_calls', unattributedJob: true }),
+    );
+    expect(unclassifiedResponse.status).toHaveBeenCalledWith(200);
+
+    const invalidFilter = createRequest({ unattributedJob: 'true' });
+    const invalidFilterResponse = createResponse();
+    await runWithRequestTenant(invalidFilter, () =>
+      handlers.getUsage(invalidFilter, invalidFilterResponse),
+    );
+    expect(invalidFilterResponse.status).toHaveBeenCalledWith(400);
   });
 
   it.each([['-1'], ['1.5'], ['1e2'], ['9999999999'], [['1']]])(

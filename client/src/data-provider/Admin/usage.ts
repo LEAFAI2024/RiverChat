@@ -7,6 +7,7 @@ const amountSchema = z.number().finite().nonnegative();
 const nullableText = z.string().nullable();
 const modelCallSchema = z.object({
   tenantId: nullableText,
+  tenantIdMissing: z.boolean(),
   userId: nullableText,
   clientRequestId: nullableText,
   capabilityHubRunId: nullableText,
@@ -27,8 +28,10 @@ const modelCallSchema = z.object({
 });
 const jobSchema = z.object({
   tenantId: nullableText,
+  tenantIdMissing: z.boolean(),
   userId: nullableText,
-  capabilityHubRunId: z.string().min(1),
+  capabilityHubRunId: z.string().min(1).nullable(),
+  jobAttributionConflict: z.boolean(),
   conversationId: nullableText,
   modelCallCount: z.number().int().nonnegative(),
   inputTokens: amountSchema,

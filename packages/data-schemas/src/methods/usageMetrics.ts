@@ -16,8 +16,10 @@ export interface UsageMetricsQuery {
   to: Date;
   usageTenantId?: string;
   usageTenantUnscoped?: boolean;
+  usageTenantExplicitNull?: boolean;
   usageUserId?: string;
   usageUserUnassigned?: boolean;
+  unattributedJob?: boolean;
   userId?: string;
   model?: string;
   groupId?: string;
@@ -114,6 +116,7 @@ export interface UsageMetricsCapabilityExecution extends UsageMetricsAmount {
 
 export interface UsageMetricsModelCall {
   tenantId: string | null;
+  tenantIdMissing: boolean;
   userId: string | null;
   clientRequestId: string | null;
   capabilityHubRunId: string | null;
@@ -150,8 +153,10 @@ export interface UsageMetricsSourceBreakdown {
 
 export interface UsageMetricsModelCallJob {
   tenantId: string | null;
+  tenantIdMissing: boolean;
   userId: string | null;
-  capabilityHubRunId: string;
+  capabilityHubRunId: string | null;
+  jobAttributionConflict: boolean;
   conversationId: string | null;
   modelCallCount: number;
   inputTokens: number;
@@ -318,6 +323,7 @@ interface UsageMetricsFacets {
     modelCallRunId: string;
     modelCallSeq: number;
     tenantId: string | null;
+    tenantIdMissing: boolean;
     userId: string | null;
     provider: string | null;
     usageType: string | null;
@@ -336,8 +342,10 @@ interface UsageMetricsFacets {
   }>;
   modelCallJobs: Array<{
     tenantId: string | null;
+    tenantIdMissing: boolean;
     userId: string | null;
-    capabilityHubRunId: string;
+    capabilityHubRunId: string | null;
+    jobAttributionConflict: boolean;
     conversationId: string | null;
     modelCallCount: number;
     inputTokens: number;
@@ -413,8 +421,16 @@ export function createUsageMetricsMethods(
     } else {
       throw new Error('USAGE_METRICS_TENANT_SCOPE_REQUIRED');
     }
+    const tenantIdentityFilterCount = [
+      query.usageTenantId != null,
+      query.usageTenantUnscoped === true,
+      query.usageTenantExplicitNull === true,
+    ].filter(Boolean).length;
+    if (tenantIdentityFilterCount > 1) {
+      throw new Error('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
+    }
     if (query.usageTenantId) {
-      if (query.scope.kind === 'legacy_unscoped' || query.usageTenantUnscoped) {
+      if (query.scope.kind === 'legacy_unscoped') {
         throw new Error('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
       }
       if (query.scope.kind === 'tenant' && query.scope.tenantId !== query.usageTenantId) {
@@ -427,14 +443,30 @@ export function createUsageMetricsMethods(
       if (query.scope.kind === 'tenant') {
         throw new Error('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
       }
-      tenantMatch =
-        query.scope.kind === 'legacy_unscoped'
-          ? { tenantId: { $exists: false } }
-          : { $or: [{ tenantId: null }, { tenantId: { $exists: false } }] };
+      tenantMatch = { tenantId: { $exists: false } };
+      userTenantMatch = { ...tenantMatch };
+    }
+    if (query.usageTenantExplicitNull) {
+      if (query.scope.kind !== 'system') {
+        throw new Error('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
+      }
+      tenantMatch = { tenantId: { $type: 'null' } };
       userTenantMatch = { ...tenantMatch };
     }
     if (query.usageUserId && query.usageUserUnassigned) {
       throw new Error('USAGE_METRICS_USER_SCOPE_MISMATCH');
+    }
+    if (query.unattributedJob && query.capabilityHubRunId) {
+      throw new Error('USAGE_METRICS_JOB_FILTER_MISMATCH');
+    }
+    if (query.unattributedJob && query.view !== 'model_calls' && query.view !== 'model_call_jobs') {
+      throw new Error('USAGE_METRICS_JOB_FILTER_MISMATCH');
+    }
+    if (
+      query.view === 'model_calls' &&
+      Boolean(query.capabilityHubRunId) === Boolean(query.unattributedJob)
+    ) {
+      throw new Error('USAGE_METRICS_JOB_FILTER_REQUIRED');
     }
     if (
       !(query.from instanceof Date) ||
@@ -471,47 +503,48 @@ export function createUsageMetricsMethods(
     if (query.usageUserUnassigned) {
       match.user = null;
     }
-    if (query.model) {
-      match.model = query.model;
-    }
-    if (query.capabilityId) {
-      match.capabilityId =
-        query.capabilityId === 'unclassified' ? { $in: [null, ''] } : query.capabilityId;
+    const reportFilters: Array<{ key: string; expression: Record<string, unknown> }> = [];
+    const addExactReportFilter = (key: string, field: string, value: string | number) => {
+      reportFilters.push({ key, expression: { $eq: [`$${field}`, value] } });
+    };
+    if (query.model) addExactReportFilter('model', 'model', query.model);
+    if (query.capabilityId === 'unclassified') {
+      reportFilters.push({
+        key: 'capabilityId',
+        expression: {
+          $or: [
+            { $eq: [{ $ifNull: ['$capabilityId', null] }, null] },
+            { $eq: ['$capabilityId', ''] },
+          ],
+        },
+      });
+    } else if (query.capabilityId) {
+      addExactReportFilter('capabilityId', 'capabilityId', query.capabilityId);
     }
     if (query.capabilityExecutionId) {
-      match.capabilityExecutionId = query.capabilityExecutionId;
+      addExactReportFilter(
+        'capabilityExecutionId',
+        'capabilityExecutionId',
+        query.capabilityExecutionId,
+      );
     }
-    if (query.operationId) {
-      match.operationId = query.operationId;
-    }
-    if (query.subjectType) {
-      match.subjectType = query.subjectType;
-    }
-    if (query.subjectId) {
-      match.subjectId = query.subjectId;
-    }
-    if (
-      query.capabilityHubRunId &&
-      query.view !== 'model_calls' &&
-      query.view !== 'model_call_jobs'
-    ) {
-      match.capabilityHubRunId = query.capabilityHubRunId;
+    if (query.operationId) addExactReportFilter('operationId', 'operationId', query.operationId);
+    if (query.subjectType) addExactReportFilter('subjectType', 'subjectType', query.subjectType);
+    if (query.subjectId) addExactReportFilter('subjectId', 'subjectId', query.subjectId);
+    if (query.capabilityHubRunId) {
+      addExactReportFilter('capabilityHubRunId', 'capabilityHubRunId', query.capabilityHubRunId);
     }
     if (query.clientRequestId) {
-      match.clientRequestId = query.clientRequestId;
+      addExactReportFilter('clientRequestId', 'clientRequestId', query.clientRequestId);
     }
     if (query.modelCallRunId) {
-      match.modelCallRunId = query.modelCallRunId;
+      addExactReportFilter('modelCallRunId', 'modelCallRunId', query.modelCallRunId);
     }
     if (query.modelCallSeq != null) {
-      match.modelCallSeq = query.modelCallSeq;
+      addExactReportFilter('modelCallSeq', 'modelCallSeq', query.modelCallSeq);
     }
-    if (query.provider) {
-      match.provider = query.provider;
-    }
-    if (query.usageType) {
-      match.usage_type = query.usageType;
-    }
+    if (query.provider) addExactReportFilter('provider', 'provider', query.provider);
+    if (query.usageType) addExactReportFilter('usageType', 'usage_type', query.usageType);
     const modelCallPage = Math.min(
       MAX_MODEL_CALL_PAGE,
       Math.max(0, Math.floor(query.modelCallPage ?? 0)),
@@ -534,9 +567,30 @@ export function createUsageMetricsMethods(
       }
     }
 
+    // Filter a call only after its complete in-range transaction set has been checked. A
+    // request-ID/source filter must not hide a conflicting row and turn the call into a price.
     const groupFilter: PipelineStage.Facet['$facet'][string] = query.groupId
       ? [{ $match: { groupId: query.groupId, groupScopeType: 'single' } }]
       : [];
+    const modelCallJobIdentityFilter: PipelineStage.Facet['$facet'][string] = [];
+    const modelCallJobsIdentityFilter: PipelineStage.Facet['$facet'][string] = [];
+    if (query.unattributedJob) {
+      modelCallJobIdentityFilter.push({ $match: { __callHasJobConflict: 1 } });
+      modelCallJobsIdentityFilter.push({ $match: { hasJobAttributionConflict: true } });
+    } else if (query.capabilityHubRunId) {
+      modelCallJobIdentityFilter.push({
+        $match: {
+          capabilityHubRunId: query.capabilityHubRunId,
+          __callHasJobConflict: 0,
+        },
+      });
+      modelCallJobsIdentityFilter.push({
+        $match: {
+          capabilityHubRunId: query.capabilityHubRunId,
+          hasJobAttributionConflict: false,
+        },
+      });
+    }
 
     const userModel = mongoose.models.User;
     const userStages: PipelineStage.Facet['$facet'][string] = [
@@ -626,6 +680,13 @@ export function createUsageMetricsMethods(
 
     // Keep the date match before the window to bound the scan. If a call's cost row is
     // outside the selected period, its remaining rows stay unknown instead of implying zero.
+    const hasModelCallIdentityExpr = {
+      $and: [
+        { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+        { $ne: ['$modelCallRunId', ''] },
+        { $isNumber: '$modelCallSeq' },
+      ],
+    };
     const pipeline: PipelineStage[] = [
       { $match: match },
       {
@@ -682,48 +743,44 @@ export function createUsageMetricsMethods(
           },
         },
       },
+      ...(reportFilters.length > 0
+        ? [
+            {
+              $set: Object.fromEntries(
+                reportFilters.map(({ key, expression }) => [
+                  `__rowMatches_${key}`,
+                  { $cond: [expression, 1, 0] },
+                ]),
+              ),
+            } as PipelineStage,
+          ]
+        : []),
       {
         $setWindowFields: {
           partitionBy: {
             tenantId: { $ifNull: ['$tenantId', null] },
+            tenantIdMissing: { $eq: [{ $type: '$tenantId' }, 'missing'] },
             user: { $ifNull: ['$user', null] },
-            hasCallId: {
-              $and: [
-                { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
-                { $ne: ['$modelCallRunId', ''] },
-                { $isNumber: '$modelCallSeq' },
-              ],
-            },
+            hasCallId: hasModelCallIdentityExpr,
             runId: {
-              $cond: [
-                {
-                  $and: [
-                    { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
-                    { $ne: ['$modelCallRunId', ''] },
-                    { $isNumber: '$modelCallSeq' },
-                  ],
-                },
-                '$modelCallRunId',
-                '$_id',
-              ],
+              $cond: [hasModelCallIdentityExpr, '$modelCallRunId', '$_id'],
             },
             seq: {
-              $cond: [
-                {
-                  $and: [
-                    { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
-                    { $ne: ['$modelCallRunId', ''] },
-                    { $isNumber: '$modelCallSeq' },
-                  ],
-                },
-                '$modelCallSeq',
-                null,
-              ],
+              $cond: [hasModelCallIdentityExpr, '$modelCallSeq', null],
             },
           },
           sortBy: { _id: 1 },
           output: {
             __callRowNumber: { $documentNumber: {} },
+            ...Object.fromEntries(
+              reportFilters.map(({ key }) => [
+                `__callMatches_${key}`,
+                {
+                  $max: `$__rowMatches_${key}`,
+                  window: { documents: ['unbounded', 'unbounded'] },
+                },
+              ]),
+            ),
             __callEstimateUsd: {
               $max: {
                 $cond: [{ $isNumber: '$estimatedCallCostUsd' }, '$estimatedCallCostUsd', null],
@@ -920,6 +977,23 @@ export function createUsageMetricsMethods(
           },
         },
       },
+      ...(reportFilters.length > 0
+        ? [
+            {
+              $match: {
+                $expr: {
+                  $and: reportFilters.map(({ key }) => ({
+                    $cond: [
+                      hasModelCallIdentityExpr,
+                      { $eq: [`$__callMatches_${key}`, 1] },
+                      { $eq: [`$__rowMatches_${key}`, 1] },
+                    ],
+                  })),
+                },
+              },
+            } as PipelineStage,
+          ]
+        : []),
       {
         $facet: {
           usersWithRecordedTokenUsage: [
@@ -1646,19 +1720,7 @@ export function createUsageMetricsMethods(
           ],
           modelCalls: [
             ...groupFilter,
-            ...(query.capabilityHubRunId
-              ? [
-                  {
-                    $match:
-                      query.capabilityHubRunId === 'unattributed'
-                        ? { __callHasJobConflict: 1 }
-                        : {
-                            capabilityHubRunId: query.capabilityHubRunId,
-                            __callHasJobConflict: 0,
-                          },
-                  },
-                ]
-              : []),
+            ...modelCallJobIdentityFilter,
             {
               $match: {
                 modelCallRunId: { $type: 'string', $ne: '' },
@@ -1669,6 +1731,7 @@ export function createUsageMetricsMethods(
               $group: {
                 _id: {
                   tenantId: { $ifNull: ['$tenantId', null] },
+                  tenantIdMissing: { $eq: [{ $type: '$tenantId' }, 'missing'] },
                   user: { $ifNull: ['$user', null] },
                   runId: '$modelCallRunId',
                   seq: '$modelCallSeq',
@@ -1780,6 +1843,7 @@ export function createUsageMetricsMethods(
                 '_id.runId': -1,
                 '_id.seq': -1,
                 '_id.tenantId': 1,
+                '_id.tenantIdMissing': 1,
                 '_id.user': 1,
               },
             },
@@ -1806,6 +1870,7 @@ export function createUsageMetricsMethods(
                     onNull: null,
                   },
                 },
+                tenantIdMissing: '$_id.tenantIdMissing',
                 userId: {
                   $convert: { input: '$_id.user', to: 'string', onError: null, onNull: null },
                 },
@@ -1860,6 +1925,7 @@ export function createUsageMetricsMethods(
               $group: {
                 _id: {
                   tenantId: { $ifNull: ['$tenantId', null] },
+                  tenantIdMissing: { $eq: [{ $type: '$tenantId' }, 'missing'] },
                   user: { $ifNull: ['$user', null] },
                   runId: '$modelCallRunId',
                   seq: '$modelCallSeq',
@@ -1887,13 +1953,7 @@ export function createUsageMetricsMethods(
             },
             {
               $set: {
-                reportedJobId: {
-                  $cond: [
-                    { $gt: ['$jobAttributionConflict', 0] },
-                    'unattributed',
-                    '$capabilityHubRunId',
-                  ],
-                },
+                hasJobAttributionConflict: { $gt: ['$jobAttributionConflict', 0] },
                 estimatedCostUsd: {
                   $cond: [
                     { $gt: ['$attributionConflict', 0] },
@@ -1927,21 +1987,17 @@ export function createUsageMetricsMethods(
                 },
               },
             },
-            ...(query.capabilityHubRunId
-              ? [
-                  {
-                    $match: {
-                      reportedJobId: query.capabilityHubRunId,
-                    },
-                  },
-                ]
-              : []),
+            ...modelCallJobsIdentityFilter,
             {
               $group: {
                 _id: {
                   tenantId: '$_id.tenantId',
+                  tenantIdMissing: '$_id.tenantIdMissing',
                   user: '$_id.user',
-                  capabilityHubRunId: '$reportedJobId',
+                  capabilityHubRunId: {
+                    $cond: ['$hasJobAttributionConflict', null, '$capabilityHubRunId'],
+                  },
+                  jobAttributionConflict: '$hasJobAttributionConflict',
                 },
                 conversationId: { $first: '$conversationId' },
                 modelCallCount: { $sum: 1 },
@@ -1972,6 +2028,7 @@ export function createUsageMetricsMethods(
                 latestCallAt: -1,
                 '_id.capabilityHubRunId': 1,
                 '_id.tenantId': 1,
+                '_id.tenantIdMissing': 1,
                 '_id.user': 1,
               },
             },
@@ -1981,6 +2038,7 @@ export function createUsageMetricsMethods(
               $project: {
                 _id: 0,
                 capabilityHubRunId: '$_id.capabilityHubRunId',
+                jobAttributionConflict: '$_id.jobAttributionConflict',
                 tenantId: {
                   $convert: {
                     input: '$_id.tenantId',
@@ -1989,6 +2047,7 @@ export function createUsageMetricsMethods(
                     onNull: null,
                   },
                 },
+                tenantIdMissing: '$_id.tenantIdMissing',
                 userId: {
                   $convert: { input: '$_id.user', to: 'string', onError: null, onNull: null },
                 },
@@ -2149,6 +2208,7 @@ export function createUsageMetricsMethods(
     const [facets] = await Transaction.aggregate<UsageMetricsFacets>(aggregationPipeline).exec();
     const modelCalls = (facets?.modelCalls ?? []).slice(0, modelCallPageSize).map((call) => ({
       tenantId: call.tenantId,
+      tenantIdMissing: call.tenantIdMissing,
       userId: call.userId,
       clientRequestId: call.clientRequestId,
       capabilityHubRunId: call.capabilityHubRunId,
@@ -2173,8 +2233,10 @@ export function createUsageMetricsMethods(
     const modelCallsHasMore = (facets?.modelCalls ?? []).length > modelCallPageSize;
     const modelCallJobs = (facets?.modelCallJobs ?? []).slice(0, modelCallPageSize).map((job) => ({
       tenantId: job.tenantId,
+      tenantIdMissing: job.tenantIdMissing,
       userId: job.userId,
       capabilityHubRunId: job.capabilityHubRunId,
+      jobAttributionConflict: job.jobAttributionConflict,
       conversationId: job.conversationId,
       modelCallCount: amount(job.modelCallCount),
       inputTokens: amount(job.inputTokens),

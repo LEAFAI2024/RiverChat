@@ -21,8 +21,10 @@ type QueryParams = {
   to?: unknown;
   usageTenantId?: unknown;
   usageTenantUnscoped?: unknown;
+  usageTenantExplicitNull?: unknown;
   usageUserId?: unknown;
   usageUserUnassigned?: unknown;
+  unattributedJob?: unknown;
   userId?: unknown;
   model?: unknown;
   groupId?: unknown;
@@ -162,12 +164,26 @@ function parseUsageQuery(query: QueryParams, now: Date): ParsedUsageQuery {
     'usageTenantUnscoped',
   );
   if (!usageTenantUnscopedResult.ok) return { ok: false, error: usageTenantUnscopedResult.error };
+  const usageTenantExplicitNullResult = parseOptionalFlag(
+    query.usageTenantExplicitNull,
+    'usageTenantExplicitNull',
+  );
+  if (!usageTenantExplicitNullResult.ok)
+    return { ok: false, error: usageTenantExplicitNullResult.error };
   const usageUserUnassignedResult = parseOptionalFlag(
     query.usageUserUnassigned,
     'usageUserUnassigned',
   );
   if (!usageUserUnassignedResult.ok) return { ok: false, error: usageUserUnassignedResult.error };
-  if (usageTenantIdResult.value && usageTenantUnscopedResult.value) {
+  const unattributedJobResult = parseOptionalFlag(query.unattributedJob, 'unattributedJob');
+  if (!unattributedJobResult.ok) return { ok: false, error: unattributedJobResult.error };
+  if (
+    [
+      usageTenantIdResult.value != null,
+      usageTenantUnscopedResult.value,
+      usageTenantExplicitNullResult.value,
+    ].filter(Boolean).length > 1
+  ) {
     return { ok: false, error: 'Choose one usage tenant identity filter.' };
   }
   if (usageUserIdResult.value && usageUserUnassignedResult.value) {
@@ -201,11 +217,20 @@ function parseUsageQuery(query: QueryParams, now: Date): ParsedUsageQuery {
       error: 'view must be overview, model_calls, or model_call_jobs.',
     };
   }
-  if (view === 'model_calls' && !capabilityHubRunIdResult.value) {
+  if (
+    view === 'model_calls' &&
+    Boolean(capabilityHubRunIdResult.value) === unattributedJobResult.value
+  ) {
     return {
       ok: false,
-      error: 'view=model_calls requires capabilityHubRunId.',
+      error: 'view=model_calls requires a job ID or unattributedJob filter, but not both.',
     };
+  }
+  if (unattributedJobResult.value && capabilityHubRunIdResult.value) {
+    return { ok: false, error: 'Choose either a job ID or unattributedJob filter.' };
+  }
+  if (unattributedJobResult.value && view !== 'model_calls' && view !== 'model_call_jobs') {
+    return { ok: false, error: 'unattributedJob requires a model-call or job detail view.' };
   }
 
   let modelCallSeq: number | undefined;
@@ -266,8 +291,10 @@ function parseUsageQuery(query: QueryParams, now: Date): ParsedUsageQuery {
       to: exclusiveTo,
       usageTenantId: usageTenantIdResult.value,
       usageTenantUnscoped: usageTenantUnscopedResult.value,
+      usageTenantExplicitNull: usageTenantExplicitNullResult.value,
       usageUserId: usageUserIdResult.value,
       usageUserUnassigned: usageUserUnassignedResult.value,
+      unattributedJob: unattributedJobResult.value,
       userId,
       model,
       groupId,
@@ -329,6 +356,12 @@ export function createAdminUsageHandlers(deps: AdminUsageDeps): {
       });
     }
     if (parsed.value.usageTenantUnscoped && tenantId != null) {
+      return res.status(403).json({
+        code: 'USAGE_TENANT_SCOPE_MISMATCH',
+        message: 'Usage metrics are unavailable for this request scope.',
+      });
+    }
+    if (parsed.value.usageTenantExplicitNull && !systemUsageScope) {
       return res.status(403).json({
         code: 'USAGE_TENANT_SCOPE_MISMATCH',
         message: 'Usage metrics are unavailable for this request scope.',

@@ -88,7 +88,11 @@ function JobRow({
   return (
     <tr className="border-border-light border-b last:border-0">
       <td className="px-3 py-2 font-mono text-xs">
-        <span>{job.capabilityHubRunId}</span>
+        <span>
+          {job.jobAttributionConflict || job.capabilityHubRunId == null
+            ? localize('com_ui_usage_unclassified')
+            : job.capabilityHubRunId}
+        </span>
         {job.conversationId && (
           <span className="text-text-secondary block font-sans">
             {localize('com_ui_usage_conversation_id')}: {job.conversationId}
@@ -173,7 +177,7 @@ function CallRows({
         <tbody>
           {calls.map((call) => (
             <tr
-              key={`${call.tenantId ?? 'legacy'}-${call.userId ?? 'unknown'}-${call.modelCallRunId}-${call.modelCallSeq}`}
+              key={`${call.tenantId ?? 'legacy'}-${call.tenantIdMissing}-${call.userId ?? 'unknown'}-${call.modelCallRunId}-${call.modelCallSeq}`}
               className="border-border-light border-b last:border-0"
             >
               <td className="px-3 py-2 whitespace-nowrap">
@@ -240,10 +244,14 @@ export default function AdminUsage() {
             ...filter,
             ...compactFilters(appliedFilters),
             usageTenantId: selectedJob.tenantId ?? undefined,
-            usageTenantUnscoped: selectedJob.tenantId == null,
+            usageTenantUnscoped: selectedJob.tenantIdMissing,
+            usageTenantExplicitNull: selectedJob.tenantId == null && !selectedJob.tenantIdMissing,
             usageUserId: selectedJob.userId ?? undefined,
             usageUserUnassigned: selectedJob.userId == null,
-            capabilityHubRunId: selectedJob.capabilityHubRunId,
+            ...(selectedJob.jobAttributionConflict
+              ? {}
+              : { capabilityHubRunId: selectedJob.capabilityHubRunId ?? undefined }),
+            unattributedJob: selectedJob.jobAttributionConflict,
             view: 'model_calls',
             modelCallPage,
             modelCallPageSize: PAGE_SIZE,
@@ -892,13 +900,15 @@ export default function AdminUsage() {
                   <tbody>
                     {visibleJobs.map((job) => (
                       <JobRow
-                        key={`${job.tenantId ?? 'legacy'}-${job.userId ?? 'unknown'}-${job.capabilityHubRunId}`}
+                        key={`${job.tenantId ?? 'legacy'}-${job.tenantIdMissing}-${job.userId ?? 'unknown'}-${job.jobAttributionConflict ? 'unattributed' : job.capabilityHubRunId}`}
                         job={job}
                         selected={
                           selectedJob != null &&
                           job.tenantId === selectedJob.tenantId &&
+                          job.tenantIdMissing === selectedJob.tenantIdMissing &&
                           job.userId === selectedJob.userId &&
-                          job.capabilityHubRunId === selectedJob.capabilityHubRunId
+                          job.capabilityHubRunId === selectedJob.capabilityHubRunId &&
+                          job.jobAttributionConflict === selectedJob.jobAttributionConflict
                         }
                         localize={localize}
                         onSelect={() => selectJob(job)}
@@ -940,7 +950,7 @@ export default function AdminUsage() {
                     {localize('com_ui_usage_calls_title')}
                   </h2>
                   <p className="text-text-secondary font-mono text-xs">
-                    {selectedJob.capabilityHubRunId === 'unattributed'
+                    {selectedJob.jobAttributionConflict || selectedJob.capabilityHubRunId == null
                       ? localize('com_ui_usage_unclassified')
                       : selectedJob.capabilityHubRunId}
                   </p>
