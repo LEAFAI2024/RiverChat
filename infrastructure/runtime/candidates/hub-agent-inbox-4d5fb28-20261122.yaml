@@ -1,0 +1,8 @@
+# Candidate only. Render against the existing Hub Compose stack; do not run standalone.
+# Source: 4d5fb28aa82527db2543325b44ad72b3ef2247bf
+# Verified local image ID: sha256:462ec3bc71d7e7b219f4a63bed2db5f3c01c9cd607efc57c23d3ad9e5f1a2c19
+# Activation requires the matching RiverChat receiver commit and paired acceptance.
+services:
+  hub:
+    image: leaf-messenger-hub:q-agent-inbox-4d5fb28
+    pull_policy: never
