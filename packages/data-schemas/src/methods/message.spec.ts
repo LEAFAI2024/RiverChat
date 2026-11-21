@@ -3089,19 +3089,18 @@ describe('Message Operations', () => {
     });
     it('does not accept a source claim from bulk import', async () => {
       const conversationId = uuidv4();
-      await bulkSaveMessages([
-        {
-          user: 'user123',
-          messageId: uuidv4(),
-          conversationId,
-          parentMessageId: 'root',
-          sender: 'User',
-          isCreatedByUser: true,
-          text: 'hello',
-          socialSource: { kind: 'openim', agentId: 'agent_fake', agentName: 'Fake' },
-          'socialSource.agentName': 'Fake',
-        },
-      ]);
+      const imported = {
+        user: 'user123',
+        messageId: uuidv4(),
+        conversationId,
+        parentMessageId: 'root',
+        sender: 'User',
+        isCreatedByUser: true,
+        text: 'hello',
+        socialSource: { kind: 'openim' as const, agentId: 'agent_fake', agentName: 'Fake' },
+        'socialSource.agentName': 'Fake',
+      };
+      await bulkSaveMessages([imported]);
       const rows = await getMessages({ user: 'user123', conversationId }, CLIENT_MESSAGE_SELECT);
       expect(rows[0].socialSource).toBeUndefined();
     });
