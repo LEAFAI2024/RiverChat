@@ -2,6 +2,11 @@ import { ErrorTypes, TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE } from 'librechat-d
 import getLoginError from './getLoginError';
 
 describe('getLoginError', () => {
+  it('explains the device limit before interpreting the HTTP error status', () => {
+    expect(getLoginError('DEVICE_LIMIT_REACHED: Request failed with status code 409')).toBe(
+      'com_auth_error_login_device_limit',
+    );
+  });
   it('does not describe an unavailable sign-in integration as a wrong password', () => {
     expect(getLoginError('LEAF_INTEGRATION_FAILED')).toBe('com_auth_error_login_server');
     expect(getLoginError('LEAF_INTEGRATION_UNAVAILABLE')).toBe('com_auth_error_login_server');

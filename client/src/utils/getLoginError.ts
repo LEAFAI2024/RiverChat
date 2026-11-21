@@ -9,6 +9,8 @@ const getLoginError = (errorText: string): TranslationKeys => {
   }
 
   switch (true) {
+    case errorText.includes('DEVICE_LIMIT_REACHED'):
+      return 'com_auth_error_login_device_limit';
     case /^(?:INVALID_LOGIN_CREDENTIALS|Invalid credentials|Incorrect password\.)$/.test(errorText):
       return 'com_auth_error_login';
     case /LEAF_INTEGRATION_(?:FAILED|UNAVAILABLE)|LEAF_BOOTSTRAP_FAILED/.test(errorText):
