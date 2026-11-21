@@ -8,6 +8,7 @@ const adminCodeEnvironments = require('./admin/code');
 const codeEnvironments = require('./code-environments');
 const adminVoice = require('./admin/voice');
 const adminWhatsAppCompanyLines = require('./admin/whatsapp-company-lines');
+const adminLeafLogin = require('./admin/leaf-login');
 const adminRcAccounts = require('./admin/rc-accounts');
 const adminActionGovernance = require('./admin/action-governance');
 const adminCompanyMailboxes = require('./admin/company-mailboxes');
@@ -74,6 +75,7 @@ module.exports = {
   codeEnvironments,
   adminVoice,
   adminWhatsAppCompanyLines,
+  adminLeafLogin,
   adminRcAccounts,
   adminActionGovernance,
   adminCompanyMailboxes,

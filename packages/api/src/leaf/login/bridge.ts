@@ -52,6 +52,14 @@ export interface BridgeLoginResult {
   expiresAt: Date;
 }
 
+export interface LoginDeviceSession {
+  id: string;
+  createdAt: string | null;
+  lastAttemptAt: string;
+  expiresAt: string;
+  channel: 'web';
+}
+
 export const MAX_LEAF_SESSION_TTL_MS: number = 3 * 365 * 24 * 60 * 60 * 1000;
 export const DEFAULT_LEAF_SESSION_TTL_MS: number = MAX_LEAF_SESSION_TTL_MS;
 
@@ -97,6 +105,34 @@ export class LeafLoginBridge {
         FOREIGN KEY (tenant_id,leaf_user_id) REFERENCES leaf_foundation.login_bindings
       );
       ALTER TABLE leaf_foundation.bridge_sessions ADD COLUMN IF NOT EXISTS verified_name text;
+      ALTER TABLE leaf_foundation.bridge_sessions ADD COLUMN IF NOT EXISTS created_at timestamptz;
+      CREATE INDEX IF NOT EXISTS leaf_login_email
+        ON leaf_foundation.identities(tenant_id,lower(email));
+      CREATE TABLE IF NOT EXISTS leaf_foundation.login_policy (
+        tenant_id text PRIMARY KEY, max_devices integer NOT NULL CHECK(max_devices BETWEEN 1 AND 20),
+        updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+      );
+      CREATE TABLE IF NOT EXISTS leaf_foundation.upstream_credentials (
+        tenant_id text NOT NULL, leaf_user_id text NOT NULL, protected_credential text NOT NULL,
+        source_session_hash text NOT NULL, updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY(tenant_id,leaf_user_id)
+      );
+      UPDATE leaf_foundation.bridge_sessions b SET created_at=a.created_at
+      FROM (SELECT tenant_id,river_user_id,session_hash,min(occurred_at) AS created_at
+        FROM leaf_foundation.audits WHERE event='login' GROUP BY 1,2,3) a
+      WHERE b.created_at IS NULL AND b.tenant_id=a.tenant_id
+        AND b.river_user_id=a.river_user_id AND b.session_hash=a.session_hash;
+      INSERT INTO leaf_foundation.upstream_credentials
+        (tenant_id,leaf_user_id,protected_credential,source_session_hash,updated_at)
+      SELECT DISTINCT ON(b.tenant_id,b.leaf_user_id)
+        b.tenant_id,b.leaf_user_id,b.protected_session,b.session_hash,b.created_at
+      FROM leaf_foundation.bridge_sessions b
+      JOIN leaf_foundation.sessions s USING(tenant_id,river_user_id,session_hash)
+      WHERE b.revoked_at IS NULL AND s.revoked_at IS NULL
+        AND b.expires_at>clock_timestamp() AND s.expires_at>clock_timestamp()
+        AND b.created_at IS NOT NULL AND b.protected_session<>''
+      ORDER BY b.tenant_id,b.leaf_user_id,b.created_at DESC,b.session_hash
+      ON CONFLICT(tenant_id,leaf_user_id) DO NOTHING;
       CREATE INDEX IF NOT EXISTS leaf_bridge_daily ON leaf_foundation.bridge_sessions(last_attempt_at)
         WHERE revoked_at IS NULL;
     `);
@@ -138,16 +174,238 @@ export class LeafLoginBridge {
     }
   }
 
-  async login(email: string, password: string): Promise<BridgeLoginResult> {
-    const authenticated = await this.options.loginClient.authenticate(email, password);
-    return this.finishLogin(authenticated);
+  async login(
+    email: string,
+    password: string,
+    previousSessionId?: string,
+  ): Promise<BridgeLoginResult> {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (
+      !z.string().email().safeParse(normalizedEmail).success ||
+      !password ||
+      password.length > 4096
+    )
+      throw new FoundationError('INVALID_LOGIN_CREDENTIALS');
+    const connection = await (this.options.leasePool ?? this.options.pool).connect();
+    const lockName = JSON.stringify(['leaf-login-email', this.options.tenantId, normalizedEmail]);
+    let locked = false;
+    let connectionFailed = false;
+    const failed = () => {
+      connectionFailed = true;
+    };
+    const assertEmailLock = () => {
+      if (connectionFailed) throw new FoundationError('LOGIN_LEASE_CONNECTION_LOST');
+    };
+    connection.on('error', failed);
+    try {
+      await connection.query('SET statement_timeout = 8000');
+      await connection.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [lockName]);
+      locked = true;
+      const existing = await this.options.pool.query<{
+        leaf_user_id: string;
+        river_user_id: string;
+      }>(
+        `SELECT leaf_user_id,river_user_id FROM leaf_foundation.identities
+         WHERE tenant_id=$1 AND lower(email)=$2`,
+        [this.options.tenantId, normalizedEmail],
+      );
+      if (existing.rows.length > 1) throw new FoundationError('AMBIGUOUS_LOGIN_IDENTITY');
+      const run = async (fence?: IdentityFence) => {
+        const reusable = existing.rows[0]
+          ? await this.checkDeviceLimit(existing.rows[0].river_user_id, previousSessionId)
+          : undefined;
+        const authenticated = await this.options.loginClient.authenticate(
+          normalizedEmail,
+          password,
+        );
+        assertEmailLock();
+        fence?.assertActive();
+        if (
+          authenticated.email.toLowerCase() !== normalizedEmail ||
+          (existing.rows[0] && authenticated.leafUserId !== existing.rows[0].leaf_user_id)
+        )
+          throw new FoundationError('LOGIN_IDENTITY_MISMATCH');
+        // Publish a rotated token before provisioning a device. Existing devices must
+        // retain the token even if native provisioning subsequently fails.
+        const finish = async (activeFence: IdentityFence) => {
+          assertEmailLock();
+          activeFence.assertActive();
+          await this.saveUpstreamCredential(
+            authenticated.leafUserId,
+            authenticated.sessionToken,
+            activeFence,
+          );
+          return this.finishLogin(authenticated, reusable, activeFence);
+        };
+        return fence
+          ? finish(fence)
+          : this.identityLease(authenticated.leafUserId, finish, connection);
+      };
+      return existing.rows[0]
+        ? await this.identityLease(existing.rows[0].leaf_user_id, run, connection)
+        : await run();
+    } finally {
+      try {
+        await this.releaseLease(connection, locked, lockName);
+      } finally {
+        connection.removeListener('error', failed);
+      }
+    }
+  }
+
+  async getLoginPolicy(): Promise<{ maxDevices: number }> {
+    const result = await this.options.pool.query<{ max_devices: number }>(
+      'SELECT max_devices FROM leaf_foundation.login_policy WHERE tenant_id=$1',
+      [this.options.tenantId],
+    );
+    return { maxDevices: result.rows[0]?.max_devices ?? 3 };
+  }
+
+  async setLoginPolicy(maxDevices: number, actorUserId: string): Promise<{ maxDevices: number }> {
+    if (!Number.isInteger(maxDevices) || maxDevices < 1 || maxDevices > 20)
+      throw new FoundationError('INVALID_DEVICE_LIMIT');
+    requireId(actorUserId);
+    const connection = await this.options.pool.connect();
+    try {
+      await connection.query('BEGIN');
+      await connection.query(
+        `INSERT INTO leaf_foundation.login_policy(tenant_id,max_devices) VALUES($1,$2)
+         ON CONFLICT(tenant_id) DO UPDATE SET max_devices=EXCLUDED.max_devices,updated_at=clock_timestamp()`,
+        [this.options.tenantId, maxDevices],
+      );
+      await connection.query(
+        `INSERT INTO leaf_foundation.audits(tenant_id,river_user_id,session_hash,event)
+         VALUES($1,$2,$3,$4)`,
+        [
+          this.options.tenantId,
+          actorUserId,
+          hash(randomBytes(32).toString('hex')),
+          `login-policy:set:${maxDevices}`,
+        ],
+      );
+      await connection.query('COMMIT');
+      return { maxDevices };
+    } catch (error) {
+      await connection.query('ROLLBACK');
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  async listLoginSessions(riverUserId: string): Promise<LoginDeviceSession[]> {
+    requireId(riverUserId);
+    const result = await this.options.pool.query<{
+      session_hash: string;
+      created_at: Date | null;
+      last_attempt_at: Date;
+      expires_at: Date;
+    }>(
+      `SELECT b.session_hash,b.created_at,b.last_attempt_at,b.expires_at
+       FROM leaf_foundation.bridge_sessions b JOIN leaf_foundation.sessions s
+         USING(tenant_id,river_user_id,session_hash)
+       WHERE b.tenant_id=$1 AND b.river_user_id=$2 AND b.revoked_at IS NULL
+         AND s.revoked_at IS NULL AND b.expires_at>clock_timestamp()
+         AND s.expires_at>clock_timestamp() ORDER BY b.created_at,b.session_hash`,
+      [this.options.tenantId, riverUserId],
+    );
+    return result.rows.map((row) => ({
+      id: row.session_hash,
+      createdAt: row.created_at?.toISOString() ?? null,
+      lastAttemptAt: row.last_attempt_at.toISOString(),
+      expiresAt: row.expires_at.toISOString(),
+      channel: 'web',
+    }));
+  }
+
+  async revokeLoginSession(
+    riverUserId: string,
+    sessionHash: string,
+    actorUserId: string,
+  ): Promise<void> {
+    requireId(riverUserId);
+    requireId(actorUserId);
+    if (!/^[a-f0-9]{64}$/.test(sessionHash)) throw new FoundationError('SESSION_INVALID');
+    const sessionId = await this.resolveSessionReference(riverUserId, sessionHash);
+    await this.logout(await this.context(riverUserId, sessionId), actorUserId);
+  }
+
+  private async checkDeviceLimit(
+    riverUserId: string,
+    previousSessionId?: string,
+  ): Promise<string | undefined> {
+    const [policy, sessions] = await Promise.all([
+      this.getLoginPolicy(),
+      this.listLoginSessions(riverUserId),
+    ]);
+    if (
+      previousSessionId &&
+      /^[a-f0-9]{64}$/.test(previousSessionId) &&
+      sessions.some((session) => session.id === hash(previousSessionId))
+    )
+      return previousSessionId;
+    if (sessions.length >= policy.maxDevices) throw new FoundationError('DEVICE_LIMIT_REACHED');
+    return undefined;
+  }
+
+  private async saveUpstreamCredential(
+    leafUserId: string,
+    leafToken: string,
+    fence: IdentityFence,
+  ): Promise<void> {
+    const credentialId = randomBytes(32).toString('hex');
+    await this.withIdentityFence(leafUserId, fence, (connection) =>
+      connection.query(
+        `INSERT INTO leaf_foundation.upstream_credentials
+       (tenant_id,leaf_user_id,protected_credential,source_session_hash) VALUES($1,$2,$3,$4)
+       ON CONFLICT(tenant_id,leaf_user_id) DO UPDATE
+       SET protected_credential=EXCLUDED.protected_credential,
+         source_session_hash=EXCLUDED.source_session_hash,updated_at=clock_timestamp()`,
+        [
+          this.options.tenantId,
+          leafUserId,
+          this.protect(credentialId, leafToken),
+          hash(credentialId),
+        ],
+      ),
+    );
+  }
+
+  private async withIdentityFence<T>(
+    leafUserId: string,
+    fence: IdentityFence,
+    run: (connection: PoolClient) => Promise<T>,
+  ): Promise<T> {
+    const connection = await this.options.pool.connect();
+    try {
+      await connection.query('BEGIN');
+      const lease = await connection.query<{ generation: string }>(
+        `SELECT generation::text FROM leaf_foundation.identity_leases
+         WHERE tenant_id=$1 AND leaf_user_id=$2 FOR SHARE`,
+        [this.options.tenantId, leafUserId],
+      );
+      if (lease.rows[0]?.generation !== fence.generation)
+        throw new FoundationError('IDENTITY_LEASE_SUPERSEDED');
+      fence.assertActive();
+      const result = await run(connection);
+      fence.assertActive();
+      await connection.query('COMMIT');
+      return result;
+    } catch (error) {
+      await connection.query('ROLLBACK');
+      throw error;
+    } finally {
+      connection.release();
+    }
   }
 
   private async identityLease<T>(
     leafUserId: string,
     run: (fence: IdentityFence) => Promise<T>,
+    existingConnection?: PoolClient,
   ): Promise<T> {
-    const connection = await (this.options.leasePool ?? this.options.pool).connect();
+    const connection =
+      existingConnection ?? (await (this.options.leasePool ?? this.options.pool).connect());
     const name = JSON.stringify(['leaf-bridge-identity-sync', this.options.tenantId, leafUserId]);
     let locked = false;
     let connectionFailed = false;
@@ -183,7 +441,7 @@ export class LeafLoginBridge {
       throw error;
     } finally {
       try {
-        await this.releaseLease(connection, locked, name);
+        await this.releaseLease(connection, locked, name, existingConnection === undefined);
       } finally {
         connection.removeListener('error', failed);
       }
@@ -222,19 +480,28 @@ export class LeafLoginBridge {
     }
   }
 
-  private async releaseLease(connection: PoolClient, locked: boolean, name: string): Promise<void> {
+  private async releaseLease(
+    connection: PoolClient,
+    locked: boolean,
+    name: string,
+    release = true,
+  ): Promise<void> {
     try {
       if (locked)
         await connection.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [name]);
       await connection.query('RESET statement_timeout');
     } catch (error) {
-      connection.release(true);
+      if (release) connection.release(true);
       throw error;
     }
-    connection.release();
+    if (release) connection.release();
   }
 
-  private async finishLogin(authenticated: LeafLoginResult): Promise<BridgeLoginResult> {
+  private async finishLogin(
+    authenticated: LeafLoginResult,
+    previousSessionId?: string,
+    fence?: IdentityFence,
+  ): Promise<BridgeLoginResult> {
     const identity: VerifiedIdentity = {
       leafUserId: authenticated.leafUserId,
       email: authenticated.email,
@@ -259,8 +526,11 @@ export class LeafLoginBridge {
     );
     if (binding.rows.length !== 1) throw new FoundationError('LOGIN_BINDING_FAILED');
     const riverUserId = binding.rows[0].river_user_id;
-    await this.options.provisionUser(riverUserId, identity);
-    const sessionId = randomBytes(32).toString('hex');
+    if (!fence) throw new FoundationError('IDENTITY_LEASE_REQUIRED');
+    await this.withIdentityFence(identity.leafUserId, fence, async () => {
+      await this.options.provisionUser(riverUserId, identity);
+    });
+    const sessionId = previousSessionId ?? randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + this.options.sessionTtlMs);
     const context: AuthContext = {
       tenantId: this.options.tenantId,
@@ -268,21 +538,28 @@ export class LeafLoginBridge {
       leafUserId: identity.leafUserId,
       sessionId,
     };
-    await this.options.foundation.bindSession(context, identity, expiresAt);
+    await this.options.foundation.bindSession(context, identity, expiresAt, fence);
     try {
-      await this.options.pool.query(
-        `INSERT INTO leaf_foundation.bridge_sessions
-      (tenant_id,river_user_id,leaf_user_id,session_hash,protected_session,verified_name,expires_at,last_attempt_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,clock_timestamp())`,
-        [
-          context.tenantId,
-          riverUserId,
-          identity.leafUserId,
-          hash(sessionId),
-          this.protect(sessionId, authenticated.sessionToken),
-          verifiedName ?? null,
-          expiresAt,
-        ],
+      await this.withIdentityFence(identity.leafUserId, fence, (connection) =>
+        connection.query(
+          `INSERT INTO leaf_foundation.bridge_sessions
+      (tenant_id,river_user_id,leaf_user_id,session_hash,protected_session,verified_name,expires_at,last_attempt_at,created_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,clock_timestamp(),clock_timestamp())
+      ON CONFLICT(tenant_id,session_hash) DO UPDATE SET
+        protected_session=EXCLUDED.protected_session,verified_name=EXCLUDED.verified_name,
+        expires_at=EXCLUDED.expires_at,last_attempt_at=clock_timestamp()
+      WHERE leaf_foundation.bridge_sessions.river_user_id=EXCLUDED.river_user_id
+        AND leaf_foundation.bridge_sessions.revoked_at IS NULL`,
+          [
+            context.tenantId,
+            riverUserId,
+            identity.leafUserId,
+            hash(sessionId),
+            this.protect(sessionId, authenticated.sessionToken),
+            verifiedName ?? null,
+            expiresAt,
+          ],
+        ),
       );
       // Access Right refresh is a separate workspace operation. A verified login must
       // not wait for that remote service; scope checks still reject absent/stale rights.
@@ -443,8 +720,20 @@ export class LeafLoginBridge {
       [context.tenantId, context.riverUserId, hash(context.sessionId)],
     );
     if (result.rows.length !== 1) throw new FoundationError('SESSION_INVALID');
-    const credentials = this.unprotect(result.rows[0].protected_session);
-    if (credentials.sessionId !== context.sessionId)
+    const session = this.unprotect(result.rows[0].protected_session);
+    if (session.sessionId !== context.sessionId)
+      throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
+    const shared = await this.options.pool.query<{
+      protected_credential: string;
+      source_session_hash: string;
+    }>(
+      `SELECT protected_credential,source_session_hash FROM leaf_foundation.upstream_credentials
+       WHERE tenant_id=$1 AND leaf_user_id=$2`,
+      [context.tenantId, context.leafUserId],
+    );
+    if (shared.rows.length !== 1) throw new FoundationError('UPSTREAM_CREDENTIAL_UNAVAILABLE');
+    const credentials = this.unprotect(shared.rows[0].protected_credential);
+    if (hash(credentials.sessionId) !== shared.rows[0].source_session_hash)
       throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
     try {
       const identity: MembershipVerifiedIdentity = await this.options.loginClient.verify(
@@ -479,7 +768,7 @@ export class LeafLoginBridge {
     return this.options.foundation.refresh(context, reason, { requestId, fence });
   }
 
-  async logout(context: AuthContext): Promise<void> {
+  async logout(context: AuthContext, adminActorUserId?: string): Promise<void> {
     if (context.tenantId !== this.options.tenantId || !/^[a-f0-9]{64}$/.test(context.sessionId)) {
       throw new FoundationError('INVALID_CONTEXT');
     }
@@ -506,8 +795,13 @@ export class LeafLoginBridge {
       );
       await connection.query(
         `INSERT INTO leaf_foundation.audits(tenant_id,river_user_id,session_hash,event)
-        VALUES ($1,$2,$3,'logout')`,
-        [context.tenantId, context.riverUserId, hash(context.sessionId)],
+        VALUES ($1,$2,$3,$4)`,
+        [
+          context.tenantId,
+          adminActorUserId ?? context.riverUserId,
+          hash(context.sessionId),
+          adminActorUserId ? `session:admin-revoke:${context.riverUserId}` : 'logout',
+        ],
       );
       await connection.query('COMMIT');
     } catch (error) {

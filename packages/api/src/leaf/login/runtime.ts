@@ -161,6 +161,7 @@ import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/provider
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
+import { createLeafLoginAdminRouter } from './admin';
 import { createVerifiedLeafIntegrationContextResolver } from './integrationPrincipal';
 import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
 import { canOpenOnlyOfficeFilex, createFilexIdentitySynchronizer } from '../filex';
@@ -444,6 +445,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   matchesMasterAgentTenant: (tenantId: unknown) => boolean;
   agentAdminDeploymentTenant: () => string | null;
   whatsappCompanyLineAdminRouter: Router;
+  loginAdminRouter: Router;
   listLeafProjects: (tenantId: string) => Promise<Array<{ groupId: string; name: string }>>;
   listLeafProjectMembers: (
     tenantId: string,
@@ -558,6 +560,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       matchesMasterAgentTenant: () => false,
       agentAdminDeploymentTenant: () => null,
       whatsappCompanyLineAdminRouter: Router(),
+      loginAdminRouter: createLeafLoginAdminRouter(),
       listLeafProjects: async () => {
         throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
       },
@@ -1532,6 +1535,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     },
     reportFailure: options.reportFailure,
   });
+  const loginAdminRouter = createLeafLoginAdminRouter(
+    options.whatsappCompanyLineAdmin
+      ? {
+          bridge,
+          tenantId: required('LEAF_TENANT_ID'),
+          ready: () => ready,
+          resolveTrustedContext: options.whatsappCompanyLineAdmin.resolveTrustedContext,
+          authorize: options.whatsappCompanyLineAdmin.authorize,
+        }
+      : undefined,
+  );
   if (companyLineAdminEnabled && options.whatsappCompanyLineAdmin && companyLineStore) {
     whatsappCompanyLineAdminRouter = createWhatsAppCompanyLineAdminRouter({
       ...options.whatsappCompanyLineAdmin,
@@ -3378,6 +3392,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       reportFailure: options.reportFailure,
     }),
     whatsappCompanyLineAdminRouter,
+    loginAdminRouter,
     listLeafProjects: async (tenantId) => {
       await ready;
       const trustedTenantId = required('LEAF_TENANT_ID');

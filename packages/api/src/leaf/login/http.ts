@@ -242,6 +242,7 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
           }
           if (code === 'IDENTITY_STORE_TIMEOUT') statusCode = 503;
           if (code === 'COMPOSER_REVISION_CONFLICT') statusCode = 409;
+          if (code === 'DEVICE_LIMIT_REACHED') statusCode = 409;
           if (req.baseUrl.endsWith('/work-orders')) {
             if (
               ['WORK_ORDER_SUBMIT_DENIED', 'PERMISSION_DENIED', 'GROUP_NOT_AUTHORIZED'].includes(
@@ -407,7 +408,13 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
     handleLogin(async (req, res) => {
       const input = credentials.safeParse(req.body);
       if (!input.success) throw new FoundationError('INVALID_LOGIN_CREDENTIALS');
-      const result = await options.bridge.login(input.data.email, input.data.password);
+      const result = await options.bridge.login(
+        input.data.email,
+        input.data.password,
+        typeof req.cookies?.[LEAF_SESSION_COOKIE] === 'string'
+          ? req.cookies[LEAF_SESSION_COOKIE]
+          : undefined,
+      );
       const originalEnd = res.end;
       let bufferedEnd: Parameters<Response['end']> | undefined;
       res.end = ((...args: Parameters<Response['end']>) => {
