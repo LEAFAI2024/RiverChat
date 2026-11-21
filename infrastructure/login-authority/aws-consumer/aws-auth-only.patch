@@ -1223,3 +1223,13 @@
      provisionUser: createLeafNativeUserProvisioner({
        ...options,
        tenantId,
+--- a/packages/api/src/index.ts
++++ b/packages/api/src/index.ts
+@@ -146,6 +146,7 @@
+   readLeafNativeNamespaceAuthorityFile,
+ } from './leaf/login/namespace';
+ export { createVerifiedLeafRoleScopeResolver } from './leaf/login/roleScope';
++export { HttpLeafLoginAuthorityClient } from './leaf/login/authority-client';
+ export type { LeafRoleScopeDependencies } from './leaf/login/roleScope';
+ export * from './leaf/features/permissions';
+ export { createTodoHandlers } from './todo/handlers';

@@ -20,6 +20,11 @@
       "path": "packages/api/src/leaf/login/runtime.ts",
       "baseline_sha256": "abcf4061730f659a0fd5fc1a56d9dba5f1a02bf79868e319275bfeb6a250b6c2",
       "candidate_sha256": "e0e5fcfaa9045a13ef46b8359b6718cde9aec0b37d36d5b349bfff57d85ed0d0"
+    },
+    {
+      "path": "packages/api/src/index.ts",
+      "baseline_sha256": "22ccdbfdda00e3d709f8c4e5bb3cecb9a1b31e9e4c5b038b089c1dd5ecf18898",
+      "candidate_sha256": "9cbf70d09f685a9a5bb084dba2559f205838b87618c39679d47c5757c4c3957c"
     }
   ],
   "upstream_consumer_commit": "91545b61df19aac36bbb2ece7754c20a4e08cb04"

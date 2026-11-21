@@ -1,9 +1,11 @@
 const assert = require('node:assert/strict');
 const express = require('/app/node_modules/express');
-const { LeafLoginBridge, createLeafRouter } = require('/app/packages/api/dist/index.cjs');
+const { LeafLoginBridge, createLeafRouter, HttpLeafLoginAuthorityClient, LeafFoundationError } = require('/app/packages/api/dist/index.cjs');
 let ErrorType;
 try { new LeafLoginBridge({tenantId:'tenant',encryptionKey:Buffer.alloc(32),sessionTtlMs:60000}); } catch(e) { ErrorType=e.constructor; }
 assert(ErrorType && ErrorType.name === 'FoundationError');
+assert.equal(ErrorType, LeafFoundationError);
+assert.throws(() => new HttpLeafLoginAuthorityClient({baseUrl:'http://example.invalid/',serviceKey:'invalid'}), (error) => error instanceof ErrorType && error.code === 'INVALID_AUTHORITY_CONFIGURATION');
 let calls=[],failure;
 const next=(_req,_res,next)=>next();
 const bridge={ login:async (...args)=>{ calls.push(args); if(failure) throw new ErrorType(failure); return {riverUserId:'u',sessionId:'x'.repeat(64),expiresAt:new Date('2030-01-01'),verifiedContext:{}}; } };
