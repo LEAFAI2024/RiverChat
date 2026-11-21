@@ -36,6 +36,43 @@ function officeReplyText(response: TMessage): string | null {
   return typeof response.text === 'string' && response.text.length > 0 ? response.text : null;
 }
 
+function sameOfficeSelectionTarget(
+  current: OfficeSelectionTarget | null,
+  next: OfficeSelectionTarget | null,
+): boolean {
+  if (current === next) return true;
+  if (!current || !next || current.kind !== next.kind) return false;
+  if (current.kind === 'spreadsheet' && next.kind === 'spreadsheet') {
+    return (
+      current.sheet === next.sheet &&
+      current.range === next.range &&
+      current.cellCount === next.cellCount &&
+      current.contextComplete === next.contextComplete &&
+      current.value === next.value &&
+      current.formula === next.formula &&
+      sameOfficeRows(current.values, next.values) &&
+      sameOfficeRows(current.formulas, next.formulas)
+    );
+  }
+  return current.kind !== 'spreadsheet' && next.kind !== 'spreadsheet'
+    ? current.selectedText === next.selectedText
+    : false;
+}
+
+function sameOfficeRows(current?: string[][], next?: string[][]): boolean {
+  if (current === next) return true;
+  if (!current || !next || current.length !== next.length) return false;
+  for (let rowIndex = 0; rowIndex < current.length; rowIndex += 1) {
+    const currentRow = current[rowIndex];
+    const nextRow = next[rowIndex];
+    if (!currentRow || !nextRow || currentRow.length !== nextRow.length) return false;
+    for (let columnIndex = 0; columnIndex < currentRow.length; columnIndex += 1) {
+      if (currentRow[columnIndex] !== nextRow[columnIndex]) return false;
+    }
+  }
+  return true;
+}
+
 function markdownCodeSpan(value: string): string {
   let fence = '`';
   while (value.includes(fence)) fence += '`';
@@ -142,9 +179,11 @@ function OnlyOfficeWorkspaceContent() {
   );
   const handleOfficeContextChange = useCallback(
     (value: string) =>
-      setOfficeContextState((current) =>
-        sourceIsCurrent() ? { identity: sourceIdentity, value } : current,
-      ),
+      setOfficeContextState((current) => {
+        if (!sourceIsCurrent()) return current;
+        if (current?.identity === sourceIdentity && current.value === value) return current;
+        return { identity: sourceIdentity, value };
+      }),
     [sourceIdentity, sourceIsCurrent],
   );
   const readOfficeSelection = useCallback<ReadOfficeSelection>(async () => {
@@ -168,9 +207,12 @@ function OnlyOfficeWorkspaceContent() {
   }, [sourceIdentity, sourceIsCurrent]);
   const handleOfficeTargetChange = useCallback(
     (value: OfficeSelectionTarget | null) =>
-      setOfficeTargetState((current) =>
-        sourceIsCurrent() ? { identity: sourceIdentity, value } : current,
-      ),
+      setOfficeTargetState((current) => {
+        if (!sourceIsCurrent()) return current;
+        if (current?.identity === sourceIdentity && sameOfficeSelectionTarget(current.value, value))
+          return current;
+        return { identity: sourceIdentity, value };
+      }),
     [sourceIdentity, sourceIsCurrent],
   );
   const handleApplyHandlerReady = useCallback(

@@ -101,7 +101,7 @@ function OfficeChatLoader({
     queryClient.setQueryData([QueryKeys.messages, conversationId], query.data.messages);
     setConversation(query.data.saved);
   }, [allowed, conversationId, query.data, query.isFetching, queryClient, setConversation]);
-  if (!allowed || query.isError)
+  if (!allowed || (query.isError && !query.data))
     return (
       <>
         {props.children({
