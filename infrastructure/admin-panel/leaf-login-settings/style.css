@@ -1,0 +1,20 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; background: Canvas; color: CanvasText; }
+main { max-width: 48rem; padding: 2rem 1.25rem; margin-inline: auto; }
+h1 { margin-block: 1.5rem; font-size: 1.75rem; }
+h2 { font-size: 1.2rem; margin-block: 0 1.5rem; }
+form { padding: 1.5rem; margin-block-end: 1.5rem; border: 1px solid #888; border-radius: .75rem; }
+label { display: block; margin-bottom: .5rem; font-weight: 600; }
+input, button, select { font: inherit; font-size: max(1rem, 1em); min-height: 3rem; box-sizing: border-box; }
+input { width: 8rem; padding: .5rem .75rem; border: 1px solid #767676; border-radius: .4rem; }
+#account-id, #account-search { width: 100%; padding: .5rem; margin-bottom: 1rem; }
+#sessions-list { padding-inline-start: 1.25rem; }
+#sessions-list li { margin-block: 1rem; line-height: 1.7; }
+button { padding: .5rem 1rem; margin-inline-end: .5rem; cursor: pointer; }
+button:disabled { cursor: wait; }
+input:focus-visible, button:focus-visible, select:focus-visible, a:focus-visible { outline: 3px solid #1672c4; outline-offset: 3px; }
+p { line-height: 1.6; }
+#limit-help { margin-block: .5rem 1.5rem; }
+#error, #sessions-error, #search-error { color: #c42b1c; }
+@media (prefers-color-scheme: dark) { #error, #sessions-error, #search-error { color: #ff9186; } }
+@media (max-width: 30rem) { main { padding: 1.25rem .75rem; } form { padding: 1rem; } }

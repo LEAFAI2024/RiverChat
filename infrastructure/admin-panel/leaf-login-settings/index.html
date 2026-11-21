@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Login settings · LEAF Admin</title>
+    <link rel="stylesheet" href="./login-settings/style.css">
+    <script type="module" src="./login-settings/page.js"></script>
+  </head>
+  <body>
+    <main>
+      <a id="back" href="./configuration">Configuration</a>
+      <h1 data-message="title">Login settings</h1>
+      <form id="policy-form" aria-labelledby="policy-title" action="./login-settings/policy" method="post">
+        <h2 id="policy-title" data-message="heading">Simultaneous Web browser sign-ins</h2>
+        <label for="max-devices" data-message="label">Maximum browser logins per account</label>
+        <input id="max-devices" name="maxDevices" type="number" min="1" max="20" step="1" required aria-describedby="limit-help" disabled>
+        <p id="limit-help" data-message="help">This central account limit combines local and AWS Web browser sign-ins, including phones and tablets. Choose between 1 and 20. Existing logins above a reduced limit remain active until they sign out. Sign out old logins below to free available slots.</p>
+        <button id="save" type="submit" data-message="save" disabled>Save changes</button>
+        <button id="retry" type="button" data-message="retry" hidden>Retry</button>
+        <p id="status" role="status" aria-live="polite"></p>
+        <p id="error" role="alert" hidden></p>
+      </form>
+      <form id="user-search-form" aria-labelledby="search-title" action="./login-settings/users" method="get">
+        <h2 id="search-title" data-message="searchTitle">Find an account</h2>
+        <label for="account-search" data-message="searchLabel">Name or email (at least 2 characters)</label>
+        <input id="account-search" name="q" type="search" required minlength="2" maxlength="200" autocomplete="off">
+        <button id="search-users" type="submit" data-message="search">Search</button>
+        <p id="search-status" role="status" aria-live="polite"></p>
+        <p id="search-error" role="alert" hidden></p>
+      </form>
+      <form id="sessions-form" aria-labelledby="sessions-title" action="./login-settings/sessions" method="get">
+        <h2 id="sessions-title" data-message="sessionsTitle">Account devices</h2>
+        <label for="account-id" data-message="accountLabel">Account</label>
+        <select id="account-id" name="riverUserId" required aria-describedby="account-help">
+          <option value="" data-message="chooseAccount">Search and choose an account</option>
+        </select>
+        <p id="account-help" data-message="accountHelp">Choose a search result to view and sign out its active browser logins.</p>
+        <button id="load-sessions" type="submit" data-message="showDevices">Show devices</button>
+        <p id="sessions-status" role="status" aria-live="polite"></p>
+        <p id="sessions-error" role="alert" hidden></p>
+        <ul id="sessions-list"></ul>
+      </form>
+    </main>
+  </body>
+</html>
