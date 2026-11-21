@@ -132,6 +132,7 @@ jest.mock('@librechat/api', () => {
     traceIdForMessage: jest.fn((messageId) => `trace-${messageId}`),
     CHILD_THREAD_READ_ONLY_ERROR: 'Child thread is view-only.',
     isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+    resolveNativeRequestTenantId: jest.fn(() => undefined),
     requireFeedbackEnabled: (req, res, next) => next(),
   };
 });
@@ -543,6 +544,8 @@ describe('message route conversation ownership filters', () => {
         model: savedMessage.model,
         iconURL: savedMessage.iconURL,
         isUserSubmitted: false,
+        socialSource: { kind: 'openim', agentId: 'agent_fake', agentName: 'Fake' },
+        'socialSource.agentName': 'Fake',
         userSubmittedPaths: ['/forged/model/output'],
         userSubmittedMessageFieldPaths: [
           { path: '/forged/model/output', field: 'decision_reason' },
@@ -573,6 +576,8 @@ describe('message route conversation ownership filters', () => {
     expect(saveMessage.mock.calls[0][1]).not.toHaveProperty('userSubmittedPaths');
     expect(saveMessage.mock.calls[0][1]).not.toHaveProperty('userSubmittedMessageFieldPaths');
     expect(saveMessage.mock.calls[0][1]).not.toHaveProperty('contextMeta');
+    expect(saveMessage.mock.calls[0][1]).not.toHaveProperty('socialSource');
+    expect(Object.keys(saveMessage.mock.calls[0][1])).not.toContain('socialSource.agentName');
     expect(saveMessage.mock.calls[0][1].langfuseSampled).toBe(false);
     expect(saveMessage.mock.calls[0][1]).not.toHaveProperty('langfuseDestinationIds');
     expect(saveMessage.mock.calls[0][1]).not.toHaveProperty('langfuseRunId');

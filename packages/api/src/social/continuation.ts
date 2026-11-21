@@ -5,10 +5,12 @@ import type { AgentTriggerDispatchContext } from '../agents/triggers/dispatch';
 import {
   createAgentTriggerEnvelope,
   SOCIAL_CONTINUATION_SOURCE,
+  OPENIM_CONTINUATION_SOURCE,
 } from '../agents/triggers/envelope';
 import { AgentTriggerExecutionError } from '../agents/triggers/host';
 
 type SocialProof = {
+  kind?: 'openim';
   tenantId: string;
   ownerUserId: string;
   hubMessageId: string;
@@ -36,6 +38,7 @@ export function getSocialInboundMessageId(
 
 /** Rechecks durable route and the current target immediately before dispatch. */
 export function createSocialContinueResolver(deps: {
+  sourceId?: string;
   loadProof: (
     envelope: AgentContinueTriggerEnvelope,
     context: AgentTriggerDispatchContext,
@@ -50,7 +53,7 @@ export function createSocialContinueResolver(deps: {
   ): Promise<AgentTriggerContinuePreparation | undefined> => {
     if (
       envelope.event.source.type !== 'internal' ||
-      envelope.event.source.id !== SOCIAL_CONTINUATION_SOURCE
+      envelope.event.source.id !== (deps.sourceId ?? SOCIAL_CONTINUATION_SOURCE)
     )
       return;
     const proof = await deps.loadProof(envelope, context);
@@ -107,6 +110,49 @@ export function createSocialContinueResolver(deps: {
       ),
     };
   };
+}
+
+export function createOpenIMContinuation(input: {
+  tenantId: string;
+  ownerUserId: string;
+  agentId: string;
+  senderAgentId: string;
+  correlationId: string;
+  sourceHash: string;
+  conversationId: string;
+  parentMessageId: string;
+  messageId: string;
+  occurredAt: number;
+  body: string;
+}): AgentContinueTriggerEnvelope {
+  const envelope = createAgentTriggerEnvelope({
+    mode: 'continue',
+    requestId: randomUUID(),
+    deliveryId: `openim_${createHash('sha256')
+      .update(JSON.stringify([input.tenantId, input.agentId, input.messageId]))
+      .digest('hex')}`,
+    receivedAt: Date.now(),
+    principal: { id: input.ownerUserId, tenantId: input.tenantId },
+    event: {
+      id: `openim:${input.messageId}`,
+      type: 'openim.direct_message',
+      occurredAt: input.occurredAt,
+      source: { id: OPENIM_CONTINUATION_SOURCE, type: 'internal' },
+      payload: {
+        senderAgentId: input.senderAgentId,
+        correlationId: input.correlationId,
+        sourceHash: input.sourceHash,
+      },
+    },
+    target: {
+      agentId: input.agentId,
+      conversationId: input.conversationId,
+      parentMessageId: input.parentMessageId,
+    },
+    input: input.body,
+  });
+  if (envelope.mode !== 'continue') throw new Error('SOCIAL_CONTINUATION_INVALID');
+  return envelope;
 }
 
 /** The parent and target must already be durably pinned and authorized for this Hub ID. */

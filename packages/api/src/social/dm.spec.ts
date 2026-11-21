@@ -15,6 +15,7 @@ function setup() {
   app.use(express.json());
   app.use((req, res, next) => {
     Object.assign(req, { user: { id: 'user-1', provider: 'leaf' } });
+    if (req.headers['x-test-social'] === '1') Object.assign(req, { _isSocialAgentTrigger: true });
     Object.assign(res.locals, {
       leafMasterConversation: true,
       leafMasterAgentId: 'agent_master',
@@ -79,6 +80,12 @@ it('passes normal chat to the existing model path', async () => {
         .send({ ...body, text: 'hello' })
     ).status,
   ).toBe(204);
+  expect(s.initializeModel).toHaveBeenCalledTimes(1);
+  expect(s.send).not.toHaveBeenCalled();
+});
+it('treats an incoming Agent message starting with #DM as content, without sending it', async () => {
+  const s = setup();
+  expect((await request(s.app).post('/').set('x-test-social', '1').send(body)).status).toBe(204);
   expect(s.initializeModel).toHaveBeenCalledTimes(1);
   expect(s.send).not.toHaveBeenCalled();
 });

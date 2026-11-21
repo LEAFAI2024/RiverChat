@@ -44,7 +44,7 @@ function setup() {
     getConversation: async () => ({ user: 'actual-user', agent_id: 'agent_staff' }),
     getMessages: async () => [],
     getJob,
-    write,
+    schedule: write,
   });
   const send = () =>
     delivery.send({ body: { conversationId: 'master-chat' } } as Request, {
@@ -63,6 +63,7 @@ function setup() {
         messageId: 'server-1',
         clientMsgID: 'openim-generated-id',
         correlationId: 'client-1',
+        occurredAt: 1000,
         text,
       },
     );
@@ -77,7 +78,9 @@ it('stores send binding and receives in actual user pinned chat rather than auth
       userId: 'actual-user',
       conversationId: 'original-staff-chat',
       body: 'Hello',
-      sender: 'Master',
+      senderAgentId: 'agent_master',
+      recipientAgentId: 'agent_staff',
+      messageId: 'server-1',
     }),
   );
   expect(s.rawSend).toHaveBeenCalledTimes(1);

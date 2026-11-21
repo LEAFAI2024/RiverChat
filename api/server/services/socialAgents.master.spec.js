@@ -7,7 +7,8 @@ const mockAttempts = {
   pinReceiveParent: jest.fn(),
   clearReceiveParent: jest.fn(),
 };
-const mockPrincipal = { getActivePlatform: jest.fn() };
+const mockPrincipal = { getActivePlatform: jest.fn(), getActivePlatformByOpenIMUserId: jest.fn() };
+const mockGetAppConfig = jest.fn();
 const mockCheckDirectAgentCapability = jest.fn();
 const mockDb = {
   getAgent: jest.fn(),
@@ -36,7 +37,223 @@ const mockOpenIMClient = {
   issueUserToken: jest.fn(async () => ({ token: 'agent-session-token' })),
 };
 
+it('loads only the exact OpenIM route and rejects a changed body without calling Hub', async () => {
+  const { createOpenIMContinuation } = require('../../../packages/api/src/social/continuation');
+  const {
+    getAgentTriggerIdempotencyKey,
+  } = require('../../../packages/api/src/agents/triggers/envelope');
+  const { createHash } = require('node:crypto');
+  const original = 'Email alice@example.com';
+  const safeBody = 'Email [EMAIL_1_a0000000000000000000000000000000]';
+  const sourceHash = createHash('sha256')
+    .update(JSON.stringify(['master', 'staff', original]))
+    .digest('hex');
+  const envelope = createOpenIMContinuation({
+    tenantId: 'tenant',
+    ownerUserId: 'user',
+    agentId: 'staff',
+    senderAgentId: 'master',
+    correlationId: 'client',
+    sourceHash,
+    conversationId: 'staff-chat',
+    parentMessageId: 'parent',
+    messageId: 'server',
+    occurredAt: 1000,
+    body: safeBody,
+  });
+  const deliveryKey = getAgentTriggerIdempotencyKey(envelope);
+  mockGetTriggerDelivery.mockResolvedValue({
+    deliveryKey,
+    status: 'capability_leased',
+    claimToken: 'claim',
+    leaseUntil: new Date(2000),
+    requiredWorkerCapability: 'social_openim_v1',
+    envelope,
+  });
+  const route = {
+    tenantId: 'tenant',
+    ownerUserId: 'user',
+    deliveryId: 'openim:client',
+    state: 'accepted',
+    messageId: 'server',
+    receiveParentMessageId: 'parent',
+    requestHash: sourceHash,
+    route: {
+      sourceConversationId: 'master-chat',
+      senderAgentId: 'master',
+      recipientAgentId: 'staff',
+      targetConversationId: 'staff-chat',
+      responseMessageId: 'client',
+      leafSessionHash: 'a'.repeat(64),
+    },
+  };
+  mockAttempts.findRoute.mockResolvedValue(route);
+  mockDb.getAgent.mockResolvedValue({ _id: 'master', id: 'master', name: 'Master Agent' });
+  mockPrincipal.getActivePlatform.mockResolvedValue({ instanceId: 'master' });
+  mockDb.getMessage.mockResolvedValue({
+    conversationId: 'staff-chat',
+    parentMessageId: 'parent',
+    text: safeBody,
+    sender: 'User',
+    isCreatedByUser: true,
+    socialSource: { kind: 'openim', agentId: 'master', agentName: 'Master Agent' },
+  });
+  const { loadOpenIMAdmission } = require('./socialAgents');
+  await expect(loadOpenIMAdmission('user', deliveryKey)).resolves.toMatchObject({
+    canonicalBody: safeBody,
+    kind: 'openim',
+    senderAgentName: 'Master Agent',
+  });
+  const {
+    createSocialSessionResolver,
+  } = require('../../../packages/api/src/social/continuationSession');
+  const { generateSocialContinuationToken } = require('../../../packages/api/src/crypto/jwt');
+  const token = generateSocialContinuationToken('user', {
+    agentId: 'staff',
+    deliveryKey,
+    claimToken: 'claim',
+  });
+  const req = {
+    user: { id: 'user', tenantId: 'tenant' },
+    headers: { 'x-lc-agent-trigger': '1', authorization: `Bearer ${token}` },
+    body: {
+      agent_id: 'staff',
+      conversationId: 'staff-chat',
+      clientRequestId: deliveryKey,
+      text: safeBody,
+      parentMessageId: 'parent',
+    },
+  };
+  const resolveSession = createSocialSessionResolver({
+    load: loadOpenIMAdmission,
+    authorize: async () => true,
+    resolveSession: async () => 'session',
+    tenantId: () => 'tenant',
+    now: () => 1000,
+  });
+  await expect(resolveSession(req)).resolves.toBe('session');
+  expect(req._socialContinuationProof).toMatchObject({
+    kind: 'openim',
+    senderAgentId: 'master',
+    senderAgentName: 'Master Agent',
+  });
+  mockAttempts.findRoute.mockResolvedValueOnce({ ...route, requestHash: 'changed' });
+  await expect(loadOpenIMAdmission('user', deliveryKey)).resolves.toBeNull();
+  expect(mockSubmit).not.toHaveBeenCalled();
+  expect(mockSendAgentReceipt).not.toHaveBeenCalled();
+});
+
+it('persists a protected incoming turn before scheduling and retains it when scheduling fails', async () => {
+  const { createHash } = require('node:crypto');
+  const owner = '507f1f77bcf86cd799439011';
+  const original = 'Email alice@example.com';
+  const sourceHash = createHash('sha256')
+    .update(JSON.stringify(['master', 'staff', original]))
+    .digest('hex');
+  const previousKey = process.env.CREDS_KEY;
+  process.env.CREDS_KEY = 'ab'.repeat(32);
+  try {
+    mockGetAppConfig.mockResolvedValue({
+      filters: {
+        messages: {
+          pii: {
+            action: 'redact',
+            fields: ['text'],
+            starterPatterns: [],
+            customPatterns: [
+              { id: 'email', label: 'Email', regex: '[a-z]+@[a-z]+\\.[a-z]+', category: 'email' },
+            ],
+          },
+        },
+      },
+    });
+    require('~/server/services/leaf').checkBan.mockImplementation((_req, _res, next) => next());
+    mockPrincipal.getActivePlatformByOpenIMUserId.mockResolvedValue({
+      instanceId: 'master',
+      openIMUserId: 'im-master',
+    });
+    mockPrincipal.getActivePlatform.mockResolvedValue({
+      instanceId: 'staff',
+      openIMUserId: 'im-staff',
+    });
+    mockDb.getAgent.mockImplementation(async ({ id }) => ({
+      _id: id,
+      id,
+      name: id === 'master' ? 'Master Agent' : 'Staff Agent',
+    }));
+    mockAttempts.findRoute.mockResolvedValue({
+      tenantId: 'tenant',
+      ownerUserId: owner,
+      deliveryId: 'openim:client',
+      state: 'accepted',
+      messageId: 'server',
+      requestHash: sourceHash,
+      route: {
+        sourceConversationId: 'master-chat',
+        targetConversationId: 'staff-chat',
+        senderAgentId: 'master',
+        recipientAgentId: 'staff',
+        responseMessageId: 'client',
+        leafSessionHash: 'a'.repeat(64),
+      },
+    });
+    mockAttempts.pinReceiveParent.mockResolvedValue('parent');
+    mockDb.getConvo.mockResolvedValue({ user: owner, agent_id: 'staff', isArchived: false });
+    mockDb.getMessages.mockResolvedValue([{ messageId: 'parent', parentMessageId: null }]);
+    mockJob.mockResolvedValue(undefined);
+    let stored;
+    mockDb.saveMessage.mockImplementation(async (context, message, metadata) => {
+      stored = {
+        ...message,
+        _id: 'saved-message-id',
+        user: context.userId,
+        privacyRevision: metadata.privateText?.revision,
+      };
+      expect(metadata.privateText?.envelope).toBeTruthy();
+      return stored;
+    });
+    mockEnqueueTrigger.mockRejectedValueOnce(new Error('WORKER_UNAVAILABLE'));
+    const { processOpenIMDirectMessage } = require('./socialAgents');
+    await expect(
+      processOpenIMDirectMessage(
+        { tenantId: 'tenant', agentId: 'staff' },
+        {
+          senderOpenIMUserId: 'im-master',
+          recipientOpenIMUserId: 'im-staff',
+          messageId: 'server',
+          clientMsgID: 'generated',
+          correlationId: 'client',
+          occurredAt: 1000,
+          text: original,
+        },
+      ),
+    ).rejects.toThrow('WORKER_UNAVAILABLE');
+    expect(stored).toMatchObject({
+      conversationId: 'staff-chat',
+      parentMessageId: 'parent',
+      socialSource: { kind: 'openim', agentId: 'master', agentName: 'Master Agent' },
+    });
+    expect(stored.text).not.toContain('alice@example.com');
+    expect(mockDb.appendConvoMessageReference).toHaveBeenCalledWith(
+      owner,
+      'staff-chat',
+      'saved-message-id',
+    );
+    expect(mockDb.saveMessage.mock.invocationCallOrder[0]).toBeLessThan(
+      mockEnqueueTrigger.mock.invocationCallOrder[0],
+    );
+    expect(JSON.stringify(mockEnqueueTrigger.mock.calls[0][0])).not.toContain('alice@example.com');
+    expect(mockEnqueueTrigger.mock.calls[0][0].event.payload.sourceHash).toBe(sourceHash);
+  } finally {
+    if (previousKey === undefined) delete process.env.CREDS_KEY;
+    else process.env.CREDS_KEY = previousKey;
+  }
+});
+
 jest.mock('~/models', () => mockDb);
+jest.mock('~/server/services/Config', () => ({
+  getAppConfig: (...args) => mockGetAppConfig(...args),
+}));
 jest.mock('~/server/services/Agents/triggers', () => ({
   authorizeSocialReceive: jest.fn(async () => true),
   authorizeSocialContinuation: (...args) => mockAuthorizeSocialContinuation(...args),
@@ -56,8 +273,10 @@ jest.mock('~/server/services/leaf', () => ({
   canUseSpecialAgent: jest.fn(async () => true),
   readRoleForRequest: jest.fn(),
   verifySocialPinnedChat: jest.fn(async () => true),
+  withSocialRecipientSession: jest.fn(async (_request, _user, _session, operation) => operation()),
 }));
 jest.mock('@librechat/data-schemas', () => ({
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1: 'social_openim_v1',
   logger: mockLogger,
   runAsSystem: (fn) => fn(),
   tenantStorage: new (require('node:async_hooks').AsyncLocalStorage)(),
@@ -69,6 +288,19 @@ jest.mock('@librechat/data-schemas', () => ({
   createSocialAgentPrincipalMethods: () => mockPrincipal,
 }));
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../../../packages/api/src/social/directDelivery'),
+  ...jest.requireActual('../../../packages/api/src/protection/private/submission'),
+  createMessageFilterPii: jest.requireActual(
+    '../../../packages/api/src/middleware/messageFilterPii',
+  ).createMessageFilterPii,
+  getAppConfigOptionsFromUser: (user) => ({ tenantId: user.tenantId }),
+  getSocialInboundMessageId: jest.requireActual('../../../packages/api/src/social/continuation')
+    .getSocialInboundMessageId,
+  createOpenIMContinuation: jest.requireActual('../../../packages/api/src/social/continuation')
+    .createOpenIMContinuation,
+  OPENIM_CONTINUATION_SOURCE: jest.requireActual(
+    '../../../packages/api/src/agents/triggers/envelope',
+  ).OPENIM_CONTINUATION_SOURCE,
   ...jest.requireActual('../../../packages/api/src/social/masterReceive'),
   createSocialProofLoader: jest.requireActual('../../../packages/api/src/social/proof')
     .createSocialProofLoader,
@@ -386,6 +618,37 @@ it('authorizes legacy LEAF chats without stored tenant fields only in the config
     agent_id: conversationId === 'master-chat' ? 'master' : 'staff',
   }));
   await expect(authorizeSocialContinuation(proof)).resolves.toBe(false);
+});
+
+it('rechecks OpenIM recipient permission under the original owner session', async () => {
+  const owner = '507f1f77bcf86cd799439011';
+  const leaf = require('~/server/services/leaf');
+  mockDb.getConvo.mockImplementation(async (user, conversationId) => ({
+    user,
+    conversationId,
+    tenantId: 'tenant',
+    agent_id: conversationId === 'master-chat' ? 'master' : 'staff',
+  }));
+  const proof = {
+    kind: 'openim',
+    tenantId: 'tenant',
+    ownerUserId: owner,
+    conversationId: 'staff-chat',
+    sourceConversationId: 'master-chat',
+    agentId: 'staff',
+    senderAgentId: 'master',
+    sessionHash: 'a'.repeat(64),
+  };
+  const { authorizeSocialContinuation } = require('./socialAgents');
+  await expect(authorizeSocialContinuation(proof)).resolves.toBe(true);
+  expect(leaf.withSocialRecipientSession).toHaveBeenCalledWith(
+    expect.any(Object),
+    owner,
+    proof.sessionHash,
+    expect.any(Function),
+  );
+  leaf.withSocialRecipientSession.mockRejectedValueOnce(new Error('SESSION_INVALID'));
+  await expect(authorizeSocialContinuation(proof)).rejects.toThrow('SESSION_INVALID');
 });
 
 it('persists a routed Hub message in the recipient Agent chat before its connector receipt', async () => {

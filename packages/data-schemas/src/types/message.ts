@@ -58,6 +58,7 @@ export interface IMessage extends Document {
   tokenCount?: number;
   summaryTokenCount?: number;
   sender?: string;
+  socialSource?: { kind: 'openim'; agentId: string; agentName: string };
   text?: string;
   summary?: string;
   /** Authenticated ciphertext, available only through the owner-view read. */

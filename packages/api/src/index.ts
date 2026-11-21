@@ -44,7 +44,11 @@ export {
   resolveOpenIMAgentSenderId,
 } from './social/openIMAgentSend';
 export { createOpenIMClient } from './social/openim';
-export { createAgentTriggerEnvelope } from './agents/triggers/envelope';
+export {
+  createAgentTriggerEnvelope,
+  parseAgentTriggerEnvelope,
+  getAgentTriggerIdempotencyKey,
+} from './agents/triggers/envelope';
 export {
   canReceiveSocialForUser,
   createMasterChatReceiveHost,
@@ -55,6 +59,7 @@ export { createSocialRoomHandler, createSocialRoomsListHandler } from './social/
 export { createLeafRoomListAccess } from './social/roomListAccess';
 export {
   createSocialContinuation,
+  createOpenIMContinuation,
   createSocialContinueResolver,
   getSocialInboundMessageId,
 } from './social/continuation';
@@ -66,7 +71,7 @@ export {
   AGENT_TRIGGER_SCOPE,
   getSocialContinuationClaim,
 } from './crypto/jwt';
-export { SOCIAL_CONTINUATION_SOURCE } from './agents/triggers/envelope';
+export { SOCIAL_CONTINUATION_SOURCE, OPENIM_CONTINUATION_SOURCE } from './agents/triggers/envelope';
 export { getLeafRequestSessionId } from './leaf/login/session';
 export { isNewAgentChatRequest } from './agents/existingChatGuard';
 export { captureIssuedNativeSession, recordIssuedNativeSession } from './auth/sessionCapture';

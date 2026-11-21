@@ -83,13 +83,18 @@ export function createDirectChatDelivery(deps: {
   ) => Promise<
     { status?: string; metadata?: { terminalPersistencePending?: boolean } } | undefined
   >;
-  write: (input: {
+  schedule: (input: {
     tenantId: string;
     userId: string;
     conversationId: string;
-    hubMessageId: string;
+    senderAgentId: string;
+    senderAgentName: string;
+    recipientAgentId: string;
+    correlationId: string;
+    messageId: string;
+    occurredAt: number;
+    sourceHash: string;
     body: string;
-    sender: string;
     parentMessageId: string | null;
   }) => Promise<void>;
 }) {
@@ -137,6 +142,7 @@ export function createDirectChatDelivery(deps: {
         messageId: string;
         clientMsgID: string;
         correlationId: string;
+        occurredAt: number;
         text: string;
       },
     ): Promise<void> {
@@ -230,13 +236,18 @@ export function createDirectChatDelivery(deps: {
           messages,
           conversation.lastResponseIsManual ? undefined : conversation.lastResponseMessageId,
         );
-        await deps.write({
+        await deps.schedule({
           tenantId: selector.tenantId,
           userId: attempt.ownerUserId,
           conversationId: route.targetConversationId,
-          hubMessageId: `openim:${input.messageId}`,
+          senderAgentId: sender.agentId,
+          senderAgentName: sender.name,
+          recipientAgentId: recipient.agentId,
+          correlationId: input.correlationId,
+          messageId: input.messageId,
+          occurredAt: input.occurredAt,
+          sourceHash: attempt.requestHash,
           body: input.text,
-          sender: sender.name,
           parentMessageId,
         });
       });

@@ -52,6 +52,18 @@ const messageSchema: Schema<IMessage> = new Schema(
       type: String,
       meiliIndex: true,
     },
+    socialSource: {
+      type: new Schema(
+        {
+          kind: { type: String, enum: ['openim'], required: true },
+          agentId: { type: String, required: true },
+          agentName: { type: String, required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+      immutable: true,
+    },
     text: {
       type: String,
       meiliIndex: true,

@@ -35,7 +35,7 @@ jest.mock('~/hooks', () => ({
     assistant: undefined,
     enterEdit: jest.fn(),
     conversation: { conversationId: 'conversation-1', endpoint: 'agents' },
-    messageLabel: message.isCreatedByUser ? 'Danny' : 'Lia',
+    messageLabel: message.socialSource?.agentName ?? (message.isCreatedByUser ? 'Danny' : 'Lia'),
     handleFeedback: jest.fn(),
     handleContinue: jest.fn(),
     copyToClipboard: jest.fn(),
@@ -119,6 +119,7 @@ function renderMessage(
   submitted = false,
   dispatch?: TMessage,
   isCreatedByUser = true,
+  socialSource?: TMessage['socialSource'],
 ) {
   const queryClient = new QueryClient();
   queryClient.setQueryData(
@@ -140,6 +141,7 @@ function renderMessage(
     conversationId: 'conversation-1',
     isCreatedByUser,
     isUserSubmitted: submitted,
+    socialSource,
     text,
   } as unknown as TMessage;
   const row = <MessageRender message={message} chatContext={chatContext} currentEditId={null} />;
@@ -176,6 +178,15 @@ function renderMessage(
 }
 
 describe('MessageRender wake-up rows', () => {
+  it('shows the originating agent name without exposing its ID', () => {
+    renderMessage('hello', 'agent_lia', false, false, undefined, true, {
+      kind: 'openim',
+      agentId: 'agent_master_secret',
+      agentName: 'Master Agent',
+    });
+    expect(screen.getByRole('heading', { name: /Master Agent/ })).toBeVisible();
+    expect(screen.queryByText(/agent_master_secret/)).not.toBeInTheDocument();
+  });
   beforeEach(() => {
     mockChildren = new Map([
       [

@@ -514,7 +514,7 @@ async function saveErrorTurn(
     const model = getAgentResponseModel(req, endpointOption);
     const iconURL = getEndpointIconURL(req, endpointOption);
 
-    if (userMessage) {
+    if (userMessage && req._socialContinuationProof?.kind !== 'openim') {
       const savedUserMessage = await savePrivateTextMessage(
         saveMessage,
         req,
@@ -2337,6 +2337,23 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
 
     const getReqData = (data = {}) => {
       if (data.userMessage) {
+        const proof = req._socialContinuationProof;
+        if (
+          proof?.kind === 'openim' &&
+          proof.conversationId === conversationId &&
+          proof.parentMessageId === data.userMessage.parentMessageId &&
+          typeof proof.senderAgentId === 'string' &&
+          proof.senderAgentId &&
+          typeof proof.senderAgentName === 'string' &&
+          proof.senderAgentName
+        ) {
+          data.userMessage.socialSource = {
+            kind: 'openim',
+            agentId: proof.senderAgentId,
+            agentName: proof.senderAgentName,
+          };
+          data.userMessage.isUserSubmitted = false;
+        }
         userMessage = data.userMessage;
       }
       if (data.responseMessageId) {
@@ -2531,6 +2548,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           const socialContinuation = req._socialContinuationProof;
           if (
             socialContinuation &&
+            socialContinuation.kind !== 'openim' &&
             socialContinuation.conversationId === conversationId &&
             socialContinuation.parentMessageId === userMsg.parentMessageId &&
             socialContinuation.senderAgentId

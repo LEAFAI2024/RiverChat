@@ -188,6 +188,7 @@ const MessageRender = memo(function MessageRender({
       ariaLabel={getMessageAriaLabel(msg, localize)}
       headerPrefix={getHeaderPrefixForScreenReader(msg, localize)}
       isCreatedByUser={msg.isCreatedByUser === true}
+      showAuthor={msg.socialSource?.kind === 'openim'}
       hasParallelContent={hasParallelContent}
       fullWidth={maximizeChatSpace}
       isEditing={edit}

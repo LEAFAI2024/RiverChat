@@ -677,6 +677,9 @@ export function areMessageFieldsEqual(
     prevMsg.depth === nextMsg.depth &&
     prevMsg.isCreatedByUser === nextMsg.isCreatedByUser &&
     prevMsg.isUserSubmitted === nextMsg.isUserSubmitted &&
+    prevMsg.socialSource?.kind === nextMsg.socialSource?.kind &&
+    prevMsg.socialSource?.agentId === nextMsg.socialSource?.agentId &&
+    prevMsg.socialSource?.agentName === nextMsg.socialSource?.agentName &&
     (prevMsg.children?.length ?? 0) === (nextMsg.children?.length ?? 0) &&
     prevMsg.content === nextMsg.content &&
     prevMsg.model === nextMsg.model &&

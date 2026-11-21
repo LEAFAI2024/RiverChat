@@ -251,11 +251,17 @@ const mockCleanupMCPRequestContextForReq = jest.fn(async (req) => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: mockLogger,
   createChatExpirationDate: jest.requireActual('@librechat/data-schemas').createChatExpirationDate,
 }));
 
 jest.mock('@librechat/api', () => ({
+  allowLeafGeneration: jest.requireActual('../../../../../packages/api/src/leaf/login/guards')
+    .allowLeafGeneration,
+  resolveNativeRequestTenantId: jest.requireActual(
+    '../../../../../packages/api/src/middleware/tenant',
+  ).resolveNativeRequestTenantId,
   savePrivateTextMessage: (save, _req, ...args) => save(...args),
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
@@ -1019,6 +1025,63 @@ describe('ResumableAgentController resume metadata', () => {
     );
     expect(mockAcceptAgentStartupTelemetry).toHaveBeenCalledWith(req, conversationId);
     expect(mockStartupTelemetry.end).toHaveBeenCalledWith('error', expect.any(Error));
+  });
+
+  it('keeps an already received OpenIM turn when Staff initialization fails', async () => {
+    const inbound = {
+      _id: 'stored-inbound',
+      user: 'user-123',
+      messageId: 'incoming',
+      conversationId: 'conversation-123',
+      parentMessageId: 'previous',
+      sender: 'User',
+      isCreatedByUser: true,
+      text: 'Check this',
+      socialSource: { kind: 'openim', agentId: 'agent-master', agentName: 'Master' },
+    };
+    const rows = new Map([[inbound.messageId, { ...inbound }]]);
+    mockGetMessages.mockImplementation(async (filter) =>
+      [...rows.values()].filter((row) => !filter.messageId || row.messageId === filter.messageId),
+    );
+    mockSaveMessage.mockImplementation(async (_ctx, message) => {
+      const saved = { ...(rows.get(message.messageId) ?? {}), ...message };
+      rows.set(message.messageId, saved);
+      return saved;
+    });
+    const initializeClient = jest.fn().mockRejectedValue(new Error('Staff initialization failed'));
+    const req = {
+      _isAgentTrigger: true,
+      _socialContinuationProof: {
+        kind: 'openim',
+        conversationId: inbound.conversationId,
+        parentMessageId: inbound.parentMessageId,
+        senderAgentId: 'agent-master',
+        senderAgentName: 'Master',
+      },
+      user: { id: inbound.user },
+      body: {
+        text: inbound.text,
+        messageId: inbound.messageId,
+        overrideUserMessageId: inbound.messageId,
+        parentMessageId: inbound.parentMessageId,
+        conversationId: inbound.conversationId,
+        clientRequestId: 'openim-inbound-test',
+        endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+      },
+      config: {},
+    };
+    const res = createResumableResponse();
+    await AgentController(req, res, jest.fn(), initializeClient, null);
+    expect(initializeClient).toHaveBeenCalledTimes(1);
+    expect(rows.get(inbound.messageId)).toEqual(inbound);
+    expect([...rows.values()].filter((row) => row.messageId === inbound.messageId)).toHaveLength(1);
+    expect([...rows.values()].every((row) => row.conversationId === inbound.conversationId)).toBe(
+      true,
+    );
+    expect(
+      mockSaveMessage.mock.calls.some(([, message]) => message.messageId === inbound.messageId),
+    ).toBe(false);
+    expect(mockAppendConvoMessageReference).not.toHaveBeenCalled();
   });
 
   it('records a forced-temporary run as temporary, with a deadline, whatever the client sent', async () => {

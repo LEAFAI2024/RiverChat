@@ -21,6 +21,8 @@ export type SocialContinuationExecutionProof = SocialContinuationClaim & {
   parentMessageId: string;
   hubMessageId: string;
   senderAgentId: string;
+  senderAgentName?: string;
+  kind?: 'openim';
 };
 
 /**

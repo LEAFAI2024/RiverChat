@@ -306,6 +306,22 @@ function sanitizeMessageUpdate(update: Record<string, unknown>): Record<string, 
 
 /** Conservatively admit any server-bound resource to the slow path, including legacy MIME forms. */
 const NO_BOUND_APPS = { 'attachments.ui_resources.serverBinding': { $exists: false } };
+const SOCIAL_SOURCE_PROTECTED_FIELDS = new Set([
+  'socialSource',
+  'text',
+  'content',
+  'sender',
+  'isCreatedByUser',
+  'isUserSubmitted',
+  'conversationId',
+  'parentMessageId',
+  'userSubmittedPaths',
+  'userSubmittedMessageFieldPaths',
+]);
+const changesSocialSourceContent = (input: Record<string, unknown>): boolean =>
+  Object.keys(input).some(
+    (key) => SOCIAL_SOURCE_PROTECTED_FIELDS.has(key) || key.startsWith('socialSource.'),
+  );
 
 /**
  * A terminal save that must drop a stored `contextMeta` unsets it in the same
@@ -365,6 +381,7 @@ async function findOneAndMergeMessageProvenance(
   },
 ) {
   const safeUpdate = sanitizeMessageUpdate(update);
+  const protectSocialSource = changesSocialSourceContent(update);
   const preservesStoredIsUserSubmitted = !Object.prototype.hasOwnProperty.call(
     safeUpdate,
     'isUserSubmitted',
@@ -380,6 +397,7 @@ async function findOneAndMergeMessageProvenance(
               isUserSubmitted: 1,
               userSubmittedPaths: 1,
               userSubmittedMessageFieldPaths: 1,
+              socialSource: 1,
               _id: 0,
             },
       )
@@ -389,11 +407,15 @@ async function findOneAndMergeMessageProvenance(
             attachments?: unknown[];
             content?: unknown[];
             __v?: number;
+            socialSource?: IMessage['socialSource'];
           })
         | null
       >();
     if (current == null && !options.upsert) {
       return null;
+    }
+    if (protectSocialSource && current?.socialSource) {
+      throw new Error('SOCIAL_SOURCE_MESSAGE_IMMUTABLE');
     }
 
     const provenance = mergeMessageProvenance(
@@ -406,6 +428,7 @@ async function findOneAndMergeMessageProvenance(
     );
     const filter = {
       ...identity,
+      ...(protectSocialSource && { socialSource: { $exists: false } }),
       ...(current == null ? getMissingProvenanceFilter() : getProvenanceSnapshotFilter(current)),
       ...(options.prepareAppUpdate &&
         (current != null
@@ -1116,6 +1139,7 @@ export function createMessageMethods(
   ): Promise<IMessage | null> {
     const Message = mongoose.models.Message as Model<IMessage>;
     const update = sanitizeMessageUpdate(input);
+    const protectSocialSource = changesSocialSourceContent(input);
     const paths = normalizeUserSubmittedPaths(update.userSubmittedPaths);
     const fields = normalizeUserSubmittedMessageFieldPaths(update.userSubmittedMessageFieldPaths);
     delete update.userSubmittedPaths;
@@ -1125,7 +1149,11 @@ export function createMessageMethods(
         // Preserve the single-write common path. If an App row is excluded, its existing
         // unique (messageId, user, tenantId) index rejects the upsert; budget that row below.
         const fast = await Message.findOneAndUpdate(
-          { ...identity, ...NO_BOUND_APPS },
+          {
+            ...identity,
+            ...NO_BOUND_APPS,
+            ...(protectSocialSource && { socialSource: { $exists: false } }),
+          },
           buildMessageSaveUpdate(update, {
             stampModelOutputOnInsert: options.stampModelOutputOnInsert ?? false,
             unsetContextMeta: options.unsetContextMeta ?? false,
@@ -1314,9 +1342,10 @@ export function createMessageMethods(
       delete update.__v;
       const stampModelOutputOnInsert =
         params.isCreatedByUser === false && params.isUserSubmitted === undefined;
-      if (metadata?.insertOnly === true) {
+      if (metadata?.insertOnly === true || params.socialSource != null) {
         if (
-          metadata.privateText != null &&
+          metadata?.privateText != null &&
+          params.socialSource == null &&
           source !== voiceInputInsert &&
           source !== directMessageInputInsert
         ) {
@@ -1340,7 +1369,21 @@ export function createMessageMethods(
         if (source === voiceInputInsert || source === directMessageInputInsert)
           query.select('+privateText');
         const existingOrInserted = await query;
-        return existingOrInserted?.toObject();
+        const stored = existingOrInserted?.toObject();
+        if (
+          params.socialSource != null &&
+          (!stored ||
+            stored.socialSource?.kind !== params.socialSource.kind ||
+            stored.socialSource.agentId !== params.socialSource.agentId ||
+            stored.socialSource.agentName !== params.socialSource.agentName ||
+            stored.conversationId !== params.conversationId ||
+            stored.parentMessageId !== params.parentMessageId ||
+            stored.text !== params.text ||
+            stored.sender !== params.sender ||
+            stored.isCreatedByUser !== params.isCreatedByUser)
+        )
+          throw new Error('SOCIAL_SOURCE_MESSAGE_CONFLICT');
+        return stored;
       }
       const message = await writeMessage(
         { messageId: params.messageId, user: userId },
@@ -1467,6 +1510,10 @@ export function createMessageMethods(
       const Message = mongoose.models.Message as Model<IMessage>;
       const bulkOps = messages.map((message) => {
         const normalizedMessage = sanitizeMessageUpdate(message);
+        for (const key of Object.keys(normalizedMessage)) {
+          if (key === 'socialSource' || key.startsWith('socialSource.'))
+            delete normalizedMessage[key];
+        }
         delete normalizedMessage.privateText;
         delete normalizedMessage.privacyRevision;
         delete normalizedMessage.privateTextTokens;
@@ -1553,7 +1600,11 @@ export function createMessageMethods(
             ordinary.map((op) => ({
               updateOne: {
                 ...op.updateOne,
-                filter: { ...op.updateOne.filter, ...NO_BOUND_APPS },
+                filter: {
+                  ...op.updateOne.filter,
+                  ...NO_BOUND_APPS,
+                  socialSource: { $exists: false },
+                },
               },
             })),
             { ordered: false },

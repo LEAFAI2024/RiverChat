@@ -396,6 +396,7 @@ router.post('/artifact/:messageId', configMiddleware, async (req, res) => {
     if (!message) {
       return res.status(404).json({ error: 'Message not found' });
     }
+    if (message.socialSource) return res.status(403).json({ error: 'Message cannot be edited' });
 
     if (!(await verifyLeafMessageConversationBinding(req, res, message.conversationId))) {
       return;
@@ -547,6 +548,9 @@ router.post('/:conversationId', storedMessageMutationMiddleware, async (req, res
     /** Server-private run state: a client-authored row must never seed a run's
      * calibration or fading tiers, so the field only ever comes from the server. */
     delete message.contextMeta;
+    for (const key of Object.keys(message)) {
+      if (key === 'socialSource' || key.startsWith('socialSource.')) delete message[key];
+    }
     const reqCtx = {
       userId: req?.user?.id,
       isTemporary: req.resolvedConversation?.isTemporary ?? req?.body?.isTemporary,
@@ -612,12 +616,13 @@ router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req,
     const message = (
       await db.getMessages(
         { messageId, conversationId, user: storageOwnerId },
-        'conversationId content tokenCount quotes isCreatedByUser userSubmittedPaths',
+        'conversationId content tokenCount quotes isCreatedByUser userSubmittedPaths socialSource',
       )
     )?.[0];
     if (!message || message.conversationId !== conversationId) {
       return res.status(404).json({ error: 'Message not found' });
     }
+    if (message.socialSource) return res.status(403).json({ error: 'Message cannot be edited' });
     if (await rejectSubagentThreadWrite(req, res, message.conversationId)) {
       return;
     }

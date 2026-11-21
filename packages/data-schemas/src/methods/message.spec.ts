@@ -3059,6 +3059,79 @@ describe('Message Operations', () => {
     });
   });
 
+  describe('social source messages', () => {
+    it('preserves the verified source and rejects later content changes', async () => {
+      const conversationId = uuidv4();
+      const params = {
+        messageId: uuidv4(),
+        conversationId,
+        parentMessageId: 'root',
+        sender: 'User',
+        isCreatedByUser: true,
+        text: 'hello',
+        socialSource: { kind: 'openim' as const, agentId: 'agent_master', agentName: 'Master' },
+      };
+      await saveMessage({ userId: 'user123' }, params);
+      const rows = await getMessages({ user: 'user123', conversationId }, CLIENT_MESSAGE_SELECT);
+      expect(rows[0].socialSource).toEqual(params.socialSource);
+      await expect(
+        updateMessage('user123', { messageId: params.messageId, text: 'forged' }),
+      ).rejects.toThrow('SOCIAL_SOURCE_MESSAGE_IMMUTABLE');
+      await expect(
+        saveMessage({ userId: 'user123' }, { ...params, text: 'forged' }),
+      ).rejects.toThrow('SOCIAL_SOURCE_MESSAGE_CONFLICT');
+      await expect(
+        bulkSaveMessages([{ ...params, user: 'user123', text: 'forged' }]),
+      ).rejects.toThrow('SOCIAL_SOURCE_MESSAGE_IMMUTABLE');
+      const stored = await getMessages({ user: 'user123', conversationId }, CLIENT_MESSAGE_SELECT);
+      expect(stored[0].text).toBe('hello');
+      expect(stored[0].socialSource).toEqual(params.socialSource);
+    });
+    it('does not accept a source claim from bulk import', async () => {
+      const conversationId = uuidv4();
+      await bulkSaveMessages([
+        {
+          user: 'user123',
+          messageId: uuidv4(),
+          conversationId,
+          parentMessageId: 'root',
+          sender: 'User',
+          isCreatedByUser: true,
+          text: 'hello',
+          socialSource: { kind: 'openim', agentId: 'agent_fake', agentName: 'Fake' },
+          'socialSource.agentName': 'Fake',
+        },
+      ]);
+      const rows = await getMessages({ user: 'user123', conversationId }, CLIENT_MESSAGE_SELECT);
+      expect(rows[0].socialSource).toBeUndefined();
+    });
+    it('does not attach verified source to an existing ordinary message', async () => {
+      const conversationId = uuidv4();
+      const params = {
+        messageId: uuidv4(),
+        conversationId,
+        parentMessageId: 'root',
+        sender: 'User',
+        isCreatedByUser: true,
+        text: 'ordinary',
+      };
+      await saveMessage({ userId: 'user123' }, params);
+      await expect(
+        saveMessage(
+          { userId: 'user123' },
+          {
+            ...params,
+            text: 'other',
+            socialSource: { kind: 'openim', agentId: 'agent_master', agentName: 'Master' },
+          },
+        ),
+      ).rejects.toThrow('SOCIAL_SOURCE_MESSAGE_CONFLICT');
+      const rows = await getMessages({ user: 'user123', conversationId }, CLIENT_MESSAGE_SELECT);
+      expect(rows[0].socialSource).toBeUndefined();
+      expect(rows[0].text).toBe('ordinary');
+    });
+  });
+
   describe('CLIENT_MESSAGE_SELECT projection', () => {
     it('strips server-internal fields and dead SERP verticals, keeping rendered data', async () => {
       const conversationId = uuidv4();

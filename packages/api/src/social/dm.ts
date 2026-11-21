@@ -76,6 +76,11 @@ export function createDirectMessageHandler(deps: {
   claim: (userId: string, key: string, conversationId: string) => Promise<{ claimed: boolean }>;
 }) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    // Incoming Agent text is content, even when it starts with the direct-send keyword.
+    if ('_isSocialAgentTrigger' in req && req._isSocialAgentTrigger === true) {
+      next();
+      return;
+    }
     const command = parseDirectMessage(req.body?.text);
     if (command.kind === 'chat') {
       next();
@@ -116,7 +121,6 @@ export function createDirectMessageHandler(deps: {
       return;
     }
     if (
-      ('_isSocialAgentTrigger' in req && req._isSocialAgentTrigger === true) ||
       req.path === '/resume' ||
       req.body.isRegenerate ||
       req.body.isContinued ||

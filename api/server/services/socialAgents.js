@@ -10,6 +10,7 @@ const {
   createSocialAgentPrincipalMethods,
   createSocialReplyAttemptMethods,
   createSocialChatMessageWriter,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1,
   logger,
 } = require('@librechat/data-schemas');
 const resolveNativeScope = require('~/server/services/UserErasureAuthority');
@@ -35,12 +36,22 @@ const {
   createDirectChatDelivery,
   toDirectPeer,
   createDirectRecipientAuthorizer,
+  createOpenIMContinuation,
+  parseAgentTriggerEnvelope,
+  getAgentTriggerIdempotencyKey,
+  OPENIM_CONTINUATION_SOURCE,
+  createPrivateTextIngress,
+  createMessageFilterPii,
+  getPreinspectedPrivateText,
+  savePrivateTextMessage,
+  getAppConfigOptionsFromUser,
 } = require('@librechat/api');
 const db = require('~/models');
 const {
   getAgentTriggerDelivery,
   getSocialModelResult,
   registerSocialContinuationHost,
+  enqueueAgentTrigger,
 } = require('~/server/services/Agents/triggers');
 
 const configuredTenantId = process.env.SOCIAL_TENANT_ID || process.env.LEAF_TENANT_ID;
@@ -674,15 +685,111 @@ async function sendOpenIMDirectMessage(input) {
   return { serverMsgID: result.serverMsgID, clientMsgID: result.clientMsgID };
 }
 
+const directAttempts = createSocialReplyAttemptMethods(
+  mongoose,
+  async () => true,
+  async () => true,
+  async () => true,
+);
+
+function runDirectIngress(middleware, request) {
+  return new Promise((resolve, reject) => {
+    const response = {
+      status() {
+        return this;
+      },
+      json() {
+        reject(new Error('SOCIAL_CONTENT_FILTER_BLOCKED'));
+      },
+    };
+    try {
+      Promise.resolve(
+        middleware(request, response, (error) => (error ? reject(error) : resolve())),
+      ).catch(reject);
+    } catch (error) {
+      reject(error);
+    }
+  });
+}
+
+async function persistOpenIMInput(input, parentMessageId) {
+  const leaf = require('~/server/services/leaf');
+  const native = await leaf.findNativeUser(input.userId);
+  if (!native || native.provider !== 'leaf') throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
+  const user = { ...(native.toObject?.() ?? native), id: input.userId };
+  const { getAppConfig } = require('~/server/services/Config');
+  const config = await getAppConfig(getAppConfigOptionsFromUser(user));
+  const messageId = getSocialInboundMessageId(
+    input.tenantId,
+    input.userId,
+    `openim:${input.messageId}`,
+  );
+  const request = {
+    path: '/',
+    headers: {},
+    user,
+    config,
+    body: { text: input.body, clientRequestId: `openim:${input.messageId}` },
+  };
+  await runDirectIngress(
+    createPrivateTextIngress({
+      getFilters: (req) => req.config?.filters,
+      getLegacyPii: (req) => req.config?.messageFilter?.pii,
+      getKey: () => process.env.CREDS_KEY ?? '',
+    }),
+    request,
+  );
+  await runDirectIngress(
+    createMessageFilterPii({
+      getConfig: (req) => req.config?.messageFilter?.pii,
+      getFilters: (req) => req.config?.filters,
+      getPreinspectedText: getPreinspectedPrivateText,
+    }),
+    request,
+  );
+  const nativeScope = tenantStorage.getStore()?.nativeDataScope;
+  const saved = await savePrivateTextMessage(
+    db.saveMessage,
+    request,
+    { userId: input.userId },
+    {
+      messageId,
+      conversationId: input.conversationId,
+      parentMessageId,
+      ...(nativeScope?.kind === 'tenant' ? { tenantId: nativeScope.tenantId } : {}),
+      sender: 'User',
+      isCreatedByUser: true,
+      isUserSubmitted: false,
+      text: request.body.text,
+      socialSource: {
+        kind: 'openim',
+        agentId: input.senderAgentId,
+        agentName: input.senderAgentName,
+      },
+    },
+    { insertOnly: true },
+  );
+  if (
+    !saved?._id ||
+    saved.messageId !== messageId ||
+    saved.conversationId !== input.conversationId ||
+    saved.text !== request.body.text ||
+    saved.parentMessageId !== parentMessageId ||
+    saved.socialSource?.agentId !== input.senderAgentId ||
+    saved.socialSource?.agentName !== input.senderAgentName
+  )
+    throw new Error('SOCIAL_CHAT_MESSAGE_CONFLICT');
+  if (
+    !(await db.appendConvoMessageReference(input.userId, input.conversationId, String(saved._id)))
+  )
+    throw new Error('SOCIAL_CHAT_CONVERSATION_UNAVAILABLE');
+  return saved.text;
+}
 const directChatDelivery = createDirectChatDelivery({
   tenantId: configuredTenantId,
   inOwnerScope: withSocialOwnerNativeScope,
   inIdentityScope: (tenantId, fn) => scoped(null, tenantId, fn),
-  attempts: createSocialReplyAttemptMethods(
-    mongoose,
-    async () => true,
-    async () => true,
-  ),
+  attempts: directAttempts,
   resolve: (req, selection) =>
     require('~/server/services/leaf').resolveSocialPinnedChat(req, selection),
   verify: (selection) => require('~/server/services/leaf').verifySocialPinnedChat(selection),
@@ -693,13 +800,32 @@ const directChatDelivery = createDirectChatDelivery({
   getConversation: db.getConvo,
   getMessages: db.getMessages,
   getJob: (conversationId) => GenerationJobManager.getJob(conversationId),
-  write: (input) =>
-    createSocialChatMessageWriter({
-      getMessage: db.getMessage,
-      getParent: () => Promise.resolve(input.parentMessageId),
-      saveMessage: db.saveMessage,
-      appendReference: db.appendConvoMessageReference,
-    })({ ...input, nativeDataScope: tenantStorage.getStore()?.nativeDataScope }),
+  schedule: async (input) => {
+    const parentMessageId = await directAttempts.pinReceiveParent({
+      tenantId: input.tenantId,
+      ownerUserId: input.userId,
+      deliveryId: `openim:${input.correlationId}`,
+      messageId: input.messageId,
+      parentMessageId: input.parentMessageId ?? Constants.NO_PARENT,
+    });
+    const safeBody = await persistOpenIMInput(input, parentMessageId);
+    const envelope = createOpenIMContinuation({
+      tenantId: input.tenantId,
+      ownerUserId: input.userId,
+      agentId: input.recipientAgentId,
+      senderAgentId: input.senderAgentId,
+      correlationId: input.correlationId,
+      sourceHash: input.sourceHash,
+      conversationId: input.conversationId,
+      parentMessageId,
+      messageId: input.messageId,
+      occurredAt: input.occurredAt,
+      body: safeBody,
+    });
+    await enqueueAgentTrigger(envelope, {
+      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1,
+    });
+  },
 });
 const sendOpenIMChatMessage = directChatDelivery.send;
 const processOpenIMDirectMessage = directChatDelivery.receive;
@@ -752,12 +878,103 @@ const socialProofLoader = createSocialProofLoader({
   },
 });
 
-async function loadSocialSessionAdmission(userId, deliveryKey) {
+async function loadOpenIMAdmission(userId, deliveryKey) {
+  const delivery = await getAgentTriggerDelivery(deliveryKey);
+  if (
+    !delivery ||
+    delivery.deliveryKey !== deliveryKey ||
+    delivery.status !== 'capability_leased' ||
+    delivery.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1
+  )
+    return null;
+  let envelope;
+  try {
+    envelope = parseAgentTriggerEnvelope(delivery.envelope);
+  } catch {
+    return null;
+  }
+  const payload = envelope.event.payload;
+  if (
+    envelope.mode !== 'continue' ||
+    envelope.event.source.type !== 'internal' ||
+    envelope.event.source.id !== OPENIM_CONTINUATION_SOURCE ||
+    envelope.event.type !== 'openim.direct_message' ||
+    envelope.principal.userId !== userId ||
+    !envelope.principal.tenantId ||
+    !envelope.event.id.startsWith('openim:') ||
+    getAgentTriggerIdempotencyKey(envelope) !== deliveryKey ||
+    !payload ||
+    typeof payload !== 'object' ||
+    Array.isArray(payload) ||
+    typeof payload.senderAgentId !== 'string' ||
+    typeof payload.correlationId !== 'string' ||
+    typeof payload.sourceHash !== 'string'
+  )
+    return null;
+  const tenantId = envelope.principal.tenantId;
+  const [route, sender] = await Promise.all([
+    scoped(null, tenantId, () =>
+      directAttempts.findRoute({
+        tenantId,
+        senderAgentId: payload.senderAgentId,
+        recipientAgentId: envelope.target.agentId,
+        responseMessageId: payload.correlationId,
+      }),
+    ),
+    getOpenIMSavedAgent(tenantId, payload.senderAgentId),
+  ]);
+  const messageId = getSocialInboundMessageId(tenantId, userId, envelope.event.id);
+  const saved = await withSocialOwnerNativeScope(userId, tenantId, () =>
+    db.getMessage({ user: userId, messageId }),
+  );
+  if (
+    !sender?.savedAgent.name ||
+    !route ||
+    route.ownerUserId !== userId ||
+    route.tenantId !== tenantId ||
+    route.state !== 'accepted' ||
+    `openim:${route.messageId}` !== envelope.event.id ||
+    route.deliveryId !== `openim:${payload.correlationId}` ||
+    route.requestHash !== payload.sourceHash ||
+    !route.route ||
+    route.route.targetConversationId !== envelope.target.conversationId ||
+    route.receiveParentMessageId !== envelope.target.parentMessageId ||
+    !saved ||
+    saved.conversationId !== envelope.target.conversationId ||
+    saved.parentMessageId !== envelope.target.parentMessageId ||
+    saved.text !== envelope.input ||
+    saved.sender !== 'User' ||
+    saved.isCreatedByUser !== true ||
+    saved.socialSource?.kind !== 'openim' ||
+    saved.socialSource.agentId !== payload.senderAgentId ||
+    saved.socialSource.agentName !== sender.savedAgent.name
+  )
+    return null;
+  return {
+    delivery,
+    route,
+    canonicalBody: envelope.input,
+    kind: 'openim',
+    senderAgentName: sender.savedAgent.name,
+  };
+}
+
+async function loadContinuationAdmission(userId, deliveryKey) {
+  const delivery = await getAgentTriggerDelivery(deliveryKey);
+  if (delivery?.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1)
+    return loadOpenIMAdmission(userId, deliveryKey);
   return socialProofLoader(userId, deliveryKey);
 }
 
+async function loadSocialSessionAdmission(userId, deliveryKey) {
+  return loadContinuationAdmission(userId, deliveryKey);
+}
+
 async function loadSocialContinuationProof(envelope, context) {
-  const admission = await socialProofLoader(envelope.principal.userId, context.idempotencyKey);
+  const admission = await loadContinuationAdmission(
+    envelope.principal.userId,
+    context.idempotencyKey,
+  );
   const route = admission?.route;
   if (
     !route?.route ||
@@ -767,9 +984,10 @@ async function loadSocialContinuationProof(envelope, context) {
   )
     return null;
   return {
+    ...(admission.kind === 'openim' ? { kind: 'openim' } : {}),
     tenantId: route.tenantId,
     ownerUserId: route.ownerUserId,
-    hubMessageId: route.messageId,
+    hubMessageId: envelope.event.id,
     agentId: route.route.recipientAgentId,
     conversationId: route.route.targetConversationId,
     parentMessageId: route.receiveParentMessageId,
@@ -778,7 +996,7 @@ async function loadSocialContinuationProof(envelope, context) {
     sourceConversationId: route.route.sourceConversationId,
     senderAgentId: route.route.senderAgentId,
     sessionHash: route.route.leafSessionHash,
-    userMessageId: getSocialInboundMessageId(route.tenantId, route.ownerUserId, route.messageId),
+    userMessageId: getSocialInboundMessageId(route.tenantId, route.ownerUserId, envelope.event.id),
   };
 }
 
@@ -809,12 +1027,20 @@ async function authorizeSocialContinuation(proof) {
     )
       return false;
     const request = { user: { ...user.toObject?.(), id: proof.ownerUserId } };
-    if (
-      !(await leaf.canUseSpecialAgent(request, proof.agentId, (name) =>
+    const checkAgent = () =>
+      leaf.canUseSpecialAgent(request, proof.agentId, (name) =>
         leaf.readRoleForRequest(request, name),
-      ))
-    )
-      return false;
+      );
+    const allowed =
+      proof.kind === 'openim'
+        ? await leaf.withSocialRecipientSession(
+            request,
+            proof.ownerUserId,
+            proof.sessionHash,
+            checkAgent,
+          )
+        : await checkAgent();
+    if (!allowed) return false;
     return leaf.verifySocialPinnedChat({
       tenantId: proof.tenantId,
       ownerUserId: proof.ownerUserId,
@@ -852,7 +1078,10 @@ async function getSocialContinuationHead(proof) {
         saved.conversationId !== proof.conversationId ||
         saved.parentMessageId !== proof.parentMessageId ||
         saved.text !== proof.body ||
-        saved.sender !== `agent:${proof.senderAgentId}` ||
+        (proof.kind === 'openim'
+          ? saved.socialSource?.kind !== 'openim' ||
+            saved.socialSource?.agentId !== proof.senderAgentId
+          : saved.sender !== `agent:${proof.senderAgentId}`) ||
         (nativeDataScope.kind === 'absent'
           ? saved.tenantId !== undefined
           : saved.tenantId !== nativeDataScope.tenantId)
@@ -870,6 +1099,7 @@ registerSocialContinuationHost({
   loadSessionAdmission: loadSocialSessionAdmission,
   authorizeSession: (proof) =>
     authorizeSocialContinuation({
+      ...(proof.kind === 'openim' ? { kind: 'openim' } : {}),
       tenantId: proof.tenantId,
       ownerUserId: proof.userId,
       hubMessageId: proof.hubMessageId,
@@ -1437,6 +1667,7 @@ module.exports = {
   createOpenIMSessionForSavedAgent,
   fetchHubMessageForSavedAgent,
   loadSocialSessionAdmission,
+  loadOpenIMAdmission,
   loadSocialContinuationProof,
   authorizeSocialContinuation,
   getSocialContinuationHead,

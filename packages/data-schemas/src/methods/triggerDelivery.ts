@@ -1,4 +1,3 @@
-import { createSocialFireResultReader } from './socialFireResult';
 import { createHash, randomUUID } from 'node:crypto';
 import { backgroundResultMetadata } from 'librechat-data-provider';
 import type { FilterQuery, Model, Types } from 'mongoose';
@@ -29,7 +28,9 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1,
 } from '~/types/triggerDelivery';
+import { createSocialFireResultReader } from './socialFireResult';
 import { createIndexesWithRetry } from '~/utils/retry';
 import logger from '~/config/winston';
 
@@ -1194,7 +1195,8 @@ export function createAgentTriggerDeliveryMethods(
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2 &&
-      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1
     ) {
       throw new TypeError('Agent trigger delivery requires an unsupported worker capability');
     }

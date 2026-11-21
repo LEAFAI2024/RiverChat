@@ -137,6 +137,7 @@ export default function useMessageActions(props: TMessageActions) {
   );
 
   const messageLabel = useMemo(() => {
+    if (message?.socialSource?.kind === 'openim') return message.socialSource.agentName;
     if (message?.isCreatedByUser === true) {
       return UsernameDisplay ? (user?.name ?? '') || user?.username : localize('com_user_message');
     } else if (agent) {

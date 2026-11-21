@@ -2117,9 +2117,52 @@ class AgentClient extends BaseClient {
    * at every chat-model call instead. */
   assertBuiltModelBoundContent() {}
 
+  socialPersistenceStart(persistence) {
+    const proof = this.options.req?._socialContinuationProof;
+    if (proof?.kind !== 'openim') return persistence?.start;
+    return async () => {
+      const userId = this.options.req?.user?.id;
+      const expected = this.modelBoundStoredMessages?.find(
+        (message) => message.messageId === this.parentMessageId,
+      );
+      if (!userId || !this.skipSaveUserMessage || !expected)
+        throw new Error('SOCIAL_SOURCE_PERSISTENCE_FAILED');
+      const saved = await db.getMessage({ user: userId, messageId: this.parentMessageId });
+      if (
+        !saved?._id ||
+        saved.messageId !== this.parentMessageId ||
+        saved.conversationId !== proof.conversationId ||
+        saved.parentMessageId !== proof.parentMessageId ||
+        saved.text !== expected.text ||
+        saved.isCreatedByUser !== true ||
+        saved.sender !== 'User' ||
+        saved.socialSource?.kind !== 'openim' ||
+        saved.socialSource.agentId !== proof.senderAgentId ||
+        saved.socialSource.agentName !== proof.senderAgentName
+      )
+        throw new Error('SOCIAL_SOURCE_PERSISTENCE_FAILED');
+      return { message: saved };
+    };
+  }
+
   createModelBoundChatModelCallback(initialAdmission) {
     const fileProjection = BaseClient.prototype.getModelBoundFileProjection.call(this);
     const persistence = BaseClient.prototype.getModelBoundUserMessagePersistence.call(this);
+    const start = AgentClient.prototype.socialPersistenceStart.call(this, persistence);
+    const hooks = getPrivateTextModelHooks(
+      this.options.req,
+      initialAdmission,
+      start,
+      persistence?.cancel,
+      this.privateTextStart,
+    );
+    if (this.options.req?._socialContinuationProof?.kind === 'openim') {
+      const existingAllowed = hooks.onContentAllowed;
+      hooks.onContentAllowed = async (context) => {
+        await existingAllowed?.(context);
+        await start();
+      };
+    }
     return createModelBoundContentCallback(
       {
         onTraversalFailure: reportLocatorTraversalFailure,
@@ -2131,21 +2174,16 @@ class AgentClient extends BaseClient {
         resolvedFiles: fileProjection.resolvedFiles,
         sourceFileProjectionOverflowed: fileProjection.overflowed,
       },
-      getPrivateTextModelHooks(
-        this.options.req,
-        initialAdmission,
-        persistence?.start,
-        persistence?.cancel,
-        this.privateTextStart,
-      ),
+      hooks,
     );
   }
 
   createInitialModelBoundAdmissionCallback(startingAgentIds) {
     const persistence = BaseClient.prototype.getModelBoundUserMessagePersistence.call(this);
+    const start = AgentClient.prototype.socialPersistenceStart.call(this, persistence);
     const protectedAdmission = createPrivateTextInitialAdmissionCallback(this.options.req, {
       agentIds: startingAgentIds,
-      start: persistence?.start,
+      start,
       cancel: persistence?.cancel,
       onPersisted: this.privateTextStart,
       signal: this.abortController?.signal,
@@ -2159,7 +2197,7 @@ class AgentClient extends BaseClient {
     return createInitialModelBoundAdmissionCallback({
       agentIds: startingAgentIds,
       isActive: persistence.isPending,
-      onAllowed: persistence.start,
+      onAllowed: start,
     });
   }
 
@@ -2668,6 +2706,26 @@ class AgentClient extends BaseClient {
     let hasFileContext = false;
     let promptTokenTotal = 0;
     const encoding = this.getEncoding();
+    const modelSourceMessage = (message) => {
+      const source = message.socialSource;
+      if (source?.kind !== 'openim' || typeof source.agentName !== 'string') return message;
+      const label = `Message from agent ${JSON.stringify(source.agentName)} (ID: ${JSON.stringify(source.agentId)}):`;
+      if (Array.isArray(message.content)) {
+        return {
+          ...message,
+          role: 'user',
+          content: [{ type: 'text', text: label }, ...message.content],
+        };
+      }
+      if (typeof message.content === 'string') {
+        return { ...message, role: 'user', content: `${label}\n${message.content}` };
+      }
+      return {
+        ...message,
+        role: 'user',
+        text: `${label}\n${message.text ?? ''}`,
+      };
+    };
     /**
      * Rebuilds the memory-side copy of one source row: the same formatting and
      * per-message merges as the prompt copy, minus the fileContext prepend.
@@ -2678,7 +2736,7 @@ class AgentClient extends BaseClient {
      */
     const buildMemoryFormattedMessage = (message) => {
       const memoryFormattedMessage = formatMessage({
-        message,
+        message: modelSourceMessage(message),
         userName: this.options?.name,
         assistantName: this.options?.modelLabel,
       });
@@ -2698,7 +2756,7 @@ class AgentClient extends BaseClient {
 
     const formattedMessages = orderedMessages.map((message, i) => {
       const formattedMessage = formatMessage({
-        message,
+        message: modelSourceMessage(message),
         userName: this.options?.name,
         assistantName: this.options?.modelLabel,
       });

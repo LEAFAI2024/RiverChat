@@ -267,3 +267,4 @@ export interface AgentTriggerOrderingBlock {
 }
 
 export const AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 = 'social_agent_hub_v1';
+export const AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1 = 'social_openim_v1';

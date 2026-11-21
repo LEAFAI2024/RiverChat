@@ -13,6 +13,8 @@ export function createSocialSessionResolver(deps: {
     delivery: AdmissionInput['delivery'];
     route: AdmissionInput['route'];
     canonicalBody: string;
+    senderAgentName?: string;
+    kind?: 'openim';
   } | null>;
   resolveSession: (userId: string, sessionHash: string) => Promise<string>;
   tenantId: (req: Request) => string | undefined;
@@ -23,6 +25,7 @@ export function createSocialSessionResolver(deps: {
     agentId: string;
     sessionHash: string;
     hubMessageId: string;
+    kind?: 'openim';
     route: NonNullable<AdmissionInput['route']>;
   }) => Promise<boolean>;
   now?: () => number;
@@ -71,6 +74,7 @@ export function createSocialSessionResolver(deps: {
         agentId: claim.agentId,
         sessionHash: proof.sessionHash,
         hubMessageId: proof.hubMessageId,
+        ...(loaded.kind === 'openim' ? { kind: 'openim' } : {}),
         route: loaded.route,
       }))
     )
@@ -88,6 +92,8 @@ export function createSocialSessionResolver(deps: {
         parentMessageId: req.body.parentMessageId,
         hubMessageId: proof.hubMessageId,
         senderAgentId: loaded.route.route.senderAgentId,
+        ...(loaded.senderAgentName ? { senderAgentName: loaded.senderAgentName } : {}),
+        ...(loaded.kind === 'openim' ? { kind: 'openim' } : {}),
       }),
       configurable: false,
       enumerable: false,

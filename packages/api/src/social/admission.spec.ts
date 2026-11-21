@@ -1,6 +1,9 @@
-import { AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 } from '@librechat/data-schemas';
+import {
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1,
+} from '@librechat/data-schemas';
+import { createSocialContinuation, createOpenIMContinuation } from './continuation';
 import { getAgentTriggerIdempotencyKey } from '../agents/triggers/envelope';
-import { createSocialContinuation } from './continuation';
 import { resolveSocialAdmission } from './admission';
 
 const envelope = createSocialContinuation({
@@ -12,6 +15,54 @@ const envelope = createSocialContinuation({
   hubMessageId: 'hub',
   createdAt: '2026-11-15T00:00:00Z',
   body: 'hello',
+});
+
+it('admits only the exact leased OpenIM delivery and original route', () => {
+  const direct = createOpenIMContinuation({
+    tenantId: 'tenant',
+    ownerUserId: 'owner',
+    agentId: 'staff',
+    senderAgentId: 'master',
+    correlationId: 'client',
+    sourceHash: 'a'.repeat(64),
+    conversationId: 'staff-chat',
+    parentMessageId: 'parent',
+    messageId: 'server',
+    occurredAt: 1000,
+    body: 'hello',
+  });
+  const directKey = getAgentTriggerIdempotencyKey(direct);
+  const directRoute = { ...route, messageId: 'server' };
+  const directDelivery = {
+    ...delivery,
+    deliveryKey: directKey,
+    envelope: direct,
+    requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1,
+  };
+  const directInput = {
+    ...input,
+    deliveryKey: directKey,
+    delivery: directDelivery,
+    route: directRoute,
+  };
+  expect(resolveSocialAdmission(directInput)).toEqual({
+    sessionHash: 'a'.repeat(64),
+    hubMessageId: 'openim:server',
+  });
+  expect(resolveSocialAdmission({ ...directInput, requestText: 'changed' })).toBeNull();
+  expect(resolveSocialAdmission({ ...directInput, claimToken: 'forged' })).toBeNull();
+  expect(
+    resolveSocialAdmission({ ...directInput, route: { ...directRoute, messageId: 'other' } }),
+  ).toBeNull();
+  expect(
+    resolveSocialAdmission({
+      ...directInput,
+      delivery: {
+        ...directDelivery,
+        requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+      },
+    }),
+  ).toBeNull();
 });
 const deliveryKey = getAgentTriggerIdempotencyKey(envelope);
 const route = {

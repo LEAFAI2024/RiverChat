@@ -738,6 +738,52 @@ describe('AgentClient - final model-bound content protection', () => {
     return client;
   };
 
+  it('checks the existing OpenIM message before model admission without creating another', async () => {
+    const client = makeClient();
+    const source = { kind: 'openim', agentId: 'agent_master', agentName: 'Master' };
+    client.options.req.user = { id: 'owner' };
+    client.options.req.body = { overrideUserMessageId: 'incoming' };
+    client.options.req._socialContinuationProof = {
+      kind: 'openim',
+      conversationId: 'staff-chat',
+      parentMessageId: 'previous',
+      senderAgentId: source.agentId,
+      senderAgentName: source.agentName,
+    };
+    client.parentMessageId = 'incoming';
+    client.setModelBoundStoredMessages([{ messageId: 'incoming', text: 'safe' }]);
+    expect(client.processOverideIds()[1]).toBe('incoming');
+    expect(client.skipSaveUserMessage).toBe(true);
+    const getMessage = require('~/models').getMessage;
+    getMessage.mockResolvedValueOnce(null);
+    const callback = client.createModelBoundChatModelCallback();
+    const call = () =>
+      callback.handleChatModelStart(undefined, [[{ role: 'user', content: 'safe' }]]);
+    await expect(call()).rejects.toThrow('SOCIAL_SOURCE_PERSISTENCE_FAILED');
+    getMessage.mockResolvedValueOnce({
+      _id: 'stored',
+      messageId: 'incoming',
+      conversationId: 'staff-chat',
+      parentMessageId: 'previous',
+      isCreatedByUser: true,
+      sender: 'User',
+      text: 'forged',
+      socialSource: source,
+    });
+    await expect(call()).rejects.toThrow('SOCIAL_SOURCE_PERSISTENCE_FAILED');
+    getMessage.mockResolvedValueOnce({
+      _id: 'stored',
+      messageId: 'incoming',
+      conversationId: 'staff-chat',
+      parentMessageId: 'previous',
+      isCreatedByUser: true,
+      sender: 'User',
+      text: 'safe',
+      socialSource: source,
+    });
+    await expect(call()).resolves.toBeUndefined();
+  });
+
   it('inspects only persisted source rows retained by the provider payload', () => {
     const callback = makeClient().createModelBoundChatModelCallback();
 
@@ -2247,6 +2293,7 @@ jest.mock('~/models', () => ({
   getMultiplier: jest.fn(),
   getFiles: jest.fn(),
   getMessages: jest.fn(),
+  getMessage: jest.fn(),
   getRoleByName: jest.fn(),
   getUserMemories: jest.fn(),
   getFormattedMemories: jest.fn(),
@@ -6659,6 +6706,48 @@ describe('AgentClient - titleConvo', () => {
 
       expect(client.contextMeta).toEqual(expectSeed ? contextMeta : undefined);
       expect(client.publishRunContextMeta).toHaveBeenCalledTimes(expectSeed ? 1 : 0);
+    });
+
+    it('presents a verified OpenIM source as one user input with the agent name', async () => {
+      const inbound = {
+        messageId: 'social-input',
+        parentMessageId: null,
+        sender: 'User',
+        isCreatedByUser: true,
+        text: 'Please check this',
+        socialSource: { kind: 'openim', agentId: 'agent_master', agentName: 'Master Agent' },
+      };
+      client.setModelBoundStoredMessages([inbound]);
+      const result = await client.buildMessages([inbound], 'social-input', {}, {});
+      expect(result.prompt).toEqual([
+        expect.objectContaining({
+          role: 'user',
+          content: 'Message from agent "Master Agent" (ID: "agent_master"):\nPlease check this',
+        }),
+      ]);
+    });
+
+    it('keeps content parts when adding a verified source to a model input', async () => {
+      const inbound = {
+        messageId: 'social-parts',
+        parentMessageId: null,
+        sender: 'User',
+        isCreatedByUser: true,
+        text: '',
+        content: [{ type: 'text', text: 'Please check this' }],
+        socialSource: { kind: 'openim', agentId: 'agent_master', agentName: 'Master Agent' },
+      };
+      client.setModelBoundStoredMessages([inbound]);
+      const result = await client.buildMessages([inbound], 'social-parts', {}, {});
+      expect(result.prompt).toEqual([
+        expect.objectContaining({
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Message from agent "Master Agent" (ID: "agent_master"):' },
+            { type: 'text', text: 'Please check this' },
+          ],
+        }),
+      ]);
     });
 
     it('gives every resent document a unique name before formatting', async () => {

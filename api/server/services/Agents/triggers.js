@@ -14,9 +14,13 @@ const {
   generateAgentTriggerToken,
   generateSocialContinuationToken,
   SOCIAL_CONTINUATION_SOURCE,
+  OPENIM_CONTINUATION_SOURCE,
   GenerationJobManager,
 } = require('@librechat/api');
-const { AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 } = require('@librechat/data-schemas');
+const {
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1,
+} = require('@librechat/data-schemas');
 const methods = require('~/models');
 const {
   createSocialModelResultReader,
@@ -130,6 +134,19 @@ const socialContinuationAdapter = createSocialContinueResolver({
         job?.metadata?.terminalPersistencePending === true,
     ),
 });
+const openIMContinuationAdapter = createSocialContinueResolver({
+  sourceId: OPENIM_CONTINUATION_SOURCE,
+  loadProof: (envelope, context) => getSocialContinuationHost().loadProof(envelope, context),
+  authorize: (proof) => getSocialContinuationHost().authorize(proof),
+  currentHead: (proof) => getSocialContinuationHost().currentHead(proof),
+  isBusy: (conversationId) =>
+    GenerationJobManager.getJob(conversationId).then(
+      (job) =>
+        job?.status === 'running' ||
+        job?.status === 'requires_action' ||
+        job?.metadata?.terminalPersistencePending === true,
+    ),
+});
 
 service = createAgentTriggerService({
   methods,
@@ -141,8 +158,10 @@ service = createAgentTriggerService({
     if (
       envelope.mode === 'continue' &&
       envelope.event.source.type === 'internal' &&
-      envelope.event.source.id === SOCIAL_CONTINUATION_SOURCE &&
-      context.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 &&
+      ((envelope.event.source.id === SOCIAL_CONTINUATION_SOURCE &&
+        context.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1) ||
+        (envelope.event.source.id === OPENIM_CONTINUATION_SOURCE &&
+          context.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1)) &&
       context.deliveryClaimToken
     )
       return generateSocialContinuationToken(principal.userId, {
@@ -169,6 +188,7 @@ service = createAgentTriggerService({
       [BACKGROUND_TOOL_COMPLETION_SOURCE, backgroundToolCompletionAdapter],
       [AGENT_QUEUED_TURN_SOURCE, queuedTurnLifecycle.prepareContinue],
       [SOCIAL_CONTINUATION_SOURCE, socialContinuationAdapter],
+      [OPENIM_CONTINUATION_SOURCE, openIMContinuationAdapter],
     ]),
   }),
 });

@@ -73,7 +73,9 @@ function MessageParts(props: TMessageProps) {
 
   const name = useMemo(() => {
     let result = '';
-    if (isCreatedByUser === true) {
+    if (message?.socialSource?.kind === 'openim') {
+      result = message.socialSource.agentName;
+    } else if (isCreatedByUser === true) {
       result = localize('com_user_message');
     } else if (assistant) {
       result = assistant.name ?? localize('com_ui_assistant');
@@ -82,7 +84,7 @@ function MessageParts(props: TMessageProps) {
     }
 
     return result;
-  }, [assistant, agent, isCreatedByUser, localize]);
+  }, [assistant, agent, isCreatedByUser, localize, message?.socialSource]);
 
   const iconData: TMessageIcon = useMemo(
     () => ({
@@ -152,6 +154,7 @@ function MessageParts(props: TMessageProps) {
           ariaLabel={getMessageAriaLabel(message, localize)}
           headerPrefix={getHeaderPrefixForScreenReader(message, localize)}
           isCreatedByUser={isCreatedByUser === true}
+          showAuthor={message.socialSource?.kind === 'openim'}
           hasParallelContent={hasParallelContent}
           fullWidth={maximizeChatSpace}
           isEditing={edit}

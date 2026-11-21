@@ -1,8 +1,12 @@
-import { AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 } from '@librechat/data-schemas';
+import {
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1,
+} from '@librechat/data-schemas';
 import {
   getAgentTriggerIdempotencyKey,
   parseAgentTriggerEnvelope,
   SOCIAL_CONTINUATION_SOURCE,
+  OPENIM_CONTINUATION_SOURCE,
 } from '../agents/triggers/envelope';
 
 type Delivery = {
@@ -61,7 +65,10 @@ export function resolveSocialAdmission(input: {
   const until = delivery.leaseUntil;
   if (
     delivery.status !== 'capability_leased' ||
-    delivery.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 ||
+    ![
+      AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1,
+      AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1,
+    ].includes(delivery.requiredWorkerCapability ?? '') ||
     !input.claimToken ||
     token !== input.claimToken ||
     !(until instanceof Date) ||
@@ -76,17 +83,23 @@ export function resolveSocialAdmission(input: {
   } catch {
     return null;
   }
+  const openim = envelope.event.source.id === OPENIM_CONTINUATION_SOURCE;
+  const sourceMatches = openim
+    ? envelope.event.type === 'openim.direct_message' &&
+      delivery.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1
+    : envelope.event.source.id === SOCIAL_CONTINUATION_SOURCE &&
+      envelope.event.type === 'messenger_hub.message' &&
+      delivery.requiredWorkerCapability === AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1;
   if (
     envelope.mode !== 'continue' ||
     envelope.event.source.type !== 'internal' ||
-    envelope.event.source.id !== SOCIAL_CONTINUATION_SOURCE ||
-    envelope.event.type !== 'messenger_hub.message' ||
+    !sourceMatches ||
     typeof input.canonicalBody !== 'string' ||
     !input.canonicalBody.trim() ||
     envelope.input !== input.canonicalBody ||
     input.requestText !== input.canonicalBody ||
     input.requestParentMessageId !== envelope.target.parentMessageId ||
-    envelope.event.id !== route.messageId ||
+    envelope.event.id !== (openim ? `openim:${route.messageId}` : route.messageId) ||
     getAgentTriggerIdempotencyKey(envelope) !== input.deliveryKey ||
     envelope.principal.userId !== input.userId ||
     envelope.principal.tenantId !== input.tenantId ||
@@ -100,5 +113,5 @@ export function resolveSocialAdmission(input: {
     !/^[a-f0-9]{64}$/.test(route.route.leafSessionHash)
   )
     return null;
-  return { sessionHash: route.route.leafSessionHash, hubMessageId: route.messageId };
+  return { sessionHash: route.route.leafSessionHash, hubMessageId: envelope.event.id };
 }

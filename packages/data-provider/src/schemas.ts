@@ -938,6 +938,9 @@ export const tMessageSchema = z.object({
   model: z.string().nullable().optional(),
   title: z.string().nullable().or(z.literal('New Chat')).default('New Chat'),
   sender: z.string().optional(),
+  socialSource: z
+    .object({ kind: z.literal('openim'), agentId: z.string().min(1), agentName: z.string().min(1) })
+    .optional(),
   text: z.string(),
   /** @deprecated */
   generation: z.string().nullable().optional(),

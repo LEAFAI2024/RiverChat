@@ -53,6 +53,9 @@ export function areSearchMessagePropsEqual(
     /** Timestamp falls back to `clientTimestamp` when `createdAt` is absent. */
     a.clientTimestamp === b.clientTimestamp &&
     a.isCreatedByUser === b.isCreatedByUser &&
+    a.socialSource?.kind === b.socialSource?.kind &&
+    a.socialSource?.agentId === b.socialSource?.agentId &&
+    a.socialSource?.agentName === b.socialSource?.agentName &&
     a.sender === b.sender &&
     a.model === b.model &&
     a.endpoint === b.endpoint &&
@@ -85,6 +88,7 @@ function SearchMessage({ message }: Pick<TMessageProps, 'message'>) {
   );
 
   const messageLabel = useMemo(() => {
+    if (message?.socialSource?.kind === 'openim') return message.socialSource.agentName;
     if (message?.isCreatedByUser) {
       return UsernameDisplay
         ? (user?.name ?? '') || (user?.username ?? '')
@@ -93,6 +97,7 @@ function SearchMessage({ message }: Pick<TMessageProps, 'message'>) {
     return message?.sender ?? '';
   }, [
     message?.isCreatedByUser,
+    message?.socialSource,
     message?.sender,
     UsernameDisplay,
     user?.name,
@@ -129,6 +134,7 @@ function SearchMessage({ message }: Pick<TMessageProps, 'message'>) {
           ariaLabel={getMessageAriaLabel(message, localize)}
           headerPrefix={getHeaderPrefixForScreenReader(message, localize)}
           isCreatedByUser={message.isCreatedByUser === true}
+          showAuthor={message.socialSource?.kind === 'openim'}
           className="final-completion"
           footer={
             <SubRow classes={message.isCreatedByUser ? 'justify-end text-xs' : 'text-xs'}>
