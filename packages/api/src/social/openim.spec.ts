@@ -30,11 +30,7 @@ describe('OpenIM platform API client', () => {
       .mockResolvedValueOnce(
         response({
           errCode: 0,
-          data: {
-            serverMsgID: 'server-1',
-            clientMsgID,
-            sendTime: 1_700_000_000_000,
-          },
+          data: { serverMsgID: 'server-1', sendTime: 1_700_000_000_000 },
         }),
       );
 

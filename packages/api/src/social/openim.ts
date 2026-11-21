@@ -280,7 +280,7 @@ export function createOpenIMClient(
     ) {
       throw new OpenIMError('OPENIM_CONFIGURATION_INVALID');
     }
-    const result = await request<OpenIMSentMessage>(
+    const result = await request<Pick<OpenIMSentMessage, 'serverMsgID' | 'sendTime'>>(
       'msg/send_msg',
       {
         sendID: input.sendID,
@@ -297,12 +297,11 @@ export function createOpenIMClient(
       !result ||
       typeof result.serverMsgID !== 'string' ||
       !result.serverMsgID ||
-      result.clientMsgID !== input.clientMsgID ||
       !Number.isSafeInteger(result.sendTime)
     ) {
       throw new OpenIMError('OPENIM_RESPONSE_INVALID');
     }
-    return result;
+    return { ...result, clientMsgID: input.clientMsgID };
   }
 
   async function requestForceLogout(input: { userID: string; platformID: number }): Promise<void> {
