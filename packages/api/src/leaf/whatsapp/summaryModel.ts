@@ -217,8 +217,12 @@ export function createOpenAISummaryModel(apiKey: string | undefined): SummaryMod
     throw new FoundationError('WHATSAPP_SUMMARY_CREDENTIALS_MISSING');
   const client = new OpenAI({ apiKey, maxRetries: 0, timeout: 30000 });
   return createSummaryModel(async (input, signal) => {
-    const result = await client.chat.completions.create(
-      {
+    // The installed SDK's create() types predate Luna's "none" effort. Its public
+    // POST transport preserves SDK authentication, timeout, abort and retry handling.
+    const result = await client.post<
+      OpenAI.Chat.Completions.ChatCompletion & { _request_id?: string }
+    >('/chat/completions', {
+      body: {
         model: 'gpt-6-luna',
         reasoning_effort: 'none',
         max_completion_tokens: 2500,
@@ -228,8 +232,8 @@ export function createOpenAISummaryModel(apiKey: string | undefined): SummaryMod
           { role: 'user', content: input },
         ],
       },
-      { signal },
-    );
+      signal,
+    });
     const choice = result.choices[0];
     const content = choice?.message.content ?? '';
     const providerCall: WhatsAppSummaryProviderCall = {
