@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import OpenAI from 'openai';
 import { whatsappSummarySource } from 'librechat-data-provider';
-import type { WhatsAppMessage } from 'librechat-data-provider';
+import type { WhatsAppMessage, WhatsAppSummaryProviderCall } from 'librechat-data-provider';
 import { FoundationError } from '../foundation/types';
 
 const citationSchema = z
@@ -14,7 +14,14 @@ const outputSchema = z
   })
   .strict();
 export type SummaryModelOutput = z.infer<typeof outputSchema>;
-export type SummaryModelCall = (input: string, signal: AbortSignal) => Promise<string>;
+export interface SummaryModelCallResult {
+  content: string;
+  providerCall?: WhatsAppSummaryProviderCall;
+}
+export type SummaryModelCall = (
+  input: string,
+  signal: AbortSignal,
+) => Promise<string | SummaryModelCallResult>;
 export interface SummaryModel {
   summarize(
     messages: WhatsAppMessage[],
@@ -24,6 +31,7 @@ export interface SummaryModel {
     citedRefs: SummaryModelOutput['sourceRefs'];
     calls: number;
     chunks: number;
+    providerCalls?: WhatsAppSummaryProviderCall[];
   }>;
 }
 
@@ -79,6 +87,7 @@ export function createSummaryModel(call: SummaryModelCall): SummaryModel {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 180000);
       let calls = 0;
+      const providerCalls: WhatsAppSummaryProviderCall[] = [];
       const run = async (data: object[], permitted: SummaryModelOutput['sourceRefs']) => {
         if (controller.signal.aborted) throw new FoundationError('WHATSAPP_SUMMARY_TIMEOUT');
         if (calls >= 64) throw new FoundationError('WHATSAPP_SUMMARY_CALL_BUDGET_EXCEEDED');
@@ -91,7 +100,7 @@ export function createSummaryModel(call: SummaryModelCall): SummaryModel {
         const callTimer = setTimeout(abort, 30000);
         let onAbort: () => void = () => {};
         try {
-          raw = await Promise.race([
+          const response = await Promise.race([
             call(JSON.stringify(data), callController.signal),
             new Promise<never>((_resolve, reject) => {
               onAbort = () => reject(new FoundationError('WHATSAPP_SUMMARY_TIMEOUT'));
@@ -99,6 +108,10 @@ export function createSummaryModel(call: SummaryModelCall): SummaryModel {
               if (callController.signal.aborted) onAbort();
             }),
           ]);
+          raw = typeof response === 'string' ? response : response.content;
+          if (typeof response !== 'string' && response.providerCall) {
+            providerCalls.push(response.providerCall);
+          }
         } catch (error) {
           if (!callController.signal.aborted && error instanceof FoundationError) throw error;
           throw new FoundationError(
@@ -169,6 +182,7 @@ export function createSummaryModel(call: SummaryModelCall): SummaryModel {
           citedRefs: outputs[0].sourceRefs,
           calls,
           chunks: batches.length,
+          providerCalls,
         };
       } finally {
         clearTimeout(timer);
@@ -199,6 +213,24 @@ export function createOpenAISummaryModel(apiKey: string | undefined): SummaryMod
     const choice = result.choices[0];
     if (!choice?.message.content || choice.finish_reason !== 'stop' || choice.message.refusal)
       throw new FoundationError('WHATSAPP_SUMMARY_MODEL_OUTPUT_INVALID');
-    return choice.message.content;
+    return {
+      content: choice.message.content,
+      providerCall: {
+        moduleCode: 'whatsapp',
+        actionCode: 'summary',
+        provider: 'openai',
+        providerCallId: safeProviderId(result.id),
+        providerRequestId: safeProviderId(result._request_id),
+        model: result.model,
+        nativeUsage: result.usage ?? null,
+        costBasis: 'unpriced',
+      },
+    };
   });
+}
+
+function safeProviderId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const id = value.trim();
+  return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(id) ? id : null;
 }

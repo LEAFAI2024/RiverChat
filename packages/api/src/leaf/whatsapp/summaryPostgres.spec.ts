@@ -5,7 +5,11 @@ import { randomUUID } from 'node:crypto';
 import type { WhatsAppMessage } from 'librechat-data-provider';
 import type { PoolClient } from 'pg';
 import type { WhatsAppBinding } from './types';
-import { createSummaryModel, createOpenAISummaryModel } from './summaryModel';
+import {
+  createSummaryModel,
+  createOpenAISummaryModel,
+  type SummaryModelCallResult,
+} from './summaryModel';
 import { createWhatsAppSummaryRouter } from './summaryHttp';
 import { WhatsAppSummaryWorker } from './summaryWorker';
 import { FoundationError } from '../foundation/types';
@@ -36,17 +40,33 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
     chatId = '60111111111@s.whatsapp.net',
     text = 'Synthetic discussion',
   ): WhatsAppMessage => ({ id, chatId, timestamp: '2026-01-03T10:00:00Z', fromMe: false, text });
-  const modelCall = jest.fn(async (input: string, _signal: AbortSignal) => {
-    const data: Array<{
-      sourceRef?: { chatId: string; messageId: string };
-      sourceRefs?: Array<{ chatId: string; messageId: string }>;
-    }> = JSON.parse(input);
-    const ref = data[0].sourceRef ?? data[0].sourceRefs![0];
-    return JSON.stringify({
-      text: 'Synthetic AI response from external-call fixture',
-      sourceRefs: [ref],
-    });
-  });
+  let modelCallCount = 0;
+  const modelCall = jest.fn(
+    async (input: string, _signal: AbortSignal): Promise<string | SummaryModelCallResult> => {
+      modelCallCount++;
+      const data: Array<{
+        sourceRef?: { chatId: string; messageId: string };
+        sourceRefs?: Array<{ chatId: string; messageId: string }>;
+      }> = JSON.parse(input);
+      const ref = data[0].sourceRef ?? data[0].sourceRefs![0];
+      return {
+        content: JSON.stringify({
+          text: 'Synthetic AI response from external-call fixture',
+          sourceRefs: [ref],
+        }),
+        providerCall: {
+          moduleCode: 'whatsapp' as const,
+          actionCode: 'summary' as const,
+          provider: 'openai' as const,
+          providerCallId: `synthetic-completion-${modelCallCount}`,
+          providerRequestId: `req_synthetic-summary-${modelCallCount}`,
+          model: 'gpt-4o',
+          nativeUsage: { prompt_tokens: 13, completion_tokens: 7, total_tokens: 20 },
+          costBasis: 'unpriced' as const,
+        },
+      };
+    },
+  );
   const model = () => createSummaryModel(modelCall);
   const create = async () => {
     const binding: WhatsAppBinding = {
@@ -265,6 +285,16 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
       model: 'gpt-4o',
     });
     expect(result.summary.provenance.chunks).toBeGreaterThan(1);
+    expect(result.summary.provenance.providerCalls).toHaveLength(modelCall.mock.calls.length);
+    expect(result.summary.provenance.providerCalls?.[0]).toMatchObject({
+      moduleCode: 'whatsapp',
+      actionCode: 'summary',
+      provider: 'openai',
+      providerCallId: expect.stringMatching(/^synthetic-completion-/),
+      providerRequestId: expect.stringMatching(/^req_synthetic-summary-/),
+      nativeUsage: { prompt_tokens: 13, completion_tokens: 7, total_tokens: 20 },
+      costBasis: 'unpriced',
+    });
     const persisted = await new WhatsAppSummaryStore(pool).list(
       account,
       account.accountId,

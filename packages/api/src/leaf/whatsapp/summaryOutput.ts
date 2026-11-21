@@ -47,6 +47,7 @@ export function createDailySummary(
       messageCount: snapshot.messages.length,
       coverage: 'all_captured_messages_for_local_day',
       mediaUnderstanding: false,
+      ...(generated.providerCalls?.length ? { providerCalls: generated.providerCalls } : {}),
     },
   };
 }

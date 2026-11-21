@@ -150,9 +150,16 @@ test('requires configured server credentials and never invents an extractive rep
 test('installed OpenAI adapter uses fixed model, authority-separated prompt, bounded completion and real JSON validation', async () => {
   const external = jest.spyOn(Completions.prototype, 'create').mockResolvedValue({
     id: 'synthetic-completion',
+    _request_id: 'req_synthetic-summary-call',
     object: 'chat.completion',
     created: 1,
     model: 'gpt-4o',
+    usage: {
+      prompt_tokens: 321,
+      completion_tokens: 45,
+      total_tokens: 366,
+      prompt_tokens_details: { cached_tokens: 12 },
+    },
     choices: [
       {
         index: 0,
@@ -168,6 +175,24 @@ test('installed OpenAI adapter uses fixed model, authority-separated prompt, bou
       async () => {},
     );
     expect(result.calls).toBe(1);
+    expect(result.providerCalls).toEqual([
+      {
+        moduleCode: 'whatsapp',
+        actionCode: 'summary',
+        provider: 'openai',
+        providerCallId: 'synthetic-completion',
+        providerRequestId: 'req_synthetic-summary-call',
+        model: 'gpt-4o',
+        nativeUsage: {
+          prompt_tokens: 321,
+          completion_tokens: 45,
+          total_tokens: 366,
+          prompt_tokens_details: { cached_tokens: 12 },
+        },
+        costBasis: 'unpriced',
+      },
+    ]);
+    expect(external).toHaveBeenCalledTimes(1);
     expect(external).toHaveBeenCalledWith(
       expect.objectContaining({
         model: 'gpt-4o',
