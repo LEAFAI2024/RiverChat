@@ -14,6 +14,11 @@ does not by itself authorize integration or deployment.
 For RiverChat work, follow the [development and delivery SOP](docs/riverchat/governance/development-delivery-sop-20261101.md)
 and the [worktree and branch cleanup SOP](docs/riverchat/governance/worktree-branch-closeout-sop-20261101.md).
 
+All windows must follow the [dependency storage SOP](docs/riverchat/governance/dependency-storage-sop-20261122.md).
+Host-installed dependencies and download caches must live physically under `D:\worktrees\XYZ`;
+worktrees may only retain verified links to that location. Check the shared environment inventory
+before installing. Installing another physical copy elsewhere violates the owner's 2026-11-22 instruction.
+
 ## Branching and pull requests
 
 Normally branch off `dev` and target `dev`; `gh pr create` defaults to `main`, so pass `--base dev`
