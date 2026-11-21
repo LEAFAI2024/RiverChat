@@ -3,6 +3,42 @@ import { join } from 'node:path';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createVoiceJournal, voiceJournalBatch } from './journal';
 
+it('accepts bounded network metrics and rejects addresses in voice diagnostics', () => {
+  const event = {
+    event_id: '12345678-1234-4234-8234-123456789abc',
+    event: 'network.sample',
+    timestamp: '2026-11-09T14:00:00.000Z',
+    elapsed_ms: 1000,
+    net_packets_received: 10,
+    net_packets_lost: 1,
+    net_jitter_ms: 12,
+    net_rtt_ms: 25,
+    net_jitter_buffer_delay_ms: 20,
+    net_jitter_buffer_emitted: 8,
+    input_text_bytes: 68,
+    input_context_bytes: 72,
+    input_item_count: 1,
+    input_message_id: '12345678-1234-4234-8234-123456789abc',
+    bytes_sent: 123,
+    sample_rms: 0.1,
+  };
+  const batch = { conversation_id: '12345678-1234-4234-8234-123456789abc', events: [event] };
+  expect(voiceJournalBatch.safeParse(batch).success).toBe(true);
+  expect(voiceJournalBatch.parse(batch).events[0]).toEqual(event);
+  for (const invalid of [
+    { net_rtt_ms: -1 },
+    { net_packets_received: 1.5 },
+    { net_jitter_ms: Infinity },
+  ]) {
+    expect(
+      voiceJournalBatch.safeParse({ ...batch, events: [{ ...event, ...invalid }] }).success,
+    ).toBe(false);
+  }
+  expect(
+    voiceJournalBatch.safeParse({ ...batch, events: [{ ...event, address: 'private' }] }).success,
+  ).toBe(false);
+});
+
 const owner = {
   tenantId: 'tenant-1',
   riverUserId: 'river-1',
