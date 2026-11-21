@@ -185,6 +185,7 @@ import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { LeafLoginBridge, leafSessionTtlFromEnv } from './bridge';
+import { HttpLeafLoginAuthorityClient } from './authority-client';
 import { readOwnedWhatsAppPhoto } from '../whatsapp/photoSource';
 import { LeafTaskMutationService } from '../work/task-mutations';
 import { createLeafPrivateEmailRuntime } from '../email/runtime';
@@ -820,6 +821,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       write: (input) => rcWriter.write(input),
     }),
   );
+  const authorityConfigured =
+    options.env.LEAF_LOGIN_AUTHORITY_URL !== undefined ||
+    options.env.LEAF_LOGIN_AUTHORITY_SERVICE_KEY !== undefined;
   const bridge = new LeafLoginBridge({
     pool,
     leasePool,
@@ -827,10 +831,19 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     tenantId,
     encryptionKey: key,
     sessionTtlMs: sessionTtl,
-    loginClient: new LeafLoginClient({
-      baseUrl: required('LEAF_LOGIN_API_BASE'),
-      getAppSecret: () => required('LEAF_LOGIN_APP_SECRET'),
-    }),
+    ...(authorityConfigured
+      ? {
+          authority: new HttpLeafLoginAuthorityClient({
+            baseUrl: required('LEAF_LOGIN_AUTHORITY_URL'),
+            serviceKey: required('LEAF_LOGIN_AUTHORITY_SERVICE_KEY'),
+          }),
+        }
+      : {
+          loginClient: new LeafLoginClient({
+            baseUrl: required('LEAF_LOGIN_API_BASE'),
+            getAppSecret: () => required('LEAF_LOGIN_APP_SECRET'),
+          }),
+        }),
     provisionUser: createLeafNativeUserProvisioner({
       ...options,
       tenantId,

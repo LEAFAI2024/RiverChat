@@ -9,15 +9,20 @@ import type {
   IdentityFence,
 } from '../foundation/types';
 import type { RefreshResult } from '../foundation/service';
-import type { LeafLoginResult } from './client';
+import type { LeafLoginAuthorityPort } from './authority-client';
 import { FoundationError, requireId } from '../foundation/types';
 import { LeafFoundation, hash } from '../foundation/service';
 import { LeafLoginClient } from './client';
 
-const protectedSession = z.object({
-  sessionId: z.string().length(64),
-  leafToken: z.string().min(1),
-});
+const protectedSession = z.union([
+  z.object({ sessionId: z.string().length(64), leafToken: z.string().min(1) }).strict(),
+  z
+    .object({
+      sessionId: z.string().length(64),
+      authorityProof: z.string().regex(/^[a-f0-9]{64}$/),
+    })
+    .strict(),
+]);
 
 export function sessionDisplayNameFromVerifiedProfile(name: string): string | undefined {
   const trimmed = name.trim();
@@ -38,7 +43,8 @@ export interface LoginBridgeOptions {
   pool: Pool;
   leasePool?: Pool;
   foundation: LeafFoundation;
-  loginClient: LeafLoginClient;
+  loginClient?: LeafLoginClient;
+  authority?: LeafLoginAuthorityPort;
   tenantId: string;
   encryptionKey: Buffer;
   sessionTtlMs: number;
@@ -58,6 +64,7 @@ export interface LoginDeviceSession {
   lastAttemptAt: string;
   expiresAt: string;
   channel: 'web';
+  deploymentId?: string;
 }
 
 export const MAX_LEAF_SESSION_TTL_MS: number = 3 * 365 * 24 * 60 * 60 * 1000;
@@ -74,6 +81,7 @@ export class LeafLoginBridge {
   constructor(private readonly options: LoginBridgeOptions) {
     requireId(options.tenantId);
     if (
+      Boolean(options.authority) === Boolean(options.loginClient) ||
       options.encryptionKey.length !== 32 ||
       !Number.isInteger(options.sessionTtlMs) ||
       options.sessionTtlMs < 60000 ||
@@ -108,6 +116,11 @@ export class LeafLoginBridge {
       ALTER TABLE leaf_foundation.bridge_sessions ADD COLUMN IF NOT EXISTS created_at timestamptz;
       CREATE INDEX IF NOT EXISTS leaf_login_email
         ON leaf_foundation.identities(tenant_id,lower(email));
+      CREATE TABLE IF NOT EXISTS leaf_foundation.authority_login_attempts (
+        tenant_id text NOT NULL, request_id uuid NOT NULL, input_hash text NOT NULL,
+        previous_cookie_hash text NOT NULL, protected_previous_context text,
+        created_at timestamptz NOT NULL DEFAULT clock_timestamp(), PRIMARY KEY(tenant_id,request_id)
+      );
       CREATE TABLE IF NOT EXISTS leaf_foundation.login_policy (
         tenant_id text PRIMARY KEY, max_devices integer NOT NULL CHECK(max_devices BETWEEN 1 AND 20),
         updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
@@ -146,10 +159,17 @@ export class LeafLoginBridge {
   }
 
   private protect(sessionId: string, leafToken: string): string {
+    return this.protectCredential(sessionId, { leafToken });
+  }
+
+  private protectCredential(
+    sessionId: string,
+    credential: { leafToken: string } | { authorityProof: string },
+  ): string {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', this.options.encryptionKey, iv);
     const ciphertext = Buffer.concat([
-      cipher.update(JSON.stringify({ sessionId, leafToken }), 'utf8'),
+      cipher.update(JSON.stringify({ sessionId, ...credential }), 'utf8'),
       cipher.final(),
     ]);
     return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64');
@@ -174,11 +194,243 @@ export class LeafLoginBridge {
     }
   }
 
+  private directLoginClient(): LeafLoginClient {
+    if (!this.options.loginClient || this.options.authority)
+      throw new FoundationError('DIRECT_LOGIN_DISABLED');
+    return this.options.loginClient;
+  }
+
+  private async boundLeafUserId(riverUserId: string): Promise<string> {
+    const binding = await this.options.pool.query<{ leaf_user_id: string }>(
+      'SELECT leaf_user_id FROM leaf_foundation.login_bindings WHERE tenant_id=$1 AND river_user_id=$2',
+      [this.options.tenantId, riverUserId],
+    );
+    if (binding.rows.length !== 1) throw new FoundationError('SESSION_INVALID');
+    return binding.rows[0].leaf_user_id;
+  }
+
+  private async localIdentityCredential(leafUserId: string): Promise<string> {
+    const shared = await this.options.pool.query<{
+      protected_credential: string;
+      source_session_hash: string;
+    }>(
+      `SELECT protected_credential,source_session_hash FROM leaf_foundation.upstream_credentials
+       WHERE tenant_id=$1 AND leaf_user_id=$2`,
+      [this.options.tenantId, leafUserId],
+    );
+    if (shared.rows.length !== 1) throw new FoundationError('UPSTREAM_CREDENTIAL_UNAVAILABLE');
+    const credential = this.unprotect(shared.rows[0].protected_credential);
+    if (
+      !('leafToken' in credential) ||
+      hash(credential.sessionId) !== shared.rows[0].source_session_hash
+    )
+      throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
+    return credential.leafToken;
+  }
+
+  private async checkAuthoritySession(row: BridgeRow, sessionId: string): Promise<void> {
+    const credential = this.unprotect(row.protected_session);
+    if (credential.sessionId !== sessionId)
+      throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
+    if (!('authorityProof' in credential)) throw new FoundationError('AUTH_REAUTH_REQUIRED');
+    const checked = await this.options.authority!.check(credential.authorityProof);
+    if (checked.leafUserId !== row.leaf_user_id)
+      throw new FoundationError('LOGIN_IDENTITY_MISMATCH');
+    if (Date.parse(checked.expiresAt) <= Date.now())
+      throw new FoundationError('AUTH_REAUTH_REQUIRED');
+  }
+
+  private async authorityLogin(
+    email: string,
+    password: string,
+    previousSessionId: string | undefined,
+    requestId: string,
+  ): Promise<BridgeLoginResult> {
+    const authority = this.options.authority!;
+    let previousProof: string | undefined;
+    let reusable: string | undefined;
+    let protectedPrevious: string | null = null;
+    if (previousSessionId && /^[a-f0-9]{64}$/.test(previousSessionId)) {
+      const previous = await this.options.pool.query<BridgeRow & { email: string }>(
+        `SELECT b.*,i.email FROM leaf_foundation.bridge_sessions b
+         JOIN leaf_foundation.sessions s USING(tenant_id,river_user_id,session_hash)
+         JOIN leaf_foundation.identities i USING(tenant_id,river_user_id,leaf_user_id)
+         WHERE b.tenant_id=$1 AND b.session_hash=$2 AND lower(i.email)=$3
+         AND b.revoked_at IS NULL AND s.revoked_at IS NULL
+         AND b.expires_at>clock_timestamp() AND s.expires_at>clock_timestamp()`,
+        [this.options.tenantId, hash(previousSessionId), email],
+      );
+      if (previous.rows.length === 1) {
+        const credential = this.unprotect(previous.rows[0].protected_session);
+        if (credential.sessionId !== previousSessionId)
+          throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
+        if ('authorityProof' in credential) {
+          previousProof = credential.authorityProof;
+          reusable = previousSessionId;
+          protectedPrevious = previous.rows[0].protected_session;
+        }
+      }
+    }
+    const inputHash = createHmac('sha256', this.options.encryptionKey)
+      .update(
+        JSON.stringify(['authority-login-attempt-v1', this.options.tenantId, email, password]),
+      )
+      .digest('hex');
+    const attempt = await this.options.pool.query<{
+      input_hash: string;
+      previous_cookie_hash: string;
+      protected_previous_context: string | null;
+    }>(
+      `INSERT INTO leaf_foundation.authority_login_attempts
+       (tenant_id,request_id,input_hash,previous_cookie_hash,protected_previous_context) VALUES($1,$2,$3,$4,$5)
+       ON CONFLICT(tenant_id,request_id) DO UPDATE SET request_id=EXCLUDED.request_id
+       RETURNING input_hash,previous_cookie_hash,protected_previous_context`,
+      [
+        this.options.tenantId,
+        requestId,
+        inputHash,
+        hash(previousSessionId ?? ''),
+        protectedPrevious,
+      ],
+    );
+    const saved = attempt.rows[0];
+    const savedContext = saved.protected_previous_context
+      ? this.unprotect(saved.protected_previous_context)
+      : undefined;
+    if (savedContext && !('authorityProof' in savedContext))
+      throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
+    reusable =
+      savedContext?.sessionId ??
+      createHmac('sha256', this.options.encryptionKey)
+        .update(JSON.stringify(['authority-device-attempt-v1', this.options.tenantId, requestId]))
+        .digest('hex');
+    if (
+      saved.input_hash !== inputHash ||
+      (saved.previous_cookie_hash !== hash(previousSessionId ?? '') &&
+        reusable !== previousSessionId)
+    )
+      throw new FoundationError('INVALID_LOGIN_ATTEMPT');
+    previousProof =
+      savedContext && 'authorityProof' in savedContext ? savedContext.authorityProof : undefined;
+    const authenticated = await authority.authenticate(email, password, {
+      requestId,
+      ...(previousProof ? { previousProof } : {}),
+    });
+    if (authenticated.identity.email.toLowerCase() !== email)
+      throw new FoundationError('LOGIN_IDENTITY_MISMATCH');
+    const existing = await this.options.pool.query<{ leaf_user_id: string }>(
+      'SELECT leaf_user_id FROM leaf_foundation.identities WHERE tenant_id=$1 AND lower(email)=$2',
+      [this.options.tenantId, email],
+    );
+    if (existing.rows.some((row) => row.leaf_user_id !== authenticated.identity.leafUserId))
+      throw new FoundationError('LOGIN_IDENTITY_MISMATCH');
+    // Admission remains centrally registered for retries of this exact attempt.
+    return await this.identityLease(authenticated.identity.leafUserId, (fence) =>
+      this.finishLogin(
+        authenticated.identity,
+        reusable,
+        fence,
+        { authorityProof: authenticated.proof },
+        authenticated.expiresAt,
+      ),
+    );
+  }
+
+  /** Explicit operational migration. Never called by context/check or at startup. */
+  async migrateAuthoritySessions(
+    limit: number = 100,
+    afterSessionHash?: string,
+  ): Promise<{
+    nextCursor: string | null;
+    scanned: number;
+    attempted: number;
+    migrated: number;
+    failures: Array<{ sessionHash: string; code: string }>;
+  }> {
+    if (!this.options.authority) throw new FoundationError('AUTHORITY_NOT_CONFIGURED');
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000)
+      throw new FoundationError('INVALID_MIGRATION_LIMIT');
+    if (afterSessionHash !== undefined && !/^[a-f0-9]{64}$/.test(afterSessionHash))
+      throw new FoundationError('INVALID_MIGRATION_CURSOR');
+    const rows = await this.options.pool.query<BridgeRow & { session_hash: string }>(
+      `SELECT b.* FROM leaf_foundation.bridge_sessions b JOIN leaf_foundation.sessions s
+       USING(tenant_id,river_user_id,session_hash) WHERE b.tenant_id=$1
+       AND b.revoked_at IS NULL AND s.revoked_at IS NULL
+       AND b.expires_at>clock_timestamp() AND s.expires_at>clock_timestamp()
+       AND ($3::text IS NULL OR b.session_hash>$3)
+       ORDER BY b.session_hash LIMIT $2`,
+      [this.options.tenantId, limit, afterSessionHash ?? null],
+    );
+    const failures: Array<{ sessionHash: string; code: string }> = [];
+    let attempted = 0;
+    let migrated = 0;
+    for (const row of rows.rows) {
+      try {
+        const old = this.unprotect(row.protected_session);
+        if (hash(old.sessionId) !== row.session_hash)
+          throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
+        if ('authorityProof' in old) continue;
+        attempted++;
+        await this.identityLease(row.leaf_user_id, async (fence) => {
+          const token = await this.localIdentityCredential(row.leaf_user_id);
+          const imported = await this.options.authority!.migrate({
+            existingLeafToken: token,
+            expectedLeafUserId: row.leaf_user_id,
+            sessionHash: row.session_hash,
+          });
+          if (imported.identity.leafUserId !== row.leaf_user_id)
+            throw new FoundationError('LOGIN_IDENTITY_MISMATCH');
+          await this.withIdentityFence(row.leaf_user_id, fence, async (connection) => {
+            const updated = await connection.query(
+              `UPDATE leaf_foundation.bridge_sessions SET protected_session=$4
+               WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3
+               AND protected_session=$5 AND revoked_at IS NULL AND expires_at>clock_timestamp()`,
+              [
+                this.options.tenantId,
+                row.river_user_id,
+                row.session_hash,
+                this.protectCredential(old.sessionId, { authorityProof: imported.proof }),
+                row.protected_session,
+              ],
+            );
+            if (updated.rowCount !== 1)
+              throw new FoundationError('SESSION_CHANGED_DURING_MIGRATION');
+          });
+        });
+        migrated++;
+      } catch (error) {
+        const safe = [
+          'AUTH_REAUTH_REQUIRED',
+          'AUTHORITY_UNAVAILABLE',
+          'LOGIN_IDENTITY_MISMATCH',
+          'SESSION_CHANGED_DURING_MIGRATION',
+          'UPSTREAM_CREDENTIAL_UNAVAILABLE',
+          'BRIDGE_SESSION_INTEGRITY_FAILED',
+        ];
+        const code =
+          error instanceof FoundationError && safe.includes(error.code)
+            ? error.code
+            : 'AUTHORITY_MIGRATION_FAILED';
+        failures.push({ sessionHash: row.session_hash, code });
+      }
+    }
+    return {
+      attempted,
+      migrated,
+      failures,
+      scanned: rows.rows.length,
+      nextCursor: rows.rows.length === limit ? rows.rows[rows.rows.length - 1].session_hash : null,
+    };
+  }
+
   async login(
     email: string,
     password: string,
     previousSessionId?: string,
+    requestId: string = randomUUID(),
   ): Promise<BridgeLoginResult> {
+    if (!z.string().uuid().safeParse(requestId).success)
+      throw new FoundationError('INVALID_LOGIN_ATTEMPT');
     const normalizedEmail = email.trim().toLowerCase();
     if (
       !z.string().email().safeParse(normalizedEmail).success ||
@@ -186,6 +438,8 @@ export class LeafLoginBridge {
       password.length > 4096
     )
       throw new FoundationError('INVALID_LOGIN_CREDENTIALS');
+    if (this.options.authority)
+      return this.authorityLogin(normalizedEmail, password, previousSessionId, requestId);
     const connection = await (this.options.leasePool ?? this.options.pool).connect();
     const lockName = JSON.stringify(['leaf-login-email', this.options.tenantId, normalizedEmail]);
     let locked = false;
@@ -214,7 +468,7 @@ export class LeafLoginBridge {
         const reusable = existing.rows[0]
           ? await this.checkDeviceLimit(existing.rows[0].river_user_id, previousSessionId)
           : undefined;
-        const authenticated = await this.options.loginClient.authenticate(
+        const authenticated = await this.directLoginClient().authenticate(
           normalizedEmail,
           password,
         );
@@ -235,7 +489,9 @@ export class LeafLoginBridge {
             authenticated.sessionToken,
             activeFence,
           );
-          return this.finishLogin(authenticated, reusable, activeFence);
+          return this.finishLogin(authenticated, reusable, activeFence, {
+            leafToken: authenticated.sessionToken,
+          });
         };
         return fence
           ? finish(fence)
@@ -254,6 +510,7 @@ export class LeafLoginBridge {
   }
 
   async getLoginPolicy(): Promise<{ maxDevices: number }> {
+    if (this.options.authority) return this.options.authority.getPolicy();
     const result = await this.options.pool.query<{ max_devices: number }>(
       'SELECT max_devices FROM leaf_foundation.login_policy WHERE tenant_id=$1',
       [this.options.tenantId],
@@ -265,6 +522,19 @@ export class LeafLoginBridge {
     if (!Number.isInteger(maxDevices) || maxDevices < 1 || maxDevices > 20)
       throw new FoundationError('INVALID_DEVICE_LIMIT');
     requireId(actorUserId);
+    if (this.options.authority) {
+      const policy = await this.options.authority.setPolicy(maxDevices);
+      await this.options.pool.query(
+        `INSERT INTO leaf_foundation.audits(tenant_id,river_user_id,session_hash,event) VALUES($1,$2,$3,$4)`,
+        [
+          this.options.tenantId,
+          actorUserId,
+          hash(randomBytes(32).toString('hex')),
+          `login-policy:set:${maxDevices}`,
+        ],
+      );
+      return policy;
+    }
     const connection = await this.options.pool.connect();
     try {
       await connection.query('BEGIN');
@@ -295,6 +565,10 @@ export class LeafLoginBridge {
 
   async listLoginSessions(riverUserId: string): Promise<LoginDeviceSession[]> {
     requireId(riverUserId);
+    if (this.options.authority) {
+      const leafUserId = await this.boundLeafUserId(riverUserId);
+      return (await this.options.authority.listSessions(leafUserId)).sessions;
+    }
     const result = await this.options.pool.query<{
       session_hash: string;
       created_at: Date | null;
@@ -325,6 +599,22 @@ export class LeafLoginBridge {
   ): Promise<void> {
     requireId(riverUserId);
     requireId(actorUserId);
+    if (this.options.authority) {
+      if (!z.string().uuid().safeParse(sessionHash).success)
+        throw new FoundationError('INVALID_SESSION_REFERENCE');
+      const leafUserId = await this.boundLeafUserId(riverUserId);
+      await this.options.authority.revoke(leafUserId, sessionHash);
+      await this.options.pool.query(
+        `INSERT INTO leaf_foundation.audits(tenant_id,river_user_id,session_hash,event) VALUES($1,$2,$3,$4)`,
+        [
+          this.options.tenantId,
+          actorUserId,
+          hash(sessionHash),
+          `session:admin-revoke:${riverUserId}`,
+        ],
+      );
+      return;
+    }
     if (!/^[a-f0-9]{64}$/.test(sessionHash)) throw new FoundationError('SESSION_INVALID');
     const sessionId = await this.resolveSessionReference(riverUserId, sessionHash);
     await this.logout(await this.context(riverUserId, sessionId), actorUserId);
@@ -498,9 +788,11 @@ export class LeafLoginBridge {
   }
 
   private async finishLogin(
-    authenticated: LeafLoginResult,
-    previousSessionId?: string,
-    fence?: IdentityFence,
+    authenticated: VerifiedIdentity,
+    previousSessionId: string | undefined,
+    fence: IdentityFence,
+    credential: { leafToken: string } | { authorityProof: string },
+    authorityExpiry?: string,
   ): Promise<BridgeLoginResult> {
     const identity: VerifiedIdentity = {
       leafUserId: authenticated.leafUserId,
@@ -531,7 +823,12 @@ export class LeafLoginBridge {
       await this.options.provisionUser(riverUserId, identity);
     });
     const sessionId = previousSessionId ?? randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + this.options.sessionTtlMs);
+    const expiresAt = new Date(
+      Math.min(
+        Date.now() + this.options.sessionTtlMs,
+        authorityExpiry ? Date.parse(authorityExpiry) : Infinity,
+      ),
+    );
     const context: AuthContext = {
       tenantId: this.options.tenantId,
       riverUserId,
@@ -555,7 +852,7 @@ export class LeafLoginBridge {
             riverUserId,
             identity.leafUserId,
             hash(sessionId),
-            this.protect(sessionId, authenticated.sessionToken),
+            this.protectCredential(sessionId, credential),
             verifiedName ?? null,
             expiresAt,
           ],
@@ -563,7 +860,9 @@ export class LeafLoginBridge {
       );
       // Access Right refresh is a separate workspace operation. A verified login must
       // not wait for that remote service; scope checks still reject absent/stale rights.
-      const verifiedContext = await this.context(riverUserId, sessionId);
+      const verifiedContext = this.options.authority
+        ? context
+        : await this.context(riverUserId, sessionId);
       return { riverUserId, sessionId, expiresAt, verifiedContext };
     } catch (error) {
       const connection = await this.options.pool.connect();
@@ -627,8 +926,8 @@ export class LeafLoginBridge {
     if (context.tenantId !== this.options.tenantId || !/^[a-f0-9]{64}$/.test(context.sessionId))
       throw new FoundationError('SESSION_INVALID');
     const values = [context.tenantId, context.riverUserId, hash(context.sessionId)];
-    const bridge = await client.query<{ leaf_user_id: string }>(
-      `SELECT leaf_user_id FROM leaf_foundation.bridge_sessions
+    const bridge = await client.query<BridgeRow>(
+      `SELECT leaf_user_id,protected_session FROM leaf_foundation.bridge_sessions
        WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3
        AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR SHARE`,
       values,
@@ -642,6 +941,7 @@ export class LeafLoginBridge {
       values,
     );
     if (foundation.rows.length !== 1) throw new FoundationError('SESSION_INVALID');
+    if (this.options.authority) await this.checkAuthoritySession(bridge.rows[0], context.sessionId);
   }
 
   async sessionContext(
@@ -663,6 +963,7 @@ export class LeafLoginBridge {
       [this.options.tenantId, riverUserId, hash(sessionId)],
     );
     if (result.rows.length !== 1) throw new FoundationError('SESSION_INVALID');
+    if (this.options.authority) await this.checkAuthoritySession(result.rows[0], sessionId);
     return {
       context: {
         tenantId: this.options.tenantId,
@@ -723,23 +1024,17 @@ export class LeafLoginBridge {
     const session = this.unprotect(result.rows[0].protected_session);
     if (session.sessionId !== context.sessionId)
       throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
-    const shared = await this.options.pool.query<{
-      protected_credential: string;
-      source_session_hash: string;
-    }>(
-      `SELECT protected_credential,source_session_hash FROM leaf_foundation.upstream_credentials
-       WHERE tenant_id=$1 AND leaf_user_id=$2`,
-      [context.tenantId, context.leafUserId],
-    );
-    if (shared.rows.length !== 1) throw new FoundationError('UPSTREAM_CREDENTIAL_UNAVAILABLE');
-    const credentials = this.unprotect(shared.rows[0].protected_credential);
-    if (hash(credentials.sessionId) !== shared.rows[0].source_session_hash)
-      throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
     try {
-      const identity: MembershipVerifiedIdentity = await this.options.loginClient.verify(
-        credentials.leafToken,
-        context.leafUserId,
-      );
+      let identity: MembershipVerifiedIdentity;
+      if (this.options.authority) {
+        if (!('authorityProof' in session)) throw new FoundationError('AUTH_REAUTH_REQUIRED');
+        identity = await this.options.authority.verify(session.authorityProof);
+        if (identity.leafUserId !== context.leafUserId)
+          throw new FoundationError('LOGIN_IDENTITY_MISMATCH');
+      } else {
+        const credentials = await this.localIdentityCredential(context.leafUserId);
+        identity = await this.directLoginClient().verify(credentials, context.leafUserId);
+      }
       fence.assertActive();
       await this.options.foundation.bindSession(
         context,
@@ -771,6 +1066,19 @@ export class LeafLoginBridge {
   async logout(context: AuthContext, adminActorUserId?: string): Promise<void> {
     if (context.tenantId !== this.options.tenantId || !/^[a-f0-9]{64}$/.test(context.sessionId)) {
       throw new FoundationError('INVALID_CONTEXT');
+    }
+    if (this.options.authority) {
+      const row = await this.options.pool.query<BridgeRow>(
+        `SELECT * FROM leaf_foundation.bridge_sessions WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3`,
+        [context.tenantId, context.riverUserId, hash(context.sessionId)],
+      );
+      if (row.rows.length !== 1 || row.rows[0].leaf_user_id !== context.leafUserId)
+        throw new FoundationError('INVALID_CONTEXT');
+      const credential = this.unprotect(row.rows[0].protected_session);
+      if (credential.sessionId !== context.sessionId)
+        throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
+      if ('authorityProof' in credential)
+        await this.options.authority.logout(credential.authorityProof);
     }
     const connection = await this.options.pool.connect();
     try {

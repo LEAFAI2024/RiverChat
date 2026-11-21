@@ -1,4 +1,5 @@
 export * from './client';
+export * from './authority-client';
 export * from './bridge';
 export * from './http';
 export * from './runtime';

@@ -27,7 +27,11 @@ import { LeafLoginBridge } from './bridge';
 
 export const LEAF_SESSION_COOKIE = 'leaf_bridge';
 const credentials = z
-  .object({ email: z.string().email(), password: z.string().min(1).max(4096) })
+  .object({
+    email: z.string().email(),
+    password: z.string().min(1).max(4096),
+    requestId: z.string().uuid().optional(),
+  })
   .strict();
 const room = z
   .object({
@@ -228,7 +232,9 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
         reportFailureSafely(code);
         if (!res.headersSent) {
           let statusCode = error instanceof FoundationError ? 400 : 500;
-          if (code === 'SESSION_INVALID') statusCode = 401;
+          if (['SESSION_INVALID', 'AUTH_REAUTH_REQUIRED'].includes(code)) statusCode = 401;
+          if (['AUTHORITY_UNAVAILABLE', 'AUTHORITY_ROTATION_RECOVERY_REQUIRED'].includes(code))
+            statusCode = 503;
           if (code === 'LEAF_AUTHORIZATION_FAILED') statusCode = 403;
           if (req.baseUrl.endsWith('/work/tasks')) {
             if (['PERMISSION_DENIED', 'GROUP_NOT_AUTHORIZED'].includes(code)) statusCode = 403;
@@ -414,6 +420,7 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
         typeof req.cookies?.[LEAF_SESSION_COOKIE] === 'string'
           ? req.cookies[LEAF_SESSION_COOKIE]
           : undefined,
+        input.data.requestId,
       );
       const originalEnd = res.end;
       let bufferedEnd: Parameters<Response['end']> | undefined;

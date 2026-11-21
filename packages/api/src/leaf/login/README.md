@@ -40,3 +40,48 @@ Focused real-PostgreSQL regressions use the task-owned isolated database accepte
 by `postgres-test-guard.ts`. Set `LEAF_TEST_DATABASE_URL` and run
 `devices.postgres.spec.ts`, `bridge.spec.ts`, `session.spec.ts`, and `http.spec.ts`.
 The external LEAF and native session boundaries are explicit test fixtures.
+
+
+## Shared authority consumer
+
+Set both `LEAF_LOGIN_AUTHORITY_URL` (the HTTPS root URL with a trailing slash)
+and `LEAF_LOGIN_AUTHORITY_SERVICE_KEY` to enable the shared authority. The key
+identifies one configured deployment. These are server credentials, never browser
+configuration. A partially configured authority fails startup; it does not revert
+to direct LEAF login. When enabled, RiverChat never authenticates or verifies
+against LEAF itself. New bridge envelopes contain an encrypted opaque authority
+proof, not a LEAF token. Global policy and active devices are read from the
+shared authority; administrative session references are UUIDs.
+
+Each Web login attempt supplies an optional UUID `requestId`. The browser must
+reuse it for retries of the same credentials, and replace it when credentials
+change or login completes. The server records a keyed credential fingerprint,
+original cookie binding and encrypted previous proof, without storing passwords.
+The same attempt keeps the same local session and central admission even if an
+HTTP response is lost or native provisioning needs retry. Clients omitting the
+ID cannot recover a response-lost attempt and should be upgraded before cutover.
+
+`context` and write authorization call only the authority's SQL-backed `check`.
+Membership refresh calls `verify`. Authority outage or revoked proof fails closed
+without deleting or revoking stored local sessions. Logging out calls authority
+logout before marking local rows revoked. A global admin revoke makes the proof
+unusable across its associated deployment without deleting local history.
+
+Legacy migration is explicit: construct the bridge with the consumer configuration
+and invoke `migrateAuthoritySessions(limit, afterSessionHash?)` before cutover.
+Do not add it to startup or request handlers. Iterate with `nextCursor` until it
+is null; `scanned`, `attempted`, `migrated`, and bounded per-session failure codes
+are operational evidence, not a claim that every account recovered. Replay a
+failed batch from its original cursor to retry failed rows. The authority verifies
+the supplied legacy token's exact LEAF subject and idempotently imports each
+session hash without applying the new-device cap. The bridge then encrypts the
+proof into that exact existing session, preserving native user and cookie IDs.
+Invalid or unavailable legacy tokens remain untouched and need explicit re-login.
+Old shared credential records remain preserved for a separately reviewed cleanup;
+new authority-mode logins do not update or use them outside explicit migration.
+
+Consumer regression suite `authority-consumer.postgres.spec.ts` exercises the
+real authority HTTP service and isolated PostgreSQL with a deterministic LEAF
+fixture. It includes both deployment keys, combined admission, revocation,
+authority/app response-loss retries, cursor migration and grandfathered sessions.
+No offline grace, passkey, or authority-outage bypass is implemented here.
