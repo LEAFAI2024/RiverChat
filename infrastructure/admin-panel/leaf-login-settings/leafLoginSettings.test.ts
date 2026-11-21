@@ -85,8 +85,7 @@ describe('dedicated login settings route', () => {
     expect((await failed.handler(request())).status).toBe(502);
   });
 
-  test('supports exact-account device reads and projects only the public fields', async () => {
-    const id = 'a'.repeat(64);
+  test.each(['a'.repeat(64), '43892a3d-dd84-4d40-97f4-346f9e25a688'])('supports exact-account device reads for %s and projects only public fields', async (id) => {
     const { handler } = setup({ api: async () => Response.json({ sessions: [{
       id, createdAt: null, lastAttemptAt: '2026-11-21T00:00:00Z', expiresAt: '2026-11-22T00:00:00Z',
       protectedToken: 'never-returned',
@@ -116,8 +115,7 @@ describe('dedicated login settings route', () => {
     expect(calls).toHaveLength(0);
   });
 
-  test('revokes an exact session only after backend acceptance', async () => {
-    const id = 'a'.repeat(64);
+  test.each(['a'.repeat(64), '43892a3d-dd84-4d40-97f4-346f9e25a688'])('revokes exact session %s only after backend acceptance', async (id) => {
     const { handler, calls } = setup({ api: async (path, init) => {
       calls.push({ path, init });
       return new Response(null, { status: 204 });

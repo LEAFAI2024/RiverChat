@@ -5,6 +5,7 @@ import { apiFetch } from './utils/api';
 const basePath = (process.env.VITE_BASE_PATH || '').replace(/\/$/, '');
 const pagePath = `${basePath}/login-settings`;
 const noStore = { 'Cache-Control': 'no-store' };
+const sessionIdentifier = /^(?:[a-f0-9]{64}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/;
 
 interface LoginSettingsSession {
   data: { token?: string; user?: unknown; lastActivity?: number };
@@ -34,7 +35,7 @@ export function createLoginSettingsHandler(deps: LoginSettingsDependencies) {
     const isUsers = url.pathname === `${pagePath}/users`;
     const sessionPrefix = `${pagePath}/sessions/`;
     const sessionSuffix = url.pathname.startsWith(sessionPrefix) ? url.pathname.slice(sessionPrefix.length) : '';
-    const sessionId = /^[a-f0-9]{64}$/.test(sessionSuffix) ? sessionSuffix : undefined;
+    const sessionId = sessionIdentifier.test(sessionSuffix) ? sessionSuffix : undefined;
     if (!isPage && !isPolicy && !isSessions && !isUsers && !sessionId) {
       return jsonError(404, 'NOT_FOUND');
     }
@@ -131,7 +132,7 @@ export function createLoginSettingsHandler(deps: LoginSettingsDependencies) {
       try { payload = await upstream.json(); } catch { return jsonError(502, 'INVALID_SESSION_RESPONSE'); }
       const sessions = (payload as { sessions?: unknown })?.sessions;
       if (!Array.isArray(sessions) || sessions.some((item) =>
-        !item || !/^[a-f0-9]{64}$/.test(item.id) ||
+        !item || typeof item.id !== 'string' || !sessionIdentifier.test(item.id) ||
         (item.createdAt !== null && !Number.isFinite(Date.parse(item.createdAt))) ||
         !Number.isFinite(Date.parse(item.lastAttemptAt)) || !Number.isFinite(Date.parse(item.expiresAt)))) {
         return jsonError(502, 'INVALID_SESSION_RESPONSE');
