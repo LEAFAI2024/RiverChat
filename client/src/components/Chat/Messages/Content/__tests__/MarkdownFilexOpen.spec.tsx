@@ -47,12 +47,32 @@ it('opens the protected root-relative route in a new tab under the app base path
     );
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    const iconBadge = link.querySelector('[aria-hidden="true"]');
+    expect(iconBadge).toBeInTheDocument();
+    expect(iconBadge).toHaveClass('bg-accent-primary', 'text-text-inverted', 'rounded-full');
+    expect(link.querySelector('svg')).toHaveClass('lucide-file-text');
   } finally {
     if (existingBase) {
       if (previousHref === null) existingBase.removeAttribute('href');
       else if (previousHref !== undefined) existingBase.setAttribute('href', previousHref);
     } else base.remove();
   }
+});
+
+it('shows a colored folder icon before a protected FileX folder link', () => {
+  render(
+    <MarkdownAnchor
+      href="/files/open?projectId=764&resourceId=r1%3A1&path=reports&fileName=reports&kind=folder"
+    >
+      {'Open reports folder'}
+    </MarkdownAnchor>,
+  );
+
+  const link = screen.getByRole('link', { name: 'Open reports folder' });
+  const iconBadge = link.querySelector('[aria-hidden="true"]');
+  expect(iconBadge).toBeInTheDocument();
+  expect(iconBadge).toHaveClass('bg-accent-primary', 'text-text-inverted', 'rounded-full');
+  expect(link.querySelector('svg')).toHaveClass('lucide-folder-open');
 });
 
 it('does not render FileX routes with credentials or malformed targets as clickable links', () => {

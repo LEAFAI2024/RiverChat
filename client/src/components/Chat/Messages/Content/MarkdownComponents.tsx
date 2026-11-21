@@ -1,9 +1,11 @@
 import React, { memo, useMemo, useRef, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { FileText, FolderOpen } from 'lucide-react';
 import {
   PermissionTypes,
   Permissions,
   apiBaseUrl,
+  parseFilexOpenUrl,
   resolveFilexOpenUrl,
 } from 'librechat-data-provider';
 import type { ExtraProps } from 'react-markdown';
@@ -185,6 +187,7 @@ export const a = memo(function MarkdownAnchor({ href, children }: TAnchorProps) 
       return null;
     }
   }, [safeHref]);
+  const filexOpenTarget = useMemo(() => parseFilexOpenUrl(safeHref), [safeHref]);
 
   const {
     file_id = '',
@@ -236,8 +239,20 @@ export const a = memo(function MarkdownAnchor({ href, children }: TAnchorProps) 
   }
 
   if (filexOpenHref) {
+    const FileIcon = filexOpenTarget?.directory ? FolderOpen : FileText;
     return (
-      <a href={filexOpenHref} target="_blank" rel="noopener noreferrer">
+      <a
+        href={filexOpenHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center gap-1.5"
+      >
+        <span
+          aria-hidden="true"
+          className="bg-accent-primary text-text-inverted inline-flex size-5 shrink-0 items-center justify-center rounded-full"
+        >
+          <FileIcon className="size-3.5" />
+        </span>
         {children}
       </a>
     );

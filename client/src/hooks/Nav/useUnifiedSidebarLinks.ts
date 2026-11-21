@@ -19,7 +19,7 @@ import {
   CalendarDays,
   ClipboardList,
   ContactRound,
-  Files,
+  Folder,
   Globe,
   ListTodo,
   Mail,
@@ -225,7 +225,7 @@ export default function useUnifiedSidebarLinks() {
             {
               title: 'com_ui_filex_files',
               label: '',
-              icon: Files,
+              icon: Folder,
               id: 'filex-files',
               onClick: () => navigate('/files'),
             } satisfies NavLink,

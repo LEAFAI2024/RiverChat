@@ -1,6 +1,6 @@
 import { useLayoutEffect } from 'react';
 import { getDefaultStore } from 'jotai';
-import { NotebookPen } from 'lucide-react';
+import { Folder, NotebookPen } from 'lucide-react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
 import { cleanup, renderHook as renderTestHook, waitFor } from '@testing-library/react';
@@ -489,12 +489,14 @@ it('opens Work Orders and retains the current detail route when already there', 
   expect(mockNavigate).not.toHaveBeenCalled();
 });
 
-it('opens the new FileX entry only with Files read access', () => {
+it('opens the folder-icon FileX entry only with Files read access', () => {
   const auth = authFor('MANAGER');
   auth.roles.MANAGER.permissions[PermissionTypes.FILEX_FILES] = { USE: true, READ: true };
   mockAuthContext.mockReturnValue(auth);
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
-  result.current.find(({ id }) => id === 'filex-files')?.onClick?.();
+  const filexLink = result.current.find(({ id }) => id === 'filex-files');
+  expect(filexLink?.icon).toBe(Folder);
+  filexLink?.onClick?.();
   expect(mockNavigate).toHaveBeenCalledWith('/files');
   auth.roles.MANAGER.permissions[PermissionTypes.FILEX_FILES] = { USE: true, READ: false };
   mockAuthContext.mockReturnValue({ ...auth });
