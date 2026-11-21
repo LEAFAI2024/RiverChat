@@ -433,7 +433,8 @@ export class LeafLoginAuthority {
     const result = await (client ?? this.options.pool).query<{ max_devices: number }>(
       'SELECT max_devices FROM leaf_login_authority.policy WHERE singleton=true',
     );
-    return { maxDevices: result.rows[0]?.max_devices ?? 3 };
+    if (result.rows.length !== 1) throw new FoundationError('AUTHORITY_POLICY_UNAVAILABLE');
+    return { maxDevices: result.rows[0].max_devices };
   }
 
   async setPolicy(deploymentId: string, maxDevices: number): Promise<{ maxDevices: number }> {
