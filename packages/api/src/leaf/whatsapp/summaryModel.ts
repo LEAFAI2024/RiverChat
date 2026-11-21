@@ -219,9 +219,9 @@ export function createOpenAISummaryModel(apiKey: string | undefined): SummaryMod
   return createSummaryModel(async (input, signal) => {
     const result = await client.chat.completions.create(
       {
-        model: 'gpt-4o',
-        temperature: 0,
-        max_tokens: 2500,
+        model: 'gpt-6-luna',
+        reasoning_effort: 'none',
+        max_completion_tokens: 2500,
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: prompt },

@@ -8,6 +8,7 @@ import {
 } from './summaryModel';
 import { eligibleSummaryDate, localSummaryDate, summaryDateSchema } from './summary';
 import { FoundationError } from '../foundation/types';
+import { createDailySummary } from './summaryOutput';
 
 const message = (id: string, text = 'Synthetic discussion'): WhatsAppMessage => ({
   id,
@@ -152,6 +153,38 @@ test('requires configured server credentials and never invents an extractive rep
     expect(() => createOpenAISummaryModel(key)).toThrow('WHATSAPP_SUMMARY_CREDENTIALS_MISSING');
 });
 
+test('new daily summaries identify Luna while retaining native provider model and usage', () => {
+  const source = message('one');
+  const providerCall = {
+    moduleCode: 'whatsapp' as const,
+    actionCode: 'summary' as const,
+    provider: 'openai' as const,
+    providerCallId: 'synthetic-completion',
+    providerRequestId: 'req_synthetic',
+    model: 'gpt-6-luna',
+    nativeUsage: { prompt_tokens: 17, completion_tokens: 3, total_tokens: 20 },
+    costBasis: 'unpriced' as const,
+  };
+  const result = createDailySummary(
+    {
+      messages: [source],
+      sourceRefs: [{ chatId: source.chatId, messageId: source.id, hash: 'synthetic-hash' }],
+      hash: 'synthetic-source-hash',
+    },
+    {
+      text: 'Synthetic summary',
+      citedRefs: [{ chatId: source.chatId, messageId: source.id }],
+      calls: 1,
+      chunks: 1,
+      providerCalls: [providerCall],
+    },
+    '2026-01-03',
+    'Asia/Singapore',
+  );
+  expect(result.provenance.model).toBe('gpt-6-luna');
+  expect(result.provenance.providerCalls).toEqual([providerCall]);
+});
+
 test('installed OpenAI adapter uses fixed model, authority-separated prompt, bounded completion and real JSON validation', async () => {
   const external = jest.spyOn(Completions.prototype, 'create').mockResolvedValue({
     id: 'synthetic-completion',
@@ -200,8 +233,9 @@ test('installed OpenAI adapter uses fixed model, authority-separated prompt, bou
     expect(external).toHaveBeenCalledTimes(1);
     expect(external).toHaveBeenCalledWith(
       expect.objectContaining({
-        model: 'gpt-4o',
-        max_tokens: 2500,
+        model: 'gpt-6-luna',
+        reasoning_effort: 'none',
+        max_completion_tokens: 2500,
         response_format: { type: 'json_object' },
         messages: [
           expect.objectContaining({
@@ -216,6 +250,8 @@ test('installed OpenAI adapter uses fixed model, authority-separated prompt, bou
       }),
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
+    expect(external.mock.calls[0][0]).not.toHaveProperty('max_tokens');
+    expect(external.mock.calls[0][0]).not.toHaveProperty('temperature');
   } finally {
     external.mockRestore();
   }

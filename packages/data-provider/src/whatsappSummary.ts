@@ -42,7 +42,8 @@ export interface WhatsAppDailySummary {
   provenance: {
     kind: 'ai_generated';
     verified: false;
-    model: 'gpt-4o';
+    /** Historical GPT-4o summaries retain their original provenance. */
+    model: 'gpt-4o' | 'gpt-6-luna';
     promptVersion: 'whatsapp-day-v1';
     calls: number;
     chunks: number;

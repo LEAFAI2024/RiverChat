@@ -283,7 +283,7 @@ integration('daily WhatsApp summaries in real isolated PostgreSQL', () => {
       verified: false,
       mediaUnderstanding: false,
       coverage: 'all_captured_messages_for_local_day',
-      model: 'gpt-4o',
+      model: 'gpt-6-luna',
     });
     expect(result.summary.provenance.chunks).toBeGreaterThan(1);
     expect(result.summary.provenance.providerCalls).toHaveLength(modelCall.mock.calls.length);

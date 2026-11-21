@@ -40,7 +40,7 @@ export function createDailySummary(
     provenance: {
       kind: 'ai_generated',
       verified: false,
-      model: 'gpt-4o',
+      model: 'gpt-6-luna',
       promptVersion: 'whatsapp-day-v1',
       calls: generated.calls,
       chunks: generated.chunks,
