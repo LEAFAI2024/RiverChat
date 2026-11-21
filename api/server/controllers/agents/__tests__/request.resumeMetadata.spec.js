@@ -608,6 +608,7 @@ describe('ResumableAgentController resume metadata', () => {
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({ code: 'INVALID_CLIENT_REQUEST_ID' }),
       );
+      expect(req.validatedClientRequestId).toBeUndefined();
       expect(mockGenerationJobManager.claimGeneration).not.toHaveBeenCalled();
       expect(mockGenerationJobManager.createJob).not.toHaveBeenCalled();
       expect(mockCheckAndIncrementPendingRequest).not.toHaveBeenCalled();
@@ -1965,6 +1966,7 @@ describe('ResumableAgentController resume metadata', () => {
 
     await AgentController(req, res, jest.fn(), initializeClient, null);
 
+    expect(req.validatedClientRequestId).toBe('req-abc');
     expect(res.json).toHaveBeenCalledWith({
       streamId: 'orig-stream',
       conversationId: 'orig-stream',

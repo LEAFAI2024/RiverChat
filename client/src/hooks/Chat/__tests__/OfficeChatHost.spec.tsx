@@ -181,6 +181,57 @@ it('keeps the loaded conversation visible when focus triggers a background refre
   await waitFor(() => expect(getByTestId('history')).toHaveTextContent(refreshedMessage.messageId));
 });
 
+it('keeps the loaded conversation mounted when a background refresh fails', async () => {
+  const historyMessage = { messageId: 'saved-history-message' };
+  let messageLoads = 0;
+  jest
+    .spyOn(dataService, 'resolveLeafSpecialConversation')
+    .mockResolvedValue({ conversationId: 'expected' } as never);
+  jest
+    .spyOn(dataService, 'getConversationById')
+    .mockResolvedValue({ conversationId: 'expected', agent_id: 'staff-agent-1' } as never);
+  jest.spyOn(dataService, 'getMessagesByConvoId').mockImplementation(async () => {
+    messageLoads += 1;
+    if (messageLoads === 1) return [historyMessage] as never;
+    throw new Error('background refresh failed');
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { getByTestId } = render(
+    <RecoilRoot>
+      <QueryClientProvider client={client}>
+        <OfficeChatHost
+          accountId="account-1"
+          groupId="764"
+          agentId="staff-agent-1"
+          conversationId="expected"
+          isCurrent={() => true}
+          onAccepted={jest.fn()}
+          onReply={jest.fn()}
+          onFailure={jest.fn()}
+        >
+          {({ status, messages }) => (
+            <>
+              <div data-testid="status">{status}</div>
+              <div data-testid="history">
+                {messages.map((message) => message.messageId).join(',')}
+              </div>
+            </>
+          )}
+        </OfficeChatHost>
+      </QueryClientProvider>
+    </RecoilRoot>,
+  );
+
+  await waitFor(() => expect(getByTestId('history')).toHaveTextContent(historyMessage.messageId));
+  act(() => {
+    window.dispatchEvent(new Event('focus'));
+  });
+  await waitFor(() => expect(messageLoads).toBe(2));
+  await waitFor(() => expect(getByTestId('status')).toHaveTextContent('ready'));
+
+  expect(getByTestId('history')).toHaveTextContent(historyMessage.messageId);
+});
+
 it('recovers a completed response from the saved conversation after a missed stream event', async () => {
   const requestId = '12345678-1234-1234-1234-123456789abc';
   const userMessage = {

@@ -7,6 +7,7 @@ const {
 const { SystemCapabilities, getLogDirectory } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { requireJwtAuth } = require('~/server/middleware');
+const configMiddleware = require('~/server/middleware/config/app');
 const db = require('~/models');
 
 const router = express.Router();
@@ -16,7 +17,9 @@ const handlers = createAdminUsageHandlers({
   // The router below requires the platform-level READ_USAGE grant when the caller has no tenant.
   allowSystemUsageScope: true,
 });
-const errorLogHandlers = createAdminErrorLogHandlers({ logDirectory: getLogDirectory() });
+const errorLogHandlers = createAdminErrorLogHandlers({
+  logDirectory: getLogDirectory(),
+});
 
 router.use(requireJwtAuth, requireCapability(SystemCapabilities.ACCESS_ADMIN));
 router.get(
@@ -27,6 +30,6 @@ router.get(
 
 router.use(requireCapability(SystemCapabilities.READ_USAGE));
 router.get('/context', createAdminContextHandler({ getContextSnapshots: db.getContextSnapshots }));
-router.get('/', handlers.getUsage);
+router.get('/', configMiddleware, handlers.getUsage);
 
 module.exports = router;

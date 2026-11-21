@@ -69,6 +69,15 @@ export interface TxData {
   readTokens?: number;
   messageId?: string;
   capabilityHubRunId?: string;
+  clientRequestId?: string;
+  modelCallRunId?: string;
+  modelCallSeq?: number;
+  provider?: string;
+  moduleCode?: string;
+  actionCode?: string;
+  usage_type?: string;
+  estimatedCallCostUsd?: number;
+  costBasis?: 'configured_rate_estimate' | 'unpriced';
   balance?: { enabled?: boolean };
   transactions?: { enabled?: boolean };
   groupId?: string;
@@ -431,11 +440,19 @@ export function createTransactionMethods(
     const expiry = expiredBy ? { expiresAt: { $lte: expiredBy } } : {};
     const removals: AnyBulkWriteOperation<IBalance>[] = reservations.map(({ id, amount }) => ({
       updateOne: {
-        filter: { ...filter, reservations: { $elemMatch: { id, amount, ...expiry } } },
-        update: { $pull: { reservations: { id } }, $inc: { reservedCredits: -amount } },
+        filter: {
+          ...filter,
+          reservations: { $elemMatch: { id, amount, ...expiry } },
+        },
+        update: {
+          $pull: { reservations: { id } },
+          $inc: { reservedCredits: -amount },
+        },
       },
     }));
-    await tenantSafeBulkWrite(Balance, removals as AnyBulkWriteOperation[], { ordered: false });
+    await tenantSafeBulkWrite(Balance, removals as AnyBulkWriteOperation[], {
+      ordered: false,
+    });
   }
 
   /**
@@ -469,7 +486,10 @@ export function createTransactionMethods(
     const create = () =>
       Balance.findOneAndUpdate(
         { _id: user },
-        { ...(updatesExisting ? { $set: set } : {}), $setOnInsert: { ...setOnInsert, user } },
+        {
+          ...(updatesExisting ? { $set: set } : {}),
+          $setOnInsert: { ...setOnInsert, user },
+        },
         { upsert: true, new: true },
       ).lean<IBalance>();
     try {
@@ -576,7 +596,9 @@ export function createTransactionMethods(
             ],
           },
           {
-            $push: { reservations: { id: reservationId, amount: held, expiresAt } },
+            $push: {
+              reservations: { id: reservationId, amount: held, expiresAt },
+            },
             $inc: { reservedCredits: held },
           },
         );
@@ -748,7 +770,12 @@ export function createTransactionMethods(
       (record.pendingRefill != null || isBalanceRefillDue(record, new Date()))
     ) {
       // Reuse the fenced admission path without holding any credits for a balance read.
-      await reserveBalance({ user, reservationId: '', amount: 0, expiresAt: new Date() });
+      await reserveBalance({
+        user,
+        reservationId: '',
+        amount: 0,
+        expiresAt: new Date(),
+      });
       record = await read();
       if (!record) {
         return null;

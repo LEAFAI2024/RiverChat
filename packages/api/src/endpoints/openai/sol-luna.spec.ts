@@ -418,6 +418,8 @@ describe.each(['gpt-6-sol', 'gpt-6.1-sol', 'gpt-6-luna'])('%s requests', (model)
           {
             user: 'test-user',
             conversationId: 'test-conversation',
+            moduleCode: 'agent',
+            actionCode: 'general',
             model,
             context: 'message',
             collectedUsage: [usage],

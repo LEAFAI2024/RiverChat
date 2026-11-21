@@ -8,6 +8,7 @@ import { useOfficeStaff } from './useOfficeStaff';
 let mockEditorProps: Record<string, unknown> | undefined;
 let mockPanelProps: Record<string, unknown> | undefined;
 let mockHostProps: Record<string, unknown> | undefined;
+let mockPanelRenderCount = 0;
 const mockFilexSave = jest.fn();
 let mockLeaf = false;
 let mockIsAuthenticated = true;
@@ -65,6 +66,7 @@ jest.mock('~/components/Chat/Messages/Content/OnlyOfficeEditor', () => ({
 jest.mock('~/components/Chat/Messages/Content/OfficeAssistantPanel', () => ({
   __esModule: true,
   default: (props: Record<string, unknown>) => {
+    mockPanelRenderCount += 1;
     mockPanelProps = props;
     return null;
   },
@@ -74,6 +76,7 @@ beforeEach(() => {
   mockEditorProps = undefined;
   mockPanelProps = undefined;
   mockHostProps = undefined;
+  mockPanelRenderCount = 0;
   mockFilexSave.mockReset();
   mockLeaf = false;
   mockIsAuthenticated = true;
@@ -108,6 +111,55 @@ it('places Save copy to FileX beside the LEAF header and invokes the editor save
   expect(saveButton.closest('header')).toBeInTheDocument();
   fireEvent.click(saveButton);
   expect(mockFilexSave).toHaveBeenCalledTimes(1);
+});
+
+it('skips repeated Office selection renders while keeping the latest selection reader', async () => {
+  render(
+    <MemoryRouter
+      initialEntries={[
+        '/office-preview?fileId=file-1&conversationId=conversation-1&fileName=report.docx',
+      ]}
+    >
+      <Routes>
+        <Route path="/office-preview" element={<OnlyOfficeWorkspace />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  const updateContext = mockEditorProps?.onOfficeContextChange as (context: string) => void;
+  const updateTarget = mockEditorProps?.onOfficeTargetChange as (target: {
+    kind: 'word';
+    selectedText: string;
+    captureRevision: number;
+  }) => void;
+  const firstTarget = {
+    kind: 'word' as const,
+    selectedText: 'Selected paragraph',
+    captureRevision: 1,
+  };
+  act(() => {
+    updateContext('Selected paragraph context');
+    updateTarget(firstTarget);
+  });
+  const renderCount = mockPanelRenderCount;
+
+  const latest = {
+    context: 'Selected paragraph context',
+    target: { ...firstTarget, captureRevision: 2 },
+  };
+  act(() => {
+    updateContext('Selected paragraph context');
+    updateTarget(latest.target);
+  });
+
+  expect(mockPanelRenderCount).toBe(renderCount);
+  const registerReader = mockEditorProps?.onReadSelectionReady as (
+    reader: () => Promise<typeof latest>,
+  ) => void;
+  act(() => registerReader(async () => latest));
+  await expect((mockPanelProps?.readSelection as () => Promise<typeof latest>)()).resolves.toEqual(
+    latest,
+  );
 });
 
 it('resolves the Staff Agent after its catalog loads in the standalone Office preview route', async () => {

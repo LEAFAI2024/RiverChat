@@ -291,6 +291,8 @@ async function recordTokenUsage({ usageMetadata, req, userId, conversationId, mo
         messageId,
         conversationId,
         context: 'image_generation',
+        moduleCode: 'image.generation',
+        actionCode: 'gemini.generate',
         balance,
         transactions,
       },

@@ -206,11 +206,11 @@ export interface RecordUsageDeps {
 }
 
 /**
- * Authoritative USD cost of one model call. Reuses the exact billing
+ * Configured-rate USD estimate of one model call. Reuses the exact billing
  * functions (`prepareTokenSpend`/`prepareStructuredTokenSpend` → `getMultiplier`
  * with `inputTokenCount` for premium tiers) so the figure emitted to the
- * client matches what is charged against balance — the client must not
- * re-derive pricing from base rates. `tokenValue` is credits (USD × 1e6).
+ * configured token prices (premium tiers, cache rates); it is not a provider
+ * invoice. `tokenValue` is credits (USD × 1e6).
  */
 export function computeUsageCostUSD(
   usage: UsageMetadata,
@@ -246,6 +246,60 @@ export function computeUsageCostUSD(
   return credits / 1e6;
 }
 
+function hasReportedTokenCounts(usage: UsageMetadata): boolean {
+  const counts = [
+    usage.input_tokens,
+    usage.output_tokens,
+    usage.total_tokens,
+    usage.cache_creation_input_tokens,
+    usage.cache_read_input_tokens,
+    usage.cache_write_tokens,
+    usage.input_token_details?.cache_creation,
+    usage.input_token_details?.cache_read,
+    usage.input_token_details?.cache_write_tokens,
+    usage.output_token_details?.reasoning,
+    usage.output_token_details?.reasoning_tokens,
+    usage.output_token_details?.audio,
+  ];
+  return counts.some((count) => typeof count === 'number' && Number.isFinite(count));
+}
+
+function resolveEstimatedCallCostUsd(
+  usage: UsageMetadata,
+  pricing: PricingFns | undefined,
+  endpointTokenConfig: EndpointTokenConfig | undefined,
+  fallbackModel: string | undefined,
+): number | undefined {
+  if (!hasReportedTokenCounts(usage)) {
+    return undefined;
+  }
+
+  if (typeof usage.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0) {
+    return usage.cost;
+  }
+  if (!pricing) {
+    return undefined;
+  }
+
+  try {
+    const estimated = computeUsageCostUSD(
+      { ...usage, model: usage.model ?? fallbackModel },
+      pricing,
+      endpointTokenConfig,
+    );
+    return Number.isFinite(estimated) && estimated >= 0 ? estimated : undefined;
+  } catch (error) {
+    logger.warn('[packages/api #recordCollectedUsage] Could not estimate model call cost', {
+      model: usage.model ?? fallbackModel,
+      provider: usage.provider,
+      modelCallRunId: usage.runId,
+      modelCallSeq: usage.seq,
+      error: getSafeErrorMetadata(error),
+    });
+    return undefined;
+  }
+}
+
 /**
  * Aggregates the per-model-call `on_token_usage` payloads emitted for one
  * response into a single rollup, persisted on `responseMessage.metadata.usage`.
@@ -255,8 +309,8 @@ export function computeUsageCostUSD(
  * summing, so the rollup reproduces the live branch/total usage exactly even
  * when a turn mixes providers (e.g. a summarization or subagent call on a
  * different provider than the primary). `cost` is the additive sum of the
- * authoritative per-event cost, included only when at least one event carried
- * it (i.e. `interface.contextCost` was on).
+ * configured-rate per-event estimates, included only when at least one event
+ * carried it (i.e. `interface.contextCost` was on).
  */
 export function aggregateEmittedUsage(
   events: ReadonlyArray<TTokenUsageEvent>,
@@ -769,12 +823,26 @@ export async function recordFallbackTokenUsage(
 export interface RecordUsageParams {
   user: string;
   conversationId: string;
+  /** Server-owned source for the provider call; never derive from prompt/job/context/model. */
+  moduleCode: string;
+  /** Server-owned source action for the provider call. */
+  actionCode: string;
+  /** Trusted server-side capability ID; never read from model arguments or prompt text. */
+  capabilityId?: string;
+  capabilityExecutionId?: string;
+  /** Correlates usage rows only when a trusted operation identity is available. */
+  operationId?: string;
+  /** Optional business object identity, such as a single work order or document. */
+  subjectType?: string;
+  subjectId?: string;
   collectedUsage: UsageMetadata[];
   model?: string;
   context?: string;
   messageId?: string;
   /** Server-issued run identity; never sourced from the client request body. */
   capabilityHubRunId?: string;
+  /** Validated request identity copied from the server request admission path. */
+  clientRequestId?: string;
   balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: Partial<TTransactionsConfig>;
   endpointTokenConfig?: EndpointTokenConfig;
@@ -794,12 +862,49 @@ export interface RecordUsageResult {
   output_tokens: number;
 }
 
+export interface ModelUsageSource {
+  moduleCode: string;
+  actionCode: string;
+}
+
+const MODEL_USAGE_SOURCE_CODE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+
+export function assertModelUsageSource(source: ModelUsageSource): ModelUsageSource {
+  if (
+    typeof source?.moduleCode !== 'string' ||
+    !MODEL_USAGE_SOURCE_CODE_PATTERN.test(source.moduleCode) ||
+    typeof source?.actionCode !== 'string' ||
+    !MODEL_USAGE_SOURCE_CODE_PATTERN.test(source.actionCode)
+  ) {
+    throw new Error('Invalid or missing server-owned model usage source');
+  }
+
+  return source;
+}
+
+/** Validates server-owned attribution before crossing a paid provider boundary. */
+export async function invokeWithModelUsageSource<T>(
+  source: ModelUsageSource,
+  invokeProvider: () => Promise<T>,
+): Promise<T> {
+  assertModelUsageSource(source);
+  return invokeProvider();
+}
+
 export interface DetachedSubagentUsageRecorderParams {
   user: string;
   conversationId: string;
+  moduleCode: string;
+  actionCode: string;
+  capabilityId?: string;
+  capabilityExecutionId?: string;
+  operationId?: string;
+  subjectType?: string;
+  subjectId?: string;
   model?: string;
   messageId?: string;
   capabilityHubRunId?: string;
+  clientRequestId?: string;
   balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: Partial<TTransactionsConfig>;
   endpointTokenConfig?: EndpointTokenConfig;
@@ -823,16 +928,43 @@ export async function recordCollectedUsage(
     balance,
     messageId,
     capabilityHubRunId,
+    clientRequestId,
     transactions,
     conversationId,
+    moduleCode,
+    actionCode,
+    capabilityId,
+    capabilityExecutionId,
+    operationId,
+    subjectType,
+    subjectId,
     collectedUsage,
     endpointTokenConfig,
     resolveEndpointTokenConfig,
     context = 'message',
   } = params;
-
   if (!collectedUsage || !collectedUsage.length) {
     return;
+  }
+
+  const hasBillableUsage = collectedUsage.some(
+    (usage) => usage != null && hasReportedTokenCounts(usage),
+  );
+  const moduleCodeIsValid =
+    typeof moduleCode === 'string' && MODEL_USAGE_SOURCE_CODE_PATTERN.test(moduleCode);
+  const actionCodeIsValid =
+    typeof actionCode === 'string' && MODEL_USAGE_SOURCE_CODE_PATTERN.test(actionCode);
+  const modelUsageSource = hasBillableUsage
+    ? {
+        moduleCode: moduleCodeIsValid ? moduleCode : 'unclassified',
+        actionCode: actionCodeIsValid ? actionCode : 'unclassified',
+      }
+    : undefined;
+  if (hasBillableUsage && (!moduleCodeIsValid || !actionCodeIsValid)) {
+    logger.error(
+      '[packages/api #recordCollectedUsage] Model usage source attribution is missing or invalid',
+      { moduleCodeIsValid, actionCodeIsValid },
+    );
   }
 
   const messageUsages: UsageMetadata[] = [];
@@ -842,7 +974,7 @@ export async function recordCollectedUsage(
    *  output total since their output never reaches the visible message */
   const sequentialUsages: UsageMetadata[] = [];
   for (const usage of collectedUsage) {
-    if (usage == null) {
+    if (usage == null || !hasReportedTokenCounts(usage)) {
       continue;
     }
     if (usage.usage_type === 'summarization') {
@@ -876,6 +1008,16 @@ export async function recordCollectedUsage(
       }
 
       const { inputOnly, cacheCreation, cacheRead, completion } = splitUsage(usage);
+      const usageEndpointTokenConfig = resolveEndpointTokenConfig
+        ? resolveEndpointTokenConfig(usage)
+        : endpointTokenConfig;
+      const usageModel = usage.model ?? model;
+      const estimatedCallCostUsd = resolveEstimatedCallCostUsd(
+        usage,
+        pricing,
+        usageEndpointTokenConfig,
+        usageModel,
+      );
 
       if (options?.excludeFromOutputTotal !== true) {
         total_output_tokens += completion;
@@ -885,17 +1027,31 @@ export async function recordCollectedUsage(
         user,
         balance,
         messageId,
-        capabilityHubRunId,
+        ...(capabilityHubRunId != null && { capabilityHubRunId }),
+        ...(clientRequestId != null && { clientRequestId }),
+        ...(usage.runId != null && { modelCallRunId: usage.runId }),
+        ...(usage.seq != null && { modelCallSeq: usage.seq }),
+        ...(usage.provider != null && { provider: usage.provider }),
+        moduleCode: modelUsageSource?.moduleCode,
+        actionCode: modelUsageSource?.actionCode,
+        usage_type: usage.usage_type ?? 'message',
+        costBasis: estimatedCallCostUsd != null ? 'configured_rate_estimate' : 'unpriced',
+        ...(estimatedCallCostUsd != null && {
+          estimatedCallCostUsd,
+        }),
         transactions,
         conversationId,
+        capabilityId,
+        capabilityExecutionId,
+        ...(operationId != null && { operationId }),
+        subjectType,
+        subjectId,
         /** Price with the producing agent's endpoint config when a resolver is
          *  provided (multi-endpoint graphs); it owns the fallback to the primary
          *  config, so `undefined` here means built-in pricing, not the batch one. */
-        endpointTokenConfig: resolveEndpointTokenConfig
-          ? resolveEndpointTokenConfig(usage)
-          : endpointTokenConfig,
+        endpointTokenConfig: usageEndpointTokenConfig,
         context: usageContext,
-        model: usage.model ?? model,
+        model: usageModel,
       };
 
       if (useBulk) {
@@ -1008,11 +1164,19 @@ export function createDetachedSubagentUsageRecorder(
       await recordCollectedUsage(deps, {
         user: billing.user,
         conversationId: billing.conversationId,
+        moduleCode: billing.moduleCode,
+        actionCode: billing.actionCode,
+        capabilityId: billing.capabilityId,
+        capabilityExecutionId: billing.capabilityExecutionId,
+        operationId: billing.operationId,
+        subjectType: billing.subjectType,
+        subjectId: billing.subjectId,
         collectedUsage: [usage],
         model: billing.model,
         context: 'subagent',
         messageId: billing.messageId,
         capabilityHubRunId: billing.capabilityHubRunId,
+        clientRequestId: billing.clientRequestId,
         balance: billing.balance,
         transactions: billing.transactions,
         endpointTokenConfig: billing.endpointTokenConfig,

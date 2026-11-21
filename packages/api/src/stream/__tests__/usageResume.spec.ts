@@ -56,6 +56,9 @@ describe('GenerationJobManager usage resume state', () => {
       input_token_details: { cache_creation: 100, cache_read: 800 },
       model: 'claude-3-5-sonnet',
       provider: 'anthropic',
+      runId: 'model-run-primary',
+      seq: 3,
+      cost: 0.002,
     };
     const secondUsage = {
       input_tokens: 1600,
@@ -63,6 +66,9 @@ describe('GenerationJobManager usage resume state', () => {
       model: 'claude-3-5-sonnet',
       provider: 'anthropic',
       usage_type: 'summarization',
+      runId: 'model-run-summary',
+      seq: 1,
+      cost: 0.0001,
     };
 
     await manager.emitChunk(streamId, { event: 'on_token_usage', data: firstUsage });

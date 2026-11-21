@@ -30,12 +30,14 @@ function createPlugin(
   historyCheckpointCreated: boolean | undefined = true,
   editorType?: 'word' | 'slide',
   pasteFailure = false,
-  captureAfterInit = true,
+  simulateSelectionAfterInit = true,
   selectedContent = '',
   currentSelectionType?: 'none' | 'text' | 'drawing' | 'slide',
+  holdInitialSelectionType = false,
 ) {
   const messages: Array<Record<string, unknown>> = [];
   let currentSelection = selection;
+  if (!spreadsheet && simulateSelectionAfterInit) currentSelection = '';
   const commandResults: unknown[] = [];
   let holdCallbacks = false;
   const heldCallbacks: Array<() => void> = [];
@@ -47,7 +49,14 @@ function createPlugin(
   } | null = null;
   let scheduledCapture: (() => void) | undefined;
   let selectionChanged: (() => void) | undefined;
-  let pollSelection: (() => Promise<void>) | undefined;
+  let pollSelection: (() => unknown) | undefined;
+  const pollCallbacks: Array<() => unknown> = [];
+  let editorInitialized = false;
+  let initialSelectionTypeHeld = false;
+  let initialization: Promise<unknown> = Promise.resolve();
+  const initializations: Array<Promise<unknown>> = [];
+  let intervalId = 0;
+  let releaseInitialSelectionType: (() => void) | undefined;
   const editorEvents = new Map<string, () => void>();
   const status = { textContent: '' };
   const range = {
@@ -80,10 +89,19 @@ function createPlugin(
         callback(true);
         return;
       }
-      if (method === 'GetSelectedText' && readSelection) {
+      if (method === 'GetSelectedText' && !editorInitialized) {
+        callback(currentSelection);
+      } else if (method === 'GetSelectedText' && readSelection) {
         readSelection(callback);
       } else if (method === 'GetSelectionType') {
-        callback(currentSelectionType ?? (currentSelection || readSelection ? 'text' : 'none'));
+        const selectionType =
+          currentSelectionType ?? (currentSelection || readSelection ? 'text' : 'none');
+        if (holdInitialSelectionType && !initialSelectionTypeHeld) {
+          initialSelectionTypeHeld = true;
+          releaseInitialSelectionType = () => callback(selectionType);
+        } else {
+          callback(selectionType);
+        }
       } else {
         let result: string;
         if (method === 'GetSelectedText') result = currentSelection;
@@ -116,7 +134,10 @@ function createPlugin(
       editorEvents.set(event, callback);
       if (event === 'onTargetPositionChanged') selectionChanged = callback;
     },
-    detachEditorEvent() {},
+    detachEditorEvent(event: string) {
+      editorEvents.delete(event);
+      if (event === 'onTargetPositionChanged') selectionChanged = undefined;
+    },
   };
   const window: {
     Asc: { plugin: Record<string, unknown>; scope: Record<string, unknown> };
@@ -151,10 +172,12 @@ function createPlugin(
       onmessage: ((event: MessageEvent) => void) | null;
       postMessage: (data: unknown) => void;
       start: () => void;
+      close: () => void;
     } = {
       onmessage: null,
       postMessage: () => undefined,
       start: () => undefined,
+      close: () => undefined,
     };
 
     port2: {
@@ -199,9 +222,11 @@ function createPlugin(
     Api: api,
     clearTimeout: () => undefined,
     clearInterval: () => undefined,
-    setInterval: (callback: () => Promise<void>) => {
+    setInterval: (callback: () => unknown) => {
       pollSelection = callback;
-      return 1;
+      pollCallbacks.push(callback);
+      intervalId += 1;
+      return intervalId;
     },
     setTimeout: (callback: () => void) => {
       scheduledCapture = callback;
@@ -211,8 +236,18 @@ function createPlugin(
   plugin.init = window.Asc.plugin.init;
   const init = plugin.init;
   if (typeof init !== 'function') throw new Error('ONLYOFFICE plugin init was not loaded');
-  init();
-  if (!spreadsheet && captureAfterInit) editorEvents.get('onTargetPositionChanged')?.();
+  const startInitialization = () => {
+    initialization = Promise.resolve(init()).then(() => {
+      editorInitialized = true;
+      if (!spreadsheet && simulateSelectionAfterInit) {
+        currentSelection = selection;
+        editorEvents.get('onTargetPositionChanged')?.();
+      }
+    });
+    initializations.push(initialization);
+    return initialization;
+  };
+  startInitialization();
 
   return {
     messages,
@@ -231,18 +266,46 @@ function createPlugin(
     },
     async poll() {
       if (!pollSelection) throw new Error('Spreadsheet selection polling not started');
+      if (!spreadsheet) await initialization;
       await pollSelection();
+    },
+    async pollGeneration(index: number) {
+      const callback = pollCallbacks[index];
+      if (!callback) throw new Error(`Selection poll generation ${index} was not registered`);
+      await callback();
     },
     fireCapture() {
       scheduledCapture?.();
     },
     async capture() {
+      if (!spreadsheet) await initialization;
       scheduledCapture?.();
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
     },
+    async ready() {
+      await initialization;
+    },
+    reinitialize() {
+      return startInitialization();
+    },
+    async waitForInitializations() {
+      await Promise.all(initializations);
+    },
+    releaseInitialSelectionType() {
+      releaseInitialSelectionType?.();
+      releaseInitialSelectionType = undefined;
+    },
+    pollStarted() {
+      return pollSelection !== undefined;
+    },
+    destroy() {
+      const onDestroy = plugin.onDestroy;
+      if (typeof onDestroy === 'function') onDestroy();
+    },
     async apply(command: Record<string, unknown>) {
+      await initialization;
       if (!parentPort) throw new Error('ONLYOFFICE bridge did not connect');
       return await new Promise<Record<string, unknown>>((resolve) => {
         parentPort!.onmessage = (event) => resolve(event.data as Record<string, unknown>);
@@ -267,9 +330,11 @@ function createPlugin(
 }
 
 describe('ONLYOFFICE editor plugin document context', () => {
-  it('reads the current selection on demand without a selection event', async () => {
+  it('reads the current selection after an explicit editor gesture', async () => {
     const instance = createPlugin('Earlier selection');
+    await instance.ready();
     instance.setSelectedText('1.1 Introduction\n1.4 Platform Objective');
+    instance.fireEditorEvent('onTargetPositionChanged');
     await expect(instance.apply({ type: 'capture', requestId: 'read-1' })).resolves.toMatchObject({
       type: 'capture-result',
       requestId: 'read-1',
@@ -278,16 +343,8 @@ describe('ONLYOFFICE editor plugin document context', () => {
   });
 
   it('waits for a document selection event before reading Word content', async () => {
-    const instance = createPlugin(
-      'Selected paragraph',
-      undefined,
-      undefined,
-      undefined,
-      true,
-      'word',
-      false,
-      false,
-    );
+    const instance = createPlugin('', undefined, undefined, undefined, true, 'word', false, false);
+    await instance.ready();
 
     expect(
       instance.messages.some((message) => message.type === 'LEAF_OFFICE_SELECTION_INVALIDATED'),
@@ -297,27 +354,164 @@ describe('ONLYOFFICE editor plugin document context', () => {
       false,
     );
 
-    instance.fireEditorEvent('onExternalMouseUp');
+    instance.setSelectedText('Selected paragraph');
+    instance.fireEditorEvent('onTargetPositionChanged');
     await instance.capture();
 
     const selection = instance.messages.find((message) => message.type === 'LEAF_OFFICE_SELECTION');
     expect(selection?.selection).toMatchObject({ selectedText: 'Selected paragraph' });
   });
 
-  it('recaptures the final Word selection when the document target position changes', async () => {
-    const instance = createPlugin('LEAF Sma', undefined, undefined, undefined, true, 'word');
+  it('keeps a Word selection made during initialization for the first capture', async () => {
+    const instance = createPlugin(
+      '',
+      '<html><body><p>Whole document text</p></body></html>',
+      undefined,
+      undefined,
+      true,
+      'word',
+      false,
+      false,
+      '',
+      undefined,
+      true,
+    );
+    instance.setSelectedText('Selected before the baseline finished');
+    instance.fireEditorEvent('onTargetPositionChanged');
+    instance.releaseInitialSelectionType();
+    await instance.ready();
+
+    const result = await instance.apply({ type: 'capture', requestId: 'capture-during-init' });
+    expect(result).toMatchObject({
+      type: 'capture-result',
+      requestId: 'capture-during-init',
+      selection: { selectedText: 'Selected before the baseline finished' },
+    });
+    expect(result.context).toContain('Selected content:\nSelected before the baseline finished');
+    expect(result.context).not.toContain('Document content:');
+  });
+
+  it('does not install a selection poll when the editor is destroyed during initialization', async () => {
+    const instance = createPlugin(
+      '',
+      undefined,
+      undefined,
+      undefined,
+      true,
+      'word',
+      false,
+      false,
+      '',
+      undefined,
+      true,
+    );
+
+    instance.destroy();
+    instance.releaseInitialSelectionType();
+    await instance.ready();
+
+    expect(instance.pollStarted()).toBe(false);
+    expect(() => instance.fireEditorEvent('onTargetPositionChanged')).toThrow(
+      'Editor event not registered: onTargetPositionChanged',
+    );
+  });
+
+  it('ignores a selection baseline that resolves after a newer editor initialization', async () => {
+    const selectionReader = jest.fn((callback: (value: string) => void) => {
+      callback('current editor baseline');
+    });
+    const instance = createPlugin(
+      'old editor selection',
+      undefined,
+      undefined,
+      selectionReader,
+      true,
+      'word',
+      false,
+      false,
+      '',
+      undefined,
+      true,
+    );
+
+    instance.setSelectedText('current editor baseline');
+    await instance.reinitialize();
+    instance.releaseInitialSelectionType();
+    await instance.waitForInitializations();
+    // The stale initialization must not read the selection after its type callback
+    // is released. The active poll can still read it on demand.
+    expect(selectionReader).not.toHaveBeenCalled();
+    await instance.pollGeneration(0);
+
+    expect(selectionReader).toHaveBeenCalledTimes(1);
+    expect(
+      instance.messages.some((message) => message.type === 'LEAF_OFFICE_SELECTION_INVALIDATED'),
+    ).toBe(false);
+  });
+
+  it('does not let an older selection poll overwrite the current editor snapshot', async () => {
+    let releaseOldPoll: ((value: string) => void) | undefined;
+    let selectionReadCount = 0;
+    const readSelection = jest.fn((callback: (value: string) => void) => {
+      selectionReadCount += 1;
+      if (selectionReadCount === 1) releaseOldPoll = callback;
+      else callback('current editor selection');
+    });
+    const instance = createPlugin(
+      '',
+      undefined,
+      undefined,
+      readSelection,
+      true,
+      'word',
+      false,
+      false,
+    );
+    await instance.ready();
+
+    const oldPoll = instance.pollGeneration(0);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(releaseOldPoll).toBeDefined();
+
+    await instance.reinitialize();
+    if (!releaseOldPoll) throw new Error('Expected the first editor poll to remain pending');
+    releaseOldPoll('stale editor selection');
+    await oldPoll;
+
+    expect(readSelection).toHaveBeenCalledTimes(2);
+    expect(
+      instance.messages.some((message) => message.type === 'LEAF_OFFICE_SELECTION_INVALIDATED'),
+    ).toBe(false);
+  });
+
+  it('does not publish the selection present at startup, then captures a changed selection', async () => {
+    const instance = createPlugin(
+      'LEAF Sma',
+      '<html><body><p>Whole document text</p></body></html>',
+      undefined,
+      undefined,
+      true,
+      'word',
+      false,
+      false,
+    );
+    await instance.ready();
+    instance.fireEditorEvent('onExternalMouseUp');
     const finalSelection =
       'LEAF Smart Community is an AI-driven Property Management and Visitor Management platform designed to support digital transformation.';
 
-    await instance.capture();
+    const startupCapture = await instance.apply({ type: 'capture', requestId: 'startup' });
     const initialSelection = instance.messages.find(
       (message) => message.type === 'LEAF_OFFICE_SELECTION',
     );
-    expect(initialSelection?.selection).toMatchObject({ selectedText: 'LEAF Sma' });
-
-    instance.setSelectedText('LEAF Smart Community');
-    instance.fireEditorEvent('onTargetPositionChanged');
-    await instance.capture();
+    expect(startupCapture).toMatchObject({
+      type: 'capture-result',
+      selection: { selectedText: '' },
+    });
+    expect(startupCapture.context).toContain('Document content:\nWhole document text');
+    expect(startupCapture.context).not.toContain('Selected content');
+    expect(initialSelection?.selection).toMatchObject({ selectedText: '' });
 
     instance.setSelectedText(finalSelection);
     instance.fireEditorEvent('onTargetPositionChanged');
@@ -333,8 +527,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
 
   it('captures a changed Word selection even when ONLYOFFICE emits no selection event', async () => {
     const instance = createPlugin('', undefined, undefined, undefined, true, 'word', false, false);
-    await Promise.resolve();
-    await Promise.resolve();
+    await instance.ready();
 
     instance.setSelectedText(
       'Part A — Company & Proposal Overview\n1. Company & Platform Overview\n10. Hardware Integration, Installation, Testing & Labor',
@@ -719,12 +912,28 @@ describe('ONLYOFFICE editor plugin document context', () => {
 
   it('ignores a stale selection read that finishes after a newer selection', async () => {
     const pendingReads: Array<(value: string) => void> = [];
-    const instance = createPlugin('', undefined, undefined, (callback) => {
-      pendingReads.push(callback);
-    });
+    let selectionReads = 0;
+    const instance = createPlugin(
+      '',
+      undefined,
+      undefined,
+      (callback) => {
+        selectionReads += 1;
+        if (selectionReads === 2) callback('');
+        else pendingReads.push(callback);
+      },
+      true,
+      'word',
+      false,
+      false,
+    );
 
+    await instance.ready();
+    instance.fireEditorEvent('onTargetPositionChanged');
     instance.fireCapture();
-    instance.fireEditorEvent('onExternalMouseUp');
+    await Promise.resolve();
+    await Promise.resolve();
+    instance.fireEditorEvent('onTargetPositionChanged');
     instance.fireCapture();
     await Promise.resolve();
     await Promise.resolve();
@@ -864,7 +1073,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
     const target = instance.messages.find(
       (message) => message.type === 'LEAF_OFFICE_SELECTION',
     )?.selection;
-    instance.fireEditorEvent('onExternalMouseUp');
+    instance.fireEditorEvent('onTargetPositionChanged');
     const result = await instance.apply({
       type: 'apply',
       requestId: 'apply-stale-revision',
@@ -894,7 +1103,7 @@ describe('ONLYOFFICE editor plugin document context', () => {
       text: 'Replacement',
     });
     await Promise.resolve();
-    instance.fireEditorEvent('onExternalMouseUp');
+    instance.fireEditorEvent('onTargetPositionChanged');
     if (!finishRead) throw new Error('Expected editor selection read');
     finishRead('Selected text');
     expect(await result).toMatchObject({ accepted: false, code: 'SELECTION_REVISION_CHANGED' });

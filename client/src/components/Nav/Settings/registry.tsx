@@ -44,6 +44,7 @@ import DuringRunAction from '../SettingsTabs/Chat/DuringRunAction';
 import DeleteAccount from '../SettingsTabs/Account/DeleteAccount';
 import StatefulWorkspaceDefault from './StatefulWorkspaceDefault';
 import { ForkSettings } from '../SettingsTabs/Chat/ForkSettings';
+import AdminUsageLink from '../SettingsTabs/General/AdminUsage';
 import EmailSettings from '../SettingsTabs/Email/EmailSettings';
 import ChatDirection from '../SettingsTabs/Chat/ChatDirection';
 import { DeleteCache } from '../SettingsTabs/Data/DeleteCache';
@@ -328,6 +329,15 @@ export const registry: SettingEntry[] = [
     labelKey: 'com_ui_error_logs_title',
     keywords: ['admin', 'errors', 'logs', 'diagnostics'],
     Component: AdminErrorLogsLink,
+    show: (ctx) => ctx.isAdmin,
+  },
+  {
+    id: 'usageMetrics',
+    tab: GENERAL,
+    section: 'admin',
+    labelKey: 'com_ui_usage_title',
+    keywords: ['admin', 'usage', 'cost', 'model', 'browser', 'mcp'],
+    Component: AdminUsageLink,
     show: (ctx) => ctx.isAdmin,
   },
   {

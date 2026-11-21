@@ -14,6 +14,7 @@ import {
   hasRecordedProviderUsage,
   hasRecordedPrimaryUsage,
   recordFallbackTokenUsage,
+  invokeWithModelUsageSource,
   buildPersistedContextUsage,
   buildAbortedResponseMetadata,
   computeSummaryUsedTokens,
@@ -198,6 +199,8 @@ describe('recordCollectedUsage', () => {
   const baseParams: Omit<RecordUsageParams, 'collectedUsage'> = {
     user: 'user-123',
     conversationId: 'convo-123',
+    moduleCode: 'agent',
+    actionCode: 'general',
     model: 'gpt-4',
     context: 'message',
     balance: { enabled: true },
@@ -253,10 +256,65 @@ describe('recordCollectedUsage', () => {
           conversationId: 'convo-123',
           model: 'gpt-4',
           context: 'message',
+          moduleCode: 'agent',
+          actionCode: 'general',
         }),
         { promptTokens: 100, completionTokens: 50 },
       );
       expect(result).toEqual({ input_tokens: 100, output_tokens: 50 });
+    });
+
+    it('rejects invalid attribution before a provider request starts', async () => {
+      const providerRequest = jest.fn().mockResolvedValue({ usage: { input_tokens: 1 } });
+
+      await expect(
+        invokeWithModelUsageSource(
+          { moduleCode: 'Agent prompt', actionCode: 'general' },
+          providerRequest,
+        ),
+      ).rejects.toThrow('Invalid or missing server-owned model usage source');
+      expect(providerRequest).not.toHaveBeenCalled();
+    });
+
+    it('preserves completed billable usage and cost when source attribution is invalid', async () => {
+      const collectedUsage: UsageMetadata[] = [
+        { input_tokens: 100, output_tokens: 25, model: 'gpt-4', cost: 0.0125 },
+      ];
+
+      const result = await recordCollectedUsage(deps, {
+        ...baseParams,
+        moduleCode: 'Agent prompt',
+        collectedUsage,
+      } as unknown as RecordUsageParams);
+      await recordCollectedUsage(deps, {
+        ...baseParams,
+        actionCode: undefined as unknown as string,
+        collectedUsage,
+      } as unknown as RecordUsageParams);
+
+      expect(mockSpendTokens).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          moduleCode: 'unclassified',
+          actionCode: 'general',
+          estimatedCallCostUsd: 0.0125,
+          costBasis: 'configured_rate_estimate',
+        }),
+        { promptTokens: 100, completionTokens: 25 },
+      );
+      expect(mockSpendTokens).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          moduleCode: 'agent',
+          actionCode: 'unclassified',
+          estimatedCallCostUsd: 0.0125,
+          costBasis: 'configured_rate_estimate',
+        }),
+        { promptTokens: 100, completionTokens: 25 },
+      );
+      expect(mockSpendTokens).toHaveBeenCalledTimes(2);
+      expect(mockSpendStructuredTokens).not.toHaveBeenCalled();
+      expect(result).toEqual({ input_tokens: 100, output_tokens: 25 });
     });
 
     it('should skip null entries in collectedUsage', async () => {
@@ -987,7 +1045,15 @@ describe('recordCollectedUsage', () => {
           conversationId: 'convo-123',
           model: 'gpt-4',
           context: 'message',
+          moduleCode: 'agent',
+          actionCode: 'general',
           messageId: 'msg-123',
+          usage_type: 'message',
+          costBasis: 'unpriced',
+          capabilityId: undefined,
+          capabilityExecutionId: undefined,
+          subjectType: undefined,
+          subjectId: undefined,
           balance: { enabled: true },
           transactions: { enabled: true },
           endpointTokenConfig,
@@ -1073,6 +1139,8 @@ describe('recordCollectedUsage', () => {
       ];
 
       await recordCollectedUsage(deps, {
+        moduleCode: 'agent',
+        actionCode: 'general',
         user: 'user-123',
         conversationId: 'convo-123',
         collectedUsage,
@@ -1150,6 +1218,8 @@ describe('recordCollectedUsage', () => {
       ];
 
       await recordCollectedUsage(deps, {
+        moduleCode: 'agent',
+        actionCode: 'general',
         user: 'user-123',
         conversationId: 'convo-123',
         collectedUsage,
@@ -1266,6 +1336,172 @@ describe('recordCollectedUsage', () => {
           expect.objectContaining({ tokenType: 'completion', capabilityHubRunId }),
         ]),
       );
+    });
+
+    it('persists source and model-call attribution in the same write with one cost estimate per call', async () => {
+      const clientRequestId = 'request-browser-cost-1';
+      const capabilityHubRunId = 'job-browser-cost-1';
+      const modelCallRunId = 'model-run-1';
+      const modelCallSeq = 4;
+      const estimatedCallCostUsd = 0.0125;
+
+      await recordCollectedUsage(bulkDeps, {
+        ...baseParams,
+        moduleCode: 'chat',
+        actionCode: 'general',
+        clientRequestId,
+        capabilityHubRunId,
+        collectedUsage: [
+          {
+            input_tokens: 100,
+            output_tokens: 50,
+            model: 'gpt-4',
+            provider: 'openai',
+            usage_type: 'message',
+            runId: modelCallRunId,
+            seq: modelCallSeq,
+            cost: estimatedCallCostUsd,
+          },
+        ],
+      });
+
+      const insertedDocs = mockInsertMany.mock.calls[0][0];
+      expect(insertedDocs).toHaveLength(2);
+      expect(insertedDocs).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            tokenType: 'prompt',
+            moduleCode: 'chat',
+            actionCode: 'general',
+            clientRequestId,
+            capabilityHubRunId,
+            modelCallRunId,
+            modelCallSeq,
+            provider: 'openai',
+            usage_type: 'message',
+            estimatedCallCostUsd,
+            costBasis: 'configured_rate_estimate',
+          }),
+          expect.objectContaining({
+            tokenType: 'completion',
+            moduleCode: 'chat',
+            actionCode: 'general',
+            clientRequestId,
+            capabilityHubRunId,
+            modelCallRunId,
+            modelCallSeq,
+            provider: 'openai',
+            usage_type: 'message',
+            costBasis: 'configured_rate_estimate',
+          }),
+        ]),
+      );
+      expect(
+        insertedDocs.filter((doc: Record<string, unknown>) => 'estimatedCallCostUsd' in doc),
+      ).toHaveLength(1);
+      expect(insertedDocs.every((doc: Record<string, unknown>) => !('operationId' in doc))).toBe(
+        true,
+      );
+    });
+
+    it('keeps estimates and cost-basis markers distinct across multiple model calls', async () => {
+      await recordCollectedUsage(bulkDeps, {
+        ...baseParams,
+        collectedUsage: [
+          {
+            input_tokens: 100,
+            output_tokens: 50,
+            model: 'gpt-4',
+            provider: 'openai',
+            runId: 'model-call-a',
+            seq: 1,
+            cost: 0.002,
+          },
+          {
+            input_tokens: 200,
+            output_tokens: 75,
+            model: 'gpt-4',
+            provider: 'openai',
+            runId: 'model-call-b',
+            seq: 2,
+            cost: 0.003,
+          },
+        ],
+      });
+
+      const insertedDocs = mockInsertMany.mock.calls[0][0];
+      expect(insertedDocs).toHaveLength(4);
+      expect(
+        insertedDocs.filter(
+          (doc: Record<string, unknown>) => doc.costBasis === 'configured_rate_estimate',
+        ),
+      ).toHaveLength(4);
+      expect(
+        insertedDocs
+          .filter((doc: Record<string, unknown>) => 'estimatedCallCostUsd' in doc)
+          .map((doc: Record<string, unknown>) => [doc.modelCallRunId, doc.estimatedCallCostUsd])
+          .sort(),
+      ).toEqual([
+        ['model-call-a', 0.002],
+        ['model-call-b', 0.003],
+      ]);
+    });
+
+    it('does not invent a cost estimate when no configured pricing is available', async () => {
+      await recordCollectedUsage(deps, {
+        ...baseParams,
+        collectedUsage: [
+          {
+            input_tokens: 100,
+            output_tokens: 50,
+            model: 'unknown-provider-model',
+            provider: 'unknown-provider',
+          },
+        ],
+      });
+
+      expect(mockSpendTokens).toHaveBeenCalledTimes(1);
+      expect(mockSpendTokens.mock.calls[0][0]).not.toHaveProperty('estimatedCallCostUsd');
+      expect(mockSpendTokens.mock.calls[0][0]).toHaveProperty('costBasis', 'unpriced');
+    });
+
+    it('estimates call cost from configured prices when event cost is absent', async () => {
+      await recordCollectedUsage(bulkDeps, {
+        ...baseParams,
+        collectedUsage: [{ input_tokens: 100, output_tokens: 50, model: 'gpt-4' }],
+      });
+
+      const insertedDocs = mockInsertMany.mock.calls[0][0];
+      const costRows = insertedDocs.filter(
+        (doc: Record<string, unknown>) => 'estimatedCallCostUsd' in doc,
+      );
+      expect(costRows).toHaveLength(1);
+      expect(costRows[0]).toMatchObject({
+        tokenType: 'prompt',
+        estimatedCallCostUsd: 0.00015,
+        costBasis: 'configured_rate_estimate',
+      });
+    });
+
+    it('does not write a zero-cost row when a usage event has no token counts', async () => {
+      await recordCollectedUsage(bulkDeps, {
+        ...baseParams,
+        collectedUsage: [{ model: 'gpt-4', provider: 'openai' }],
+      });
+
+      expect(mockInsertMany).not.toHaveBeenCalled();
+      expect(mockUpdateBalance).not.toHaveBeenCalled();
+    });
+
+    it('does not persist cost rows when transaction recording is disabled', async () => {
+      await recordCollectedUsage(bulkDeps, {
+        ...baseParams,
+        transactions: { enabled: false },
+        collectedUsage: [{ input_tokens: 100, output_tokens: 50, model: 'gpt-4' }],
+      });
+
+      expect(mockInsertMany).not.toHaveBeenCalled();
+      expect(mockUpdateBalance).not.toHaveBeenCalled();
     });
 
     it('should call updateBalance once when balance is enabled', async () => {
@@ -1833,6 +2069,8 @@ describe('createSubagentUsageSink', () => {
       {
         user: 'user-123',
         conversationId: 'convo-123',
+        moduleCode: 'agent',
+        actionCode: 'general',
         model: 'gpt-4',
         collectedUsage,
       },
@@ -2580,6 +2818,8 @@ describe('createDetachedSubagentUsageRecorder', () => {
       {
         user: 'user-1',
         conversationId: 'parent-1',
+        moduleCode: 'agent',
+        actionCode: 'subagent',
         messageId: 'response-1',
         capabilityHubRunId: 'run-detached-child',
         model: 'parent-model',
@@ -2626,6 +2866,8 @@ describe('createDetachedSubagentUsageRecorder', () => {
       {
         user: 'deleted-user',
         conversationId: 'parent-1',
+        moduleCode: 'agent',
+        actionCode: 'subagent',
         messageId: 'response-1',
         model: 'child-model',
       },

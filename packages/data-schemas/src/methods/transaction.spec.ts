@@ -449,9 +449,11 @@ describe('NaN Handling Tests', () => {
 });
 
 describe('Transactions Config Tests', () => {
-  test('persists the server-issued Capability Hub run id', async () => {
+  test('persists request, job, and per-model-call cost attribution', async () => {
     const userId = new mongoose.Types.ObjectId();
     const capabilityHubRunId = 'run-browser-cost-persisted';
+    const clientRequestId = 'request-browser-cost-persisted';
+    const modelCallRunId = 'model-run-browser-cost-persisted';
 
     await createTransaction({
       user: userId,
@@ -460,10 +462,26 @@ describe('Transactions Config Tests', () => {
       model: 'gpt-6-luna',
       rawAmount: -10,
       capabilityHubRunId,
+      clientRequestId,
+      modelCallRunId,
+      modelCallSeq: 2,
+      provider: 'openai',
+      usage_type: 'message',
+      estimatedCallCostUsd: 0.000012,
+      costBasis: 'configured_rate_estimate',
     });
 
     const transaction = await Transaction.findOne({ conversationId: 'browser-cost-conversation' });
-    expect(transaction?.capabilityHubRunId).toBe(capabilityHubRunId);
+    expect(transaction).toMatchObject({
+      capabilityHubRunId,
+      clientRequestId,
+      modelCallRunId,
+      modelCallSeq: 2,
+      provider: 'openai',
+      usage_type: 'message',
+      estimatedCallCostUsd: 0.000012,
+      costBasis: 'configured_rate_estimate',
+    });
   });
 
   test('persists only server-bound Group scope and rejects caller-supplied Group attribution', async () => {

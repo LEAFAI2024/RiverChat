@@ -15,7 +15,11 @@ function createResponse() {
 }
 
 function createRequest(query: Record<string, unknown> = {}, tenantId = 'tenant-1') {
-  return { query, user: { tenantId } } as unknown as ServerRequest;
+  return {
+    query,
+    user: { tenantId },
+    config: { transactions: { enabled: true } },
+  } as unknown as ServerRequest;
 }
 
 function createSnapshot(): UsageMetricsSnapshot {
@@ -48,6 +52,28 @@ function createSnapshot(): UsageMetricsSnapshot {
       groups: [],
       groupsTruncated: false,
       contexts: [],
+      capabilities: [],
+      capabilitiesTruncated: false,
+      sourceBreakdowns: [],
+      capabilityDays: [],
+      subjects: [],
+      subjectsTruncated: false,
+      executions: [],
+      executionsTruncated: false,
+      modelCalls: [],
+      modelCallJobs: [],
+      modelCallJobsPage: 0,
+      modelCallJobsHasMore: false,
+      unassignedToJob: {
+        estimatedCostUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        transactionRows: 0,
+        unpricedRows: 0,
+      },
+      modelCallsPage: 0,
+      modelCallsPageSize: 25,
+      modelCallsHasMore: false,
       multiGroupScope: {
         estimatedCostUsd: 0,
         inputTokens: 0,
@@ -75,8 +101,7 @@ function createHandlers(getUsageMetrics: jest.Mock, strictTenantIsolation = fals
 }
 
 function runWithRequestTenant<T>(req: ServerRequest, callback: () => Promise<T>): Promise<T> {
-  const tenantId =
-    (req as ServerRequest & { tenantId?: string }).tenantId ?? req.user?.tenantId;
+  const tenantId = (req as ServerRequest & { tenantId?: string }).tenantId ?? req.user?.tenantId;
   return tenantStorage.run({ tenantId }, callback);
 }
 
@@ -89,16 +114,56 @@ describe('createAdminUsageHandlers', () => {
 
     await runWithRequestTenant(req, () => handlers.getUsage(req, res));
 
-    expect(getUsageMetrics).toHaveBeenCalledWith({
-      scope: { kind: 'tenant', tenantId: 'tenant-1' },
-      from: new Date('2026-09-21T00:00:00.000Z'),
-      to: new Date('2026-10-21T00:00:00.000Z'),
-      userId: undefined,
-      model: undefined,
-      groupId: undefined,
-    });
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recordingCoverage: {
+          status: 'enabled_for_tenant',
+          historicalConfigurationKnown: false,
+        },
+      }),
+    );
+
+    expect(getUsageMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { kind: 'tenant', tenantId: 'tenant-1' },
+        from: new Date('2026-09-21T00:00:00.000Z'),
+        to: new Date('2026-10-21T00:00:00.000Z'),
+        userId: undefined,
+        model: undefined,
+        groupId: undefined,
+      }),
+    );
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith(createSnapshot());
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ...createSnapshot(),
+        recordingCoverage: {
+          status: 'enabled_for_tenant',
+          historicalConfigurationKnown: false,
+        },
+      }),
+    );
+  });
+
+  it('marks tenant recording disabled without claiming historical coverage', async () => {
+    const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
+    const handlers = createHandlers(getUsageMetrics);
+    const req = createRequest();
+    req.config = {
+      transactions: { enabled: false },
+    } as ServerRequest['config'];
+    const res = createResponse();
+
+    await runWithRequestTenant(req, () => handlers.getUsage(req, res));
+
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recordingCoverage: {
+          status: 'disabled_for_tenant',
+          historicalConfigurationKnown: false,
+        },
+      }),
+    );
   });
 
   it('parses inclusive date bounds and user/model filters', async () => {
@@ -113,14 +178,16 @@ describe('createAdminUsageHandlers', () => {
 
     await runWithRequestTenant(req, () => handlers.getUsage(req, createResponse()));
 
-    expect(getUsageMetrics).toHaveBeenCalledWith({
-      scope: { kind: 'tenant', tenantId: 'tenant-1' },
-      from: new Date('2026-10-01T00:00:00.000Z'),
-      to: new Date('2026-10-08T00:00:00.000Z'),
-      userId: '507f1f77bcf86cd799439011',
-      model: 'gpt-6-luna',
-      groupId: undefined,
-    });
+    expect(getUsageMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { kind: 'tenant', tenantId: 'tenant-1' },
+        from: new Date('2026-10-01T00:00:00.000Z'),
+        to: new Date('2026-10-08T00:00:00.000Z'),
+        userId: '507f1f77bcf86cd799439011',
+        model: 'gpt-6-luna',
+        groupId: undefined,
+      }),
+    );
   });
 
   it('passes a validated Group filter to the tenant-scoped metrics query', async () => {
@@ -128,16 +195,125 @@ describe('createAdminUsageHandlers', () => {
     const handlers = createHandlers(getUsageMetrics);
     const res = createResponse();
 
-    const req = createRequest({ groupId: '764' });
+    const req = createRequest({ groupId: 'project-a' });
     await runWithRequestTenant(req, () => handlers.getUsage(req, res));
 
     expect(getUsageMetrics).toHaveBeenCalledWith(
-      expect.objectContaining({ scope: { kind: 'tenant', tenantId: 'tenant-1' }, groupId: '764' }),
+      expect.objectContaining({
+        scope: { kind: 'tenant', tenantId: 'tenant-1' },
+        groupId: 'project-a',
+      }),
     );
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
-  it.each(['0', '-1', '7.64', 'abc', ['764']])(
+  it('passes validated cost attribution identifiers and model-call filters through', async () => {
+    const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
+    const handlers = createHandlers(getUsageMetrics);
+    const req = createRequest({
+      capabilityHubRunId: 'job-run-1',
+      clientRequestId: 'office-request-1',
+      modelCallRunId: 'provider-run-1',
+      modelCallSeq: '12',
+      provider: 'openai',
+      usageType: 'summarization',
+      modelCallPage: '2',
+      modelCallPageSize: '40',
+    });
+
+    await runWithRequestTenant(req, () => handlers.getUsage(req, createResponse()));
+
+    expect(getUsageMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { kind: 'tenant', tenantId: 'tenant-1' },
+        capabilityHubRunId: 'job-run-1',
+        clientRequestId: 'office-request-1',
+        modelCallRunId: 'provider-run-1',
+        modelCallSeq: 12,
+        provider: 'openai',
+        usageType: 'summarization',
+        modelCallPage: 2,
+        modelCallPageSize: 40,
+      }),
+    );
+  });
+
+  it('requires a job identifier for the optimized model-call detail view', async () => {
+    const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
+    const handlers = createHandlers(getUsageMetrics);
+    const req = createRequest({
+      view: 'model_calls',
+      capabilityHubRunId: 'job-run-1',
+      modelCallPage: '1',
+    });
+
+    await runWithRequestTenant(req, () => handlers.getUsage(req, createResponse()));
+
+    expect(getUsageMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        view: 'model_calls',
+        capabilityHubRunId: 'job-run-1',
+        modelCallPage: 1,
+      }),
+    );
+
+    const missingJob = createRequest({ view: 'model_calls' });
+    const missingJobResponse = createResponse();
+    await runWithRequestTenant(missingJob, () => handlers.getUsage(missingJob, missingJobResponse));
+    expect(missingJobResponse.status).toHaveBeenCalledWith(400);
+  });
+
+  it.each([['-1'], ['1.5'], ['1e2'], ['9999999999'], [['1']]])(
+    'rejects invalid model-call sequence filter %j before querying',
+    async (modelCallSeq) => {
+      const getUsageMetrics = jest.fn();
+      const handlers = createHandlers(getUsageMetrics);
+      const req = createRequest({ modelCallSeq });
+      const res = createResponse();
+
+      await runWithRequestTenant(req, () => handlers.getUsage(req, res));
+
+      expect(getUsageMetrics).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(400);
+    },
+  );
+
+  it('uses the optimized model-call-job view and its independent page number', async () => {
+    const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
+    const handlers = createHandlers(getUsageMetrics);
+    const req = createRequest({
+      view: 'model_call_jobs',
+      modelCallJobsPage: '3',
+    });
+
+    await runWithRequestTenant(req, () => handlers.getUsage(req, createResponse()));
+
+    expect(getUsageMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        view: 'model_call_jobs',
+        modelCallJobsPage: 3,
+      }),
+    );
+  });
+
+  it.each([
+    [{ modelCallPage: '201' }],
+    [{ modelCallPage: '-1' }],
+    [{ modelCallPageSize: '0' }],
+    [{ modelCallPageSize: '51' }],
+  ])('rejects an invalid model-call page request %j', async (query) => {
+    const getUsageMetrics = jest.fn();
+    const handlers = createHandlers(getUsageMetrics);
+    const req = createRequest(query);
+    const res = createResponse();
+
+    await runWithRequestTenant(req, () => handlers.getUsage(req, res));
+
+    expect(getUsageMetrics).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
+
+  it.each(['', ' ', 'x'.repeat(257), 'contains\u0000nul', ['project-a']])(
     'rejects an invalid Group filter without querying: %j',
     async (groupId) => {
       const getUsageMetrics = jest.fn();
@@ -176,7 +352,11 @@ describe('createAdminUsageHandlers', () => {
     const res = createResponse();
 
     const first = createRequest({ from: '2025-10-01', to: '2026-10-07' });
-    const second = createRequest({ from: '2026-10-01', to: '2026-10-07', userId: 'not-an-id' });
+    const second = createRequest({
+      from: '2026-10-01',
+      to: '2026-10-07',
+      userId: 'not-an-id',
+    });
     await runWithRequestTenant(first, () => handlers.getUsage(first, res));
     await runWithRequestTenant(second, () => handlers.getUsage(second, res));
 
@@ -243,6 +423,8 @@ describe('createAdminUsageHandlers', () => {
 
     expect(getUsageMetrics).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(403);
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'USAGE_TENANT_SCOPE_MISMATCH' }));
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'USAGE_TENANT_SCOPE_MISMATCH' }),
+    );
   });
 });

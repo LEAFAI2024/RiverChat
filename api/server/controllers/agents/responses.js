@@ -28,6 +28,7 @@ const {
   injectSkillPrimes,
   extractManualSkills,
   recordCollectedUsage,
+  invokeWithModelUsageSource,
   createSubagentUsageSink,
   getTransactionsConfig,
   resolveAgentTokenConfig,
@@ -1395,13 +1396,15 @@ const executeResponse = async (envelope, { req, res }) => {
           version: 'v2',
         };
 
-        await run.processStream({ messages: formattedMessages }, config, {
-          callbacks: {
-            [Callback.TOOL_ERROR]: (graph, error, toolId) => {
-              logger.error(`[Responses API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+        await invokeWithModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, () =>
+          run.processStream({ messages: formattedMessages }, config, {
+            callbacks: {
+              [Callback.TOOL_ERROR]: (graph, error, toolId) => {
+                logger.error(`[Responses API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+              },
             },
-          },
-        });
+          }),
+        );
 
         // Record token usage against balance
         const balanceConfig = getBalanceConfig(appConfig);
@@ -1424,9 +1427,12 @@ const executeResponse = async (envelope, { req, res }) => {
               user: userId,
               conversationId,
               collectedUsage,
+              moduleCode: 'agent',
+              actionCode: 'general',
               context: 'message',
               messageId: responseId,
               capabilityHubRunId: responseId,
+              clientRequestId: req.validatedClientRequestId,
               balance: balanceConfig,
               transactions: transactionsConfig,
               model: primaryConfig.model || agent.model_parameters?.model,
@@ -1637,13 +1643,15 @@ const executeResponse = async (envelope, { req, res }) => {
           version: 'v2',
         };
 
-        await run.processStream({ messages: formattedMessages }, config, {
-          callbacks: {
-            [Callback.TOOL_ERROR]: (graph, error, toolId) => {
-              logger.error(`[Responses API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+        await invokeWithModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, () =>
+          run.processStream({ messages: formattedMessages }, config, {
+            callbacks: {
+              [Callback.TOOL_ERROR]: (graph, error, toolId) => {
+                logger.error(`[Responses API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+              },
             },
-          },
-        });
+          }),
+        );
 
         // Record token usage against balance
         const balanceConfig = getBalanceConfig(appConfig);
@@ -1666,9 +1674,12 @@ const executeResponse = async (envelope, { req, res }) => {
               user: userId,
               conversationId,
               collectedUsage,
+              moduleCode: 'agent',
+              actionCode: 'general',
               context: 'message',
               messageId: responseId,
               capabilityHubRunId: responseId,
+              clientRequestId: req.validatedClientRequestId,
               balance: balanceConfig,
               transactions: transactionsConfig,
               model: primaryConfig.model || agent.model_parameters?.model,

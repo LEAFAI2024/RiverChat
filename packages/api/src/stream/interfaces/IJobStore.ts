@@ -805,7 +805,15 @@ export interface ParkedSteerClaim {
  */
 export interface UsageMetadata {
   /** Logical usage bucket for accounting/reporting. Defaults to model response usage. */
-  usage_type?: 'message' | 'summarization' | 'subagent' | 'sequential';
+  usage_type?:
+    | 'message'
+    | 'title'
+    | 'summarization'
+    | 'subagent'
+    | 'sequential'
+    | 'activity-label'
+    | 'activity-phase'
+    | 'reasoning-label';
   /** Total input tokens (prompt tokens) */
   input_tokens?: number;
   /** Total output tokens (completion tokens) */
@@ -816,10 +824,14 @@ export interface UsageMetadata {
   model?: string;
   /** Provider identifier that generated this usage */
   provider?: string;
+  /** Provider/runtime run identity for this model call (distinct from the Capability Hub run). */
+  runId?: string;
+  /** Per-run usage event sequence, used to distinguish identical model calls. */
+  seq?: number;
   /** Agent that produced this usage (graph agent id / subagent agent id). Lets
    *  multi-endpoint graphs price each call with its own endpoint token config. */
   agentId?: string;
-  /** Authoritative display cost attached by the host before durable child persistence. */
+  /** Configured-rate USD estimate attached by the host; this is not a provider invoice. */
   cost?: number;
   /**
    * OpenAI-style cache token details.

@@ -156,6 +156,7 @@ jest.mock('nanoid', () => ({
 }));
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     debug: jest.fn(),
     info: jest.fn(),
@@ -217,6 +218,8 @@ jest.mock('@librechat/api', () => ({
   }),
   createTerminalRunErrorObserver: (...args) =>
     jest.requireActual('@librechat/api').createTerminalRunErrorObserver(...args),
+  invokeWithModelUsageSource: (...args) =>
+    jest.requireActual('@librechat/api').invokeWithModelUsageSource(...args),
   applyContextToAgent: (...args) => mockApplyContextToAgent(...args),
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
   buildInlineMemoryContext: (...args) => mockBuildInlineMemoryContext(...args),

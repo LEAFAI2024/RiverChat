@@ -16,11 +16,31 @@ export interface ITransaction extends Document {
   readTokens?: number;
   messageId?: string;
   capabilityHubRunId?: string;
+  clientRequestId?: string;
+  modelCallRunId?: string;
+  modelCallSeq?: number;
+  provider?: string;
+  /** Server-owned model-call source; absent on historical rows. */
+  moduleCode?: string;
+  /** Server-owned model-call action; absent on historical rows. */
+  actionCode?: string;
+  usage_type?: string;
+  estimatedCallCostUsd?: number;
+  costBasis?: 'configured_rate_estimate' | 'unpriced';
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;
   groupId?: string;
   groupScopeType?: 'single' | 'multi';
+  /** Server-owned Capability Hub identifier; absent on legacy/unclassified usage. */
+  capabilityId?: string;
+  /** Unique server-side identity of one invocation of that capability. */
+  capabilityExecutionId?: string;
+  /** Correlates transaction rows produced by one server-side operation. */
+  operationId?: string;
+  /** Optional business object identity for per-document/task/work-order cost analysis. */
+  subjectType?: string;
+  subjectId?: string;
 }
 
 const transactionSchema: Schema<ITransaction> = new Schema(
@@ -59,6 +79,15 @@ const transactionSchema: Schema<ITransaction> = new Schema(
     readTokens: { type: Number },
     messageId: { type: String },
     capabilityHubRunId: { type: String },
+    clientRequestId: { type: String },
+    modelCallRunId: { type: String },
+    modelCallSeq: { type: Number },
+    provider: { type: String },
+    moduleCode: { type: String, maxlength: 32, match: /^[a-z0-9][a-z0-9._-]{0,31}$/ },
+    actionCode: { type: String, maxlength: 32, match: /^[a-z0-9][a-z0-9._-]{0,31}$/ },
+    usage_type: { type: String },
+    estimatedCallCostUsd: { type: Number, min: 0 },
+    costBasis: { type: String, enum: ['configured_rate_estimate', 'unpriced'] },
     tenantId: {
       type: String,
       index: true,
@@ -71,6 +100,11 @@ const transactionSchema: Schema<ITransaction> = new Schema(
       type: String,
       enum: ['single', 'multi'],
     },
+    capabilityId: { type: String },
+    capabilityExecutionId: { type: String },
+    operationId: { type: String },
+    subjectType: { type: String },
+    subjectId: { type: String },
   },
   {
     timestamps: true,

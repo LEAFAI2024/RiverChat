@@ -36,6 +36,7 @@ const {
   extractManualSkills,
   createErrorResponse,
   recordCollectedUsage,
+  invokeWithModelUsageSource,
   createSubagentUsageSink,
   getTransactionsConfig,
   resolveAgentTokenConfig,
@@ -1176,13 +1177,15 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       };
 
       await completeOpenAIToolCalls(toolCallStream, async () => {
-        await run.processStream({ messages: formattedMessages }, config, {
-          callbacks: {
-            [Callback.TOOL_ERROR]: (graph, error, toolId) => {
-              logger.error(`[OpenAI API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+        await invokeWithModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, () =>
+          run.processStream({ messages: formattedMessages }, config, {
+            callbacks: {
+              [Callback.TOOL_ERROR]: (graph, error, toolId) => {
+                logger.error(`[OpenAI API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+              },
             },
-          },
-        });
+          }),
+        );
 
         // Record token usage against balance
         const balanceConfig = getBalanceConfig(appConfig);
@@ -1205,9 +1208,12 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
               user: userId,
               conversationId,
               collectedUsage,
+              moduleCode: 'agent',
+              actionCode: 'general',
               context: 'message',
               messageId: responseId,
               capabilityHubRunId: responseId,
+              clientRequestId: req.validatedClientRequestId,
               balance: balanceConfig,
               transactions: transactionsConfig,
               model: primaryConfig.model || agent.model_parameters?.model,

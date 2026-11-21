@@ -30,11 +30,7 @@ describe('OpenIM platform API client', () => {
       .mockResolvedValueOnce(
         response({
           errCode: 0,
-          data: {
-            serverMsgID: 'server-1',
-            clientMsgID,
-            sendTime: 1_700_000_000_000,
-          },
+          data: { serverMsgID: 'server-1', sendTime: 1_700_000_000_000 },
         }),
       );
 
@@ -67,6 +63,60 @@ describe('OpenIM platform API client', () => {
         content: { content: 'hello' },
       }),
     });
+  });
+
+  it('keeps the request client ID when OpenIM returns a different echo', async () => {
+    const clientMsgID = '47d66fb3-78ad-4582-bbc6-0c1f427d0240';
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(
+        response({ errCode: 0, data: { token: 'fixture-admin-token', expireTimeSeconds: 3600 } }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          errCode: 0,
+          data: {
+            serverMsgID: 'fixture-server-id',
+            clientMsgID: 'different-provider-echo',
+            sendTime: 1_700_000_000_000,
+          },
+        }),
+      );
+    await expect(
+      createOpenIMClient(config, fetchImpl).sendTextMessage!({
+        sendID: `rc_${'a'.repeat(32)}`,
+        recvID: `rc_${'b'.repeat(32)}`,
+        clientMsgID,
+        text: 'fixture only',
+      }),
+    ).resolves.toEqual({
+      serverMsgID: 'fixture-server-id',
+      clientMsgID,
+      sendTime: 1_700_000_000_000,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { errCode: 1, data: { serverMsgID: 'fixture-server-id', sendTime: 1_700_000_000_000 } },
+    { errCode: 0, data: { sendTime: 1_700_000_000_000 } },
+    { errCode: 0, data: { serverMsgID: 'fixture-server-id', sendTime: 1.5 } },
+  ])('rejects an unaccepted or malformed direct-message acknowledgement %#', async (ack) => {
+    const fetchImpl = jest
+      .fn()
+      .mockResolvedValueOnce(
+        response({ errCode: 0, data: { token: 'fixture-admin-token', expireTimeSeconds: 3600 } }),
+      )
+      .mockResolvedValueOnce(response(ack));
+    await expect(
+      createOpenIMClient(config, fetchImpl).sendTextMessage!({
+        sendID: `rc_${'a'.repeat(32)}`,
+        recvID: `rc_${'b'.repeat(32)}`,
+        clientMsgID: '47d66fb3-78ad-4582-bbc6-0c1f427d0240',
+        text: 'fixture only',
+      }),
+    ).rejects.toBeInstanceOf(OpenIMError);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
   it('requests force logout only after verifying RiverChat ownership for the target platform', async () => {

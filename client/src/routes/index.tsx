@@ -22,6 +22,7 @@ import RouteErrorBoundary from './RouteErrorBoundary';
 import MasterNewChatRoute from './MasterNewChatRoute';
 import FilesPage from '~/components/Leaf/Filex/Page';
 import { TasksWorkspace } from '~/components/Leaf';
+import AdminUsage from '~/components/Admin/Usage';
 import Notebook from '~/components/Leaf/Notebook';
 import Contacts from '~/components/Leaf/Contacts';
 import Workspace from '~/components/Workspace';
@@ -169,6 +170,10 @@ export const router = createBrowserRouter(
                 {
                   path: 'admin/errors',
                   element: <AdminErrorLogs />,
+                },
+                {
+                  path: 'admin/usage',
+                  element: <AdminUsage />,
                 },
                 {
                   index: true,

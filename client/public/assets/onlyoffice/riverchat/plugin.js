@@ -9,6 +9,13 @@
   var selectionTimer = null;
   var selectionPolling = false;
   var selectionSnapshot = null;
+  var documentSelectionReady = false;
+  var documentSelectionFresh = false;
+  var documentSelectionGeneration = 0;
+  var documentSelectionInitPromise = Promise.resolve();
+  var documentTargetChangedDuringInit = false;
+  var documentTargetListenerAttached = false;
+  var activeEditorType = null;
   var spreadsheetSnapshot = null;
   var captureRevision = 0;
   var status = document.getElementById('status');
@@ -88,7 +95,7 @@
       var command = event.data;
       if (command && command.type === 'capture' && typeof command.requestId === 'string') {
         clearTimeout(timer);
-        void capture(++captureRevision, command.requestId);
+        void captureRequest(command.requestId);
         return;
       }
       if (!command || command.type !== 'apply' || typeof command.requestId !== 'string') return;
@@ -122,7 +129,7 @@
     });
   }
 
-  function applyText(command) {
+  async function applyText(command) {
     if (
       typeof command.text !== 'string' ||
       command.text.length === 0 ||
@@ -133,6 +140,7 @@
     }
     var target = command.target;
     var editorType = window.Asc.plugin.info.editorType;
+    if (editorType !== 'cell') await documentSelectionInitPromise;
     if (
       !target ||
       !Number.isSafeInteger(target.captureRevision) ||
@@ -523,27 +531,122 @@
     }
   }
 
-  async function checkDocumentSelection() {
-    if (selectionPolling) return;
+  async function checkDocumentSelection(generation) {
+    if (generation !== documentSelectionGeneration || selectionPolling || !documentSelectionReady)
+      return;
     selectionPolling = true;
     var revision = captureRevision;
     try {
       var type = await selectionType();
+      if (generation !== documentSelectionGeneration) return;
       var selected = type === 'text' ? await selectedText() : '';
+      if (generation !== documentSelectionGeneration) return;
       var snapshot = type + '\u0000' + selected;
       if (selectionSnapshot === null) {
         selectionSnapshot = snapshot;
-        if (selected) scheduleCapture();
       } else if (snapshot !== selectionSnapshot) {
         selectionSnapshot = snapshot;
+        documentSelectionFresh = true;
         if (revision === captureRevision) scheduleCapture();
       }
     } catch (error) {
       // Keep the last known selection; editor events can still trigger a fresh read.
     } finally {
-      selectionPolling = false;
+      if (generation === documentSelectionGeneration) selectionPolling = false;
     }
   }
+
+  async function initializeDocumentSelection(generation) {
+    try {
+      var type = await selectionType();
+      if (generation !== documentSelectionGeneration) return;
+      var selected = type === 'text' ? await selectedText() : '';
+      if (generation !== documentSelectionGeneration) return;
+      selectionSnapshot = type + '\u0000' + selected;
+    } catch (error) {
+      // The first editor read is only a baseline; the next poll or user action can retry it.
+    }
+    if (generation !== documentSelectionGeneration) return;
+    documentSelectionReady = true;
+    documentSelectionFresh = documentTargetChangedDuringInit;
+    selectionTimer = setInterval(function () {
+      void checkDocumentSelection(generation);
+    }, 400);
+  }
+
+  function onDocumentTargetPositionChanged(generation) {
+    if (generation !== documentSelectionGeneration) return;
+    if (!documentSelectionReady) {
+      documentTargetChangedDuringInit = true;
+      return;
+    }
+    documentSelectionFresh = true;
+    void checkDocumentSelection(generation);
+    scheduleCapture();
+  }
+
+  async function captureRequest(requestId) {
+    var editorType = window.Asc.plugin.info.editorType;
+    var requestPort = bridgePort;
+    var generation = documentSelectionGeneration;
+    if (editorType !== 'cell') await documentSelectionInitPromise;
+    if (!requestPort || bridgePort !== requestPort || generation !== documentSelectionGeneration)
+      return;
+    await capture(++captureRevision, requestId);
+  }
+
+  function detachEditorEvents() {
+    if (activeEditorType === 'cell') {
+      window.Asc.plugin.detachEditorEvent('onExternalMouseUp');
+      window.Asc.plugin.detachEditorEvent('onChangeCurrentSheet');
+      window.Asc.plugin.detachEditorEvent('onClick');
+    } else if (activeEditorType) {
+      window.Asc.plugin.detachEditorEvent('onExternalMouseUp');
+      if (documentTargetListenerAttached) {
+        window.Asc.plugin.detachEditorEvent('onTargetPositionChanged');
+      }
+    }
+    documentTargetListenerAttached = false;
+    activeEditorType = null;
+  }
+
+  window.Asc.plugin.init = function () {
+    clearTimeout(timer);
+    clearInterval(selectionTimer);
+    detachEditorEvents();
+    if (bridgePort) bridgePort.close();
+    bridgePort = null;
+    captureRevision += 1;
+    documentSelectionGeneration += 1;
+    var generation = documentSelectionGeneration;
+    documentSelectionReady = false;
+    documentSelectionFresh = false;
+    documentTargetChangedDuringInit = false;
+    selectionSnapshot = null;
+    selectionPolling = false;
+    options = getOptions();
+    var editorType = window.Asc.plugin.info.editorType;
+    activeEditorType = editorType;
+    if (editorType === 'cell') {
+      connectBridge();
+      scheduleCapture();
+      selectionTimer = setInterval(checkSpreadsheetSelection, 750);
+      window.Asc.plugin.attachEditorEvent('onExternalMouseUp', scheduleCapture);
+      window.Asc.plugin.attachEditorEvent('onChangeCurrentSheet', scheduleCapture);
+      window.Asc.plugin.attachEditorEvent('onClick', scheduleCapture);
+    } else {
+      window.Asc.plugin.attachEditorEvent('onExternalMouseUp', function () {
+        void checkDocumentSelection(generation);
+      });
+      window.Asc.plugin.attachEditorEvent('onTargetPositionChanged', function () {
+        onDocumentTargetPositionChanged(generation);
+      });
+      documentTargetListenerAttached = true;
+      documentSelectionInitPromise = initializeDocumentSelection(generation);
+      connectBridge();
+      return documentSelectionInitPromise;
+    }
+  };
 
   function wholeDocumentText() {
     return new Promise(function (resolve, reject) {
@@ -600,7 +703,7 @@
         return;
       }
 
-      var selected = await completeSelectedText();
+      var selected = documentSelectionFresh ? await completeSelectedText() : '';
       var selectedTruncated = selected.length > 9000;
       var documentText = '';
       var isWholeDocumentTruncated = false;
@@ -679,39 +782,17 @@
     }
   }
 
-  window.Asc.plugin.init = function () {
-    options = getOptions();
-    connectBridge();
-    var editorType = window.Asc.plugin.info.editorType;
-    if (editorType === 'cell') {
-      scheduleCapture();
-      selectionTimer = setInterval(checkSpreadsheetSelection, 750);
-      window.Asc.plugin.attachEditorEvent('onExternalMouseUp', scheduleCapture);
-      window.Asc.plugin.attachEditorEvent('onChangeCurrentSheet', scheduleCapture);
-      window.Asc.plugin.attachEditorEvent('onClick', scheduleCapture);
-    } else {
-      // This event fires when the document selection/caret target changes, including a drag.
-      window.Asc.plugin.attachEditorEvent('onTargetPositionChanged', scheduleCapture);
-      window.Asc.plugin.attachEditorEvent('onExternalMouseUp', scheduleCapture);
-      selectionTimer = setInterval(checkDocumentSelection, 400);
-    }
-  };
-
   window.Asc.plugin.onDestroy = function () {
+    documentSelectionGeneration += 1;
+    documentSelectionReady = false;
+    documentSelectionFresh = false;
     captureRevision += 1;
     clearTimeout(timer);
     clearInterval(selectionTimer);
+    selectionTimer = null;
     if (bridgePort) bridgePort.close();
     bridgePort = null;
-    var editorType = window.Asc.plugin.info.editorType;
-    if (editorType === 'cell') {
-      window.Asc.plugin.detachEditorEvent('onExternalMouseUp');
-      window.Asc.plugin.detachEditorEvent('onChangeCurrentSheet');
-      window.Asc.plugin.detachEditorEvent('onClick');
-    } else {
-      window.Asc.plugin.detachEditorEvent('onTargetPositionChanged');
-      window.Asc.plugin.detachEditorEvent('onExternalMouseUp');
-    }
+    detachEditorEvents();
   };
 
   window.Asc.plugin.button = function () {};

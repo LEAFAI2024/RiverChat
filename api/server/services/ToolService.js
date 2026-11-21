@@ -380,6 +380,8 @@ const processVisionRequest = async (client, currentAction) => {
       model: client.req.body.model,
       conversationId: (client.responseMessage ?? client.finalMessage).conversationId,
       ...completion.usage,
+      moduleCode: 'chat.vision',
+      actionCode: 'vision.inspect',
       transactions: getTransactionsConfig(client.req.config),
     });
   }

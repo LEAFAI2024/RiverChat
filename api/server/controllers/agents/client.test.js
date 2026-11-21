@@ -3,6 +3,10 @@ const mockCaptureAgentCheckpointGeneration = jest.fn();
 const mockDeleteAgentCheckpoint = jest.fn();
 const mockIsHITLEnabled = jest.fn().mockReturnValue(false);
 const mockRecordCollectedUsage = jest.fn();
+const mockCreateMetadataAggregator = jest.fn(() => ({
+  handleLLMEnd: jest.fn(),
+  collected: [],
+}));
 const mockDetachedUsageRecorder = jest.fn();
 const mockCreateDetachedSubagentUsageRecorder = jest.fn(() => mockDetachedUsageRecorder);
 const mockGetAgentCheckpointer = jest.fn();
@@ -188,18 +192,25 @@ describe('AgentClient code approval persistence', () => {
         environmentId: 'terra-vm',
         environmentType: 'attached',
         codeEnvironmentConfigSchema: {
-          permissions: { fileWrite: { allowed: ['allow', 'ask'], default: 'ask' } },
+          permissions: {
+            fileWrite: { allowed: ['allow', 'ask'], default: 'ask' },
+          },
         },
       },
     };
     const write = turnWrite(noWorkspaceClient({ requested: 'acceptEdits', agent }));
-    expect(write.endpointOptions).toMatchObject({ codeApprovalMode: 'acceptEdits' });
+    expect(write.endpointOptions).toMatchObject({
+      codeApprovalMode: 'acceptEdits',
+    });
     expect(write.preservedFields).toEqual([]);
   });
 
   it('still rejects a value that is not an approval mode without a workspace', () => {
     expect(() =>
-      noWorkspaceClient({ requested: 'unrestricted', stored: 'fullAccess' }).getSaveOptions(),
+      noWorkspaceClient({
+        requested: 'unrestricted',
+        stored: 'fullAccess',
+      }).getSaveOptions(),
     ).toThrow('not permitted');
   });
 
@@ -220,10 +231,18 @@ describe('AgentClient code approval persistence', () => {
       ],
     };
     expect(() =>
-      noWorkspaceClient({ requested: 'fullAccess', stored: 'fullAccess', agent }).getSaveOptions(),
+      noWorkspaceClient({
+        requested: 'fullAccess',
+        stored: 'fullAccess',
+        agent,
+      }).getSaveOptions(),
     ).toThrow('not permitted');
     expect(
-      noWorkspaceClient({ requested: 'ask', stored: 'fullAccess', agent }).getSaveOptions(),
+      noWorkspaceClient({
+        requested: 'ask',
+        stored: 'fullAccess',
+        agent,
+      }).getSaveOptions(),
     ).toMatchObject({ codeApprovalMode: 'ask' });
   });
 
@@ -306,10 +325,7 @@ function deferred() {
 
 jest.mock('@librechat/agents', () => ({
   ...jest.requireActual('@librechat/agents'),
-  createMetadataAggregator: () => ({
-    handleLLMEnd: jest.fn(),
-    collected: [],
-  }),
+  createMetadataAggregator: (...args) => mockCreateMetadataAggregator(...args),
   formatAgentMessages: (...args) => mockFormatAgentMessages(...args),
 }));
 
@@ -417,7 +433,11 @@ describe('AgentClient - event actor history adapter', () => {
         contextFingerprint: fingerprint,
         skillManifest,
         discoveredToolNames: ['deferred_tool'],
-        summary: { text: 'Earlier compacted context.', tokenCount: 12, version: 1 },
+        summary: {
+          text: 'Earlier compacted context.',
+          tokenCount: 12,
+          version: 1,
+        },
         contextMeta: { calibrationRatio: 1.25, encoding: 'o200k_base' },
         compactionSemanticIndex,
       }),
@@ -450,7 +470,10 @@ describe('AgentClient - event actor history adapter', () => {
       tokenCount: 12,
       version: 1,
     });
-    expect(client.contextMeta).toEqual({ calibrationRatio: 1.25, encoding: 'o200k_base' });
+    expect(client.contextMeta).toEqual({
+      calibrationRatio: 1.25,
+      encoding: 'o200k_base',
+    });
     expect(client.compactionSemanticIndexSnapshot).toEqual({
       entries: compactionSemanticIndex.entries,
       providedEntryCount: 1,
@@ -483,7 +506,12 @@ describe('AgentClient - event actor history adapter', () => {
       {
         id: 'agent-1',
         manualSkillPrimes: [
-          { _id: 'skill-1', name: 'analysis', version: 3, body: 'Analyze carefully.' },
+          {
+            _id: 'skill-1',
+            name: 'analysis',
+            version: 3,
+            body: 'Analyze carefully.',
+          },
         ],
       },
     ];
@@ -509,19 +537,31 @@ describe('AgentClient - event actor history adapter', () => {
       {
         id: 'root-agent',
         alwaysApplySkillPrimes: [
-          { _id: 'root-skill', name: 'root-skill', version: 1, body: 'Root instructions.' },
+          {
+            _id: 'root-skill',
+            name: 'root-skill',
+            version: 1,
+            body: 'Root instructions.',
+          },
         ],
       },
       {
         id: 'child-agent',
         alwaysApplySkillPrimes: [
-          { _id: 'child-skill', name: 'child-skill', version: 1, body: 'Child instructions.' },
+          {
+            _id: 'child-skill',
+            name: 'child-skill',
+            version: 1,
+            body: 'Child instructions.',
+          },
         ],
       },
     ];
     client.getEventActorContext = jest.fn().mockResolvedValue({ fingerprint });
 
-    const context = await client.prepareEventActorContext({ contextFingerprint: fingerprint });
+    const context = await client.prepareEventActorContext({
+      contextFingerprint: fingerprint,
+    });
 
     expect(context.checkpointMessageOverlay.messages).toEqual([
       expect.objectContaining({
@@ -532,7 +572,9 @@ describe('AgentClient - event actor history adapter', () => {
     expect(context.checkpointMessageOverlay.messages).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          additional_kwargs: expect.objectContaining({ skillName: 'child-skill' }),
+          additional_kwargs: expect.objectContaining({
+            skillName: 'child-skill',
+          }),
         }),
       ]),
     );
@@ -546,14 +588,21 @@ describe('AgentClient - event actor history adapter', () => {
       {
         id: 'child-agent',
         manualSkillPrimes: [
-          { _id: 'child-skill', name: 'child-skill', version: 1, body: 'Child instructions.' },
+          {
+            _id: 'child-skill',
+            name: 'child-skill',
+            version: 1,
+            body: 'Child instructions.',
+          },
         ],
       },
     ];
     client.getEventActorAgents = jest.fn(() => []);
     client.getEventActorMemorySnapshots = jest.fn().mockResolvedValue([]);
 
-    await expect(client.getEventActorContext()).resolves.toMatchObject({ skillManifest: [] });
+    await expect(client.getEventActorContext()).resolves.toMatchObject({
+      skillManifest: [],
+    });
   });
 
   it('captures the latest run summary and pruning calibration in continuation state', async () => {
@@ -585,7 +634,10 @@ describe('AgentClient - event actor history adapter', () => {
 
   it('fingerprints agents reachable only through nested subagent graphs', () => {
     const graphMember = { id: 'graph-member' };
-    const graphMetadata = { id: 'graph-metadata', configId: 'graph-metadata-v2' };
+    const graphMetadata = {
+      id: 'graph-metadata',
+      configId: 'graph-metadata-v2',
+    };
     const lazy = {
       id: 'lazy',
       configId: 'lazy-config-v2',
@@ -597,7 +649,9 @@ describe('AgentClient - event actor history adapter', () => {
       subagentGraphConfigs: [{ memberConfigs: [graphMember] }],
     };
     const client = Object.create(AgentClient.prototype);
-    client.options = { agent: { id: 'primary', subagentAgentConfigs: [nested] } };
+    client.options = {
+      agent: { id: 'primary', subagentAgentConfigs: [nested] },
+    };
     client.agentConfigs = new Map([['parallel', { id: 'parallel' }]]);
 
     expect(client.getEventActorAgents().map((agent) => agent.id)).toEqual([
@@ -824,7 +878,10 @@ describe('AgentClient - detached subagent usage', () => {
     client.responseMessageId = 'response-123';
     client.model = 'primary-model';
     client.options = {
-      req: { user: { id: 'request-user' } },
+      req: {
+        user: { id: 'request-user' },
+        validatedClientRequestId: 'validated-request-123',
+      },
       agent: { model_parameters: { model: 'fallback-model' } },
       endpointTokenConfig: { input: 3, output: 4 },
       endpointTokenConfigByAgentId: new Map([['agent-child', childTokenConfig]]),
@@ -865,8 +922,11 @@ describe('AgentClient - detached subagent usage', () => {
     expect(billing).toEqual({
       user: 'user-123',
       conversationId: 'conversation-123',
+      moduleCode: 'agent',
+      actionCode: 'subagent',
       model: 'primary-model',
       messageId: 'response-123',
+      clientRequestId: 'validated-request-123',
       balance,
       transactions,
       endpointTokenConfig: { input: 3, output: 4 },
@@ -874,6 +934,39 @@ describe('AgentClient - detached subagent usage', () => {
     });
     expect(billing.endpointTokenConfigByAgentId.get('agent-child')).toBe(childTokenConfig);
     expect(mockDetachedUsageRecorder).toHaveBeenCalledWith(usage);
+  });
+});
+
+describe('AgentClient - usage request attribution', () => {
+  it('passes the validated request id into batched usage accounting', async () => {
+    mockRecordCollectedUsage.mockClear();
+    const client = Object.create(AgentClient.prototype);
+    client.user = 'user-123';
+    client.conversationId = 'conversation-123';
+    client.responseMessageId = 'response-123';
+    client.model = 'primary-model';
+    client.options = {
+      req: {
+        user: { id: 'request-user' },
+        validatedClientRequestId: 'validated-request-456',
+      },
+      agent: { model_parameters: { model: 'fallback-model' } },
+      endpointTokenConfig: { input: 1, output: 2 },
+      endpointTokenConfigByAgentId: new Map(),
+      capabilityHubRunId: 'generation-job-123',
+    };
+
+    await client.recordCollectedUsage({
+      collectedUsage: [{ input_tokens: 100, output_tokens: 20, model: 'primary-model' }],
+    });
+
+    expect(mockRecordCollectedUsage).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        clientRequestId: 'validated-request-456',
+        capabilityHubRunId: 'generation-job-123',
+      }),
+    );
   });
 });
 
@@ -902,7 +995,10 @@ describe('AgentClient - subagent parent persistence', () => {
 
   it('registers the parent user-message write before detached child dispatch can proceed', async () => {
     const userMessagePromise = Promise.resolve({
-      message: { messageId: 'parent-user-message', conversationId: 'parent-conversation' },
+      message: {
+        messageId: 'parent-user-message',
+        conversationId: 'parent-conversation',
+      },
     });
     const registerParentPersistence = jest.fn();
     const upstreamGetReqData = jest.fn();
@@ -920,7 +1016,9 @@ describe('AgentClient - subagent parent persistence', () => {
       },
     };
 
-    await client.sendMessage('Start the parent turn.', { getReqData: upstreamGetReqData });
+    await client.sendMessage('Start the parent turn.', {
+      getReqData: upstreamGetReqData,
+    });
 
     expect(upstreamGetReqData).toHaveBeenCalledWith({ userMessagePromise });
     expect(registerParentPersistence).toHaveBeenCalledWith(
@@ -936,7 +1034,11 @@ describe('AgentClient - label settlement', () => {
     const client = Object.create(AgentClient.prototype);
     const first = deferred();
     const trailing = deferred();
-    const scope = { closed: false, abort: new AbortController(), detach: jest.fn() };
+    const scope = {
+      closed: false,
+      abort: new AbortController(),
+      detach: jest.fn(),
+    };
     client.activityLabelScopes = [scope];
     client.pendingActivityLabelFills = [
       first.promise.finally(() => {
@@ -1040,7 +1142,10 @@ describe('AgentClient - interrupt discovery persistence', () => {
   beforeEach(async () => {
     mockHasDurableAgentInterruptCheckpoint.mockClear();
     await GenerationJobManager.destroy();
-    GenerationJobManager.configure({ ...createStreamServices(), cleanupOnComplete: false });
+    GenerationJobManager.configure({
+      ...createStreamServices(),
+      cleanupOnComplete: false,
+    });
     GenerationJobManager.initialize();
   });
 
@@ -1103,7 +1208,11 @@ describe('AgentClient - interrupt discovery persistence', () => {
     });
 
     await expect(
-      client.publishStagedApproval({ version: 1, suspensionId: 'signed-suspension', attempt: 0 }),
+      client.publishStagedApproval({
+        version: 1,
+        suspensionId: 'signed-suspension',
+        attempt: 0,
+      }),
     ).resolves.toBe(true);
     await expect(GenerationJobManager.getJobStatus(streamId)).resolves.toBe('requires_action');
     await expect(GenerationJobManager.getJob(streamId)).resolves.toMatchObject({
@@ -1115,7 +1224,9 @@ describe('AgentClient - interrupt discovery persistence', () => {
         },
       },
     });
-    expect(client.pendingApproval).toMatchObject({ actionId: expect.any(String) });
+    expect(client.pendingApproval).toMatchObject({
+      actionId: expect.any(String),
+    });
     expect(client.pendingRequestReleased).toBeFalsy();
 
     await client.exposePendingApproval();
@@ -1229,7 +1340,11 @@ describe('AgentClient - interrupt discovery persistence', () => {
           payload: {
             type: 'tool_approval',
             action_requests: [
-              { name: 'bash_tool', arguments: { command: 'git status' }, tool_call_id: 'tc1' },
+              {
+                name: 'bash_tool',
+                arguments: { command: 'git status' },
+                tool_call_id: 'tc1',
+              },
             ],
             review_configs: [
               {
@@ -1307,7 +1422,12 @@ describe('AgentClient - interrupt discovery persistence', () => {
         getFadingTier: () => ({ ...fading, latched: true }),
         getFadingTiers: () => ({
           'agent-123': { ...fading, latched: true },
-          'agent-worker': { v: 1, budgetTokens: 8_000, masked: false, latched: true },
+          'agent-worker': {
+            v: 1,
+            budgetTokens: 8_000,
+            masked: false,
+            latched: true,
+          },
         }),
       },
       streamId,
@@ -1497,7 +1617,9 @@ describe('AgentClient - interrupt discovery persistence', () => {
     ratio = 1.25;
     await contextUsageSink.onSnapshot();
     await expect(GenerationJobManager.getJob(streamId)).resolves.toMatchObject({
-      metadata: { contextMeta: { calibrationRatio: 1.25, encoding: client.getEncoding() } },
+      metadata: {
+        contextMeta: { calibrationRatio: 1.25, encoding: client.getEncoding() },
+      },
     });
 
     ratio = 1;
@@ -1505,7 +1627,9 @@ describe('AgentClient - interrupt discovery persistence', () => {
     await contextUsageSink.onSnapshot();
     expect(updateMetadata).toHaveBeenCalledTimes(2);
     await expect(GenerationJobManager.getJob(streamId)).resolves.toMatchObject({
-      metadata: { contextMeta: { calibrationRatio: 1, encoding: client.getEncoding() } },
+      metadata: {
+        contextMeta: { calibrationRatio: 1, encoding: client.getEncoding() },
+      },
     });
     updateMetadata.mockRestore();
   });
@@ -1638,7 +1762,11 @@ describe('AgentClient - interrupt discovery persistence', () => {
     const client = new AgentClient({
       req: {
         user: { id: 'user-123' },
-        body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123', isTemporary: true },
+        body: {
+          endpoint: EModelEndpoint.agents,
+          agent_id: 'agent-123',
+          isTemporary: true,
+        },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
         _resumableStreamId: streamId,
       },
@@ -1707,7 +1835,11 @@ describe('AgentClient - interrupt discovery persistence', () => {
     const client = new AgentClient({
       req: {
         user: { id: 'user-123' },
-        body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123', isTemporary: true },
+        body: {
+          endpoint: EModelEndpoint.agents,
+          agent_id: 'agent-123',
+          isTemporary: true,
+        },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
         _resumableStreamId: streamId,
       },
@@ -1841,7 +1973,11 @@ describe('AgentClient - interrupt discovery persistence', () => {
     const client = new AgentClient({
       req: {
         user: { id: 'user-123' },
-        body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123', isTemporary: true },
+        body: {
+          endpoint: EModelEndpoint.agents,
+          agent_id: 'agent-123',
+          isTemporary: true,
+        },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
         _resumableStreamId: streamId,
       },
@@ -1888,7 +2024,11 @@ describe('AgentClient - interrupt discovery persistence', () => {
       req: {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
-        config: { endpoints: { [EModelEndpoint.agents]: { checkpointer: { ttl: 3600 } } } },
+        config: {
+          endpoints: {
+            [EModelEndpoint.agents]: { checkpointer: { ttl: 3600 } },
+          },
+        },
         _agentEventBindingRetention: {
           /** RetentionMode.ALL conversations are not temporary but still have a deadline. */
           isTemporary: false,
@@ -1938,7 +2078,11 @@ describe('AgentClient - interrupt discovery persistence', () => {
       req: {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
-        config: { endpoints: { [EModelEndpoint.agents]: { checkpointer: { ttl: 3600 } } } },
+        config: {
+          endpoints: {
+            [EModelEndpoint.agents]: { checkpointer: { ttl: 3600 } },
+          },
+        },
         _agentEventBindingRetention: {
           isTemporary: false,
           expiredAt: new Date(Date.now() - 1),
@@ -2122,7 +2266,10 @@ jest.mock('~/config', () => ({
 
 describe('AgentClient - applyHideSequentialOutputsFilter', () => {
   const textPart = (text) => ({ type: ContentTypes.TEXT, text });
-  const toolCallPart = (id) => ({ type: ContentTypes.TOOL_CALL, tool_call: { id } });
+  const toolCallPart = (id) => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: { id },
+  });
 
   it('keeps only the last non-label part + tool_call parts when filtering is on', () => {
     const ctx = {
@@ -2192,7 +2339,10 @@ describe('AgentClient - applyHideSequentialOutputsFilter', () => {
 
   it('is a no-op when hide_sequential_outputs is off', () => {
     const parts = [textPart('a'), textPart('b')];
-    const ctx = { options: { agent: { hide_sequential_outputs: false } }, contentParts: parts };
+    const ctx = {
+      options: { agent: { hide_sequential_outputs: false } },
+      contentParts: parts,
+    };
     AgentClient.prototype.applyHideSequentialOutputsFilter.call(ctx);
     expect(ctx.contentParts).toEqual([textPart('a'), textPart('b')]);
   });
@@ -2239,7 +2389,10 @@ describe('AgentClient - applyHideSequentialOutputsFilter', () => {
     contentParts[3] = phase;
     contentParts[4] = final;
     const previousParts = [...contentParts];
-    const ctx = { options: { agent: {} }, contentParts: [toolCall, phase, final] };
+    const ctx = {
+      options: { agent: {} },
+      contentParts: [toolCall, phase, final],
+    };
 
     expect(() =>
       AgentClient.prototype.rebaseActivityPhaseBounds.call(ctx, previousParts),
@@ -2286,9 +2439,17 @@ describe('AgentClient - applyHideSequentialOutputsFilter', () => {
       activity_label_type: 'phase',
       activity_start_index: 0,
     };
-    const final = { type: ContentTypes.TEXT, text: 'Final answer', phase: 'final_answer' };
+    const final = {
+      type: ContentTypes.TEXT,
+      text: 'Final answer',
+      phase: 'final_answer',
+    };
     const contentParts = [];
-    contentParts[1] = { type: ContentTypes.TEXT, text: '', phase: 'final_answer' };
+    contentParts[1] = {
+      type: ContentTypes.TEXT,
+      text: '',
+      phase: 'final_answer',
+    };
     contentParts[2] = firstLabel;
     contentParts[3] = secondTool;
     contentParts[4] = secondLabel;
@@ -2573,7 +2734,10 @@ describe('AgentClient - startup telemetry', () => {
       name: 'unresolved lazy review-gated child',
       tools: [{ name: 'read_file' }],
       lazySubagentConfigs: [
-        { id: 'lazy-agent', tool_options: { query_mcp_db: { approval_mode: 'always' } } },
+        {
+          id: 'lazy-agent',
+          tool_options: { query_mcp_db: { approval_mode: 'always' } },
+        },
       ],
     },
   ])(
@@ -2587,7 +2751,11 @@ describe('AgentClient - startup telemetry', () => {
           config: {
             endpoints: {
               [EModelEndpoint.agents]: {
-                toolApproval: { enabled: true, mode: 'bypass', agentModes: true },
+                toolApproval: {
+                  enabled: true,
+                  mode: 'bypass',
+                  agentModes: true,
+                },
               },
             },
           },
@@ -2810,7 +2978,9 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123', tenantId: 'stale-user-tenant' },
         body: {},
         config: {
-          endpoints: { [EModelEndpoint.agents]: { toolApproval: { enabled: true } } },
+          endpoints: {
+            [EModelEndpoint.agents]: { toolApproval: { enabled: true } },
+          },
         },
         _resumableStreamId: 'conversation-123',
       },
@@ -3013,7 +3183,10 @@ describe('AgentClient - startup telemetry', () => {
             tool_call: {
               id: 'search-1',
               name: 'search_docs',
-              args: JSON.stringify({ intent: 'Locate the cache implementation', query: 'cache' }),
+              args: JSON.stringify({
+                intent: 'Locate the cache implementation',
+                query: 'cache',
+              }),
               output: 'Found the implementation.',
               outcome: 'Located the cache implementation',
             },
@@ -3033,7 +3206,10 @@ describe('AgentClient - startup telemetry', () => {
             activity_start_index: 0,
             pending: false,
           },
-          { type: ContentTypes.TEXT, text: 'The cache is initialized in the request adapter.' },
+          {
+            type: ContentTypes.TEXT,
+            text: 'The cache is initialized in the request adapter.',
+          },
         ],
       },
     ];
@@ -3071,13 +3247,22 @@ describe('AgentClient - startup telemetry', () => {
     expect(providerShape(derived.messages)).toEqual(providerShape(legacyProjection.messages));
     expect(derived.compactionSemanticIndex).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ type: 'tool_intent', text: 'Locate the cache implementation' }),
+        expect.objectContaining({
+          type: 'tool_intent',
+          text: 'Locate the cache implementation',
+        }),
         expect.objectContaining({
           type: 'tool_outcome',
           text: 'Located the cache implementation',
         }),
-        expect.objectContaining({ type: 'reasoning_label', text: 'Checking cache ownership' }),
-        expect.objectContaining({ type: 'activity_phase', text: 'Mapped the cache request path' }),
+        expect.objectContaining({
+          type: 'reasoning_label',
+          text: 'Checking cache ownership',
+        }),
+        expect.objectContaining({
+          type: 'activity_phase',
+          text: 'Mapped the cache request path',
+        }),
       ]),
     );
   });
@@ -3141,7 +3326,13 @@ describe('AgentClient - startup telemetry', () => {
             pii: {
               fields: ['text'],
               starterPatterns: [],
-              customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE-BLOCK' }],
+              customPatterns: [
+                {
+                  id: 'private',
+                  label: 'private value',
+                  regex: 'PRIVATE-BLOCK',
+                },
+              ],
             },
           },
         },
@@ -3367,7 +3558,10 @@ describe('AgentClient - startup telemetry', () => {
     client.parentMessageId = 'parent-conversation-completed';
     client.recordCollectedUsage = jest.fn().mockResolvedValue();
 
-    await client.chatCompletion({ payload: [], abortController: new AbortController() });
+    await client.chatCompletion({
+      payload: [],
+      abortController: new AbortController(),
+    });
 
     expect(client.recordCollectedUsage).toHaveBeenCalledTimes(1);
     expect(client.recordCollectedUsage).toHaveBeenCalledWith(
@@ -3513,7 +3707,10 @@ describe('AgentClient - startup telemetry', () => {
         };
       });
       mockIsHITLEnabled.mockReturnValue(false);
-      const partial = { type: ContentTypes.TEXT, [ContentTypes.TEXT]: 'Partial findings' };
+      const partial = {
+        type: ContentTypes.TEXT,
+        [ContentTypes.TEXT]: 'Partial findings',
+      };
       const client = new AgentClient({
         req: {
           user: { id: 'user-123' },
@@ -3613,7 +3810,10 @@ describe('AgentClient - startup telemetry', () => {
     const { completion } = await client.sendCompletion([]);
 
     expect(completion).toEqual([
-      expect.objectContaining({ type: ContentTypes.ERROR, initiatedBy: 'user' }),
+      expect.objectContaining({
+        type: ContentTypes.ERROR,
+        initiatedBy: 'user',
+      }),
     ]);
   });
 
@@ -3941,7 +4141,10 @@ describe('AgentClient - startup telemetry', () => {
     client.eventActorInvocationId = 'event-2';
     client.eventActorContinuation = 'warm';
     client.eventActorDiscoveredToolNames = ['deferred_tool'];
-    client.eventActorSummary = { text: 'summary of earlier turns', tokenCount: 40 };
+    client.eventActorSummary = {
+      text: 'summary of earlier turns',
+      tokenCount: 40,
+    };
     client.contextMeta = {
       calibrationRatio: 1.25,
       encoding: client.getEncoding(),
@@ -4039,7 +4242,9 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: {
-          endpoints: { [EModelEndpoint.agents]: { toolApproval: { enabled: true } } },
+          endpoints: {
+            [EModelEndpoint.agents]: { toolApproval: { enabled: true } },
+          },
         },
         _resumableStreamId: 'conversation-123',
       },
@@ -4116,7 +4321,9 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: {
-          endpoints: { [EModelEndpoint.agents]: { toolApproval: { enabled: true } } },
+          endpoints: {
+            [EModelEndpoint.agents]: { toolApproval: { enabled: true } },
+          },
         },
         _resumableStreamId: 'conversation-123',
       },
@@ -4175,6 +4382,10 @@ describe('AgentClient - titleConvo', () => {
   beforeEach(() => {
     // Reset all mocks
     jest.clearAllMocks();
+    mockCreateMetadataAggregator.mockImplementation(() => ({
+      handleLLMEnd: jest.fn(),
+      collected: [],
+    }));
 
     // Mock run object
     mockRun = {
@@ -4240,7 +4451,10 @@ describe('AgentClient - titleConvo', () => {
       client.run = null;
 
       await expect(
-        client.titleConvo({ text: 'Test', abortController: new AbortController() }),
+        client.titleConvo({
+          text: 'Test',
+          abortController: new AbortController(),
+        }),
       ).rejects.toThrow('Run not initialized');
     });
 
@@ -4248,7 +4462,11 @@ describe('AgentClient - titleConvo', () => {
       client.run = null;
       const abortController = new AbortController();
 
-      const titlePromise = client.titleConvo({ text: 'Test', abortController, immediate: true });
+      const titlePromise = client.titleConvo({
+        text: 'Test',
+        abortController,
+        immediate: true,
+      });
 
       // Simulate `chatCompletion` assigning the run (client.js: `this.run = run`).
       client.run = mockRun;
@@ -4269,7 +4487,12 @@ describe('AgentClient - titleConvo', () => {
               fields: ['text'],
               starterPatterns: [],
               customPatterns: [
-                { id: 'email', label: 'Email', regex: 'alice@example\\.com', category: 'email' },
+                {
+                  id: 'email',
+                  label: 'Email',
+                  regex: 'alice@example\\.com',
+                  category: 'email',
+                },
               ],
             },
           },
@@ -4291,7 +4514,11 @@ describe('AgentClient - titleConvo', () => {
           isCreatedByUser: true,
         });
         const abortController = new AbortController();
-        const title = client.titleConvo({ text: message.text, abortController, immediate: true });
+        const title = client.titleConvo({
+          text: message.text,
+          abortController,
+          immediate: true,
+        });
         await new Promise((resolve) => setImmediate(resolve));
         expect(mockRun.generateTitle).not.toHaveBeenCalled();
         expect(client.recordCollectedUsage).not.toHaveBeenCalled();
@@ -4321,7 +4548,11 @@ describe('AgentClient - titleConvo', () => {
       client.contentParts = [{ type: 'text', text: 'Streaming response so far' }];
       const abortController = new AbortController();
 
-      await client.titleConvo({ text: 'Hello there', abortController, immediate: true });
+      await client.titleConvo({
+        text: 'Hello there',
+        abortController,
+        immediate: true,
+      });
 
       const call = mockRun.generateTitle.mock.calls[0][0];
       expect(call.contentParts).toEqual([]);
@@ -4406,11 +4637,17 @@ describe('AgentClient - titleConvo', () => {
       try {
         const req = {
           user: { id: 'user-123' },
-          body: { model: 'claude-sonnet-4-5', endpoint: EModelEndpoint.anthropic, key: null },
+          body: {
+            model: 'claude-sonnet-4-5',
+            endpoint: EModelEndpoint.anthropic,
+            key: null,
+          },
           config: {
             endpoints: {
               [EModelEndpoint.anthropic]: {
-                headers: { 'X-Conversation-Id': '{{LIBRECHAT_BODY_CONVERSATIONID}}' },
+                headers: {
+                  'X-Conversation-Id': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
+                },
               },
             },
           },
@@ -4421,14 +4658,22 @@ describe('AgentClient - titleConvo', () => {
           provider: EModelEndpoint.anthropic,
           model_parameters: { model: 'claude-sonnet-4-5' },
         };
-        const anthropicClient = new AgentClient({ req, res: {}, agent, endpointTokenConfig: {} });
+        const anthropicClient = new AgentClient({
+          req,
+          res: {},
+          agent,
+          endpointTokenConfig: {},
+        });
         anthropicClient.run = mockRun;
         anthropicClient.responseMessageId = 'response-123';
         anthropicClient.conversationId = 'convo-123';
         anthropicClient.contentParts = [{ type: 'text', text: 'Test content' }];
         anthropicClient.recordCollectedUsage = jest.fn().mockResolvedValue();
 
-        await anthropicClient.titleConvo({ text: 'Hello', abortController: new AbortController() });
+        await anthropicClient.titleConvo({
+          text: 'Hello',
+          abortController: new AbortController(),
+        });
 
         const defaultHeaders =
           mockRun.generateTitle.mock.calls[0][0].clientOptions?.clientOptions?.defaultHeaders;
@@ -4537,6 +4782,8 @@ describe('AgentClient - titleConvo', () => {
       expect(client.recordCollectedUsage).toHaveBeenCalledWith({
         model: 'gpt-3.5-turbo',
         context: 'title',
+        moduleCode: 'agent',
+        actionCode: 'title',
         collectedUsage: expect.any(Array),
         balance: {
           enabled: false,
@@ -4545,6 +4792,47 @@ describe('AgentClient - titleConvo', () => {
           enabled: true,
         },
         messageId: 'response-123',
+      });
+    });
+
+    it('preserves title call identity and category when recording usage', async () => {
+      mockCreateMetadataAggregator.mockImplementation(() => ({
+        handleLLMEnd: jest.fn(),
+        collected: [
+          {
+            provider: 'runtime-provider',
+            model: 'runtime-model',
+            runId: 'provider-run-123',
+            seq: 9,
+            usage: { prompt_tokens: 31, completion_tokens: 6 },
+          },
+          { usage_metadata: { input_tokens: 11, output_tokens: 3 } },
+        ],
+      }));
+
+      await client.titleConvo({
+        text: 'Title input',
+        abortController: new AbortController(),
+      });
+
+      const [{ collectedUsage }] = client.recordCollectedUsage.mock.calls[0];
+      expect(collectedUsage[0]).toMatchObject({
+        input_tokens: 31,
+        output_tokens: 6,
+        provider: 'runtime-provider',
+        model: 'runtime-model',
+        runId: 'provider-run-123',
+        seq: 9,
+        usage_type: 'title',
+      });
+      expect(collectedUsage[1]).toMatchObject({
+        input_tokens: 11,
+        output_tokens: 3,
+        provider: Providers.OPENAI,
+        model: 'gpt-3.5-turbo',
+        runId: expect.stringMatching(/^title:[\da-f-]+$/),
+        seq: 1,
+        usage_type: 'title',
       });
     });
 
@@ -5960,9 +6248,10 @@ describe('AgentClient - titleConvo', () => {
         },
       };
       mockRes = {};
-      mockAgent.deliveryRouting = jest
-        .requireActual('@librechat/api')
-        .resolveTurnDeliveryRouting({ agent: mockAgent, config: mockReq.config });
+      mockAgent.deliveryRouting = jest.requireActual('@librechat/api').resolveTurnDeliveryRouting({
+        agent: mockAgent,
+        config: mockReq.config,
+      });
 
       client = new AgentClient({
         req: mockReq,
@@ -6422,7 +6711,11 @@ describe('AgentClient - titleConvo', () => {
             fields: ['content_part'],
             starterPatterns: [],
             customPatterns: [
-              { id: 'private', label: 'private value', regex: 'PRIVATE-USER-STEER' },
+              {
+                id: 'private',
+                label: 'private value',
+                regex: 'PRIVATE-USER-STEER',
+              },
             ],
           },
         },
@@ -6657,7 +6950,13 @@ describe('AgentClient - titleConvo', () => {
       client.options.attachments = files;
       await expect(
         client.buildMessages(
-          [{ messageId: 'rejected-message', isCreatedByUser: true, text: 'Inspect files.' }],
+          [
+            {
+              messageId: 'rejected-message',
+              isCreatedByUser: true,
+              text: 'Inspect files.',
+            },
+          ],
           'rejected-message',
           {},
         ),
@@ -6696,7 +6995,11 @@ describe('AgentClient - titleConvo', () => {
       ]);
 
       expect(() => client.admitSteerAttachments(historical, 'rejected-steer')).toThrow(
-        expect.objectContaining({ limitType: 'count', observed: 11, limit: 10 }),
+        expect.objectContaining({
+          limitType: 'count',
+          observed: 11,
+          limit: 10,
+        }),
       );
       expect(client.turnHistoricalAttachmentIds.size).toBe(11);
       expect(client.turnSharedAttachmentFiles).toBe(historical);
@@ -6862,7 +7165,9 @@ describe('AgentClient - titleConvo', () => {
           },
         ]),
       ).resolves.toEqual([
-        expect.objectContaining({ attachments: expect.arrayContaining(artifacts) }),
+        expect.objectContaining({
+          attachments: expect.arrayContaining(artifacts),
+        }),
       ]);
     });
 
@@ -6948,7 +7253,9 @@ describe('AgentClient - titleConvo', () => {
 
     it('processes only endpoint-admitted current files plus tool-only passthrough files', async () => {
       mockReq.config.fileConfig = {
-        endpoints: { openAI: { fileSizeLimit: 1, supportedMimeTypes: ['^text/plain$'] } },
+        endpoints: {
+          openAI: { fileSizeLimit: 1, supportedMimeTypes: ['^text/plain$'] },
+        },
       };
       const oversized = {
         ...makeUploadedFile('oversized', 'oversized.png', 'image/png'),
@@ -7808,7 +8115,9 @@ describe('AgentClient - titleConvo', () => {
         'msg-1',
         {},
       );
-      const resolved = await descriptor.resolve({ signal: new AbortController().signal });
+      const resolved = await descriptor.resolve({
+        signal: new AbortController().signal,
+      });
 
       expect(resolved).toBe(resolvedChild);
       expect(resolvedChild.additional_instructions).toContain('Pure child private context');
@@ -7935,8 +8244,18 @@ describe('AgentClient - titleConvo', () => {
               fields: ['text', 'content_part'],
               starterPatterns: [],
               customPatterns: [
-                { id: 'email', label: 'Email', regex: 'alice@example\\.com', category: 'email' },
-                { id: 'hex', label: 'Credential', regex: '[a-f0-9]{32}', category: 'credential' },
+                {
+                  id: 'email',
+                  label: 'Email',
+                  regex: 'alice@example\\.com',
+                  category: 'email',
+                },
+                {
+                  id: 'hex',
+                  label: 'Credential',
+                  regex: '[a-f0-9]{32}',
+                  category: 'credential',
+                },
               ],
             },
           },
@@ -8111,12 +8430,20 @@ describe('AgentClient - titleConvo', () => {
               fields: ['text'],
               starterPatterns: [],
               customPatterns: [
-                { id: 'email', label: 'Email', regex: 'alice@example\\.com', category: 'email' },
+                {
+                  id: 'email',
+                  label: 'Email',
+                  regex: 'alice@example\\.com',
+                  category: 'email',
+                },
               ],
             },
           },
         };
-        mockReq.body = { text: 'Remember alice@example.com', clientRequestId: 'memory-private' };
+        mockReq.body = {
+          text: 'Remember alice@example.com',
+          clientRequestId: 'memory-private',
+        };
         mockReq.path = '/';
         api.createPrivateTextIngress({
           getFilters: () => filters,
@@ -8141,7 +8468,9 @@ describe('AgentClient - titleConvo', () => {
         } else if (outcome === 'failure') {
           await expect(api.getPrivateTextAdmission(mockReq, async () => ({}))()).rejects.toThrow();
         } else {
-          await api.getPrivateTextAdmission(mockReq, async () => ({ message }))();
+          await api.getPrivateTextAdmission(mockReq, async () => ({
+            message,
+          }))();
         }
         await extraction;
         expect(mockProcessMemory).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0);
@@ -8424,7 +8753,9 @@ describe('AgentClient - titleConvo', () => {
         createMessage('msg-1', null, 'First message', { addedConvo: false }),
         createMessage('msg-2', 'msg-1', 'Second message', { addedConvo: true }),
         createMessage('msg-3', 'msg-2', 'Third message', { addedConvo: true }),
-        createMessage('msg-4', 'msg-3', 'Fourth message', { addedConvo: false }),
+        createMessage('msg-4', 'msg-3', 'Fourth message', {
+          addedConvo: false,
+        }),
       ];
 
       const mapMethod = jest.fn((msg) => ({ ...msg, mapped: true }));
@@ -8449,7 +8780,9 @@ describe('AgentClient - titleConvo', () => {
     it('should not apply mapMethod when mapCondition returns false for all messages', () => {
       const messages = [
         createMessage('msg-1', null, 'First message', { addedConvo: false }),
-        createMessage('msg-2', 'msg-1', 'Second message', { addedConvo: false }),
+        createMessage('msg-2', 'msg-1', 'Second message', {
+          addedConvo: false,
+        }),
       ];
 
       const mapMethod = jest.fn((msg) => ({ ...msg, mapped: true }));
@@ -8490,10 +8823,19 @@ describe('AgentClient - titleConvo', () => {
 
     it('should handle mapCondition with complex logic', () => {
       const messages = [
-        createMessage('msg-1', null, 'User message', { isCreatedByUser: true, addedConvo: true }),
-        createMessage('msg-2', 'msg-1', 'Assistant response', { addedConvo: true }),
-        createMessage('msg-3', 'msg-2', 'Another user message', { isCreatedByUser: true }),
-        createMessage('msg-4', 'msg-3', 'Another response', { addedConvo: true }),
+        createMessage('msg-1', null, 'User message', {
+          isCreatedByUser: true,
+          addedConvo: true,
+        }),
+        createMessage('msg-2', 'msg-1', 'Assistant response', {
+          addedConvo: true,
+        }),
+        createMessage('msg-3', 'msg-2', 'Another user message', {
+          isCreatedByUser: true,
+        }),
+        createMessage('msg-4', 'msg-3', 'Another response', {
+          addedConvo: true,
+        }),
       ];
 
       const mapMethod = jest.fn((msg) => ({ ...msg, processed: true }));
@@ -8664,9 +9006,10 @@ describe('AgentClient - titleConvo', () => {
 
     it('should only pass memory context to the primary agent by default', async () => {
       const memoryContent = 'User prefers dark mode. User is a software developer.';
-      client.useMemory = jest
-        .fn()
-        .mockResolvedValue({ withKeys: memoryContent, withoutKeys: memoryContent });
+      client.useMemory = jest.fn().mockResolvedValue({
+        withKeys: memoryContent,
+        withoutKeys: memoryContent,
+      });
 
       const parallelAgent1 = {
         id: 'parallel-agent-1',
@@ -8833,7 +9176,9 @@ describe('AgentClient - titleConvo', () => {
       );
 
       expect(mockBuildAgentScopedContext).toHaveBeenCalledWith(
-        expect.objectContaining({ agentIds: ['primary-agent', 'graph-member'] }),
+        expect.objectContaining({
+          agentIds: ['primary-agent', 'graph-member'],
+        }),
       );
       expect(graphMember.additional_instructions).toContain('Graph member context');
       expect(client.agentConfigs).toEqual(new Map());
@@ -8885,21 +9230,26 @@ describe('AgentClient - titleConvo', () => {
         null,
         { instructions: 'Base instructions', additional_instructions: null },
       );
-      const resolved = await descriptor.resolve({ signal: new AbortController().signal });
+      const resolved = await descriptor.resolve({
+        signal: new AbortController().signal,
+      });
 
       expect(resolved).toBe(resolvedChild);
       expect(resolvedChild.additional_instructions).toContain('Lazy child context');
       expect(graphMember.additional_instructions).toContain('Lazy graph member context');
       expect(mockBuildAgentScopedContext).toHaveBeenLastCalledWith(
-        expect.objectContaining({ agentIds: ['lazy-child', 'lazy-graph-member'] }),
+        expect.objectContaining({
+          agentIds: ['lazy-child', 'lazy-graph-member'],
+        }),
       );
     });
 
     it('should pass memory context to parallel agents when automatic memory updates are enabled', async () => {
       const memoryContent = 'User prefers dark mode. User is a software developer.';
-      client.useMemory = jest
-        .fn()
-        .mockResolvedValue({ withKeys: memoryContent, withoutKeys: memoryContent });
+      client.useMemory = jest.fn().mockResolvedValue({
+        withKeys: memoryContent,
+        withoutKeys: memoryContent,
+      });
       mockReq.config.memory.agent = {
         enabled: true,
         id: 'memory-agent',
@@ -8970,9 +9320,10 @@ describe('AgentClient - titleConvo', () => {
 
     it('should handle parallel agents without existing instructions when memory stays primary-only', async () => {
       const memoryContent = 'User is a data scientist.';
-      client.useMemory = jest
-        .fn()
-        .mockResolvedValue({ withKeys: memoryContent, withoutKeys: memoryContent });
+      client.useMemory = jest.fn().mockResolvedValue({
+        withKeys: memoryContent,
+        withoutKeys: memoryContent,
+      });
 
       const parallelAgentNoInstructions = {
         id: 'parallel-agent-no-instructions',
@@ -9008,9 +9359,10 @@ describe('AgentClient - titleConvo', () => {
 
     it('should not modify agentConfigs when none exist', async () => {
       const memoryContent = 'User prefers concise responses.';
-      client.useMemory = jest
-        .fn()
-        .mockResolvedValue({ withKeys: memoryContent, withoutKeys: memoryContent });
+      client.useMemory = jest.fn().mockResolvedValue({
+        withKeys: memoryContent,
+        withoutKeys: memoryContent,
+      });
 
       client.agentConfigs = null;
 
@@ -9036,9 +9388,10 @@ describe('AgentClient - titleConvo', () => {
 
     it('should handle empty agentConfigs map', async () => {
       const memoryContent = 'User likes detailed explanations.';
-      client.useMemory = jest
-        .fn()
-        .mockResolvedValue({ withKeys: memoryContent, withoutKeys: memoryContent });
+      client.useMemory = jest.fn().mockResolvedValue({
+        withKeys: memoryContent,
+        withoutKeys: memoryContent,
+      });
 
       client.agentConfigs = new Map();
 
@@ -9145,7 +9498,10 @@ describe('AgentClient - titleConvo', () => {
     );
 
     it('skips the memory permission lookup when request config is missing', async () => {
-      client = new AgentClient({ ...mockOptions, req: { ...mockReq, config: undefined } });
+      client = new AgentClient({
+        ...mockOptions,
+        req: { ...mockReq, config: undefined },
+      });
 
       await expect(client.useMemory()).resolves.toBeUndefined();
 
@@ -9203,7 +9559,10 @@ describe('AgentClient - titleConvo', () => {
     it('passes the configured character limit to automatic memory processing', async () => {
       mockReq.config.memory.charLimit = 10;
       mockCheckAccess.mockResolvedValue(true);
-      mockInitializeAgent.mockResolvedValue({ ...mockAgent, provider: EModelEndpoint.openAI });
+      mockInitializeAgent.mockResolvedValue({
+        ...mockAgent,
+        provider: EModelEndpoint.openAI,
+      });
       mockCreateMemoryProcessor.mockResolvedValue([undefined, jest.fn()]);
       client = new AgentClient(mockOptions);
       client.conversationId = 'convo-123';
@@ -9327,7 +9686,10 @@ describe('AgentClient - titleConvo', () => {
       client.conversationId = 'convo-123';
       client.responseMessageId = 'response-123';
 
-      await expect(client.useMemory()).resolves.toEqual({ withKeys: '', withoutKeys: '' });
+      await expect(client.useMemory()).resolves.toEqual({
+        withKeys: '',
+        withoutKeys: '',
+      });
       expect(mockCreateMemoryProcessor).toHaveBeenCalledTimes(1);
       expect(client.processMemory).toBe(processMemory);
     });
@@ -9350,8 +9712,13 @@ describe('AgentClient - titleConvo', () => {
 
       const result = await client.useMemory();
 
-      expect(result).toEqual({ withKeys: 'food: likes pasta', withoutKeys: 'likes pasta' });
-      expect(mockGetFormattedMemories).toHaveBeenCalledWith({ userId: 'user-123' });
+      expect(result).toEqual({
+        withKeys: 'food: likes pasta',
+        withoutKeys: 'likes pasta',
+      });
+      expect(mockGetFormattedMemories).toHaveBeenCalledWith({
+        userId: 'user-123',
+      });
       expect(mockInitializeAgent).not.toHaveBeenCalled();
       expect(mockCreateMemoryProcessor).not.toHaveBeenCalled();
       expect(client.processMemory).toBeUndefined();
@@ -9376,7 +9743,9 @@ describe('AgentClient - titleConvo', () => {
       const result = await client.useMemory();
 
       expect(result).toEqual({ withKeys: '', withoutKeys: '' });
-      expect(mockGetFormattedMemories).toHaveBeenCalledWith({ userId: 'user-123' });
+      expect(mockGetFormattedMemories).toHaveBeenCalledWith({
+        userId: 'user-123',
+      });
       expect(mockInitializeAgent).not.toHaveBeenCalled();
       expect(mockCreateMemoryProcessor).not.toHaveBeenCalled();
       expect(client.processMemory).toBeUndefined();
@@ -9423,7 +9792,10 @@ describe('AgentClient - titleConvo', () => {
 
       const result = await client.useMemory();
 
-      expect(result).toEqual({ withKeys: 'tone: concise', withoutKeys: 'prefers concise answers' });
+      expect(result).toEqual({
+        withKeys: 'tone: concise',
+        withoutKeys: 'prefers concise answers',
+      });
       expect(mockLoadAgent).not.toHaveBeenCalled();
       expect(mockInitializeAgent).not.toHaveBeenCalled();
       expect(mockCreateMemoryProcessor).not.toHaveBeenCalled();
@@ -9446,7 +9818,9 @@ describe('AgentClient - titleConvo', () => {
       const result = await client.useMemory();
 
       expect(result).toBeUndefined();
-      expect(mockGetFormattedMemories).toHaveBeenCalledWith({ userId: 'user-123' });
+      expect(mockGetFormattedMemories).toHaveBeenCalledWith({
+        userId: 'user-123',
+      });
       expect(mockInitializeAgent).not.toHaveBeenCalled();
       expect(mockCreateMemoryProcessor).not.toHaveBeenCalled();
       expect(client.processMemory).toBeUndefined();
@@ -9566,8 +9940,14 @@ describe('AgentClient - finalizeSubagentContent', () => {
       ]);
       const client = makeClient(buffer);
       client.contentParts = [
-        { type: 'tool_call', tool_call: { id: 'unrelated', name: Constants.SUBAGENT } },
-        { type: 'tool_call', tool_call: { id: 'call_sub', name: Constants.SUBAGENT } },
+        {
+          type: 'tool_call',
+          tool_call: { id: 'unrelated', name: Constants.SUBAGENT },
+        },
+        {
+          type: 'tool_call',
+          tool_call: { id: 'call_sub', name: Constants.SUBAGENT },
+        },
       ];
       client.finalizeSubagentContent();
       expect(client.contentParts[0].tool_call.subagentIdentity).toBeUndefined();
@@ -9839,8 +10219,14 @@ describe('AgentClient - finalizeSubagentContent', () => {
     ]);
     const client = makeClient(buffer);
     client.contentParts = [
-      { type: 'tool_call', tool_call: { id: 'call_a', name: Constants.SUBAGENT, args: '{}' } },
-      { type: 'tool_call', tool_call: { id: 'call_b', name: Constants.SUBAGENT, args: '{}' } },
+      {
+        type: 'tool_call',
+        tool_call: { id: 'call_a', name: Constants.SUBAGENT, args: '{}' },
+      },
+      {
+        type: 'tool_call',
+        tool_call: { id: 'call_b', name: Constants.SUBAGENT, args: '{}' },
+      },
     ];
     client.finalizeSubagentContent();
     expect(client.contentParts[0].tool_call.subagent_content).toEqual([
@@ -10128,8 +10514,12 @@ describe('AgentClient - resumeCompletion content protection', () => {
       expect.objectContaining({
         tenantId: 'request-tenant',
         modelCallbacks: expect.arrayContaining([
-          expect.objectContaining({ name: 'librechat-model-bound-content-filter' }),
-          expect.objectContaining({ name: 'librechat-agent-attachment-memory' }),
+          expect.objectContaining({
+            name: 'librechat-model-bound-content-filter',
+          }),
+          expect.objectContaining({
+            name: 'librechat-agent-attachment-memory',
+          }),
         ]),
         compactionSemanticIndex: compactionSemanticIndex.entries,
       }),
@@ -10319,7 +10709,10 @@ describe('AgentClient - resumeCompletion content protection', () => {
       },
     ]);
     const resume = jest.fn().mockResolvedValue(undefined);
-    mockCreateRun.mockResolvedValue({ resume, getCalibrationRatio: jest.fn(() => 0) });
+    mockCreateRun.mockResolvedValue({
+      resume,
+      getCalibrationRatio: jest.fn(() => 0),
+    });
     const context = makeContext({
       files: {
         pii: {
@@ -10394,7 +10787,10 @@ describe('AgentClient - resumeCompletion content protection', () => {
       }),
     });
     const resume = jest.fn().mockResolvedValue(undefined);
-    mockCreateRun.mockResolvedValue({ resume, getCalibrationRatio: jest.fn(() => 0) });
+    mockCreateRun.mockResolvedValue({
+      resume,
+      getCalibrationRatio: jest.fn(() => 0),
+    });
     const context = makeContext(undefined);
     context.options.req.body.isTemporary = false;
     context.options.req.config.fileConfig = {
@@ -10427,7 +10823,10 @@ describe('AgentClient - resumeCompletion content protection', () => {
     });
     require('~/models').getFiles.mockResolvedValue([retainedFile]);
     const resume = jest.fn().mockResolvedValue(undefined);
-    mockCreateRun.mockResolvedValue({ resume, getCalibrationRatio: jest.fn(() => 0) });
+    mockCreateRun.mockResolvedValue({
+      resume,
+      getCalibrationRatio: jest.fn(() => 0),
+    });
     const context = makeContext(undefined);
     context.options.attachments = [retainedFile];
     context.options.req.config.fileConfig = { fileContextCharLimit: 1_000_000 };
@@ -10460,13 +10859,18 @@ describe('AgentClient - resumeCompletion content protection', () => {
     });
     require('~/models').getFiles.mockResolvedValue(historicalFiles);
     const resume = jest.fn().mockResolvedValue(undefined);
-    mockCreateRun.mockResolvedValue({ resume, getCalibrationRatio: jest.fn(() => 0) });
+    mockCreateRun.mockResolvedValue({
+      resume,
+      getCalibrationRatio: jest.fn(() => 0),
+    });
     const context = makeContext(undefined);
     context.options.req.config.fileConfig = {
       endpoints: { agents: { fileLimit: 10 } },
     };
 
-    await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+    await AgentClient.prototype.resumeCompletion.call(context, {
+      resumeValue: {},
+    });
 
     expect(mockCreateRun).toHaveBeenCalledTimes(1);
     expect(context.attachmentMemoryContext.attachments).toEqual([
@@ -10507,7 +10911,10 @@ describe('AgentClient - resumeCompletion content protection', () => {
     });
     require('~/models').getFiles.mockResolvedValue(checkpointFiles);
     const resume = jest.fn().mockResolvedValue(undefined);
-    mockCreateRun.mockResolvedValue({ resume, getCalibrationRatio: jest.fn(() => 0) });
+    mockCreateRun.mockResolvedValue({
+      resume,
+      getCalibrationRatio: jest.fn(() => 0),
+    });
     const context = makeContext(undefined);
     context.options.req.config.fileConfig = {
       endpoints: {
@@ -10550,8 +10957,20 @@ describe('AgentClient - resumeCompletion content protection', () => {
       [
         'secondary',
         [
-          { file_id: 'secondary-1', source: 'text', type: 'text/plain', text: 'one', bytes: 1 },
-          { file_id: 'secondary-2', source: 'text', type: 'text/plain', text: 'two', bytes: 1 },
+          {
+            file_id: 'secondary-1',
+            source: 'text',
+            type: 'text/plain',
+            text: 'one',
+            bytes: 1,
+          },
+          {
+            file_id: 'secondary-2',
+            source: 'text',
+            type: 'text/plain',
+            text: 'two',
+            bytes: 1,
+          },
         ],
       ],
     ]);
@@ -10574,7 +10993,10 @@ describe('AgentClient - resumeCompletion content protection', () => {
       }),
     });
     const resume = jest.fn().mockResolvedValue(undefined);
-    mockCreateRun.mockResolvedValue({ resume, getCalibrationRatio: jest.fn(() => 0) });
+    mockCreateRun.mockResolvedValue({
+      resume,
+      getCalibrationRatio: jest.fn(() => 0),
+    });
     const context = makeContext(undefined);
     context.options.agentContextAttachmentsByAgentId = new Map([
       [
@@ -10592,7 +11014,9 @@ describe('AgentClient - resumeCompletion content protection', () => {
       ],
     ]);
 
-    await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+    await AgentClient.prototype.resumeCompletion.call(context, {
+      resumeValue: {},
+    });
 
     expect(context.options.agent.additional_instructions).toContain('Resume-only private context');
     expect(mockCreateRun).toHaveBeenCalledTimes(1);
@@ -10735,7 +11159,9 @@ describe('AgentClient - resumeCompletion content protection', () => {
       getCalibrationRatio: jest.fn(() => 0),
     }));
 
-    const resumePromise = AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+    const resumePromise = AgentClient.prototype.resumeCompletion.call(context, {
+      resumeValue: {},
+    });
     for (
       let attempt = 0;
       attempt < 20 && mockBuildAgentScopedContext.mock.calls.length < 2;
@@ -10801,7 +11227,9 @@ describe('AgentClient - resumeCompletion content protection', () => {
       getCalibrationRatio: jest.fn(() => 0),
     }));
 
-    await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+    await AgentClient.prototype.resumeCompletion.call(context, {
+      resumeValue: {},
+    });
 
     expect(resolvedChild.additional_instructions).toContain('Lazy resume private context');
     expect(resolveLazy).toHaveBeenCalledTimes(1);
@@ -10989,7 +11417,9 @@ describe('AgentClient - resumeCompletion content protection', () => {
       },
     });
 
-    await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+    await AgentClient.prototype.resumeCompletion.call(context, {
+      resumeValue: {},
+    });
 
     expect(context.contentParts).toContainEqual({
       type: ContentTypes.ERROR,
@@ -11091,9 +11521,13 @@ describe('AgentClient - resumeCompletion content protection', () => {
 
       trackTerminalProviderError(Object.assign(new Error(explanation), { status: 400 }));
       const context = makeContext(undefined);
-      context.options.req.config.endpoints = { agents: { maxProviderErrorChars } };
+      context.options.req.config.endpoints = {
+        agents: { maxProviderErrorChars },
+      };
 
-      await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+      await AgentClient.prototype.resumeCompletion.call(context, {
+        resumeValue: {},
+      });
 
       expect(context.contentParts).toContainEqual({
         type: ContentTypes.ERROR,
@@ -11112,7 +11546,9 @@ describe('AgentClient - resumeCompletion content protection', () => {
         messages: { pii: { fields: ['text'], starterPatterns: ['email'] } },
       });
 
-      await AgentClient.prototype.resumeCompletion.call(protectedContext, { resumeValue: {} });
+      await AgentClient.prototype.resumeCompletion.call(protectedContext, {
+        resumeValue: {},
+      });
 
       expect(protectedContext.contentParts).toContainEqual({
         type: ContentTypes.ERROR,
@@ -11128,7 +11564,9 @@ describe('AgentClient - resumeCompletion content protection', () => {
     mockCreateRun.mockRejectedValue(new Error(providerMessage));
     const context = makeContext(undefined);
 
-    await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+    await AgentClient.prototype.resumeCompletion.call(context, {
+      resumeValue: {},
+    });
 
     expect(context.contentParts).toContainEqual({
       type: ContentTypes.ERROR,
@@ -11147,7 +11585,12 @@ describe('fading tier context meta', () => {
   it('carries valid fading tiers through event actor context', async () => {
     const client = Object.create(AgentClient.prototype);
     client.options = { req: { config: {} } };
-    const contextMeta = { calibrationRatio: 1.25, encoding: 'o200k_base', fading, fadingTiers };
+    const contextMeta = {
+      calibrationRatio: 1.25,
+      encoding: 'o200k_base',
+      fading,
+      fadingTiers,
+    };
     client.getEventActorContext = jest.fn().mockResolvedValue({
       fingerprint: 'fingerprint-1',
       skillManifest: [],
@@ -11176,7 +11619,10 @@ describe('fading tier context meta', () => {
         contextFingerprint: 'fingerprint-1',
         skillManifest: [],
         discoveredToolNames: [],
-        contextMeta: { calibrationRatio: 1.25, fading: { v: 1, budgetTokens: -5, masked: true } },
+        contextMeta: {
+          calibrationRatio: 1.25,
+          fading: { v: 1, budgetTokens: -5, masked: true },
+        },
       }),
     ).resolves.toBeUndefined();
     expect(client.getEventActorContext).not.toHaveBeenCalled();
@@ -11214,7 +11660,10 @@ describe('seedContextMeta', () => {
     client.seedContextMeta(contextMeta);
     expect(client.contextMeta).toEqual(contextMeta);
 
-    client.seedContextMeta({ calibrationRatio: 1.25, fading: { v: 1, budgetTokens: 0 } });
+    client.seedContextMeta({
+      calibrationRatio: 1.25,
+      fading: { v: 1, budgetTokens: 0 },
+    });
     expect(client.contextMeta).toBeUndefined();
 
     client.seedContextMeta(undefined);

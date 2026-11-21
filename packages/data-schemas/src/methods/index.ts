@@ -61,10 +61,7 @@ import {
   type OpenIDRefreshFlightMethods,
 } from './openidRefreshFlight';
 import { createResourceLockMethods, type ResourceLockMethods } from './resourceLock';
-import {
-  createOnlyOfficeSessionMethods,
-  type OnlyOfficeSessionMethods,
-} from './onlyOfficeSession';
+import { createOnlyOfficeSessionMethods, type OnlyOfficeSessionMethods } from './onlyOfficeSession';
 export {
   createMCPAuthorizationFenceRetryStorage,
   type MCPAuthorizationFenceRetryStorage,
@@ -303,6 +300,12 @@ import {
   type UsageMetricsDay,
   type UsageMetricsGroup,
   type UsageMetricsContext,
+  type UsageMetricsCapability,
+  type UsageMetricsCapabilityDay,
+  type UsageMetricsSubject,
+  type UsageMetricsCapabilityExecution,
+  type UsageMetricsModelCall,
+  type UsageMetricsModelCallJob,
   type UsageMetricsSnapshot,
 } from './usageMetrics';
 
@@ -740,7 +743,9 @@ export function createMethods(
     /* Config */
     ...createConfigMethods(mongoose),
     /* MCP authority proofs */
-    ...createMCPAuthorityMethods(mongoose, { getUserRoleDirectory: deps.getUserRoleDirectory }),
+    ...createMCPAuthorityMethods(mongoose, {
+      getUserRoleDirectory: deps.getUserRoleDirectory,
+    }),
     /* Insights */
     ...createInsightsMethods(mongoose),
     ...createUsageMetricsMethods(mongoose),
@@ -863,6 +868,12 @@ export type {
   UsageMetricsDay,
   UsageMetricsGroup,
   UsageMetricsContext,
+  UsageMetricsCapability,
+  UsageMetricsCapabilityDay,
+  UsageMetricsSubject,
+  UsageMetricsCapabilityExecution,
+  UsageMetricsModelCall,
+  UsageMetricsModelCallJob,
   UsageMetricsSnapshot,
   ContextMetricsMethods,
 };

@@ -110,6 +110,52 @@ describe('spendTokens', () => {
     expect(balance!.tokenCredits).toBeLessThan(10000); // Balance should be reduced
   });
 
+  it('stores one configured-rate estimate across prompt and completion rows', async () => {
+    const txData = {
+      user: userId,
+      conversationId: 'estimated-call-cost',
+      model: 'gpt-3.5-turbo',
+      context: 'test',
+      balance: { enabled: false },
+      transactions: { enabled: true },
+      estimatedCallCostUsd: 0.0025,
+      costBasis: 'configured_rate_estimate' as const,
+    };
+
+    await spendTokens(txData, { promptTokens: 100, completionTokens: 50 });
+
+    const transactions = await Transaction.find({ conversationId: 'estimated-call-cost' });
+    expect(transactions).toHaveLength(2);
+    const costRows = transactions.filter((transaction) => transaction.estimatedCallCostUsd != null);
+    expect(costRows).toHaveLength(1);
+    expect(transactions.every((transaction) => transaction.costBasis === 'configured_rate_estimate'))
+      .toBe(true);
+    expect(costRows[0]).toMatchObject({
+      tokenType: 'prompt',
+      estimatedCallCostUsd: 0.0025,
+      costBasis: 'configured_rate_estimate',
+    });
+  });
+
+  it('leaves transactions unpriced when no call estimate is available', async () => {
+    await spendTokens(
+      {
+        user: userId,
+        conversationId: 'unknown-call-cost',
+        model: 'unknown-provider-model',
+        balance: { enabled: false },
+        transactions: { enabled: true },
+        costBasis: 'unpriced',
+      },
+      { promptTokens: 100, completionTokens: 50 },
+    );
+
+    const transactions = await Transaction.find({ conversationId: 'unknown-call-cost' });
+    expect(transactions).toHaveLength(2);
+    expect(transactions.every((transaction) => transaction.estimatedCallCostUsd == null)).toBe(true);
+    expect(transactions.every((transaction) => transaction.costBasis === 'unpriced')).toBe(true);
+  });
+
   it('should handle zero completion tokens', async () => {
     // Create a balance for the user
     await Balance.create({
