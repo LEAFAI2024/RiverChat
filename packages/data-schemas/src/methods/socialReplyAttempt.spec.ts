@@ -69,3 +69,58 @@ it('allows only one attempt and does not reopen a sending or accepted delivery',
     await server.stop();
   }
 });
+
+it('exposes a sending route only to explicit receiver reconciliation', async () => {
+  const server = await MongoMemoryServer.create();
+  const db = new mongoose.Mongoose();
+  try {
+    await db.connect(server.getUri(), { autoIndex: false });
+    const methods = createSocialReplyAttemptMethods(
+      db,
+      async () => true,
+      async () => true,
+    );
+    const route = {
+      sourceConversationId: 'source',
+      targetConversationId: 'target',
+      responseMessageId: 'client-1',
+      senderAgentId: 'agent_master',
+      recipientAgentId: 'agent_staff',
+      leafSessionHash: 'a'.repeat(64),
+    };
+    const key = {
+      tenantId: 'tenant',
+      ownerUserId: 'owner',
+      deliveryId: 'openim:client-1',
+      requestHash: 'b'.repeat(64),
+      route,
+    };
+    await tenantStorage.run({ tenantId: 'tenant' }, async () => {
+      await methods.begin(key);
+      const selector = {
+        tenantId: 'tenant',
+        senderAgentId: route.senderAgentId,
+        recipientAgentId: route.recipientAgentId,
+        responseMessageId: route.responseMessageId,
+      };
+      expect(await methods.findRoute(selector)).toBeNull();
+      expect(await methods.findRoute(selector, true)).toMatchObject({ state: 'sending', route });
+      expect(
+        await methods.markAccepted({
+          tenantId: key.tenantId,
+          ownerUserId: key.ownerUserId,
+          deliveryId: key.deliveryId,
+          requestHash: key.requestHash,
+          messageId: 'server-1',
+        }),
+      ).toBe('accepted');
+      expect(await methods.findRoute(selector)).toMatchObject({
+        state: 'accepted',
+        messageId: 'server-1',
+      });
+    });
+  } finally {
+    await db.disconnect();
+    await server.stop();
+  }
+});

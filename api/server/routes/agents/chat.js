@@ -11,8 +11,8 @@ const {
   getSafeErrorMetadata,
   createHubAgentChatSendPort,
   resolveHubAgentSenderId,
-  createOpenIMAgentChatSendPort,
-  resolveOpenIMAgentSenderId,
+  createDirectMessageHandler,
+  savePrivateTextMessage,
   getConfiguredSocialTenantId,
 } = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
@@ -30,7 +30,14 @@ const AgentController = require('~/server/controllers/agents/request');
 const ResumeController = require('~/server/controllers/agents/resume');
 const addTitle = require('~/server/services/Endpoints/agents/title');
 const workspace = require('~/server/controllers/workspace');
-const { getFiles, getRoleByName, getAgents } = require('~/models');
+const {
+  getFiles,
+  getRoleByName,
+  getAgents,
+  getMessages,
+  saveMessage,
+  saveDirectMessageInput,
+} = require('~/models');
 const socialAgents = require('~/server/services/socialAgents');
 
 const router = express.Router();
@@ -111,41 +118,43 @@ router.use(checkAgentAccess);
 router.use(checkAgentResourceAccess);
 router.use(validateConvoAccess);
 router.use(guardSubagentThreadTurn);
+router.use(
+  createDirectMessageHandler({
+    enabled: process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true',
+    tenantId: getConfiguredSocialTenantId(process.env),
+    findAgentsByName: (name) =>
+      getAgents(
+        { name, tenantId: getConfiguredSocialTenantId(process.env) },
+        { id: 1, name: 1, tenantId: 1 },
+      ),
+    getAgentTenantId: async (id) => {
+      const [agent] = await getAgents(
+        { id, tenantId: getConfiguredSocialTenantId(process.env) },
+        { tenantId: 1 },
+      );
+      return agent?.tenantId;
+    },
+    authorize: (req, id, permission) =>
+      authorizeAgentResource(
+        req,
+        id,
+        permission === 'edit' ? PermissionBits.EDIT : PermissionBits.VIEW,
+      ),
+    send: socialAgents.sendOpenIMChatMessage,
+    getMessages,
+    saveMessage,
+    reserveStatus: (context, message) => saveMessage(context, message, { insertOnly: true }),
+    saveUserMessage: (req, message) =>
+      savePrivateTextMessage(saveDirectMessageInput, req, { userId: req.user.id }, message, {
+        insertOnly: true,
+      }),
+    claim: (userId, key, conversationId) =>
+      GenerationJobManager.claimGeneration(userId, key, key, conversationId, 2),
+  }),
+);
 router.use(buildEndpointOption);
 if (process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true') {
   router.use((req, res, next) => {
-    const dmSenderAgentId = resolveOpenIMAgentSenderId({
-      provider: req.user?.provider,
-      isMasterConversation: res.locals?.leafMasterConversation === true,
-      masterAgentId: res.locals?.leafMasterAgentId,
-    });
-    if (
-      req._isSocialAgentTrigger !== true &&
-      typeof dmSenderAgentId === 'string' &&
-      typeof req.body?.messageId === 'string' &&
-      req.body.messageId.trim() !== ''
-    ) {
-      const tenantId = getConfiguredSocialTenantId(process.env);
-      res.locals.leafOpenIMAgentSendAgentId = dmSenderAgentId;
-      res.locals.leafOpenIMAgentSendPort = createOpenIMAgentChatSendPort({
-        tenantId,
-        senderAgentId: dmSenderAgentId,
-        turnId: req.body.messageId,
-        isSocialAgentTrigger: false,
-        getAgentTenantId: async (agentId) => {
-          const [agent] = await getAgents({ id: agentId, tenantId }, { tenantId: 1 });
-          return agent?.tenantId;
-        },
-        findAgentsByName: (name) => getAgents({ name, tenantId }, { id: 1, name: 1, tenantId: 1 }),
-        authorizeAgentResource: (agentId, permission) =>
-          authorizeAgentResource(
-            req,
-            agentId,
-            permission === 'edit' ? PermissionBits.EDIT : PermissionBits.VIEW,
-          ),
-        send: (message) => socialAgents.sendOpenIMDirectMessage(message),
-      });
-    }
     const senderAgentId = resolveHubAgentSenderId({
       provider: req.user?.provider,
       isMasterConversation: res.locals?.leafMasterConversation === true,

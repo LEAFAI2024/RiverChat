@@ -1,3 +1,9 @@
+export {
+  createDirectChatDelivery,
+  toDirectPeer,
+  createDirectRecipientAuthorizer,
+} from './social/directDelivery';
+export { createDirectMessageHandler } from './social/dm';
 export * from './app';
 export * from './acl/accessControlService';
 export * from './acl/insightsPermissions';
@@ -36,7 +42,7 @@ export { createOpenIMAgentReceiverSupervisor } from './social/openIMAgentReceive
 export {
   createOpenIMAgentChatSendPort,
   resolveOpenIMAgentSenderId,
-} from './social/openIMAgentSendTool';
+} from './social/openIMAgentSend';
 export { createOpenIMClient } from './social/openim';
 export { createAgentTriggerEnvelope } from './agents/triggers/envelope';
 export {

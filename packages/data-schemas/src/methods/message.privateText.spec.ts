@@ -417,3 +417,29 @@ it.each(['saveMessage', 'updateMessage', 'bulkSaveMessages'] as const)(
     });
   },
 );
+
+it('inserts a private DM source without replacing an existing encrypted message', async () => {
+  await tenant('tenant-a', async () => {
+    const messageId = uuid();
+    const first = {
+      messageId,
+      conversationId: uuid(),
+      text: '#DM Staff Agent\nhello',
+      isCreatedByUser: true,
+    };
+    const metadata = { privateText: { envelope: 'v1:original', revision: 'original' } };
+    const created = await methods.saveDirectMessageInput({ userId: 'owner' }, first, metadata);
+    expect(created?.privateText).toBe('v1:original');
+    const repeated = await methods.saveDirectMessageInput(
+      { userId: 'owner' },
+      { ...first, conversationId: uuid(), text: 'changed' },
+      { privateText: { envelope: 'v1:changed', revision: 'changed' } },
+    );
+    expect(repeated).toMatchObject({
+      conversationId: first.conversationId,
+      text: first.text,
+      privateText: 'v1:original',
+      privacyRevision: 'original',
+    });
+  });
+});

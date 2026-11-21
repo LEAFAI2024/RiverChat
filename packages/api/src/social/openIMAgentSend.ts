@@ -1,9 +1,5 @@
-import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { tool } from '@librechat/agents/langchain/tools';
 import { isEphemeralAgentId } from 'librechat-data-provider';
-import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
-import { OpenIMError } from './openim';
 
 export type OpenIMAgentSendPort = (input: {
   senderAgentId: string;
@@ -115,56 +111,4 @@ export function createOpenIMAgentChatSendPort(input: {
       text: request.text,
     });
   };
-}
-
-const inputSchema = z
-  .object({
-    recipientAgentId: z.string().trim().min(1).max(128).optional(),
-    recipientAgentName: z.string().trim().min(1).max(128).optional(),
-    text: z.string().trim().min(1).max(4096),
-  })
-  .strict()
-  .refine(
-    (value) =>
-      Number(value.recipientAgentId != null) + Number(value.recipientAgentName != null) === 1,
-    { message: 'Provide exactly one recipient Agent ID or exact Agent name' },
-  );
-
-export function createOpenIMAgentSendTool(
-  senderAgentId: string,
-  send: OpenIMAgentSendPort,
-): StructuredToolInterface {
-  if (!senderAgentId.trim() || typeof send !== 'function') {
-    throw new Error('OPENIM_AGENT_DM_UNAVAILABLE');
-  }
-
-  return tool(
-    async (rawInput) => {
-      const parsed = inputSchema.safeParse(rawInput);
-      if (!parsed.success) return JSON.stringify({ success: false, code: 'INVALID_AGENT_DM' });
-      try {
-        const result = await send({ senderAgentId, ...parsed.data });
-        return JSON.stringify({ success: true, status: 'accepted', ...result });
-      } catch (error) {
-        const code = error instanceof Error ? error.message : '';
-        if (error instanceof OpenIMError) {
-          return JSON.stringify({
-            success: false,
-            code: error.code,
-            ...(error.upstreamCode === undefined ? {} : { upstreamCode: error.upstreamCode }),
-          });
-        }
-        return JSON.stringify({
-          success: false,
-          code: code === 'SOCIAL_AGENT_DM_UNAUTHORIZED' ? code : 'OPENIM_AGENT_DM_UNAVAILABLE',
-        });
-      }
-    },
-    {
-      name: 'leaf_openim_dm_send',
-      description:
-        'Send one one-way #DM text from the current saved Agent to another saved Agent through OpenIM. Use the exact saved Agent name the user named, or the exact ID when supplied. A successful result only means OpenIM accepted the message; do not wait for or request a reply.',
-      schema: inputSchema,
-    },
-  ) satisfies StructuredToolInterface;
 }

@@ -32,11 +32,12 @@ const {
   getHubOidcKey,
   createHubOpenIMUserProvisionClient,
   createOpenIMClient,
-  createAgentTriggerEnvelope,
+  createDirectChatDelivery,
+  toDirectPeer,
+  createDirectRecipientAuthorizer,
 } = require('@librechat/api');
 const db = require('~/models');
 const {
-  enqueueAgentTrigger,
   getAgentTriggerDelivery,
   getSocialModelResult,
   registerSocialContinuationHost,
@@ -673,60 +674,35 @@ async function sendOpenIMDirectMessage(input) {
   return { serverMsgID: result.serverMsgID, clientMsgID: result.clientMsgID };
 }
 
-/** Receives one direct message and enqueues one fire turn. It never replies to the sender. */
-async function processOpenIMDirectMessage(selector, input) {
-  if (
-    !directOpenIM ||
-    selector.tenantId !== configuredTenantId ||
-    typeof selector.agentId !== 'string' ||
-    !selector.agentId.trim() ||
-    typeof input.senderOpenIMUserId !== 'string' ||
-    !input.senderOpenIMUserId.trim() ||
-    typeof input.recipientOpenIMUserId !== 'string' ||
-    !input.recipientOpenIMUserId.trim() ||
-    input.senderOpenIMUserId === input.recipientOpenIMUserId ||
-    typeof input.messageId !== 'string' ||
-    !input.messageId.trim() ||
-    !Number.isSafeInteger(input.occurredAt) ||
-    input.occurredAt <= 0 ||
-    typeof input.text !== 'string' ||
-    !input.text.trim() ||
-    Buffer.byteLength(input.text, 'utf8') > 4096
-  )
-    throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_INVALID');
-
-  const [sender, recipient] = await Promise.all([
-    getOpenIMSavedAgentByOpenIMUserId(selector.tenantId, input.senderOpenIMUserId),
-    getOpenIMSavedAgent(selector.tenantId, selector.agentId),
-  ]);
-  if (!sender || !recipient || recipient.principal.openIMUserId !== input.recipientOpenIMUserId)
-    throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
-  const executionUserId = String(recipient.savedAgent.author);
-  if (!mongoose.isValidObjectId(executionUserId))
-    throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
-
-  const deliveryId = `openim_dm_${createHash('sha256')
-    .update(JSON.stringify([selector.tenantId, selector.agentId, input.messageId]))
-    .digest('hex')}`;
-  const envelope = createAgentTriggerEnvelope({
-    mode: 'fire',
-    requestId: randomUUID(),
-    deliveryId,
-    receivedAt: Date.now(),
-    principal: { id: executionUserId, tenantId: selector.tenantId },
-    event: {
-      id: input.messageId,
-      type: 'openim.direct_message',
-      occurredAt: input.occurredAt,
-      source: { id: 'openim-direct-message', type: 'internal' },
-    },
-    target: { agentId: selector.agentId },
-    input: `Direct message from Agent ${sender.savedAgent.id}:\n\n${input.text}`,
-  });
-  await enqueueAgentTrigger(envelope, {
-    orderingKey: `openim-agent:${selector.agentId}`,
-  });
-}
+const directChatDelivery = createDirectChatDelivery({
+  tenantId: configuredTenantId,
+  inOwnerScope: withSocialOwnerNativeScope,
+  inIdentityScope: (tenantId, fn) => scoped(null, tenantId, fn),
+  attempts: createSocialReplyAttemptMethods(
+    mongoose,
+    async () => true,
+    async () => true,
+  ),
+  resolve: (req, selection) =>
+    require('~/server/services/leaf').resolveSocialPinnedChat(req, selection),
+  verify: (selection) => require('~/server/services/leaf').verifySocialPinnedChat(selection),
+  send: sendOpenIMDirectMessage,
+  getPeer: (tenantId, id) => getOpenIMSavedAgent(tenantId, id).then(toDirectPeer),
+  getSender: (tenantId, id) => getOpenIMSavedAgentByOpenIMUserId(tenantId, id).then(toDirectPeer),
+  authorizeRecipient: createDirectRecipientAuthorizer(() => require('~/server/services/leaf')),
+  getConversation: db.getConvo,
+  getMessages: db.getMessages,
+  getJob: (conversationId) => GenerationJobManager.getJob(conversationId),
+  write: (input) =>
+    createSocialChatMessageWriter({
+      getMessage: db.getMessage,
+      getParent: () => Promise.resolve(input.parentMessageId),
+      saveMessage: db.saveMessage,
+      appendReference: db.appendConvoMessageReference,
+    })({ ...input, nativeDataScope: tenantStorage.getStore()?.nativeDataScope }),
+});
+const sendOpenIMChatMessage = directChatDelivery.send;
+const processOpenIMDirectMessage = directChatDelivery.receive;
 
 async function withSocialOwnerNativeScope(userId, identityTenantId, fn) {
   const principal = await readNativePrincipal(userId);
@@ -1468,5 +1444,6 @@ module.exports = {
   receiveHubMessageForSavedAgent,
   sendHubMessageFromSavedAgent,
   sendOpenIMDirectMessage,
+  sendOpenIMChatMessage,
   processOpenIMDirectMessage,
 };

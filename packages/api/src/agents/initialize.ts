@@ -70,7 +70,6 @@ import type { CalendarCapabilityAction } from '../leaf/capabilities/catalog';
 import type { SkillContentInput } from '../protection/adapters/submissions';
 import type { PersonalContactAssistantPort } from './personalContactTools';
 import type { LeafCapabilityHubPort } from '../leaf/capabilities/catalog';
-import type { OpenIMAgentSendPort } from '../social/openIMAgentSendTool';
 import type { WhatsAppActionPort } from '../leaf/whatsapp/action-tools';
 import type { RepositoryInstructionSource } from '../code/instructions';
 import type { CommunityToolPort } from '../leaf/work/community-tools';
@@ -161,7 +160,6 @@ import { requireRequestCapabilityScope } from '../leaf/capabilities/request';
 import { createPrivateEmailCapabilities } from '../leaf/email/capabilities';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
-import { createOpenIMAgentSendTool } from '../social/openIMAgentSendTool';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { hasConsumedActionApproval } from '../actionGovernance/approval';
 import { ASK_USER_QUESTION_TOOL_NAME } from './hitl/askUserQuestionTool';
@@ -2661,25 +2659,6 @@ export async function initializeAgent(
         'Use the available RiverChat personal Calendar tool that matches the requested action. For a full count or complete list over a time range, follow every nextCursor until none remains; never report a partial page as a total. Ask for missing dates, times, timezone, event ID, or revision instead of guessing. Update and delete must use the exact event revision returned by Calendar. Calendar events are personal and separate from Tasks and Work Orders.',
       );
     }
-    const openIMAgentSendPort = res.locals?.leafOpenIMAgentSendPort as
-      | OpenIMAgentSendPort
-      | undefined;
-    const openIMAgentSendAgentId = res.locals?.leafOpenIMAgentSendAgentId;
-    if (
-      typeof openIMAgentSendPort === 'function' &&
-      typeof openIMAgentSendAgentId === 'string' &&
-      openIMAgentSendAgentId.trim() !== '' &&
-      req?.user?.provider === 'leaf' &&
-      typeof agent.id === 'string' &&
-      openIMAgentSendAgentId === agent.id &&
-      (req as Request & { _isSocialAgentTrigger?: boolean })._isSocialAgentTrigger !== true
-    ) {
-      workTools.push(createOpenIMAgentSendTool(agent.id, openIMAgentSendPort));
-      appendAdditionalInstructions(
-        agent,
-        'For a direct one-way Agent chat message (#DM), use leaf_openim_dm_send to send text through OpenIM. It does not use Capability Hub and does not request a reply. Use the exact saved Agent name the user specified; ask if the recipient is ambiguous. Report only whether OpenIM accepted the message.',
-      );
-    }
     const messengerHubSendPort = res.locals?.leafMessengerHubSendPort as
       | HubAgentSendPort
       | undefined;
@@ -2996,7 +2975,6 @@ export async function initializeAgent(
       ...privateEmailExecutionTools,
       ...personalContactExecutionTools,
       ...calendarExecutionTools,
-      ...structuredTools.filter((tool) => tool.name === 'leaf_openim_dm_send'),
     ]);
     toolRegistry = discovery.registry;
     toolDefinitions = discovery.definitions;

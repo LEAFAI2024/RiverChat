@@ -1,0 +1,132 @@
+import type { Request } from 'express';
+import { createDirectChatDelivery } from './directDelivery';
+
+function setup() {
+  let attempt: Parameters<
+    Parameters<typeof createDirectChatDelivery>[0]['attempts']['begin']
+  >[0] & { state: string; messageId?: string };
+  const write = jest.fn().mockResolvedValue(undefined);
+  const rawSend = jest.fn().mockResolvedValue({ serverMsgID: 'server-1', clientMsgID: 'client-1' });
+  const getJob = jest.fn().mockResolvedValue(undefined);
+  const verify = jest.fn().mockResolvedValue(true);
+  const authorizeRecipient = jest.fn().mockResolvedValue(true);
+  const delivery = createDirectChatDelivery({
+    tenantId: 'tenant-1',
+    inOwnerScope: (_owner, _tenant, fn) => fn(),
+    inIdentityScope: (_tenant, fn) => fn(),
+    attempts: {
+      begin: async (value) => {
+        attempt = { ...value, state: 'sending' };
+        return 'started';
+      },
+      markAccepted: async (value) => {
+        attempt.state = 'accepted';
+        attempt.messageId = value.messageId;
+        return 'accepted';
+      },
+      findRoute: async () => attempt,
+    },
+    resolve: async () => ({
+      userId: 'actual-user',
+      conversationId: 'original-staff-chat',
+      sessionHash: 'hash',
+    }),
+    verify,
+    send: rawSend,
+    getPeer: async () => ({
+      agentId: 'agent_staff',
+      openIMUserId: 'im-staff',
+      name: 'Staff Agent',
+    }),
+    getSender: async () => ({ agentId: 'agent_master', openIMUserId: 'im-master', name: 'Master' }),
+    authorizeRecipient,
+    getConversation: async () => ({ user: 'actual-user', agent_id: 'agent_staff' }),
+    getMessages: async () => [],
+    getJob,
+    write,
+  });
+  const send = () =>
+    delivery.send({ body: { conversationId: 'master-chat' } } as Request, {
+      tenantId: 'tenant-1',
+      senderAgentId: 'agent_master',
+      recipientAgentId: 'agent_staff',
+      clientMsgID: 'client-1',
+      text: 'Hello',
+    });
+  const receive = (text = 'Hello') =>
+    delivery.receive(
+      { tenantId: 'tenant-1', agentId: 'agent_staff' },
+      {
+        senderOpenIMUserId: 'im-master',
+        recipientOpenIMUserId: 'im-staff',
+        messageId: 'server-1',
+        clientMsgID: 'client-1',
+        text,
+      },
+    );
+  return { send, receive, rawSend, write, verify, authorizeRecipient, getJob };
+}
+it('stores send binding and receives in actual user pinned chat rather than author/new chat', async () => {
+  const s = setup();
+  await s.send();
+  await s.receive();
+  expect(s.write).toHaveBeenCalledWith(
+    expect.objectContaining({
+      userId: 'actual-user',
+      conversationId: 'original-staff-chat',
+      body: 'Hello',
+      sender: 'Master',
+    }),
+  );
+  expect(s.rawSend).toHaveBeenCalledTimes(1);
+});
+it('rejects a body that differs from the stored send', async () => {
+  const s = setup();
+  await s.send();
+  await expect(s.receive('changed')).rejects.toThrow('UNAUTHORIZED');
+  expect(s.write).not.toHaveBeenCalled();
+});
+it('rechecks pinned session binding at receipt', async () => {
+  const s = setup();
+  await s.send();
+  s.verify.mockResolvedValue(false);
+  await expect(s.receive()).rejects.toThrow('UNAUTHORIZED');
+  expect(s.write).not.toHaveBeenCalled();
+});
+it('rechecks recipient permission at receipt', async () => {
+  const s = setup();
+  await s.send();
+  s.authorizeRecipient.mockResolvedValue(false);
+  await expect(s.receive()).rejects.toThrow('UNAUTHORIZED');
+  expect(s.write).not.toHaveBeenCalled();
+});
+
+it('receives verified message before the sender marks acceptance', async () => {
+  const s = setup();
+  s.rawSend.mockImplementation(async () => {
+    await s.receive();
+    return { serverMsgID: 'server-1', clientMsgID: 'client-1' };
+  });
+  await s.send();
+  expect(s.write).toHaveBeenCalledTimes(1);
+});
+it('keeps received evidence if sender loses the HTTP result after OpenIM delivery', async () => {
+  const s = setup();
+  s.rawSend.mockImplementation(async () => {
+    await s.receive();
+    throw new Error('connection lost');
+  });
+  await expect(s.send()).rejects.toThrow('connection lost');
+  expect(s.write).toHaveBeenCalledTimes(1);
+});
+
+it('waits while a completed user turn still has terminal persistence pending', async () => {
+  const s = setup();
+  await s.send();
+  s.getJob.mockResolvedValue({
+    status: 'complete',
+    metadata: { terminalPersistencePending: true },
+  });
+  await expect(s.receive()).rejects.toThrow('SOCIAL_CHAT_BUSY');
+  expect(s.write).not.toHaveBeenCalled();
+});

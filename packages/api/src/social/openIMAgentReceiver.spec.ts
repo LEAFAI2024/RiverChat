@@ -188,6 +188,7 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
         senderOpenIMUserId: 'im-user-a',
         recipientOpenIMUserId: 'im-user-b',
         messageId: 'server-1',
+        clientMsgID: 'client-1',
         occurredAt: 1_700_000_000_000,
         text: 'hello',
       },

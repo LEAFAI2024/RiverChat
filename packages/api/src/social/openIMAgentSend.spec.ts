@@ -1,5 +1,4 @@
-import { createOpenIMAgentChatSendPort, createOpenIMAgentSendTool } from './openIMAgentSendTool';
-import { OpenIMError } from './openim';
+import { createOpenIMAgentChatSendPort } from './openIMAgentSend';
 
 describe('createOpenIMAgentChatSendPort', () => {
   it('resolves one exact saved Agent and checks both Agents before direct send', async () => {
@@ -61,19 +60,5 @@ describe('createOpenIMAgentChatSendPort', () => {
       }),
     ).rejects.toMatchObject({ message: 'SOCIAL_AGENT_DM_UNAUTHORIZED' });
     expect(send).not.toHaveBeenCalled();
-  });
-});
-
-describe('createOpenIMAgentSendTool', () => {
-  it('returns a safe OpenIM failure code without claiming the message was sent', async () => {
-    const send = jest.fn().mockRejectedValue(new OpenIMError('OPENIM_REQUEST_FAILED', 1006));
-    const sendTool = createOpenIMAgentSendTool('agent_master', send);
-
-    await expect(
-      sendTool.invoke({ recipientAgentName: 'Staff Agent', text: 'Hello' }),
-    ).resolves.toBe(
-      JSON.stringify({ success: false, code: 'OPENIM_REQUEST_FAILED', upstreamCode: 1006 }),
-    );
-    expect(send).toHaveBeenCalledTimes(1);
   });
 });

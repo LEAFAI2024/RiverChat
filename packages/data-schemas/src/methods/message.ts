@@ -739,6 +739,7 @@ export interface PrivateTextWrite {
   readonly revision: string;
 }
 const voiceInputInsert = Symbol('trusted voice input insert');
+const directMessageInputInsert = Symbol('trusted direct message input insert');
 
 export interface PrivateTextRead {
   readonly _id?: unknown;
@@ -778,6 +779,11 @@ export interface MessageMethods {
       contextMeta?: IMessage['contextMeta'] | null;
     },
     metadata?: { context?: string; privateText?: PrivateTextWrite; insertOnly?: boolean },
+  ): Promise<IMessage | null | undefined>;
+  saveDirectMessageInput(
+    ctx: Parameters<MessageMethods['saveMessage']>[0],
+    params: Parameters<MessageMethods['saveMessage']>[1],
+    metadata?: Parameters<MessageMethods['saveMessage']>[2],
   ): Promise<IMessage | null | undefined>;
   saveVoiceInputMessage(
     ctx: Parameters<MessageMethods['saveMessage']>[0],
@@ -1309,7 +1315,11 @@ export function createMessageMethods(
       const stampModelOutputOnInsert =
         params.isCreatedByUser === false && params.isUserSubmitted === undefined;
       if (metadata?.insertOnly === true) {
-        if (metadata.privateText != null && source !== voiceInputInsert) {
+        if (
+          metadata.privateText != null &&
+          source !== voiceInputInsert &&
+          source !== directMessageInputInsert
+        ) {
           throw new Error('A private message cannot use the ordinary insert-only writer.');
         }
         const now = new Date();
@@ -1327,7 +1337,8 @@ export function createMessageMethods(
           },
           { upsert: true, new: true, timestamps: false },
         );
-        if (source === voiceInputInsert) query.select('+privateText');
+        if (source === voiceInputInsert || source === directMessageInputInsert)
+          query.select('+privateText');
         const existingOrInserted = await query;
         return existingOrInserted?.toObject();
       }
@@ -1415,6 +1426,17 @@ export function createMessageMethods(
 
       throw err;
     }
+  }
+
+  /** Trusted direct-message ingress preserves encrypted source rows atomically. */
+  async function saveDirectMessageInput(
+    ctx: Parameters<MessageMethods['saveMessage']>[0],
+    params: Parameters<MessageMethods['saveMessage']>[1],
+    metadata?: Parameters<MessageMethods['saveMessage']>[2],
+  ) {
+    if (params.isCreatedByUser !== true || params.newMessageId || params.contextMeta !== undefined)
+      throw new Error('Invalid direct message source.');
+    return saveMessage(ctx, params, { ...metadata, insertOnly: true }, directMessageInputInsert);
   }
 
   /** Trusted voice ingress preserves encrypted source rows without overwriting an existing item. */
@@ -4446,6 +4468,7 @@ export function createMessageMethods(
     getPrivateMessageTexts,
     saveMessage,
     saveVoiceInputMessage,
+    saveDirectMessageInput,
     bulkSaveMessages,
     updateToolCallResult,
     claimBackgroundToolResults,

@@ -95,7 +95,8 @@ function parseDirectMessageEvent(
     (value.delivery !== 'online' && value.delivery !== 'offline') ||
     !validText(value.senderOpenIMUserId) ||
     value.senderOpenIMUserId === openIMUserId ||
-    (!validText(value.clientMsgID) && !validText(value.serverMsgID)) ||
+    !validText(value.clientMsgID) ||
+    !validText(value.serverMsgID) ||
     !Number.isSafeInteger(value.sendTime) ||
     Number(value.sendTime) <= 0 ||
     typeof value.text !== 'string' ||
@@ -123,6 +124,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
       senderOpenIMUserId: string;
       recipientOpenIMUserId: string;
       messageId: string;
+      clientMsgID: string;
       occurredAt: number;
       text: string;
     },
@@ -207,6 +209,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
             senderOpenIMUserId: event.senderOpenIMUserId,
             recipientOpenIMUserId: event.openIMUserId,
             messageId,
+            clientMsgID: event.clientMsgID,
             occurredAt: event.sendTime,
             text: event.text,
           },

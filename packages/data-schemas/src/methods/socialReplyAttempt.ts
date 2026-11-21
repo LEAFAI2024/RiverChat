@@ -246,12 +246,15 @@ export function createSocialReplyAttemptMethods(
       return read(key);
     },
     /** Only a trusted receiver may resolve a verified sender execution into an owner. */
-    async findRoute(raw: {
-      tenantId: string;
-      senderAgentId: string;
-      recipientAgentId: string;
-      responseMessageId: string;
-    }): Promise<SocialReplyAttempt | null> {
+    async findRoute(
+      raw: {
+        tenantId: string;
+        senderAgentId: string;
+        recipientAgentId: string;
+        responseMessageId: string;
+      },
+      includeSending = false,
+    ): Promise<SocialReplyAttempt | null> {
       const input = z
         .object({ tenantId: id, senderAgentId: id, recipientAgentId: id, responseMessageId: id })
         .strict()
@@ -269,7 +272,7 @@ export function createSocialReplyAttemptMethods(
       const rows = await model()
         .find({
           tenantId: input.tenantId,
-          state: 'accepted',
+          state: includeSending ? { $in: ['sending', 'accepted'] } : 'accepted',
           'route.senderAgentId': input.senderAgentId,
           'route.recipientAgentId': input.recipientAgentId,
           'route.responseMessageId': input.responseMessageId,
