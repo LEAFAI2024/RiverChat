@@ -40,6 +40,7 @@ const mockGenerationJobManager = {
 };
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: mockLogger,
   tenantStorage: {
     run: (...args) => mockTenantStorageRun(...args),
@@ -47,6 +48,8 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('@librechat/api'),
+  captureCompletedTencentTurn: jest.fn().mockResolvedValue(undefined),
   savePrivateTextMessage: (save, _req, ...args) => save(...args),
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
@@ -283,11 +286,14 @@ describe('ResumableAgentController tenant context', () => {
     expect(mockSaveMessage).toHaveBeenCalledTimes(1);
   });
 
-  it('saves the partial response without tenant context when the user has no tenant', async () => {
+  it('preserves the authenticated principal with an absent tenant on partial saves', async () => {
     const tenantSeenBySave = await firePartialDisconnect({ id: 'user-123' });
 
-    expect(mockTenantStorageRun).not.toHaveBeenCalled();
-    expect(tenantSeenBySave).toBeUndefined();
+    expect(mockTenantStorageRun).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-123', tenantId: undefined }),
+      expect.any(Function),
+    );
+    expect(tenantSeenBySave).toMatchObject({ userId: 'user-123', tenantId: undefined });
     expect(mockSaveMessage).toHaveBeenCalledTimes(1);
   });
 

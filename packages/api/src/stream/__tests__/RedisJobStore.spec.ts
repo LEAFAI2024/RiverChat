@@ -339,6 +339,7 @@ describe('RedisJobStore', () => {
       isTemporary: false,
       retentionExpiresAt: '2030-01-01T00:00:00.000Z',
       agentEventDeliveryKey: 'completion-delivery-1',
+      queuedTurnDeliveryKey: 'ordinary-queued-delivery-1',
       agentEventInvocationKey: 'original-delivery-1',
       agentEventInvocationGenerationCreatedAt: 987654,
       agentEventDetachedActionProducerRequired: true,

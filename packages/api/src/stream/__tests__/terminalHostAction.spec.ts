@@ -366,6 +366,34 @@ describe('GenerationJobManager terminal host actions', () => {
     );
   });
 
+  it('settles an ordinary queued generation before cleanup and retains failed settlement for retry', async () => {
+    const handler = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('durable settlement unavailable'))
+      .mockResolvedValue(undefined);
+    manager.setTerminalHostActionHandler(handler);
+    const streamId = 'ordinary-queued-todo';
+    const job = await manager.createJob(streamId, 'user-1', streamId, {
+      initialMetadata: { queuedTurnDeliveryKey: 'trigger_queued_todo' },
+    });
+    expect(job.metadata.queuedTurnDeliveryKey).toBe('trigger_queued_todo');
+    expect(job.metadata.agentEventDeliveryKey).toBeUndefined();
+    await manager.completeJob(streamId, undefined, job.createdAt);
+    expect(handler).toHaveBeenCalledWith(
+      streamId,
+      expect.objectContaining({
+        queuedTurnDeliveryKey: 'trigger_queued_todo',
+        createdAt: job.createdAt,
+        status: 'complete',
+      }),
+      [],
+      expect.any(Array),
+    );
+    await expect(store.getJob(streamId)).resolves.toHaveProperty('terminalHostActionPending', true);
+    await expect(manager.retryTerminalHostAction(streamId, job.createdAt)).resolves.toBe(true);
+    await expect(store.getJob(streamId)).resolves.not.toHaveProperty('terminalHostActionPending');
+  });
+
   it('retries an exact pending terminal host action when late evidence arrives', async () => {
     const handler = jest
       .fn()

@@ -3847,7 +3847,7 @@ export class RedisJobStore implements IJobStoreV2 {
               patch: {
                 completedAt: now,
                 error: PAUSE_PERSISTENCE_TIMEOUT_ERROR,
-                ...(job.agentEventDeliveryKey != null && {
+                ...((job.agentEventDeliveryKey != null || job.queuedTurnDeliveryKey != null) && {
                   terminalHostActionPending: true,
                 }),
               },
@@ -5706,6 +5706,7 @@ export class RedisJobStore implements IJobStoreV2 {
       isTemporary: data.isTemporary != null ? data.isTemporary === '1' : undefined,
       retentionExpiresAt: data.retentionExpiresAt || undefined,
       agentEventDeliveryKey: data.agentEventDeliveryKey || undefined,
+      queuedTurnDeliveryKey: data.queuedTurnDeliveryKey || undefined,
       whatsAppActionRun: data.whatsAppActionRun === '1' ? true : undefined,
       agentEventInvocationKey: data.agentEventInvocationKey || undefined,
       agentEventInvocationGenerationCreatedAt: data.agentEventInvocationGenerationCreatedAt

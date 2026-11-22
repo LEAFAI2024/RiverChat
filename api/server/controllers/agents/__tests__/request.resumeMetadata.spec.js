@@ -252,11 +252,14 @@ const mockCleanupMCPRequestContextForReq = jest.fn(async (req) => {
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: mockLogger,
   createChatExpirationDate: jest.requireActual('@librechat/data-schemas').createChatExpirationDate,
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('@librechat/api'),
+  captureCompletedTencentTurn: jest.fn().mockResolvedValue(undefined),
   allowLeafGeneration: jest.requireActual('../../../../../packages/api/src/leaf/login/guards')
     .allowLeafGeneration,
   resolveNativeRequestTenantId: jest.requireActual(

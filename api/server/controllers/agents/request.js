@@ -1851,6 +1851,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       }),
       initialMetadata: {
         conversationId,
+        // Only an authenticated internal trigger with queued admission reaches
+        // this branch. Public metadata cannot supply terminal provenance.
+        ...(hasQueuedTurnAdmissionSource && { queuedTurnDeliveryKey: clientRequestId }),
         generationProtocolVersion,
         endpoint: endpointOption.endpoint,
         iconURL: endpointIconURL,

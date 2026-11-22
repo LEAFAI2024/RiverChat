@@ -72,6 +72,44 @@ isolated('marked native terminal CAS on isolated real Redis', () => {
     );
     assert.equal(Object.keys(inspected.HostConfig.PortBindings ?? {}).length, 0);
   });
+  test('retains ordinary queued provenance across Redis readback and terminal settlement retry', async () => {
+    const store = new RedisJobStore(transport(), { completedTtl: 60, requiresActionTtl: 600 });
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: store,
+      eventTransport: new InMemoryEventTransport(),
+      cleanupOnComplete: false,
+    });
+    const handler = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('synthetic settlement outage'))
+      .mockResolvedValue(undefined);
+    manager.setTerminalHostActionHandler(handler);
+    const stream = 'todo-ordinary-terminal-redis';
+    try {
+      const job = await manager.createJob(stream, 'owner', stream, {
+        initialMetadata: { queuedTurnDeliveryKey: 'trigger-todo-ordinary' },
+      });
+      expect((await store.getJob(stream))?.queuedTurnDeliveryKey).toBe('trigger-todo-ordinary');
+      expect(job.metadata.agentEventDeliveryKey).toBeUndefined();
+      await manager.completeJob(stream, undefined, job.createdAt);
+      expect(handler).toHaveBeenCalledWith(
+        stream,
+        expect.objectContaining({
+          queuedTurnDeliveryKey: 'trigger-todo-ordinary',
+          createdAt: job.createdAt,
+          status: 'complete',
+        }),
+        [],
+        expect.any(Array),
+      );
+      expect(await store.getJob(stream)).toHaveProperty('terminalHostActionPending', true);
+      expect(await manager.retryTerminalHostAction(stream, job.createdAt)).toBe(true);
+      expect((await store.getJob(stream))?.terminalHostActionPending).toBeUndefined();
+    } finally {
+      await manager.destroy();
+    }
+  });
   test.each(['complete', 'error', 'aborted'] as const)(
     'a late marker after %s retains retry membership and extended TTL after audit failure',
     async (status) => {

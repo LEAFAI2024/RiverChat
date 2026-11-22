@@ -116,11 +116,11 @@ export function createTodoWakeHost(deps: TodoWakeHostDependencies): {
 
   // The existing durable terminal-host outbox retries before generation cleanup.
   const recordTodoWakeTerminal: TerminalHostActionHandler = async (streamId, job) => {
-    if (!job.agentEventDeliveryKey) return;
+    const deliveryKey = job.queuedTurnDeliveryKey ?? job.agentEventDeliveryKey;
+    if (!deliveryKey) return;
     if (job.status !== 'complete' && job.status !== 'error' && job.status !== 'aborted')
       throw new Error('TODO_WAKE_TERMINAL_STATUS_INVALID');
     const status = job.status;
-    const deliveryKey = job.agentEventDeliveryKey;
     await runAsSystem(
       async () =>
         await deps.store.recordTodoWakeTerminal({

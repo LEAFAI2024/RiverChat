@@ -2447,7 +2447,12 @@ class GenerationJobManagerClass {
     streamId: string,
     job: Pick<
       SerializableJobData,
-      'createdAt' | 'conversationId' | 'providerExecutionId' | 'agentEventDeliveryKey' | 'userId'
+      | 'createdAt'
+      | 'conversationId'
+      | 'providerExecutionId'
+      | 'agentEventDeliveryKey'
+      | 'queuedTurnDeliveryKey'
+      | 'userId'
     >,
     message: string,
   ): Promise<boolean> {
@@ -2471,7 +2476,7 @@ class GenerationJobManagerClass {
                 completedAt: Date.now(),
                 error: message,
                 finalEvent: JSON.stringify(finalEvent),
-                ...(job.agentEventDeliveryKey != null &&
+                ...((job.agentEventDeliveryKey != null || job.queuedTurnDeliveryKey != null) &&
                   this.terminalHostActionHandler != null && {
                     terminalHostActionPending: true,
                   }),
@@ -3148,6 +3153,7 @@ class GenerationJobManagerClass {
         isTemporary: jobData.isTemporary,
         retentionExpiresAt: jobData.retentionExpiresAt,
         agentEventDeliveryKey: jobData.agentEventDeliveryKey,
+        queuedTurnDeliveryKey: jobData.queuedTurnDeliveryKey,
         whatsAppActionRun: jobData.whatsAppActionRun,
         agentEventInvocationKey: jobData.agentEventInvocationKey,
         agentEventInvocationGenerationCreatedAt: jobData.agentEventInvocationGenerationCreatedAt,
@@ -4173,7 +4179,8 @@ class GenerationJobManagerClass {
         completedAt,
         ...(terminalError != null && { error: terminalError }),
         ...((jobData.whatsAppActionRun === true ||
-          (jobData.agentEventDeliveryKey != null && this.terminalHostActionHandler != null)) && {
+          ((jobData.agentEventDeliveryKey != null || jobData.queuedTurnDeliveryKey != null) &&
+            this.terminalHostActionHandler != null)) && {
           terminalHostActionPending: true,
         }),
         ...(options.persistencePending === true && {
@@ -4894,7 +4901,8 @@ class GenerationJobManagerClass {
           terminalPersistencePending: true,
           terminalPersistenceStartedAt,
           ...((jobData.whatsAppActionRun === true ||
-            (jobData.agentEventDeliveryKey != null && this.terminalHostActionHandler != null)) && {
+            ((jobData.agentEventDeliveryKey != null || jobData.queuedTurnDeliveryKey != null) &&
+              this.terminalHostActionHandler != null)) && {
             terminalHostActionPending: true,
           }),
         },
@@ -5142,7 +5150,8 @@ class GenerationJobManagerClass {
       };
     } finally {
       try {
-        const mustDrainForTerminalEvidence = jobData.agentEventDeliveryKey != null;
+        const mustDrainForTerminalEvidence =
+          jobData.agentEventDeliveryKey != null || jobData.queuedTurnDeliveryKey != null;
         if (options?.awaitProviderDrain || mustDrainForTerminalEvidence) {
           await this.waitForProviderDrainIfRequired(streamId, jobData);
           await this.persistAgentEventRunStepEvidence(streamId, jobData);
@@ -9296,7 +9305,11 @@ class GenerationJobManagerClass {
       if (job.whatsAppActionRun === true && !this.terminalHostActionHandler) {
         throw new Error('WHATSAPP_ACTION_TERMINAL_HANDLER_REQUIRED');
       }
-      if (job.whatsAppActionRun === true || job.agentEventDeliveryKey != null) {
+      if (
+        job.whatsAppActionRun === true ||
+        job.agentEventDeliveryKey != null ||
+        job.queuedTurnDeliveryKey != null
+      ) {
         await this.terminalHostActionHandler?.(
           streamId,
           job,
@@ -9328,7 +9341,11 @@ class GenerationJobManagerClass {
       if (job.whatsAppActionRun === true && !this.terminalHostActionHandler) {
         throw new Error('WHATSAPP_ACTION_TERMINAL_HANDLER_REQUIRED');
       }
-      if (job.whatsAppActionRun === true || job.agentEventDeliveryKey != null) {
+      if (
+        job.whatsAppActionRun === true ||
+        job.agentEventDeliveryKey != null ||
+        job.queuedTurnDeliveryKey != null
+      ) {
         await this.terminalHostActionHandler?.(
           streamId,
           job,

@@ -147,6 +147,23 @@ it('does not write completion before the existing terminal handler succeeds', as
   expect(terminal).not.toHaveBeenCalled();
 });
 
+it('settles an ordinary queued turn without requiring event-actor provenance', async () => {
+  const { host, terminal } = setup();
+  await host.recordTodoWakeTerminal(
+    'g',
+    {
+      ...job,
+      agentEventDeliveryKey: undefined,
+      queuedTurnDeliveryKey: 'queued-delivery',
+    } as Job,
+    [],
+    [],
+  );
+  expect(terminal).toHaveBeenCalledWith(
+    expect.objectContaining({ deliveryKey: 'queued-delivery' }),
+  );
+});
+
 it('rejects a nonterminal status and ignores a job with no delivery provenance', async () => {
   const { host, terminal } = setup();
   await expect(
