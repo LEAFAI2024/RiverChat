@@ -73,7 +73,7 @@ const {
   resolveDisconnectSnapshotMode,
   markAbortedCompactionContent,
   captureCompletedTencentTurn,
-  dispatchOpenIMReplyDirective,
+  dispatchAgentCommunication,
   getVerifiedOpenIMSourceStamp,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
@@ -3333,26 +3333,15 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           'api/server/controllers/agents/request.js - recovered response message reference',
           { requireConversation: true },
         );
-        if (!responseIsUnfinished) {
-          await dispatchOpenIMReplyDirective({
-            proof: req._socialContinuationProof,
-            request: {
-              userId: req.user?.id,
-              provider: req.user?.provider,
-              tenantId: resolveNativeRequestTenantId(req),
-              agentId: req.body.agent_id,
-              conversationId: req.body.conversationId,
-            },
-            response,
-            responseMessageId:
-              savedResponseMessage?._id == null ? undefined : String(savedResponseMessage._id),
-            responseMessageReferenceDurable:
-              convoSignal.recordedMessageReference(savedResponseMessage?._id) ||
-              responseReferenceRecovered,
-            send: (message) =>
-              require('~/server/services/socialAgents').sendOpenIMChatMessage(req, message),
-          });
-        }
+        await dispatchAgentCommunication({
+          response,
+          unfinished: responseIsUnfinished,
+          durable:
+            convoSignal.recordedMessageReference(savedResponseMessage?._id) ||
+            responseReferenceRecovered,
+          senderAgentId: res.locals?.agentCommunicationSenderId,
+          send: res.locals?.agentCommunicationSend,
+        });
         logAgentMemorySnapshot('after_terminal_save', terminalMemoryContext);
         if (appliedEventActor != null) {
           const recorded = await recordAgentEventActorReconciliation({

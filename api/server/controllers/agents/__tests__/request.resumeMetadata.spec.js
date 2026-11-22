@@ -74,7 +74,7 @@ const mockStampConvoLastResponse = jest.fn().mockResolvedValue(undefined);
 const mockSaveMessage = jest.fn();
 const mockSaveConvo = jest.fn();
 const mockAppendConvoMessageReference = jest.fn();
-const mockDispatchOpenIMReplyDirective = jest.fn();
+const mockDispatchAgentCommunication = jest.fn();
 const mockIsAgentTriggerPrincipalActive = jest.fn();
 const mockIsSubagentOwnerAdmissible = jest.fn();
 const mockAcquireEventChildGenerationLease = jest.fn();
@@ -314,7 +314,7 @@ jest.mock('@librechat/api', () => ({
   resolveTitleTiming: jest.fn(() => 'immediate'),
   createConvoPersistenceSignal: jest.requireActual('@librechat/api').createConvoPersistenceSignal,
   recoverTurnMessageReference: jest.requireActual('@librechat/api').recoverTurnMessageReference,
-  dispatchOpenIMReplyDirective: (...args) => mockDispatchOpenIMReplyDirective(...args),
+  dispatchAgentCommunication: (...args) => mockDispatchAgentCommunication(...args),
   resolveConversationAnchor: jest.requireActual('@librechat/api').resolveConversationAnchor,
   resolveRunCodeWorkspaces: jest.requireActual('@librechat/api').resolveRunCodeWorkspaces,
   AttachmentStorageError: jest.requireActual('@librechat/api').AttachmentStorageError,
@@ -574,7 +574,7 @@ describe('ResumableAgentController resume metadata', () => {
     mockSaveMessage.mockResolvedValue({});
     mockSaveConvo.mockResolvedValue({});
     mockAppendConvoMessageReference.mockResolvedValue({});
-    mockDispatchOpenIMReplyDirective.mockResolvedValue('not-requested');
+    mockDispatchAgentCommunication.mockResolvedValue('not-requested');
     mockDeleteAgentCheckpoint.mockResolvedValue(undefined);
     mockSettleAgentQueuedTurnExecutionAdmission.mockResolvedValue(true);
     mockVerifyAgentQueuedTurnExecutionAdmission.mockResolvedValue(true);

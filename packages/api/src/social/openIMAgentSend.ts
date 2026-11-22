@@ -69,7 +69,7 @@ export function createOpenIMAgentChatSendPort(input: {
       const exactMatches = matches.filter(
         (agent) =>
           agent.id &&
-          agent.name === request.recipientAgentName &&
+          agent.name?.toLocaleLowerCase() === request.recipientAgentName?.toLocaleLowerCase() &&
           (agent.tenantId == null || agent.tenantId === input.tenantId),
       );
       recipientAgentId = exactMatches.length === 1 ? exactMatches[0].id : undefined;

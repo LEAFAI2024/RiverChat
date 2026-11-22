@@ -1,6 +1,4 @@
-import { createHash } from 'node:crypto';
 import type { SocialContinuationExecutionProof } from '../crypto/jwt';
-import { parseDirectMessage } from './dm';
 
 type OpenIMReplyProof = SocialContinuationExecutionProof & { kind: 'openim' };
 
@@ -23,36 +21,6 @@ type OpenIMSourceStamp = {
 
 function hasText(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.trim() === value;
-}
-
-/** Reads only terminal response text and refuses conflicting or split text sources. */
-function getTerminalResponseText(response: unknown): string | undefined {
-  if (response == null || typeof response !== 'object') return undefined;
-
-  const terminal = response as { text?: unknown; content?: unknown };
-  const responseText = terminal.text;
-  if (responseText !== undefined && typeof responseText !== 'string') return undefined;
-
-  let contentText: string | undefined;
-  if (Array.isArray(terminal.content)) {
-    const textParts = terminal.content.filter(
-      (part): part is { type: 'text'; text?: unknown } =>
-        part != null && typeof part === 'object' && (part as { type?: unknown }).type === 'text',
-    );
-    if (textParts.length > 1) return undefined;
-    if (textParts.length === 1) {
-      if (typeof textParts[0].text !== 'string') return undefined;
-      contentText = textParts[0].text;
-    }
-  }
-
-  const hasResponseText = responseText !== undefined && responseText.length > 0;
-  const hasContentText = contentText !== undefined && contentText.length > 0;
-  if (hasResponseText && contentText !== undefined && responseText !== contentText)
-    return undefined;
-  if (hasContentText) return contentText;
-  if (hasResponseText) return responseText;
-  return undefined;
 }
 
 function getMessageOwnerId(value: unknown): string | undefined {
@@ -162,8 +130,8 @@ export function getVerifiedOpenIMSourceStamp(input: {
   return hasVerifiedOpenIMSource({ proof, request, message }) ? stamp : undefined;
 }
 
-/** Keeps the source visible while granting reply instructions only to the exact
- *  server-authenticated OpenIM input and Agent turn. */
+/** Labels the source separately from the body; communication instructions live
+ * in the common Agent configuration rather than inside another Agent's text. */
 export function getOpenIMSourceMessageHeader(input: {
   proof?: SocialContinuationExecutionProof;
   request?: {
@@ -179,115 +147,7 @@ export function getOpenIMSourceMessageHeader(input: {
   const source = input.message.socialSource;
   if (source?.kind !== 'openim' || !hasText(source.agentId) || !hasText(source.agentName))
     return undefined;
-  const label = `Message from agent ${JSON.stringify(source.agentName)} (ID: ${JSON.stringify(source.agentId)}):`;
+  const label = `Message from agent ${JSON.stringify(source.agentName)}:`;
   if (!hasVerifiedOpenIMSource(input)) return label;
-  return `${label}\n${getOpenIMReplyInstructions(source.agentName)}\nMessage body:`;
-}
-
-export function getOpenIMReplyInstructions(senderName: string): string {
-  return `#DM is the dedicated format for internal Agent messages. If you choose to send one, write: #DM @${senderName}: <message>. RiverChat recognizes this format and delivers it to that Agent.`;
-}
-
-function makeReplyClientId(input: {
-  deliveryKey: string;
-  responseMessageId: string;
-  senderAgentId: string;
-  recipientAgentId: string;
-  text: string;
-}): string {
-  const bytes = createHash('sha256')
-    .update(
-      JSON.stringify([
-        input.deliveryKey,
-        input.responseMessageId,
-        input.senderAgentId,
-        input.recipientAgentId,
-        input.text,
-      ]),
-    )
-    .digest()
-    .subarray(0, 16);
-  bytes[6] = (bytes[6] & 0x0f) | 0x50;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = bytes.toString('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-/** Dispatches only an explicit final #DM addressed back to the authenticated source Agent. */
-export async function dispatchOpenIMReplyDirective(input: {
-  proof?: SocialContinuationExecutionProof;
-  request?: {
-    userId?: string;
-    provider?: string;
-    tenantId?: string;
-    agentId?: string;
-    conversationId?: string;
-  };
-  response?: unknown;
-  responseMessageId?: unknown;
-  responseMessageReferenceDurable: boolean;
-  send: (message: {
-    tenantId: string;
-    senderAgentId: string;
-    recipientAgentId: string;
-    clientMsgID: string;
-    text: string;
-  }) => Promise<{ serverMsgID: string; clientMsgID: string }>;
-}): Promise<'not-requested' | 'sent'> {
-  const proof = input.proof as OpenIMReplyProof | undefined;
-  if (
-    proof?.kind !== 'openim' ||
-    input.request?.provider !== 'leaf' ||
-    input.request.userId !== proof.userId ||
-    input.request.tenantId !== proof.tenantId ||
-    input.request.agentId !== proof.agentId ||
-    input.request.conversationId !== proof.conversationId ||
-    !proof.tenantId ||
-    !proof.agentId ||
-    !proof.senderAgentId ||
-    !proof.senderAgentName ||
-    !proof.deliveryKey
-  )
-    return 'not-requested';
-
-  const responseText = getTerminalResponseText(input.response);
-  if (responseText === undefined) return 'not-requested';
-  const command = parseDirectMessage(responseText);
-  if (command.kind !== 'dm') return 'not-requested';
-  const plans = command.candidates.filter(
-    (candidate) =>
-      candidate.sendable &&
-      candidate.recipientNames.length === 1 &&
-      candidate.recipientNames[0].toLocaleLowerCase() ===
-        proof.senderAgentName!.toLocaleLowerCase(),
-  );
-  const texts = new Set(plans.map((plan) => plan.text));
-  if (plans.length === 0 || texts.size !== 1) return 'not-requested';
-
-  const text = plans[0].text.trim();
-  if (!text) return 'not-requested';
-  if (!input.responseMessageReferenceDurable || !hasText(input.responseMessageId))
-    throw new Error('OPENIM_AGENT_REPLY_RESPONSE_NOT_DURABLE');
-  const clientMsgID = makeReplyClientId({
-    deliveryKey: proof.deliveryKey,
-    responseMessageId: input.responseMessageId,
-    senderAgentId: proof.agentId,
-    recipientAgentId: proof.senderAgentId,
-    text,
-  });
-  let result: { serverMsgID: string; clientMsgID: string };
-  try {
-    result = await input.send({
-      tenantId: proof.tenantId,
-      senderAgentId: proof.agentId,
-      recipientAgentId: proof.senderAgentId,
-      clientMsgID,
-      text,
-    });
-  } catch {
-    throw new Error('OPENIM_AGENT_REPLY_SEND_FAILED');
-  }
-  if (!hasText(result?.serverMsgID) || result.clientMsgID !== clientMsgID)
-    throw new Error('OPENIM_AGENT_REPLY_SEND_FAILED');
-  return 'sent';
+  return `${label}\nMessage body:`;
 }

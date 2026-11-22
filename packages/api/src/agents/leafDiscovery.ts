@@ -12,7 +12,7 @@ const directlyAvailableRequestTools = new Set([
   'leaf_private_email_draft',
   'leaf_private_email_send',
 ]);
-/** Keep the catalog available; defer request-bound Agent messaging with other LEAF tools. */
+/** Keep the catalog available while deferring request-bound LEAF service tools. */
 export function discoverLeafTools(
   tools: GenericTool[],
   existingRegistry?: LCToolRegistry,

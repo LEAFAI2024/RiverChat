@@ -163,6 +163,7 @@ import { requireRequestCapabilityScope } from '../leaf/capabilities/request';
 import { createPrivateEmailCapabilities } from '../leaf/email/capabilities';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
+import { agentCommunicationInstructions } from '../social/communication';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { hasConsumedActionApproval } from '../actionGovernance/approval';
 import { ASK_USER_QUESTION_TOOL_NAME } from './hitl/askUserQuestionTool';
@@ -1270,6 +1271,16 @@ export async function initializeAgent(
     });
   }
   const leafScope = res?.locals?.leafScope;
+  if (
+    isLeafRequest &&
+    isInitialAgent &&
+    typeof res?.locals?.agentCommunicationSend === 'function'
+  ) {
+    appendAdditionalInstructions(
+      agent,
+      `Your saved Agent name is ${JSON.stringify(agent.name)}. ${agentCommunicationInstructions}`,
+    );
+  }
   if (
     isLeafRequest &&
     isInitialAgent &&
@@ -2747,7 +2758,7 @@ export async function initializeAgent(
       } else {
         appendAdditionalInstructions(
           agent,
-          'For a LEAF-backed request, use leaf_capability_hub with an exact Group ID from the current authorized LEAF conversation scope and capabilityId "list" to discover Hub capabilities. Request a returned capability ID when you need its contract, then invoke the matching available LEAF tool; use tool_search if that tool is deferred. If no Hub capability matches, check available LEAF tools before concluding the operation is unavailable. The hub only discovers capabilities and never performs the requested operation. Do not guess Group IDs or claim an operation succeeded without its tool result.',
+          'For LEAF service tools, leaf_capability_hub discovers authorized capability contracts. Use an exact Group ID from the current authorized LEAF conversation scope and capabilityId "list" for available capabilities, then a returned capability ID for its contract. Invoke the matching available LEAF tool; tool_search discovers deferred tools. Discovery does not execute an action or grant permission. Report execution outcomes from the executing service.',
         );
       }
       if (hasFilexTools) {

@@ -6744,11 +6744,10 @@ describe('AgentClient - titleConvo', () => {
       };
       client.setModelBoundStoredMessages([inbound]);
       const result = await client.buildMessages([inbound], 'social-input', {}, {});
-      const instructions = require('@librechat/api').getOpenIMReplyInstructions('Master Agent');
       expect(result.prompt).toEqual([
         expect.objectContaining({
           role: 'user',
-          content: `Message from agent "Master Agent" (ID: "agent_master"):\n${instructions}\nMessage body:\nPlease check this`,
+          content: `Message from agent "Master Agent":\nMessage body:\nPlease check this`,
         }),
       ]);
     });
@@ -6790,14 +6789,13 @@ describe('AgentClient - titleConvo', () => {
       };
       client.setModelBoundStoredMessages([inbound]);
       const result = await client.buildMessages([inbound], 'social-parts', {}, {});
-      const instructions = require('@librechat/api').getOpenIMReplyInstructions('Master Agent');
       expect(result.prompt).toEqual([
         expect.objectContaining({
           role: 'user',
           content: [
             {
               type: 'text',
-              text: `Message from agent "Master Agent" (ID: "agent_master"):\n${instructions}\nMessage body:`,
+              text: `Message from agent "Master Agent":\nMessage body:`,
             },
             { type: 'text', text: 'Please check this' },
           ],

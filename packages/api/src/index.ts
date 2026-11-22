@@ -4,6 +4,7 @@ export {
   createDirectRecipientAuthorizer,
 } from './social/directDelivery';
 export { createDirectMessageHandler } from './social/dm';
+export { agentCommunicationInstructions, dispatchAgentCommunication } from './social/communication';
 export * from './app';
 export * from './acl/accessControlService';
 export * from './acl/insightsPermissions';
@@ -34,9 +35,7 @@ export {
   resolveOpenIMAgentSenderId,
 } from './social/openIMAgentSend';
 export {
-  dispatchOpenIMReplyDirective,
   getVerifiedOpenIMSourceStamp,
-  getOpenIMReplyInstructions,
   getOpenIMSourceMessageHeader,
 } from './social/openIMReply';
 export { createOpenIMClient } from './social/openim';

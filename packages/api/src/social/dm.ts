@@ -3,7 +3,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { createOpenIMAgentChatSendPort, resolveOpenIMAgentSenderId } from './openIMAgentSend';
 import { isDirectSendNotSentError } from './directDelivery';
 
-type DirectMessageRequest = Request & { user?: { id: string; provider?: string } };
+type DirectMessageRequest = Request & { user: { id: string; provider?: string } };
 
 function hasDirectPrincipal(req: Request): req is DirectMessageRequest {
   return (
@@ -300,6 +300,35 @@ export function createDirectMessageHandler(deps: {
   claim: (userId: string, key: string, conversationId: string) => Promise<{ claimed: boolean }>;
 }) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const currentSenderId = resolveOpenIMAgentSenderId({
+      provider: hasDirectPrincipal(req) ? req.user.provider : undefined,
+      isMasterConversation: res.locals.leafMasterConversation === true,
+      masterAgentId: res.locals.leafMasterAgentId,
+      specialAgentId: res.locals.leafSpecialAgentId,
+    });
+    if (
+      deps.enabled &&
+      currentSenderId &&
+      hasDirectPrincipal(req) &&
+      deps.tenantId &&
+      res.locals.leafMasterTenantId === deps.tenantId &&
+      req.path !== '/resume' &&
+      !req.body?.isRegenerate &&
+      !req.body?.isContinued &&
+      req.body?.editedContent == null
+    ) {
+      res.locals.agentCommunicationSenderId = currentSenderId;
+      res.locals.agentCommunicationSend = createOpenIMAgentChatSendPort({
+        tenantId: deps.tenantId,
+        senderAgentId: currentSenderId,
+        turnId: req.body?.messageId ?? req.body?.overrideUserMessageId,
+        isSocialAgentTrigger: false,
+        getAgentTenantId: deps.getAgentTenantId,
+        findAgentsByName: deps.findAgentsByName,
+        authorizeAgentResource: (id, permission) => deps.authorize(req, id, permission),
+        send: (message) => deps.send(req, message),
+      });
+    }
     // Incoming Agent text is content, even when it starts with the direct-send keyword.
     if ('_isSocialAgentTrigger' in req && req._isSocialAgentTrigger === true) {
       next();

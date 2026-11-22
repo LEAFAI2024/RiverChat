@@ -132,6 +132,46 @@ it('records resolver rejection as failed instead of unknown and exposes only a f
   expect(begin).not.toHaveBeenCalled();
   expect(s.initializeModel).not.toHaveBeenCalled();
 });
+it.each([
+  [false, false, 'agent_master', 'Staff Agent', 'agent_staff'],
+  [true, false, 'agent_staff', 'Master Agent', 'agent_master'],
+  [true, true, 'agent_staff', 'Master Agent', 'agent_master'],
+])(
+  'binds the same output channel for a natural or incoming Agent turn',
+  async (special, incoming, sender, recipientAgentName, recipient) => {
+    const s = setup();
+    await request(s.app)
+      .post('/')
+      .set('x-test-special', special ? '1' : '0')
+      .set('x-test-social', incoming ? '1' : '0')
+      .send({ ...body, text: '請幫我問一下同事的工作進展。' })
+      .expect(204);
+    const res = s.initializeModel.mock.calls[0][1];
+    expect(res.locals.agentCommunicationSenderId).toBe(sender);
+    await res.locals.agentCommunicationSend({
+      senderAgentId: sender,
+      recipientAgentName,
+      text: '今天的工作進展如何？',
+    });
+    expect(s.send).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ senderAgentId: sender, recipientAgentId: recipient }),
+    );
+  },
+);
+
+it.each([{ isRegenerate: true }, { isContinued: true }, { editedContent: 'edited' }])(
+  'does not install a new send channel for replay mode %j',
+  async (mode) => {
+    const s = setup();
+    await request(s.app)
+      .post('/')
+      .send({ ...body, ...mode, text: '請幫我問一下同事。' })
+      .expect(204);
+    expect(s.initializeModel.mock.calls[0][1].locals.agentCommunicationSend).toBeUndefined();
+    expect(s.send).not.toHaveBeenCalled();
+  },
+);
 it('sends literal body once, persists status, never initializes a model', async () => {
   const s = setup();
   const response = await request(s.app).post('/').send(body);
