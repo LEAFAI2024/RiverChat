@@ -15,6 +15,12 @@ type OpenIMSourceMessage = {
   socialSource?: { kind?: unknown; agentId?: unknown; agentName?: unknown };
 };
 
+type OpenIMSourceStamp = {
+  user: string;
+  isUserSubmitted: false;
+  socialSource: { kind: 'openim'; agentId: string; agentName: string };
+};
+
 function hasText(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.trim() === value;
 }
@@ -72,6 +78,56 @@ function hasVerifiedOpenIMSource(input: {
       hasText(proof.senderAgentId) &&
       hasText(proof.senderAgentName),
   );
+}
+
+/** Adds the authenticated owner to the model-facing source row only when the
+ * continuation proof and the exact inbound message match this request. */
+export function getVerifiedOpenIMSourceStamp(input: {
+  proof?: SocialContinuationExecutionProof;
+  request?: {
+    userId?: string;
+    provider?: string;
+    tenantId?: string;
+    agentId?: string;
+    conversationId?: string;
+    overrideUserMessageId?: string;
+  };
+  message: OpenIMSourceMessage;
+}): OpenIMSourceStamp | undefined {
+  const proof = input.proof as OpenIMReplyProof | undefined;
+  const request = input.request;
+  if (
+    proof?.kind !== 'openim' ||
+    !hasText(request?.userId) ||
+    !hasText(proof.senderAgentId) ||
+    !hasText(proof.senderAgentName)
+  )
+    return undefined;
+
+  const existingOwnerId = getMessageOwnerId(input.message.user);
+  if (input.message.user != null && existingOwnerId !== request.userId) return undefined;
+  const existingSource = input.message.socialSource;
+  if (
+    existingSource != null &&
+    (existingSource.kind !== 'openim' ||
+      existingSource.agentId !== proof.senderAgentId ||
+      existingSource.agentName !== proof.senderAgentName)
+  )
+    return undefined;
+  if (input.message.isUserSubmitted != null && input.message.isUserSubmitted !== false)
+    return undefined;
+
+  const stamp: OpenIMSourceStamp = {
+    user: request.userId,
+    isUserSubmitted: false,
+    socialSource: {
+      kind: 'openim',
+      agentId: proof.senderAgentId,
+      agentName: proof.senderAgentName,
+    },
+  };
+  const message = { ...input.message, ...stamp };
+  return hasVerifiedOpenIMSource({ proof, request, message }) ? stamp : undefined;
 }
 
 /** Keeps the source visible while granting reply instructions only to the exact

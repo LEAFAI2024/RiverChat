@@ -1,5 +1,6 @@
 import {
   dispatchOpenIMReplyDirective,
+  getVerifiedOpenIMSourceStamp,
   getOpenIMReplyInstructions,
   getOpenIMSourceMessageHeader,
 } from './openIMReply';
@@ -35,6 +36,65 @@ const sourceMessage = {
   isUserSubmitted: false,
   socialSource: { kind: 'openim', agentId: 'agent_master', agentName: 'Master Agent' },
 };
+const assembledSourceMessage = {
+  messageId: 'inbound-1',
+  conversationId: 'staff-conversation',
+  parentMessageId: 'parent-1',
+  sender: 'User',
+  isCreatedByUser: true,
+  text: 'Please calculate 31 + 16 and send the result back.',
+};
+
+it('stamps the authenticated owner onto an exact assembled OpenIM source message', () => {
+  const stamp = getVerifiedOpenIMSourceStamp({
+    proof,
+    request: sourceRequest,
+    message: assembledSourceMessage,
+  });
+
+  expect(stamp).toEqual({
+    user: 'owner',
+    isUserSubmitted: false,
+    socialSource: { kind: 'openim', agentId: 'agent_master', agentName: 'Master Agent' },
+  });
+  expect(
+    getOpenIMSourceMessageHeader({
+      proof,
+      request: sourceRequest,
+      message: { ...assembledSourceMessage, ...stamp },
+    }),
+  ).toContain('#DM @Master Agent: <message>');
+});
+
+it.each([
+  ['different authenticated user', { request: { ...sourceRequest, userId: 'other' } }],
+  ['different tenant', { request: { ...sourceRequest, tenantId: 'other' } }],
+  ['different target Agent', { request: { ...sourceRequest, agentId: 'agent_other' } }],
+  ['different conversation', { request: { ...sourceRequest, conversationId: 'other-chat' } }],
+  ['different source message', { message: { ...assembledSourceMessage, messageId: 'other' } }],
+  ['different parent', { message: { ...assembledSourceMessage, parentMessageId: 'other' } }],
+  ['conflicting existing owner', { message: { ...assembledSourceMessage, user: 'other' } }],
+  [
+    'conflicting existing source',
+    {
+      message: {
+        ...assembledSourceMessage,
+        socialSource: { kind: 'openim', agentId: 'agent_other', agentName: 'Other Agent' },
+      },
+    },
+  ],
+  ['user-submitted message', { message: { ...assembledSourceMessage, isUserSubmitted: true } }],
+  ['missing sender name', { proof: { ...proof, senderAgentName: undefined } }],
+])('does not stamp the source owner when the %s does not match', (_label, overrides) => {
+  expect(
+    getVerifiedOpenIMSourceStamp({
+      proof,
+      request: sourceRequest,
+      message: assembledSourceMessage,
+      ...overrides,
+    }),
+  ).toBeUndefined();
+});
 
 it('sends one explicit #DM reply to the verified source Agent without a tool call', async () => {
   const send = jest.fn(async (message: { clientMsgID: string }) => ({

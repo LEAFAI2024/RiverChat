@@ -74,6 +74,7 @@ const {
   markAbortedCompactionContent,
   captureCompletedTencentTurn,
   dispatchOpenIMReplyDirective,
+  getVerifiedOpenIMSourceStamp,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
@@ -2342,21 +2343,20 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     const getReqData = (data = {}) => {
       if (data.userMessage) {
         const proof = req._socialContinuationProof;
-        if (
-          proof?.kind === 'openim' &&
-          proof.conversationId === conversationId &&
-          proof.parentMessageId === data.userMessage.parentMessageId &&
-          typeof proof.senderAgentId === 'string' &&
-          proof.senderAgentId &&
-          typeof proof.senderAgentName === 'string' &&
-          proof.senderAgentName
-        ) {
-          data.userMessage.socialSource = {
-            kind: 'openim',
-            agentId: proof.senderAgentId,
-            agentName: proof.senderAgentName,
-          };
-          data.userMessage.isUserSubmitted = false;
+        const sourceStamp = getVerifiedOpenIMSourceStamp({
+          proof,
+          request: {
+            userId: req.user?.id,
+            provider: req.user?.provider,
+            tenantId: resolveNativeRequestTenantId(req),
+            agentId: req.body.agent_id,
+            conversationId,
+            overrideUserMessageId: req.body.overrideUserMessageId,
+          },
+          message: data.userMessage,
+        });
+        if (sourceStamp) {
+          Object.assign(data.userMessage, sourceStamp);
         }
         userMessage = data.userMessage;
       }

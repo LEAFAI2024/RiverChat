@@ -35,6 +35,7 @@ export {
 } from './social/openIMAgentSend';
 export {
   dispatchOpenIMReplyDirective,
+  getVerifiedOpenIMSourceStamp,
   getOpenIMReplyInstructions,
   getOpenIMSourceMessageHeader,
 } from './social/openIMReply';
