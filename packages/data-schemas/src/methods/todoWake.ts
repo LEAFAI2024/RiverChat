@@ -157,7 +157,15 @@ export function createTodoWakeMethods(mongoose: typeof import('mongoose')): Todo
     recordTodoWakeTerminal: async (input) => {
       const Queue = mongoose.models.AgentQueuedTurn as Model<IAgentQueuedTurnDocument> | undefined;
       if (!Queue) throw new Error('TODO_WAKE_QUEUE_STORE_UNAVAILABLE');
-      const turn = await Queue.findOne({ user: input.userId, admissionId: input.deliveryKey })
+      // Admission finalization removes the lease's admissionId. Its immutable
+      // terminal receipt retains the same delivery identity after job cleanup.
+      const turn = await Queue.findOne({
+        user: input.userId,
+        $or: [
+          { 'terminalReceipt.admissionId': input.deliveryKey },
+          { admissionId: input.deliveryKey },
+        ],
+      })
         .lean()
         .exec();
       const proof = turn?.workspaceHandoff?.todo;

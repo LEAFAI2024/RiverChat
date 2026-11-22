@@ -3,6 +3,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { Model } from 'mongoose';
 import type { ITodoDocument } from '~/types/todo';
 import { createTodoWakeMethods, createTodoWakeAgentLookup } from './todoWake';
+import { createAgentQueuedTurnModel } from '~/models/queuedTurn';
 import { tenantStorage } from '~/config/tenantContext';
 import { createTodoModel } from '~/models/todo';
 import { createTodoMethods } from './todo';
@@ -323,6 +324,75 @@ it('does not reserve future work', async () => {
       }),
     ),
   ).toBeNull();
+});
+
+it('settles from the persisted admission receipt after its transient lease fields are removed', async () => {
+  const Queue = createAgentQueuedTurnModel(mongoose);
+  const claimed = await scoped(() => reserve());
+  if (!claimed?.occurrence) throw new Error('Missing occurrence');
+  const occurrence = claimed.occurrence;
+  const queueId = new mongoose.Types.ObjectId();
+  await scoped(async () => {
+    await Todo.updateOne(
+      { id: claimed.id },
+      { $set: { 'execution.identityTenantId': scope.tenantId } },
+    );
+    await Queue.create({
+      _id: queueId,
+      user: scope.userId,
+      tenantId: scope.tenantId,
+      ...destination,
+      clientRequestId: occurrence.clientRequestId,
+      fingerprint: 'a'.repeat(43),
+      laneId: 'todo-test-lane',
+      status: 'admitted',
+      text: 'test instruction',
+      availableAt: now,
+      workspaceHandoff: {
+        sourceConversationId: destination.conversationId,
+        sourceAgentId: destination.agentId,
+        descriptionRevision: destination.descriptionRevision,
+        todo: { id: claimed.id, occurrenceId: occurrence.id },
+      },
+      terminalReceipt: {
+        outcome: 'admitted',
+        settledAt: now,
+        admissionId: 'trigger-todo-test',
+        generationId: destination.conversationId,
+        generationCreatedAt: 1234,
+      },
+    });
+    await methods.recordTodoWakeQueue({
+      scope,
+      id: claimed.id,
+      occurrenceId: occurrence.id,
+      queuedTurnId: queueId.toString(),
+    });
+  });
+  const terminal = {
+    streamId: destination.conversationId,
+    userId: scope.userId,
+    identityTenantId: scope.tenantId,
+    conversationId: destination.conversationId,
+    generationCreatedAt: 1234,
+    deliveryKey: 'trigger-todo-test',
+    status: 'complete' as const,
+    now,
+  };
+  try {
+    await expect(
+      scoped(() => methods.recordTodoWakeTerminal({ ...terminal, generationCreatedAt: 9999 })),
+    ).rejects.toThrow('TODO_WAKE_TERMINAL_RECEIPT_MISMATCH');
+    expect((await scoped(() => Todo.findOne({ id: claimed.id }).orFail())).status).toBe('running');
+    await scoped(() => methods.recordTodoWakeTerminal(terminal));
+    await scoped(() => methods.recordTodoWakeTerminal(terminal));
+    const row = await scoped(() => Todo.findOne({ id: claimed.id }).orFail());
+    expect(row.status).toBe('completed');
+    expect(row.wakeOccurrence?.phase).toBe('completed');
+    expect(row.completedAt).toEqual(now);
+  } finally {
+    await scoped(() => Queue.deleteMany({ _id: queueId }));
+  }
 });
 
 it.each(['event', 'manual'] as const)(
