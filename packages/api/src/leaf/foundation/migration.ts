@@ -52,9 +52,12 @@ CREATE TABLE IF NOT EXISTS leaf_foundation.projects (
 CREATE TABLE IF NOT EXISTS leaf_foundation.project_services (
   tenant_id text NOT NULL, group_id text NOT NULL, service_key text NOT NULL,
   enabled boolean NOT NULL, updated_by_user_id text,
+  service_config jsonb,
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   PRIMARY KEY (tenant_id, group_id, service_key)
 );
+ALTER TABLE leaf_foundation.project_services
+  ADD COLUMN IF NOT EXISTS service_config jsonb;
 ALTER TABLE leaf_foundation.project_services
   ALTER COLUMN updated_by_user_id DROP NOT NULL;
 CREATE TABLE IF NOT EXISTS leaf_foundation.snapshots (

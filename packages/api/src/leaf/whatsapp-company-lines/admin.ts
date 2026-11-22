@@ -126,7 +126,10 @@ export interface WhatsAppCompanyLineAdminOptions {
     | 'setProjectCompany'
     | 'assignNumberToUser'
   >;
-  readonly projectServices: Pick<ProjectServicesStore, 'listFilexSettings' | 'setFilexEnabled'>;
+  readonly projectServices: Pick<
+    ProjectServicesStore,
+    'listFilexSettings' | 'setFilexEnabled' | 'setFilexResource'
+  >;
   readonly accessStore: Pick<WhatsAppAccessStore, 'listProjectLines' | 'configure'>;
   readonly listEnrollments: (tenantId: string) => Promise<readonly WhatsAppLineEnrollment[]>;
   readonly enrollLine: (input: {
@@ -208,6 +211,48 @@ const projectLineBodySchema = z
     isDefault: z.boolean(),
     expectedRevision: z.number().int().min(0).max(2147483646),
     reason: reasonSchema,
+  })
+  .strict();
+const filexResourceBodySchema = z
+  .object({
+    serverUrl: z
+      .string()
+      .trim()
+      .min(1)
+      .max(2048)
+      .url()
+      .refine((value) => {
+        const url = new URL(value);
+        return !url.username && !url.password && !url.search && !url.hash;
+      }),
+    realm: z.string().trim().min(1).max(256),
+    rootPath: z
+      .string()
+      .trim()
+      .min(1)
+      .max(2048)
+      .refine((value) => {
+        const [storage, path, extra] = value.split('://');
+        return (
+          storage !== undefined &&
+          /^[^:/\\]+$/.test(storage) &&
+          path !== undefined &&
+          extra === undefined &&
+          path.length <= 1024 &&
+          !path.startsWith('/') &&
+          !path.includes('//') &&
+          !path.includes('\\') &&
+          !/[\u0000-\u001f\u007f]/.test(path) &&
+          path.split('/').every((part) => {
+            try {
+              return decodeURIComponent(part) !== '.' && decodeURIComponent(part) !== '..';
+            } catch {
+              return false;
+            }
+          })
+        );
+      }),
+    displayName: z.string().trim().min(1).max(200),
   })
   .strict();
 const platformUserQuerySchema = z
@@ -404,7 +449,8 @@ function sendFailure(response: Response, error: unknown): void {
     if (error.code === 'PROJECT_SERVICE_PROJECT_NOT_FOUND') status = 404;
     else if (
       error.code === 'PROJECT_SERVICE_IDENTIFIER_INVALID' ||
-      error.code === 'PROJECT_SERVICE_SETTING_INVALID'
+      error.code === 'PROJECT_SERVICE_SETTING_INVALID' ||
+      error.code === 'PROJECT_SERVICE_RESOURCE_INVALID'
     )
       status = 400;
     response.status(status).json({
@@ -641,10 +687,12 @@ export function createWhatsAppCompanyLineAdminRouter(
       const enabledByProject = new Map(
         settings.map((setting) => [setting.groupId, setting.enabled]),
       );
+      const settingByProject = new Map(settings.map((setting) => [setting.groupId, setting]));
       response.json({
         projects: projects.map((project) => ({
           ...project,
           filexEnabled: enabledByProject.get(project.groupId) === true,
+          filexResource: settingByProject.get(project.groupId)?.resource ?? null,
         })),
         sourceCoverage: 'verified_user_membership_observations',
       });
@@ -667,6 +715,28 @@ export function createWhatsAppCompanyLineAdminRouter(
         tenantId: context.tenantId,
         groupId,
         enabled: input.enabled,
+        actorUserId: context.actorUserId,
+      });
+      response.json({ setting });
+    });
+  });
+
+  router.put('/projects/:groupId/filex/resource', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      const groupId = parseProjectId(request.params.groupId);
+      const input = parseBody(filexResourceBodySchema, request.body);
+      await options.recordMutationIntent(
+        auditIntent(
+          context,
+          'project.filex_service',
+          groupId,
+          systemAuditNote('project.filex_service'),
+        ),
+      );
+      const setting = await options.projectServices.setFilexResource({
+        tenantId: context.tenantId,
+        groupId,
+        resource: input,
         actorUserId: context.actorUserId,
       });
       response.json({ setting });

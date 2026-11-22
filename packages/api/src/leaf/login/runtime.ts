@@ -16,6 +16,7 @@ import {
   WhatsAppCompanyPolicyStore,
   WhatsAppRegistryStore,
   ProjectServicesStore,
+  ProjectServicesError,
   LeafProjectDirectoryStore,
   LeafWorkCategoryCatalogStore,
   LeafPersonalContactsStore,
@@ -917,9 +918,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   }
   async function configuredFilexGroupIds(scopeTenantId: string): Promise<string[]> {
     if (!options.getFilexRuntimeConfig) return [];
-    const filex = configSchema.shape.filex.parse(
-      (await options.getFilexRuntimeConfig()).config?.filex,
-    );
+    const filex = await getEffectiveFilexConfig(scopeTenantId);
     return [
       ...new Set(
         filex.resources
@@ -927,6 +926,24 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           .map((resource) => resource.groupId),
       ),
     ];
+  }
+  async function getEffectiveFilexConfig(scopeTenantId: string) {
+    if (!options.getFilexRuntimeConfig) return configSchema.shape.filex.parse({});
+    const filex = configSchema.shape.filex.parse(
+      (await options.getFilexRuntimeConfig()).config?.filex,
+    );
+    const managedResources = await projectServices.listFilexResources(scopeTenantId);
+    const managedGroupIds = new Set(managedResources.map((resource) => resource.groupId));
+    return configSchema.shape.filex.parse({
+      ...filex,
+      resources: [
+        ...filex.resources.filter(
+          (resource) =>
+            resource.tenantId !== scopeTenantId || !managedGroupIds.has(resource.groupId),
+        ),
+        ...managedResources,
+      ],
+    });
   }
   async function initializeConfiguredFilexSettings(scopeTenantId: string): Promise<void> {
     await ready;
@@ -1393,9 +1410,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     await ready;
     initialization.assertReady();
     if (!options.getFilexRuntimeConfig) return;
-    const filexConfig = configSchema.shape.filex.parse(
-      (await options.getFilexRuntimeConfig()).config?.filex,
-    );
+    const filexConfig = await getEffectiveFilexConfig(verifiedContext.tenantId);
     const resources = filexConfig.resources.filter(
       (resource) =>
         resource.tenantId === tenantId && resource.tenantId === verifiedContext.tenantId,
@@ -1579,9 +1594,34 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       projectServices: {
         listFilexSettings: async (scopeTenantId) => {
           await initializeConfiguredFilexSettings(scopeTenantId);
-          return projectServices.listFilexSettings(scopeTenantId);
+          const [settings, filex] = await Promise.all([
+            projectServices.listFilexSettings(scopeTenantId),
+            getEffectiveFilexConfig(scopeTenantId),
+          ]);
+          const resources = new Map(
+            filex.resources
+              .filter((resource) => resource.tenantId === scopeTenantId)
+              .map((resource) => [resource.groupId, resource]),
+          );
+          return settings.map((setting) => ({
+            ...setting,
+            resource: setting.resource ?? resources.get(setting.groupId) ?? null,
+          }));
         },
-        setFilexEnabled: (input) => projectServices.setFilexEnabled(input),
+        setFilexEnabled: async (input) => {
+          if (input.enabled) {
+            const filex = await getEffectiveFilexConfig(input.tenantId);
+            if (
+              !filex.resources.some(
+                (resource) =>
+                  resource.tenantId === input.tenantId && resource.groupId === input.groupId,
+              )
+            )
+              throw new ProjectServicesError('PROJECT_SERVICE_RESOURCE_INVALID');
+          }
+          return projectServices.setFilexEnabled(input);
+        },
+        setFilexResource: (input) => projectServices.setFilexResource(input),
       },
       accessStore: new WhatsAppAccessStore(pool),
       listEnrollments: (tenantId) => whatsapp.listEnrollments(tenantId),
@@ -2494,9 +2534,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       };
       res.locals.leafWorkToolPort = invoke;
       if (options.getFilexRuntimeConfig) {
-        const loadFilexConfig = options.getFilexRuntimeConfig;
         const getConfig: FilexDependencies['getConfig'] = async () =>
-          configSchema.shape.filex.parse((await loadFilexConfig()).config?.filex);
+          getEffectiveFilexConfig(required('LEAF_TENANT_ID'));
         const filexConfig = await getConfig();
         const actor = req as FilexActorRequest;
         if (

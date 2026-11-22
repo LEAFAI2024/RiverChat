@@ -114,6 +114,7 @@ integration(
       const projectServices: WhatsAppCompanyLineAdminOptions['projectServices'] = {
         listFilexSettings: unexpected,
         setFilexEnabled: unexpected,
+        setFilexResource: unexpected,
       };
       api.use(
         '/admin/whatsapp-company-lines',

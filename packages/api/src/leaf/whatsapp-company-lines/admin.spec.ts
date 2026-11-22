@@ -227,9 +227,23 @@ function setup() {
     }) => ({
       groupId: input.groupId,
       enabled: input.enabled,
+      resource: null,
       updatedByUserId: input.actorUserId,
       updatedAt: occurredAt,
     }),
+    setFilexResource: jest.fn(async (input) => ({
+      groupId: input.groupId,
+      enabled: false,
+      resource: {
+        id: `project-${input.groupId}`,
+        revision: 1,
+        tenantId: input.tenantId,
+        groupId: input.groupId,
+        ...input.resource,
+      },
+      updatedByUserId: input.actorUserId,
+      updatedAt: occurredAt,
+    })),
   };
   const options: WhatsAppCompanyLineAdminOptions = {
     store,
@@ -459,6 +473,45 @@ test('administrator reads the locally persisted PMS Project directory', async ()
     sourceCoverage: 'verified_user_membership_observations',
   });
   expect(state.registryStore.listProjects).toHaveBeenCalledWith(tenantId);
+});
+
+test('administrator configures a FileX resource for one Project and keeps it disabled by default', async () => {
+  const state = setup();
+  const response = await request(state.app)
+    .put('/admin/whatsapp-company-lines/projects/315/filex/resource')
+    .send({
+      serverUrl: 'https://filex.example.com',
+      realm: 'lian-shun',
+      rootPath: '/documents',
+      displayName: 'Lian Shun Documents',
+    });
+
+  expect(response.status).toBe(200);
+  expect(response.body.setting).toMatchObject({
+    groupId: '315',
+    enabled: false,
+    resource: {
+      id: 'project-315',
+      revision: 1,
+      tenantId,
+      groupId: '315',
+      serverUrl: 'https://filex.example.com',
+      realm: 'lian-shun',
+      rootPath: '/documents',
+      displayName: 'Lian Shun Documents',
+    },
+  });
+  expect(state.projectServices.setFilexResource).toHaveBeenCalledWith({
+    tenantId,
+    groupId: '315',
+    resource: {
+      serverUrl: 'https://filex.example.com',
+      realm: 'lian-shun',
+      rootPath: '/documents',
+      displayName: 'Lian Shun Documents',
+    },
+    actorUserId,
+  });
 });
 
 test('administrator reads Company-Number link revisions for safe edits', async () => {
