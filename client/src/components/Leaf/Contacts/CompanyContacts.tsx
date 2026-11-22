@@ -7,7 +7,6 @@ import {
   useWhatsAppCompanyContacts,
   whatsappCompanyContactPath,
 } from '~/data-provider/Leaf/companyContacts';
-import { useWhatsAppAvatars } from '~/data-provider/Leaf/whatsappAvatars';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
 import ContactAvatar from './ContactAvatar';

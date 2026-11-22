@@ -365,7 +365,11 @@ test.each(['resolve', 'history'])(
     mount();
     const alert = await screen.findByRole('alert');
     expect(alert).toBeVisible();
-    expect(alert).toHaveTextContent(translation.com_ui_contacts_interactions_error);
+    expect(alert).toHaveTextContent(
+      stage === 'resolve'
+        ? translation.com_ui_contacts_interactions_source_error
+        : translation.com_ui_contacts_interactions_error,
+    );
     expect(
       screen.queryByText(translation.com_ui_contacts_interactions_empty),
     ).not.toBeInTheDocument();

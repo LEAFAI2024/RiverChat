@@ -48,10 +48,7 @@ test('retains successful avatar batches when another batch fails', async () => {
     return { data: { items: batch.map(avatar) } };
   });
   const { wrapper } = setup();
-  const { result } = renderHook(
-    () => useWhatsAppAvatars('user-A', 'account-A', ids),
-    { wrapper },
-  );
+  const { result } = renderHook(() => useWhatsAppAvatars('user-A', 'account-A', ids), { wrapper });
 
   await waitFor(() => expect(result.current.error).toBeInstanceOf(Error));
   expect(post).toHaveBeenCalledTimes(2);

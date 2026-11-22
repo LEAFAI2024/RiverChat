@@ -446,7 +446,9 @@ test('personal contact details show its relationship and retained original busin
 
   const row = await screen.findByRole('button', { name: /Casey Tan/ });
   fireEvent.click(row);
-  await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Casey Tan' })).toHaveFocus());
+  await waitFor(() =>
+    expect(screen.getByRole('heading', { level: 2, name: 'Casey Tan' })).toHaveFocus(),
+  );
   expect(screen.getByText(/Contact type or relationship/)).toBeInTheDocument();
   expect(screen.getByText('customer')).toBeInTheDocument();
   expect(screen.getByText('Original business card')).toBeInTheDocument();

@@ -9,8 +9,8 @@ import { mkdtempSync, rmSync, renameSync, symlinkSync } from 'node:fs';
 import type { PoolClient } from 'pg';
 import type { WhatsAppBinding } from './types';
 import { FoundationError } from '../foundation/types';
-import * as avatarModule from './avatars';
 import { createWhatsAppRouter } from './http';
+import * as avatarModule from './avatars';
 import { WhatsAppStore } from './store';
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
@@ -251,9 +251,9 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
       );
     try {
       const otherAccountApp = createApp([binding, otherBinding]);
-      const otherAccount = await auth(request(otherAccountApp).post(
-        `/whatsapp/accounts/${otherBinding.accountId}/avatars`,
-      ))
+      const otherAccount = await auth(
+        request(otherAccountApp).post(`/whatsapp/accounts/${otherBinding.accountId}/avatars`),
+      )
         .send({ chatIds: [contactId] })
         .expect(200);
       expect(otherAccount.body.items).toEqual([
