@@ -27,6 +27,16 @@ export interface AdminUsageQuery {
   modelCallPageSize?: number;
 }
 
+export interface AdminBrowserPayloadUsageQuery {
+  from: string;
+  to: string;
+  page?: number;
+  pageSize?: number;
+  userId?: string;
+  capabilityHubRunId?: string;
+  outcome?: 'success' | 'failure' | 'blocked' | 'unknown';
+}
+
 export interface AdminUsageFilters {
   userId?: string;
   model?: string;

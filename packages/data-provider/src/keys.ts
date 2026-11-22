@@ -131,6 +131,7 @@ export enum QueryKeys {
   adminErrorLogs = 'adminErrorLogs',
   adminUsage = 'adminUsage',
   adminUsageProjects = 'adminUsageProjects',
+  adminBrowserPayloadUsage = 'adminBrowserPayloadUsage',
   adminCompanyMailboxes = 'adminCompanyMailboxes',
   filexFiles = 'filexFiles',
   filexNativeSession = 'filexNativeSession',

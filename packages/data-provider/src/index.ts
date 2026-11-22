@@ -85,6 +85,7 @@ export {
   adminErrorLogs,
   adminUsage,
   adminUsageProjects,
+  adminBrowserPayloadUsage,
   leafPrivateEmailConnect,
   leafPrivateEmailMailboxes,
   leafPrivateEmailStatus,

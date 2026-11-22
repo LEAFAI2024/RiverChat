@@ -12,6 +12,7 @@ export { createAdminSkillsSyncAccess, createAdminSkillsSyncHandlers } from './sk
 export { createAdminUsersHandlers } from './users';
 export { createAdminAuditLogHandlers } from './auditLog';
 export { createAdminUsageHandlers } from './usage';
+export { createAdminBrowserPayloadUsageHandler } from './browserPayloadUsage';
 export { createAdminCodeEnvironmentHandlers } from './code';
 export { createAdminContextHandler } from './diagnostics';
 export { createAdminErrorLogHandlers } from './errorLogs';

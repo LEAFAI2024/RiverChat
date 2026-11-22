@@ -290,6 +290,20 @@ import { createInsightsMethods, type InsightsMethods } from './insights';
 import { createContextMetricsMethods } from './contextMetrics';
 import type { ContextMetricsMethods } from './contextMetrics';
 import {
+  createBrowserPayloadUsageMethods,
+  type BrowserPayloadUsageMethods,
+} from './browserPayloadUsage';
+export type {
+  BrowserPayloadMetadataStatus,
+  BrowserPayloadOutcome,
+  BrowserPayloadTokenCountAccuracy,
+  BrowserPayloadUsageRecord,
+  BrowserPayloadUsageQuery,
+  BrowserPayloadUsageRow,
+  BrowserPayloadUsageSnapshot,
+  BrowserPayloadMetricTotal,
+} from './browserPayloadUsage';
+import {
   createUsageMetricsMethods,
   type UsageMetricsMethods,
   type UsageMetricsQuery,
@@ -420,7 +434,8 @@ export type AllMethods = ToolApprovalGrantStorage &
   MCPAuthorityMethods &
   InsightsMethods &
   UsageMetricsMethods &
-  ContextMetricsMethods & { privateMailboxes: PrivateMailboxMethods };
+  ContextMetricsMethods &
+  BrowserPayloadUsageMethods & { privateMailboxes: PrivateMailboxMethods };
 
 /** Private mailbox methods are namespaced to keep their generic method names isolated. */
 export type PrivateMailboxMethods = ReturnType<typeof guardPrivateMailboxWrites>;
@@ -755,6 +770,7 @@ export function createMethods(
     ...createInsightsMethods(mongoose),
     ...createUsageMetricsMethods(mongoose),
     ...createContextMetricsMethods(mongoose),
+    ...createBrowserPayloadUsageMethods(mongoose),
     privateMailboxes: privateMailboxMethods,
   };
 }

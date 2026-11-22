@@ -2,6 +2,7 @@ const express = require('express');
 const {
   createAdminErrorLogHandlers,
   createAdminUsageHandlers,
+  createAdminBrowserPayloadUsageHandler,
   createAdminContextHandler,
 } = require('@librechat/api');
 const { SystemCapabilities, getLogDirectory } = require('@librechat/data-schemas');
@@ -23,6 +24,11 @@ const handlers = createAdminUsageHandlers({
 const errorLogHandlers = createAdminErrorLogHandlers({
   logDirectory: getLogDirectory(),
 });
+const browserPayloadUsageHandler = createAdminBrowserPayloadUsageHandler({
+  listBrowserPayloadUsage: db.listBrowserPayloadUsage,
+  strictTenantIsolation: process.env.TENANT_ISOLATION_STRICT === 'true',
+  allowSystemUsageScope: true,
+});
 
 router.use(requireJwtAuth, requireCapability(SystemCapabilities.ACCESS_ADMIN));
 router.get(
@@ -34,6 +40,7 @@ router.get(
 router.use(requireCapability(SystemCapabilities.READ_USAGE));
 router.get('/context', createAdminContextHandler({ getContextSnapshots: db.getContextSnapshots }));
 router.get('/projects', handlers.listProjects);
+router.get('/browser-payload', browserPayloadUsageHandler);
 router.get('/', configMiddleware, handlers.getUsage);
 
 module.exports = router;

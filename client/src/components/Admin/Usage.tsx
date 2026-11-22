@@ -10,6 +10,7 @@ import type {
 } from 'librechat-data-provider';
 import type { FormEvent } from 'react';
 import { useAdminUsage, useAdminUsageProjects } from '~/data-provider/Admin';
+import BrowserPayloadUsage from './BrowserPayloadUsage';
 import { formatDisplayDateTime } from '~/utils/date';
 import { useLocalize } from '~/hooks';
 
@@ -549,6 +550,15 @@ export default function AdminUsage() {
         </div>
         <Button type="submit">{localize('com_ui_usage_apply')}</Button>
       </form>
+
+      <BrowserPayloadUsage
+        key={`${filter.from}:${filter.to}:${appliedFilters.userId ?? ''}`}
+        from={filter.from}
+        to={filter.to}
+        userId={appliedFilters.userId}
+        jobs={visibleJobs}
+        onSelectJob={selectJob}
+      />
 
       {overview.isLoading && <p role="status">{localize('com_ui_usage_loading')}</p>}
       {overview.error && (

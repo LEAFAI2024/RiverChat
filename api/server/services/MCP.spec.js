@@ -1,6 +1,7 @@
 // Mock all dependencies - define mocks before imports
 const mockGetTenantId = jest.fn();
 const mockBrowserHub = { enabled: false, rawResults: [] };
+const mockRecordBrowserPayloadUsage = jest.fn();
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -34,6 +35,9 @@ jest.mock('@librechat/api', () => {
   const actual = jest.requireActual('@librechat/api');
   return {
     ...actual,
+    runBrowserPayloadUsageCall: jest.requireActual(
+      '../../../packages/api/src/mcp/browserPayloadUsage',
+    ).runBrowserPayloadUsageCall,
     sendEvent: jest.fn(),
     resolveCapabilityHubMCPTool: (...args) =>
       mockBrowserHub.enabled
@@ -117,6 +121,7 @@ jest.mock('~/models', () => ({
   createToken: jest.fn(),
   updateToken: jest.fn(),
   deleteTokens: jest.fn(),
+  recordBrowserPayloadUsage: mockRecordBrowserPayloadUsage,
   getRoleByName: jest.fn(),
 }));
 
@@ -1687,6 +1692,181 @@ describe('User parameter passing tests', () => {
   });
 
   describe('createMCPTool', () => {
+    it('records Browser payload metadata through the MCP service adapter', async () => {
+      mockBrowserHub.enabled = true;
+      const { getRoleByName } = require('~/models');
+      getRoleByName.mockResolvedValue({
+        permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: true } },
+      });
+      const raw = {
+        content: [{ type: 'text', text: 'snapshot' }],
+        _meta: {
+          'leaf/browserPayloadUsage.v1': {
+            schemaVersion: 1,
+            variant: 'snapshot',
+            rawVisibleTextUtf8Bytes: 12,
+            rawDomHtmlUtf8Bytes: 32,
+            observationUtf8Bytes: 8,
+            candidateCount: null,
+            retainedCount: null,
+            tokenCount: null,
+            tokenizer: null,
+            tokenCountAccuracy: 'unavailable',
+            elapsedMs: 5,
+            outcome: 'success',
+            errorCode: null,
+          },
+        },
+      };
+      const callTool = jest.fn(async ({ onBrowserToolResult, onMCPToolResult }) => {
+        onBrowserToolResult(raw);
+        onMCPToolResult(raw);
+        return [{ type: 'text', text: 'formatted snapshot' }];
+      });
+      mockGetMCPManager.mockReturnValue({ callTool });
+
+      try {
+        const toolKey = `browser_snapshot${D}browser`;
+        const tool = await createMCPTool({
+          user: { id: 'browser-owner', role: 'USER', tenantId: 'tenant' },
+          config: { type: 'streamable-http', url: 'https://browser.example.com/mcp' },
+          toolKey,
+          provider: 'openai',
+          userMCPAuthMap: {},
+          capabilityHubRuntime: { runId: 'run-1', getActiveViewerSession: () => undefined },
+          availableTools: {
+            [toolKey]: {
+              function: {
+                description: 'Browser',
+                parameters: { type: 'object', properties: {} },
+              },
+            },
+          },
+        });
+        const result = await tool._call({}, undefined, {
+          metadata: { provider: 'openai', thread_id: 'thread-1', run_id: 'run-1' },
+          toolCall: { id: 'assistant-call-1' },
+        });
+
+        expect(result).toEqual([{ type: 'text', text: 'formatted snapshot' }]);
+        expect(mockRecordBrowserPayloadUsage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            userId: 'browser-owner',
+            capabilityHubRunId: 'run-1',
+            assistantToolCallId: 'assistant-call-1',
+            metadataStatus: 'present',
+            rawVisibleTextUtf8Bytes: 12,
+            rawDomHtmlUtf8Bytes: 32,
+            observationUtf8Bytes: 8,
+            tokenCount: null,
+            outcome: 'success',
+          }),
+        );
+        expect(callTool).toHaveBeenCalledWith(
+          expect.objectContaining({
+            requestMeta: { toolCallId: expect.any(String) },
+            onMCPToolResult: expect.any(Function),
+          }),
+        );
+      } finally {
+        mockBrowserHub.enabled = false;
+      }
+    });
+
+    it('records failed Browser results and cancelled calls without replacing their result', async () => {
+      mockBrowserHub.enabled = true;
+      const { getRoleByName } = require('~/models');
+      getRoleByName.mockResolvedValue({
+        permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: true } },
+      });
+      const toolKey = `browser_snapshot${D}browser`;
+
+      try {
+        const errorResult = {
+          isError: true,
+          content: [{ type: 'text', text: 'MCP_TOOL_ERROR' }],
+        };
+        mockGetMCPManager.mockReturnValue({
+          callTool: jest.fn(async ({ onBrowserToolResult, onMCPToolResult }) => {
+            onBrowserToolResult(errorResult);
+            onMCPToolResult(errorResult);
+            return ['MCP_TOOL_ERROR'];
+          }),
+        });
+        const errorTool = await createMCPTool({
+          user: { id: 'browser-owner', role: 'USER', tenantId: 'tenant' },
+          config: { type: 'streamable-http', url: 'https://browser.example.com/mcp' },
+          toolKey,
+          provider: 'openai',
+          userMCPAuthMap: {},
+          capabilityHubRuntime: { runId: 'run-1', getActiveViewerSession: () => undefined },
+          availableTools: {
+            [toolKey]: {
+              function: {
+                description: 'Browser',
+                parameters: { type: 'object', properties: {} },
+              },
+            },
+          },
+        });
+        await expect(
+          errorTool._call({}, undefined, {
+            metadata: { provider: 'openai', thread_id: 'thread-1', run_id: 'run-1' },
+            toolCall: { id: 'assistant-call-1' },
+          }),
+        ).resolves.toEqual(['MCP_TOOL_ERROR']);
+        expect(mockRecordBrowserPayloadUsage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            metadataStatus: 'missing',
+            outcome: 'failure',
+            errorCode: 'MCP_TOOL_ERROR',
+          }),
+        );
+
+        mockRecordBrowserPayloadUsage.mockClear();
+        const abortController = new AbortController();
+        const abort = new DOMException('cancelled', 'AbortError');
+        mockGetMCPManager.mockReturnValue({
+          callTool: jest.fn(async () => {
+            abortController.abort(abort);
+            throw abort;
+          }),
+        });
+        const cancelTool = await createMCPTool({
+          user: { id: 'browser-owner', role: 'USER', tenantId: 'tenant' },
+          config: { type: 'streamable-http', url: 'https://browser.example.com/mcp' },
+          toolKey,
+          provider: 'openai',
+          userMCPAuthMap: {},
+          capabilityHubRuntime: { runId: 'run-1', getActiveViewerSession: () => undefined },
+          availableTools: {
+            [toolKey]: {
+              function: {
+                description: 'Browser',
+                parameters: { type: 'object', properties: {} },
+              },
+            },
+          },
+        });
+        await expect(
+          cancelTool._call({}, undefined, {
+            signal: abortController.signal,
+            metadata: { provider: 'openai', thread_id: 'thread-1', run_id: 'run-1' },
+            toolCall: { id: 'assistant-call-2' },
+          }),
+        ).rejects.toBe(abort);
+        expect(mockRecordBrowserPayloadUsage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            metadataStatus: 'missing',
+            outcome: 'blocked',
+            errorCode: 'MCP_CALL_CANCELLED',
+          }),
+        );
+      } finally {
+        mockBrowserHub.enabled = false;
+      }
+    });
+
     it.each([
       [
         'open',

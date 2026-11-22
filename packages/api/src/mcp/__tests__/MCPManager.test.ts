@@ -964,6 +964,53 @@ describe('MCPManager', () => {
       expect(formatted[0]).toBe(text);
       expect(isMCPToolResultError(formatted)).toBe(isError);
     });
+
+    it('forwards host call metadata and exposes the unformatted MCP result', async () => {
+      const rawResult = {
+        content: [{ type: 'text', text: 'Browser snapshot' }],
+        _meta: { 'leaf/browserPayloadUsage.v1': { schemaVersion: 1 } },
+      };
+      const request = jest.fn().mockResolvedValue(rawResult);
+      const connection = {
+        capabilityProfile: STANDARD_MCP_CAPABILITY_PROFILE,
+        isConnected: jest.fn().mockResolvedValue(true),
+        setRequestHeaders: jest.fn(),
+        timeout: 30_000,
+        client: fakeClient(request),
+      } as unknown as MCPConnection;
+      const manager = new MCPManager();
+      jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
+      const onMCPToolResult = jest.fn();
+
+      await manager.callTool({
+        user: { id: 'browser-user' } as IUser,
+        serverName: 'browser',
+        serverConfig: { type: 'streamable-http', url: 'https://browser.example.com/mcp' },
+        toolName: 'browser_snapshot',
+        provider: 'openai',
+        flowManager: {} as Parameters<MCPManager['callTool']>[0]['flowManager'],
+        browserTransport: {
+          connections: createMCPRequestContext(),
+          resolveRequestHeaders: async () => ({ Authorization: 'Bearer test-transport' }),
+        },
+        requestMeta: { toolCallId: 'host-call-1' },
+        onMCPToolResult,
+      });
+
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: 'tools/call',
+          params: expect.objectContaining({
+            name: 'browser_snapshot',
+            _meta: { toolCallId: 'host-call-1' },
+          }),
+        }),
+        expect.anything(),
+        expect.anything(),
+      );
+      expect(onMCPToolResult).toHaveBeenCalledTimes(1);
+      expect(onMCPToolResult).toHaveBeenCalledWith(rawResult);
+    });
   });
 
   describe('callTool - scheduled authority boundary', () => {

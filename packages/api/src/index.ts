@@ -104,6 +104,7 @@ export * from './mcp/browserUiRunRegistry';
 export * from './mcp/browserUiRunHandler';
 export * from './mcp/registry/MCPServersRegistry';
 export * from './mcp/MCPManager';
+export * from './mcp/browserPayloadUsage';
 export * from './mcp/connection';
 export * from './mcp/toolsChanged';
 export * from './mcp/oauth';

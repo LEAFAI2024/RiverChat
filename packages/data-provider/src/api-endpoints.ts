@@ -1,6 +1,6 @@
 import type { AdminErrorLogQuery } from './adminErrorLogs';
 import type { StartupConfigContext } from './config';
-import type { AdminUsageQuery } from './adminUsage';
+import type { AdminBrowserPayloadUsageQuery, AdminUsageQuery } from './adminUsage';
 import type { AssistantsEndpoint } from './schemas';
 import { ResourceType } from './accessPermissions';
 import * as q from './types/queries';
@@ -772,6 +772,15 @@ export const adminUsage = (query: AdminUsageQuery) => {
   return `${BASE_URL}/api/admin/usage?${params.toString()}`;
 };
 export const adminUsageProjects = () => `${BASE_URL}/api/admin/usage/projects`;
+export const adminBrowserPayloadUsage = (query: AdminBrowserPayloadUsageQuery) => {
+  const params = new URLSearchParams({ from: query.from, to: query.to });
+  for (const [key, value] of Object.entries(query)) {
+    if (key !== 'from' && key !== 'to' && value != null && value !== '') {
+      params.set(key, String(value));
+    }
+  }
+  return `${BASE_URL}/api/admin/usage/browser-payload?${params.toString()}`;
+};
 export const adminRoleById = (roleId: string) =>
   `${adminRoles()}/by-id/${encodeURIComponent(roleId)}`;
 export const updateAdminRoleById = (roleId: string) => adminRoleById(roleId);

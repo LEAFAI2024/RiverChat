@@ -7,16 +7,19 @@ import type {
   AdminUsageModelCall,
   AdminUsageModelCallJob,
 } from 'librechat-data-provider';
+import type { AdminBrowserPayloadUsageSnapshot } from '~/data-provider/Admin';
 import type { ButtonHTMLAttributes, InputHTMLAttributes, LabelHTMLAttributes } from 'react';
 import { validateAdminUsageSnapshot } from '../../../data-provider/Admin/usage';
 import AdminUsage from '../Usage';
 
 const mockUseAdminUsage = jest.fn();
 const mockUseAdminUsageProjects = jest.fn();
+const mockUseAdminBrowserPayloadUsage = jest.fn();
 
 jest.mock('~/data-provider/Admin', () => ({
   useAdminUsage: (...args: unknown[]) => mockUseAdminUsage(...args),
   useAdminUsageProjects: (...args: unknown[]) => mockUseAdminUsageProjects(...args),
+  useAdminBrowserPayloadUsage: (...args: unknown[]) => mockUseAdminBrowserPayloadUsage(...args),
 }));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, variables?: Record<string, string | number>) =>
@@ -215,6 +218,69 @@ function mockResult(overrides: Record<string, unknown> = {}) {
     ...overrides,
   });
   mockUseAdminUsageProjects.mockReturnValue({ data: { projects: [] }, error: null });
+  mockUseAdminBrowserPayloadUsage.mockReturnValue({
+    data: undefined,
+    error: null,
+    isFetching: false,
+    isLoading: false,
+    refetch: jest.fn(),
+  });
+}
+
+function createBrowserPayloadSnapshot(): AdminBrowserPayloadUsageSnapshot {
+  return {
+    period: { from: '2026-11-01T00:00:00.000Z', to: '2026-11-22T00:00:00.000Z', timeZone: 'UTC' },
+    totals: {
+      events: 1,
+      metadataPresent: 1,
+      metadataMissing: 0,
+      metadataInvalid: 0,
+      success: 1,
+      failure: 0,
+      blocked: 0,
+      unknown: 0,
+      rawVisibleTextUtf8Bytes: { sum: 120, measuredEvents: 1 },
+      rawDomHtmlUtf8Bytes: { sum: 300, measuredEvents: 1 },
+      observationUtf8Bytes: { sum: 90, measuredEvents: 1 },
+      toolResultUtf8Bytes: { sum: 110, measuredEvents: 1 },
+      candidateCount: { sum: 8, measuredEvents: 1 },
+      retainedCount: { sum: 3, measuredEvents: 1 },
+      tokenCount: { sum: null, measuredEvents: 0 },
+      elapsedMs: { sum: 40, measuredEvents: 1 },
+      mcpCallElapsedMs: { sum: 75, measuredEvents: 1 },
+    },
+    events: [
+      {
+        eventId: 'browser-event-1',
+        tenantId: 'tenant-1',
+        userId: '0123456789abcdef01234567',
+        capabilityHubRunId: 'job-1',
+        assistantToolCallId: 'tool-call-1',
+        browserCallId: 'browser-call-1',
+        serverName: 'Leaf_Browser_Session',
+        toolName: 'browser_snapshot',
+        metadataStatus: 'present',
+        variant: 'snapshot',
+        rawVisibleTextUtf8Bytes: 120,
+        rawDomHtmlUtf8Bytes: 300,
+        observationUtf8Bytes: 90,
+        toolResultUtf8Bytes: 110,
+        candidateCount: 8,
+        retainedCount: 3,
+        tokenCount: null,
+        tokenizer: null,
+        tokenCountAccuracy: 'unavailable',
+        elapsedMs: 40,
+        mcpCallElapsedMs: 75,
+        outcome: 'success',
+        errorCode: null,
+        recordedAt: '2026-11-21T10:01:00.000Z',
+      },
+    ],
+    page: 0,
+    pageSize: 25,
+    hasMore: false,
+  };
 }
 
 describe('AdminUsage', () => {
@@ -224,6 +290,51 @@ describe('AdminUsage', () => {
     render(<AdminUsage />);
 
     expect(screen.getByRole('status')).toHaveTextContent('com_ui_usage_loading');
+  });
+
+  it('shows Browser payload metrics and opens the matching model job details', () => {
+    mockResult({ data: createSnapshot() });
+    mockUseAdminBrowserPayloadUsage.mockReturnValue({
+      data: createBrowserPayloadSnapshot(),
+      error: null,
+      isFetching: false,
+      isLoading: false,
+      refetch: jest.fn(),
+    });
+
+    render(<AdminUsage />);
+
+    expect(
+      screen.getByRole('heading', { name: 'com_ui_browser_payload_title' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('com_ui_browser_payload_measurement_note')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_browser_payload_tokens_unavailable')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_payload_view_job' }));
+
+    const detailQuery = mockUseAdminUsage.mock.calls
+      .map(([query]) => query)
+      .find((query) => query?.view === 'model_calls');
+    expect(detailQuery).toMatchObject({ capabilityHubRunId: 'job-1', view: 'model_calls' });
+    expect(screen.getByRole('heading', { name: 'com_ui_usage_calls_title' })).toBeInTheDocument();
+  });
+
+  it('shows a retryable Browser payload failure without leaking server diagnostics', () => {
+    const refetch = jest.fn();
+    mockResult({ data: createSnapshot() });
+    mockUseAdminBrowserPayloadUsage.mockReturnValue({
+      data: undefined,
+      error: new Error('private database details'),
+      isFetching: false,
+      isLoading: false,
+      refetch,
+    });
+
+    render(<AdminUsage />);
+
+    expect(screen.getByText('com_ui_browser_payload_unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('private database details')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_usage_retry' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 
   it('shows module and recorded action costs, including unclassified rows', () => {

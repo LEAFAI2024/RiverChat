@@ -1518,6 +1518,8 @@ Please follow these instructions when using tools from the respective MCP server
     capabilityGrant,
     browserTransport,
     onBrowserToolResult,
+    onMCPToolResult,
+    requestMeta,
   }: {
     scheduledBearerInvocation?: ScheduledMCPBearerInvocation;
     scheduledMCPInvocation?: ScheduledMCPInvocation;
@@ -1525,6 +1527,10 @@ Please follow these instructions when using tools from the respective MCP server
     capabilityGrant?: string;
     /** The Browser run needs protocol status and session data before model formatting. */
     onBrowserToolResult?: (result: t.MCPToolCallResponse) => void;
+    /** Raw tool metadata is captured before formatting for privacy-safe server accounting. */
+    onMCPToolResult?: (result: t.MCPToolCallResponse) => void;
+    /** Opaque, host-issued MCP call metadata. It contains no tool arguments or page content. */
+    requestMeta?: Record<string, unknown>;
     browserTransport?: {
       connections: t.RequestScopedMCPConnectionStore;
       resolveRequestHeaders: t.MCPRequestHeaderResolver;
@@ -2033,6 +2039,7 @@ Please follow these instructions when using tools from the respective MCP server
                   params: {
                     name: toolName,
                     arguments: toolArguments,
+                    ...(requestMeta && { _meta: requestMeta }),
                   },
                 },
                 CallToolResultSchema,
@@ -2281,6 +2288,7 @@ Please follow these instructions when using tools from the respective MCP server
         }
 
         onBrowserToolResult?.(toolResult);
+        onMCPToolResult?.(toolResult);
         return markMCPToolResultError(
           formatToolContent(
             toolResult,
