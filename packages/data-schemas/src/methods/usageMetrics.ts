@@ -8,6 +8,8 @@ const MAX_USAGE_BREAKDOWN_ROWS = 100;
 const DEFAULT_MODEL_CALL_PAGE_SIZE = 25;
 const MAX_MODEL_CALL_PAGE_SIZE = 50;
 const MAX_MODEL_CALL_PAGE = 200;
+const MAX_TOOL_CALL_MESSAGE_REFS = 50;
+const MAX_TOOL_CALL_DETAILS = 200;
 
 export interface UsageMetricsQuery {
   view?: 'overview' | 'model_calls' | 'model_call_jobs';
@@ -167,6 +169,16 @@ export interface UsageMetricsModelCallJob {
   latestCallAt: string;
 }
 
+export interface UsageMetricsToolCall {
+  messageId: string;
+  toolCallId: string;
+  name: string | null;
+  mcpServerName: string | null;
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown';
+  durationMs: number | null;
+  createdAt: string;
+}
+
 export interface UsageMetricsSnapshot extends UsageMetricsAmount {
   /** Detail views execute only their matching call/job facet; summary fields are placeholders. */
   view?: 'overview' | 'model_calls' | 'model_call_jobs';
@@ -205,6 +217,8 @@ export interface UsageMetricsSnapshot extends UsageMetricsAmount {
     modelCalls: UsageMetricsModelCall[];
     sourceBreakdowns: UsageMetricsSourceBreakdown[];
     modelCallJobs: UsageMetricsModelCallJob[];
+    toolCalls: UsageMetricsToolCall[];
+    toolCallsHasMore: boolean;
     modelCallJobsPage: number;
     modelCallJobsHasMore: boolean;
     unassignedToJob: UsageMetricsAmount;
@@ -299,6 +313,25 @@ interface AggregateSubjectOperationCount {
   unpricedCount: number;
 }
 
+interface AggregateToolCallMessageRef {
+  _id: {
+    messageId: string;
+    conversationId: string;
+    user: string;
+    tenantId: string | null;
+  };
+}
+
+interface AggregateToolCall {
+  messageId?: unknown;
+  toolCallId?: unknown;
+  name?: unknown;
+  mcpServerName?: unknown;
+  status?: unknown;
+  durationMs?: unknown;
+  createdAt?: unknown;
+}
+
 interface UsageMetricsFacets {
   totals: AggregateAmount[];
   usersWithRecordedTokenUsage: Array<{ count: number }>;
@@ -316,6 +349,8 @@ interface UsageMetricsFacets {
   subjects: AggregateSubject[];
   executions: AggregateCapabilityExecution[];
   subjectOperations: AggregateSubjectOperationCount[];
+  toolCallMessageRefs?: AggregateToolCallMessageRef[];
+  toolCallDetails?: AggregateToolCall[];
   sourceBreakdowns: AggregateSourceBreakdown[];
   modelCalls: Array<{
     clientRequestId: string | null;
@@ -2198,14 +2233,148 @@ export function createUsageMetricsMethods(
       const normalizeStage = pipeline[1] as PipelineStage.Set;
       const { __day: _unusedDay, ...modelCallNormalization } = normalizeStage.$set;
       const facetKey = query.view === 'model_calls' ? 'modelCalls' : 'modelCallJobs';
+      const viewFacets: PipelineStage.Facet['$facet'] = {
+        [facetKey]: facetStage.$facet[facetKey],
+      };
+      let toolCallLookup: PipelineStage.Lookup | undefined;
+      if (query.view === 'model_calls' && query.capabilityHubRunId) {
+        const messageModel = mongoose.models.Message;
+        if (!messageModel) {
+          throw new Error('USAGE_METRICS_MESSAGE_MODEL_UNAVAILABLE');
+        }
+        viewFacets.toolCallMessageRefs = [
+          ...groupFilter,
+          {
+            $match: {
+              capabilityHubRunId: query.capabilityHubRunId,
+              messageId: { $type: 'string', $ne: '' },
+              conversationId: { $type: 'string', $ne: '' },
+              user: { $type: 'objectId' },
+            },
+          },
+          {
+            $group: {
+              _id: {
+                messageId: '$messageId',
+                conversationId: '$conversationId',
+                user: { $toString: '$user' },
+                tenantId: { $ifNull: ['$tenantId', null] },
+              },
+            },
+          },
+          { $sort: { '_id.messageId': 1 } },
+          { $limit: MAX_TOOL_CALL_MESSAGE_REFS + 1 },
+        ];
+        toolCallLookup = {
+          $lookup: {
+            // MongoDB requires the collection name for $lookup; this only reads model metadata.
+            // eslint-disable-next-line no-restricted-syntax
+            from: messageModel.collection.name,
+            localField: 'toolCallMessageRefs._id.messageId',
+            foreignField: 'messageId',
+            let: { messageRefs: { $slice: ['$toolCallMessageRefs', MAX_TOOL_CALL_MESSAGE_REFS] } },
+            pipeline: [
+              {
+                $match: {
+                  $expr: {
+                    $anyElementTrue: [
+                      {
+                        $map: {
+                          input: '$$messageRefs',
+                          as: 'ref',
+                          in: {
+                            $and: [
+                              { $eq: ['$conversationId', '$$ref._id.conversationId'] },
+                              { $eq: ['$user', '$$ref._id.user'] },
+                              {
+                                $eq: [{ $ifNull: ['$tenantId', null] }, '$$ref._id.tenantId'],
+                              },
+                            ],
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+              { $unwind: '$content' },
+              {
+                $match: {
+                  'content.type': 'tool_call',
+                  'content.tool_call.id': { $type: 'string', $ne: '' },
+                },
+              },
+              {
+                $project: {
+                  _id: 0,
+                  messageId: 1,
+                  toolCallId: '$content.tool_call.id',
+                  name: '$content.tool_call.name',
+                  mcpServerName: '$content.tool_call.mcpServerName',
+                  status: '$content.tool_call.runStepStatus',
+                  durationMs: '$content.tool_call.runStepDurationMs',
+                  createdAt: 1,
+                },
+              },
+              { $sort: { createdAt: 1, messageId: 1, toolCallId: 1 } },
+              { $limit: MAX_TOOL_CALL_DETAILS + 1 },
+            ],
+            as: 'toolCallDetails',
+          },
+        };
+      }
       aggregationPipeline = [
         pipeline[0],
         { $set: modelCallNormalization },
         ...pipeline.slice(2, facetStageIndex),
-        { $facet: { [facetKey]: facetStage.$facet[facetKey] } },
+        { $facet: viewFacets },
+        ...(toolCallLookup ? [toolCallLookup] : []),
       ];
     }
     const [facets] = await Transaction.aggregate<UsageMetricsFacets>(aggregationPipeline).exec();
+    const aggregateToolCalls = facets?.toolCallDetails ?? [];
+    const toolCalls = aggregateToolCalls.slice(0, MAX_TOOL_CALL_DETAILS).flatMap((call) => {
+      if (
+        typeof call.messageId !== 'string' ||
+        typeof call.toolCallId !== 'string' ||
+        !(call.createdAt instanceof Date)
+      ) {
+        return [];
+      }
+      const status: UsageMetricsToolCall['status'] =
+        call.status === 'completed' ||
+        call.status === 'failed' ||
+        call.status === 'cancelled' ||
+        call.status === 'running'
+          ? call.status
+          : 'unknown';
+      const safeName =
+        typeof call.name === 'string' && call.name.trim().length > 0
+          ? call.name.trim().slice(0, 120)
+          : null;
+      return [
+        {
+          messageId: call.messageId,
+          toolCallId: call.toolCallId.slice(0, 160),
+          name: safeName,
+          mcpServerName:
+            typeof call.mcpServerName === 'string' && call.mcpServerName.trim().length > 0
+              ? call.mcpServerName.trim().slice(0, 120)
+              : null,
+          status,
+          durationMs:
+            typeof call.durationMs === 'number' &&
+            Number.isFinite(call.durationMs) &&
+            call.durationMs >= 0
+              ? call.durationMs
+              : null,
+          createdAt: call.createdAt.toISOString(),
+        },
+      ];
+    });
+    const toolCallsHasMore =
+      (facets?.toolCallMessageRefs ?? []).length > MAX_TOOL_CALL_MESSAGE_REFS ||
+      aggregateToolCalls.length > MAX_TOOL_CALL_DETAILS;
     const modelCalls = (facets?.modelCalls ?? []).slice(0, modelCallPageSize).map((call) => ({
       tenantId: call.tenantId,
       tenantIdMissing: call.tenantIdMissing,
@@ -2287,6 +2456,8 @@ export function createUsageMetricsMethods(
           executionsTruncated: false,
           modelCalls: isJobsView ? [] : modelCalls,
           modelCallJobs: isJobsView ? modelCallJobs : [],
+          toolCalls: isJobsView ? [] : toolCalls,
+          toolCallsHasMore: !isJobsView && toolCallsHasMore,
           modelCallJobsPage,
           modelCallJobsHasMore: isJobsView && modelCallJobsHasMore,
           unassignedToJob: emptyAmount,
@@ -2463,6 +2634,8 @@ export function createUsageMetricsMethods(
         executionsTruncated: (facets?.executions ?? []).length > MAX_USAGE_BREAKDOWN_ROWS,
         modelCalls,
         modelCallJobs,
+        toolCalls: [],
+        toolCallsHasMore: false,
         modelCallJobsPage,
         modelCallJobsHasMore,
         unassignedToJob: normalizeAmount(facets?.unassignedToJob[0] ?? {}),

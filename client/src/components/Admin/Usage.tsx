@@ -7,6 +7,7 @@ import type {
   AdminUsageModelCall,
   AdminUsageModelCallJob,
   AdminUsageQuery,
+  AdminUsageToolCall,
 } from 'librechat-data-provider';
 import type { FormEvent, KeyboardEvent } from 'react';
 import { useAdminUsage, useAdminUsageProjects } from '~/data-provider/Admin';
@@ -415,6 +416,71 @@ function CallRows({
                     {localize('com_ui_usage_configured_rate')}
                   </span>
                 )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function formatToolDuration(durationMs: number | null, unknownLabel: string) {
+  if (durationMs == null) return unknownLabel;
+  return durationMs < 1000 ? `${Math.round(durationMs)} ms` : `${(durationMs / 1000).toFixed(2)} s`;
+}
+
+function ToolCallRows({
+  calls,
+  localize,
+}: {
+  calls: AdminUsageToolCall[];
+  localize: ReturnType<typeof useLocalize>;
+}) {
+  if (calls.length === 0) {
+    return (
+      <p role="status" className="border-border-light border-t py-4">
+        {localize('com_ui_usage_no_tool_actions')}
+      </p>
+    );
+  }
+  return (
+    <div className="border-border-light overflow-x-auto border-y">
+      <table className="w-full border-collapse text-left text-sm">
+        <caption className="sr-only">{localize('com_ui_usage_tool_actions_title')}</caption>
+        <thead>
+          <tr className="border-border-light text-text-secondary border-b">
+            <th scope="col" className="px-3 py-2 font-medium">
+              {localize('com_ui_usage_time')}
+            </th>
+            <th scope="col" className="px-3 py-2 font-medium">
+              {localize('com_ui_usage_tool')}
+            </th>
+            <th scope="col" className="px-3 py-2 font-medium">
+              {localize('com_ui_usage_tool_server')}
+            </th>
+            <th scope="col" className="px-3 py-2 font-medium">
+              {localize('com_ui_usage_tool_status')}
+            </th>
+            <th scope="col" className="px-3 py-2 text-right font-medium">
+              {localize('com_ui_usage_tool_duration')}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {calls.map((call) => (
+            <tr
+              key={`${call.messageId}:${call.toolCallId}`}
+              className="border-border-light border-b last:border-0"
+            >
+              <td className="px-3 py-2 whitespace-nowrap">
+                {formatDisplayDateTime(new Date(call.createdAt))}
+              </td>
+              <td className="px-3 py-2">{call.name ?? localize('com_ui_usage_unknown')}</td>
+              <td className="px-3 py-2">{call.mcpServerName ?? '—'}</td>
+              <td className="px-3 py-2">{localize(`com_ui_usage_tool_status_${call.status}`)}</td>
+              <td className="px-3 py-2 text-right whitespace-nowrap">
+                {formatToolDuration(call.durationMs, localize('com_ui_usage_unknown'))}
               </td>
             </tr>
           ))}
@@ -1308,6 +1374,34 @@ export default function AdminUsage() {
                 {detailData && (
                   <>
                     <CallRows calls={detailData.breakdowns.modelCalls} localize={localize} />
+                    <section aria-labelledby="usage-tool-actions-heading" className="space-y-3">
+                      <div>
+                        <h3 id="usage-tool-actions-heading" className="font-medium">
+                          {localize('com_ui_usage_tool_actions_title')}
+                        </h3>
+                        <p className="text-text-secondary text-sm">
+                          {localize('com_ui_usage_tool_actions_note')}
+                        </p>
+                      </div>
+                      {selectedJob.jobAttributionConflict ||
+                      selectedJob.capabilityHubRunId == null ? (
+                        <p role="status" className="text-text-secondary text-sm">
+                          {localize('com_ui_usage_tool_actions_unavailable')}
+                        </p>
+                      ) : (
+                        <>
+                          <ToolCallRows
+                            calls={detailData.breakdowns.toolCalls}
+                            localize={localize}
+                          />
+                          {detailData.breakdowns.toolCallsHasMore && (
+                            <p role="status" className="text-text-secondary text-sm">
+                              {localize('com_ui_usage_tool_actions_truncated')}
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </section>
                     <nav aria-label={localize('com_ui_usage_call_pages')} className="flex gap-2">
                       <Button
                         type="button"

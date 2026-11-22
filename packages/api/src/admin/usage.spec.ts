@@ -63,6 +63,8 @@ function createSnapshot(): UsageMetricsSnapshot {
       executionsTruncated: false,
       modelCalls: [],
       modelCallJobs: [],
+      toolCalls: [],
+      toolCallsHasMore: false,
       modelCallJobsPage: 0,
       modelCallJobsHasMore: false,
       unassignedToJob: {

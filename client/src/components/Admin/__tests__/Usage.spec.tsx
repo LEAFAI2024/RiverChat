@@ -196,6 +196,18 @@ function createSnapshot(): AdminUsageSnapshot {
       days: [],
       modelCalls: [modelCall],
       modelCallJobs: [modelCallJob],
+      toolCalls: [
+        {
+          messageId: 'assistant-message-1',
+          toolCallId: 'tool-call-1',
+          name: 'onlyoffice_edit',
+          mcpServerName: 'Next Office',
+          status: 'completed',
+          durationMs: 418,
+          createdAt: '2026-11-21T10:00:00.000Z',
+        },
+      ],
+      toolCallsHasMore: false,
       modelCallJobsPage: 0,
       modelCallJobsHasMore: false,
       unassignedToJob: emptyAmount,
@@ -325,6 +337,13 @@ describe('AdminUsage', () => {
       .find((query) => query?.view === 'model_calls');
     expect(detailQuery).toMatchObject({ capabilityHubRunId: 'job-1', view: 'model_calls' });
     expect(screen.getByRole('heading', { name: 'com_ui_usage_calls_title' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'com_ui_usage_tool_actions_title' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('onlyoffice_edit')).toBeInTheDocument();
+    expect(screen.getByText('Next Office')).toBeInTheDocument();
+    expect(screen.getByText('418 ms')).toBeInTheDocument();
+    expect(screen.queryByText(/arguments|tool output/i)).not.toBeInTheDocument();
   });
 
   it('shows a retryable Browser payload failure without leaking server diagnostics', () => {
@@ -527,6 +546,7 @@ describe('AdminUsage', () => {
       view: 'model_calls',
     });
     expect(detailQuery).not.toHaveProperty('capabilityHubRunId');
+    expect(screen.getByText('com_ui_usage_tool_actions_unavailable')).toBeInTheDocument();
   });
 
   it('shows a retryable failure without leaking server diagnostics', () => {

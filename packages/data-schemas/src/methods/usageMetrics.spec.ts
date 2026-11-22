@@ -3,6 +3,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createTransactionModel } from '~/models/transaction';
 import { createUsageMetricsMethods } from './usageMetrics';
+import { createMessageModel } from '~/models/message';
 import { createUserModel } from '~/models/user';
 
 const TENANT_A = 'usage-group-a';
@@ -13,18 +14,19 @@ const tenantAScope = { kind: 'tenant' as const, tenantId: TENANT_A };
 
 let server: MongoMemoryServer;
 const Transaction = mongoose.models.Transaction ?? createTransactionModel(mongoose);
+const Message = mongoose.models.Message ?? createMessageModel(mongoose);
 const User = mongoose.models.User ?? createUserModel(mongoose);
 const methods = createUsageMetricsMethods(mongoose);
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri());
-  await Promise.all([Transaction.init(), User.init()]);
+  await Promise.all([Transaction.init(), Message.init(), User.init()]);
 });
 
 afterEach(async () => {
   await runAsSystem(async () => {
-    await Promise.all([Transaction.deleteMany({}), User.deleteMany({})]);
+    await Promise.all([Transaction.deleteMany({}), Message.deleteMany({}), User.deleteMany({})]);
   });
 });
 
@@ -97,7 +99,6 @@ it('aggregates estimated spend by tenant, user, model, and UTC day', async () =>
       createdAt: new Date('2026-10-04T10:00:00.000Z'),
     });
   });
-
   const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
     methods.getUsageMetrics({ scope: tenantAScope, from, to }),
   );
@@ -575,12 +576,96 @@ it('runs only the model-call facet for a selected job detail page', async () => 
     const pipeline = aggregateSpy.mock.calls[0]?.[0] as unknown as Array<Record<string, unknown>>;
     const facetStage = pipeline.find((stage) => stage.$facet != null);
     const facets = facetStage?.$facet as Record<string, unknown>;
-    expect(Object.keys(facets)).toEqual(['modelCalls']);
+    expect(Object.keys(facets)).toEqual(['modelCalls', 'toolCallMessageRefs']);
+    expect(pipeline.some((stage) => stage.$lookup != null)).toBe(true);
     expect(pipeline[1]?.$set).not.toHaveProperty('__day');
     expect(pipeline.some((stage) => stage.$setWindowFields != null)).toBe(true);
   } finally {
     aggregateSpy.mockRestore();
   }
+});
+
+it('reports persisted top-level tool actions for one job without exposing arguments or results', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  const createdAt = new Date('2026-10-02T10:00:00.000Z');
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Message.create({
+      messageId: 'detail-assistant-message',
+      conversationId: 'detail-conversation',
+      user: userId.toString(),
+      isCreatedByUser: false,
+      createdAt,
+      content: [
+        {
+          type: 'tool_call',
+          tool_call: {
+            id: 'tool-call-1',
+            name: 'onlyoffice_edit',
+            mcpServerName: 'Next Office',
+            args: 'private arguments',
+            output: 'private tool output',
+            runStepStatus: 'completed',
+            runStepDurationMs: 418,
+          },
+        },
+      ],
+    });
+    await Transaction.create({
+      user: userId,
+      conversationId: 'detail-conversation',
+      messageId: 'detail-assistant-message',
+      capabilityHubRunId: 'detail-job-with-tools',
+      modelCallRunId: 'provider-run-with-tools',
+      modelCallSeq: 0,
+      tokenType: 'prompt',
+      model: 'gpt-6-luna',
+      rawAmount: -12,
+      tokenValue: -1200,
+      costBasis: 'configured_rate_estimate',
+      estimatedCallCostUsd: 0.0012,
+      createdAt,
+    });
+  });
+  await tenantStorage.run({ tenantId: TENANT_B }, async () => {
+    await Message.create({
+      messageId: 'detail-assistant-message',
+      conversationId: 'detail-conversation',
+      user: userId.toString(),
+      isCreatedByUser: false,
+      content: [
+        {
+          type: 'tool_call',
+          tool_call: { id: 'foreign-call', name: 'other-tenant-tool', runStepStatus: 'failed' },
+        },
+      ],
+    });
+  });
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({
+      scope: tenantAScope,
+      from,
+      to,
+      capabilityHubRunId: 'detail-job-with-tools',
+      view: 'model_calls',
+    }),
+  );
+
+  expect(result.breakdowns.toolCalls).toEqual([
+    {
+      messageId: 'detail-assistant-message',
+      toolCallId: 'tool-call-1',
+      name: 'onlyoffice_edit',
+      mcpServerName: 'Next Office',
+      status: 'completed',
+      durationMs: 418,
+      createdAt: createdAt.toISOString(),
+    },
+  ]);
+  expect(JSON.stringify(result.breakdowns.toolCalls)).not.toContain('private arguments');
+  expect(JSON.stringify(result.breakdowns.toolCalls)).not.toContain('private tool output');
+  expect(JSON.stringify(result.breakdowns.toolCalls)).not.toContain('other-tenant-tool');
+  expect(result.breakdowns.toolCallsHasMore).toBe(false);
 });
 
 it('runs only the model-call-job facet for a selected job-list page', async () => {

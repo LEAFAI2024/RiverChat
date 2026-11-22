@@ -46,6 +46,15 @@ const jobSchema = z.object({
   unpricedCalls: z.number().int().nonnegative(),
   latestCallAt: z.string().datetime({ offset: true }),
 });
+const toolCallSchema = z.object({
+  messageId: z.string().min(1),
+  toolCallId: z.string().min(1),
+  name: nullableText,
+  mcpServerName: nullableText,
+  status: z.enum(['running', 'completed', 'failed', 'cancelled', 'unknown']),
+  durationMs: amountSchema.nullable(),
+  createdAt: z.string().datetime({ offset: true }),
+});
 const daySchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   estimatedCostUsd: amountSchema.nullable(),
@@ -143,6 +152,8 @@ const snapshotSchema = z.object({
     days: z.array(daySchema),
     modelCalls: z.array(modelCallSchema),
     modelCallJobs: z.array(jobSchema),
+    toolCalls: z.array(toolCallSchema),
+    toolCallsHasMore: z.boolean(),
     modelCallJobsPage: z.number().int().nonnegative(),
     modelCallJobsHasMore: z.boolean(),
     unassignedToJob: amountBreakdownSchema,

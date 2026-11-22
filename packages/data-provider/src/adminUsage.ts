@@ -100,6 +100,16 @@ export interface AdminUsageModelCallJob {
   latestCallAt: string;
 }
 
+export interface AdminUsageToolCall {
+  messageId: string;
+  toolCallId: string;
+  name: string | null;
+  mcpServerName: string | null;
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown';
+  durationMs: number | null;
+  createdAt: string;
+}
+
 export interface AdminUsageUser extends AdminUsageAmount {
   userId: string;
   name: string;
@@ -174,6 +184,8 @@ export interface AdminUsageSnapshot extends AdminUsageAmount {
     days: AdminUsageDay[];
     modelCalls: AdminUsageModelCall[];
     modelCallJobs: AdminUsageModelCallJob[];
+    toolCalls: AdminUsageToolCall[];
+    toolCallsHasMore: boolean;
     modelCallJobsPage: number;
     modelCallJobsHasMore: boolean;
     unassignedToJob: AdminUsageAmount;
