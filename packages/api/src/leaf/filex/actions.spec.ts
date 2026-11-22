@@ -74,3 +74,13 @@ it('returns provider failures as a safe non-success result', async () => {
     code: 'FILEX_DESTINATION_EXISTS',
   });
 });
+
+it('rejects invalid base64 and overlong create-file names at the tool schema', async () => {
+  const { invoke, tools } = setup({ status: 'error', code: 'unexpected' });
+  const createFile = tools.find((item) => item.name === 'leaf_filex_create_file')!;
+  const valid = { groupId: '764', path: '', name: 'evidence.bin', contentBase64: 'AQID' };
+
+  await expect(createFile.invoke({ ...valid, contentBase64: 'not base64!' })).rejects.toThrow();
+  await expect(createFile.invoke({ ...valid, name: 'x'.repeat(256) })).rejects.toThrow();
+  expect(invoke).not.toHaveBeenCalled();
+});

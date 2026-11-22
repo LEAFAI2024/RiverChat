@@ -152,6 +152,7 @@ import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from 
 import { createWorkCatalogTool, createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
 import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
+import { hasFilexCreateFileApproval, hasFilexWriteApproval } from '../leaf/filex/approval';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { createTodoReminderPort, createTodoReminderTool } from '../todo/assistant-tools';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
@@ -183,7 +184,6 @@ import { resolveNativeOwnerTenantId } from '~/middleware/tenant';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
-import { hasFilexWriteApproval } from '../leaf/filex/approval';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
 import { isFatalAgentInitializationError } from './errors';
@@ -2764,7 +2764,7 @@ export async function initializeAgent(
       if (hasFilexTools) {
         appendAdditionalInstructions(
           agent,
-          'Route project document and FileX archive requests through the available leaf_filex tools. For every entry returned by leaf_filex_list or leaf_filex_search, copy its server-generated markdownLink verbatim; do not omit results, write plain filenames, or invent URLs. Use leaf_filex_open_folder for a verified folder link. Use delete only for an exact item the user explicitly requested, and report it deleted only after FileX operation status confirms it moved to Trash.',
+          'Route project document and FileX archive requests through the available leaf_filex tools. Create a file only when requested, using leaf_filex_create_file with the complete file bytes encoded as standard base64 and a filename extension that matches the content; it stores formats FileX accepts and does not overwrite. Do not claim to create a valid Office document unless you supplied valid Office file bytes. After creation, report success only when the tool returns its SHA-256 and use the returned openUrl as the clickable file link. For every entry returned by leaf_filex_list or leaf_filex_search, copy its server-generated markdownLink verbatim; do not omit results, write plain filenames, or invent URLs. Use leaf_filex_open_folder for a verified folder link. Use delete only for an exact item the user explicitly requested, and report it deleted only after FileX operation status confirms it moved to Trash.',
         );
       }
     }
@@ -2838,6 +2838,7 @@ export async function initializeAgent(
         remoteWriteNames.every((name) => policy.ask?.includes(name)) &&
         /^\/api\/agents\/chat\//.test(req.originalUrl);
       res.locals.leafFilexWriteApproval = hasFilexWriteApproval(policy, req.originalUrl);
+      res.locals.leafFilexCreateFileApproval = hasFilexCreateFileApproval(policy, req.originalUrl);
       workTools.push(...res.locals.leafRemoteTools);
     }
     structuredTools.push(...workTools);

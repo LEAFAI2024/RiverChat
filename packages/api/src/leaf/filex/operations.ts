@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { FilexActorRequest, FilexDependencies, FilexSession } from '../filex';
 import {
@@ -7,9 +8,10 @@ import {
   parseFilexListing,
   readFilexBytes,
 } from '../filex';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { isSafeFilexPath } from './path';
 
-export type FilexOperationKind = 'copy' | 'move' | 'delete' | 'newfolder';
+export type FilexOperationKind = 'copy' | 'move' | 'delete' | 'newfolder' | 'create';
 type Entry = ReturnType<typeof parseFilexListing>[number];
 type Pending = {
   source: string;
@@ -26,6 +28,8 @@ export type FilexOperationOutcome =
       type: 'file' | 'dir';
       resourceId: string;
       verification: 'directory_entry' | 'trashed';
+      size?: number;
+      sha256?: string;
     }
   | { status: 'pending'; operationId: number }
   | { status: 'error'; code: string };
@@ -35,7 +39,7 @@ export interface FilexOperations {
     req: FilexActorRequest,
     groupId: string,
     operation: FilexOperationKind,
-    input: { path: string; target?: string; name?: string },
+    input: { path: string; target?: string; name?: string; contentBase64?: string },
   ) => Promise<FilexOperationOutcome>;
   status: (
     req: FilexActorRequest,
@@ -147,12 +151,143 @@ export function createFilexOperations(deps: FilexDependencies): FilexOperations 
     req: FilexActorRequest,
     groupId: string,
     operation: FilexOperationKind,
-    input: { path: string; target?: string; name?: string },
+    input: { path: string; target?: string; name?: string; contentBase64?: string },
   ): Promise<FilexOperationOutcome> =>
     access(req, groupId, async (session) => {
-      if (!['copy', 'move', 'delete', 'newfolder'].includes(operation))
+      if (!['copy', 'move', 'delete', 'newfolder', 'create'].includes(operation))
         throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
-      const source = validPath(input.path, operation !== 'newfolder');
+      const source = validPath(input.path, !['newfolder', 'create'].includes(operation));
+      if (operation === 'create') {
+        const name = input.name ?? '';
+        if (
+          !name ||
+          name.length > 255 ||
+          name.includes('/') ||
+          name.includes('\\') ||
+          !isSafeFilexPath(name)
+        )
+          throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+        await assertDirectory(session, source);
+        const parentPath = filexScopedPath(session.resource.rootPath, source);
+        const destination = [source, name].filter(Boolean).join('/');
+        if ((await readDirectory(session, source)).some((entry) => entry.path === destination))
+          throw new FilexAccessError('FILEX_DESTINATION_EXISTS', 409);
+        const encoded = input.contentBase64;
+        if (
+          encoded === undefined ||
+          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)
+        )
+          throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+        if (encoded.length > Math.ceil(session.config.maxFileBytes / 3) * 4)
+          throw new FilexAccessError('FILEX_UPLOAD_TOO_LARGE', 413);
+        const bytes = Buffer.from(encoded, 'base64');
+        if (bytes.toString('base64') !== encoded)
+          throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+        if (bytes.length > session.config.maxFileBytes)
+          throw new FilexAccessError('FILEX_UPLOAD_TOO_LARGE', 413);
+        const allowed = await session.request(
+          '/api/files/manager',
+          { action: 'allowed' },
+          {
+            method: 'POST',
+            contentType: 'application/json',
+            body: JSON.stringify({ permissions: ['files.create'], items: [{ path: parentPath }] }),
+          },
+        );
+        if (!allowed.ok) {
+          await allowed.body?.cancel();
+          throw new FilexAccessError('FILEX_UPLOAD_UNAVAILABLE', 502);
+        }
+        const permission = z
+          .object({ allowed: z.array(z.array(z.string())).length(1) })
+          .parse(
+            JSON.parse(
+              (await readFilexBytes(allowed, session.config.maxDirectoryResponseBytes)).toString(
+                'utf8',
+              ),
+            ),
+          );
+        if (!permission.allowed[0].includes('files.create'))
+          throw new FilexAccessError('FILEX_UPLOAD_DENIED', 403);
+        const form = new FormData();
+        form.append('file[]', new Blob([new Uint8Array(bytes)]), name);
+        form.append('name[]', name);
+        form.set('path', parentPath);
+        form.set('expect', 'none');
+        let uploaded: Response;
+        try {
+          uploaded = await session.request(
+            '/api/files/manager',
+            { action: 'upload' },
+            {
+              method: 'POST',
+              body: form,
+            },
+          );
+        } catch {
+          throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 502);
+        }
+        if (!uploaded.ok) {
+          try {
+            await uploaded.body?.cancel();
+          } catch (error) {
+            deps.logError(
+              '[filex] File creation error response cleanup failed',
+              getSafeErrorMetadata(error),
+            );
+          }
+          const destinationExists = uploaded.status === 409 || uploaded.status === 412;
+          throw new FilexAccessError(
+            destinationExists ? 'FILEX_DESTINATION_EXISTS' : 'FILEX_UPLOAD_UNCONFIRMED',
+            destinationExists ? 409 : 502,
+          );
+        }
+        try {
+          const listing = parseFilexListing(
+            session.resource.rootPath,
+            source,
+            JSON.parse(
+              (await readFilexBytes(uploaded, session.config.maxDirectoryResponseBytes)).toString(
+                'utf8',
+              ),
+            ),
+          );
+          const listed = listing.find(
+            (entry) => entry.path === destination && entry.type === 'file',
+          );
+          if (!listed) throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 502);
+          const readback = await session.request('/api/files/manager', {
+            action: 'preview',
+            path: filexScopedPath(session.resource.rootPath, destination),
+          });
+          if (!readback.ok) {
+            await readback.body?.cancel();
+            throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 502);
+          }
+          const stored = await readFilexBytes(readback, session.config.maxFileBytes);
+          const sha256 = createHash('sha256').update(stored).digest('hex');
+          if (
+            stored.length !== bytes.length ||
+            sha256 !== createHash('sha256').update(bytes).digest('hex')
+          )
+            throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 502);
+          return {
+            status: 'done' as const,
+            path: destination,
+            type: 'file' as const,
+            resourceId: `${session.resource.id}:${session.resource.revision}`,
+            verification: 'directory_entry' as const,
+            size: stored.length,
+            sha256,
+          };
+        } catch (error) {
+          deps.logError(
+            '[filex] File creation verification failed after upload',
+            getSafeErrorMetadata(error),
+          );
+          throw new FilexAccessError('FILEX_UPLOAD_UNCONFIRMED', 502);
+        }
+      }
       if (operation === 'newfolder') {
         const name = validPath(input.name ?? '', true);
         if (name.includes('/') || name.length > 255)

@@ -18,13 +18,24 @@ const folder = z
     name: path.refine((name) => !!name && name.length <= 255 && !name.includes('/')),
   })
   .strict();
+const file = z
+  .object({
+    ...scope,
+    path: path.default(''),
+    name: path.refine((name) => !!name && name.length <= 255 && !name.includes('/')),
+    contentBase64: z
+      .string()
+      .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/),
+  })
+  .strict();
 const status = z.object({ ...scope, operationId: z.number().int().positive().safe() }).strict();
-export type FilexActionOperation = 'copy' | 'move' | 'delete' | 'newfolder' | 'status';
+export type FilexActionOperation = 'copy' | 'move' | 'delete' | 'newfolder' | 'create' | 'status';
 export interface FilexActionInput {
   groupId: string;
   path?: string;
   target?: string;
   name?: string;
+  contentBase64?: string;
   operationId?: number;
 }
 export type FilexActionPort = (
@@ -62,6 +73,13 @@ const definitions = [
       'Create a folder with the user-requested exact name under path (empty means assigned root) in the current authorized project. Requires human tool approval and FileX permission. Never overwrite or invent names. On an unconfirmed result inspect the parent before any retry.',
   },
   {
+    operation: 'create',
+    name: 'leaf_filex_create_file',
+    id: 'rc.filex.documents.create',
+    description:
+      'Create one new file in an existing folder in the current authorized FileX project. path is the destination folder relative to the assigned root (empty means root); name is a single filename with its extension; contentBase64 is the complete file bytes encoded as standard base64. Supports any format accepted by FileX, including valid Office files supplied as bytes. Requires human approval and FileX files.create permission. Never overwrites. Verify success from the returned SHA-256 and openUrl; after an unconfirmed result inspect the folder before retrying.',
+  },
+  {
     operation: 'status',
     name: 'leaf_filex_operation_status',
     id: 'rc.filex.operations.status',
@@ -79,6 +97,8 @@ function schemaFor(operation: FilexActionOperation) {
       return deletion;
     case 'newfolder':
       return folder;
+    case 'create':
+      return file;
     case 'status':
       return status;
   }
@@ -95,7 +115,9 @@ export const filexActionCapabilities: ReadonlyArray<{
   tool: item.name,
   operation: item.operation,
   source:
-    'filex:v0.59.0:/api/files/manager,/api/files/copy,/api/files/move,/api/files/delete,/api/files/ops',
+    item.operation === 'create'
+      ? 'filex:v0.59.0:/api/files/manager?action=allowed,index,upload,preview'
+      : 'filex:v0.59.0:/api/files/manager,/api/files/copy,/api/files/move,/api/files/delete,/api/files/ops',
   mutation: item.operation !== 'status',
 }));
 

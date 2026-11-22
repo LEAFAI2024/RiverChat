@@ -82,6 +82,12 @@ export function createFilexCapabilityTools(
   for (const definition of filexActionCapabilities) {
     const actionTool = tools.find((item) => item.name === definition.tool);
     if (!actionTool) continue;
+    let verification = 'human_approval_and_provider_identity_acl_rechecked_on_invocation';
+    if (definition.operation === 'status') {
+      verification = 'provider_identity_acl_and_observed_operation_rechecked_on_invocation';
+    } else if (definition.operation === 'create') {
+      verification = 'human_approval_provider_identity_acl_no_overwrite_and_sha256_readback';
+    }
     options.resolvers.set(definition.id, async (groupId) => {
       await options.authorizeGroup(groupId);
       await authorizeFilexProject(options.dependencies, options.request, groupId).catch(
@@ -98,10 +104,7 @@ export function createFilexCapabilityTools(
         tool: actionTool.name,
         description: actionTool.description,
         parameters: toJsonSchema(actionTool.schema),
-        verification:
-          definition.operation === 'status'
-            ? 'provider_identity_acl_and_observed_operation_rechecked_on_invocation'
-            : 'human_approval_and_provider_identity_acl_rechecked_on_invocation',
+        verification,
       };
     });
   }

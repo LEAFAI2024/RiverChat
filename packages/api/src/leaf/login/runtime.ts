@@ -2599,13 +2599,20 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
                   throw new FoundationError('FILEX_INVALID_REQUEST');
                 return operations.status(actor, input.groupId, input.operationId);
               }
-              if (res.locals.leafFilexWriteApproval !== true)
+              if (
+                operation === 'create'
+                  ? res.locals.leafFilexCreateFileApproval !== true
+                  : res.locals.leafFilexWriteApproval !== true
+              )
                 throw new FoundationError('FILEX_WRITE_APPROVAL_REQUIRED');
               if (input.path === undefined) throw new FoundationError('FILEX_INVALID_REQUEST');
               return operations.execute(actor, input.groupId, operation, {
                 path: input.path,
                 ...(input.target === undefined ? {} : { target: input.target }),
                 ...(input.name === undefined ? {} : { name: input.name }),
+                ...(input.contentBase64 === undefined
+                  ? {}
+                  : { contentBase64: input.contentBase64 }),
               });
             },
           });
