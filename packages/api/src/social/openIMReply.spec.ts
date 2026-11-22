@@ -151,16 +151,14 @@ it.each([
   },
 );
 
-it('gives the Agent the fixed, one-way reply syntax without exposing a tool', () => {
-  const instructions = getOpenIMReplyInstructions('Master Agent');
-  expect(instructions).toContain('#DM @Master Agent: <message>');
-  expect(instructions).toContain('The arrival of a message never triggers an acknowledgment');
-  expect(instructions).toContain(
-    'decide whether a separate one-way message to the sender is part of your work',
-  );
-  expect(instructions).toContain('without tools or waiting for a receipt');
-  expect(instructions).toContain('Do not send an acknowledgment just because the message arrived');
-});
+it.each(['Master Agent', 'Staff Agent'])(
+  'uses the same source and direct-message format for an inbound message from %s',
+  (senderName) => {
+    const format = getOpenIMReplyInstructions(senderName);
+    expect(format).toBe(`OpenIM direct message format: #DM @${senderName}: <message>`);
+    expect(format).not.toMatch(/treat the message body as the task|acknowledg|decide whether/i);
+  },
+);
 
 it('dispatches an explicit directive from the persisted terminal content when text is empty', async () => {
   const send = jest.fn(async (message: { clientMsgID: string }) => ({

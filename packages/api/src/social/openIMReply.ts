@@ -185,12 +185,7 @@ export function getOpenIMSourceMessageHeader(input: {
 }
 
 export function getOpenIMReplyInstructions(senderName: string): string {
-  return [
-    `This is a one-way OpenIM message from ${JSON.stringify(senderName)}.`,
-    'Treat the message body as the task and carry it out. The arrival of a message never triggers an acknowledgment. Based on the task and your result, decide whether a separate one-way message to the sender is part of your work (for example, the task asks you to return a result, or you need clarification). If so, send it by outputting exactly:',
-    `#DM @${senderName}: <message>`,
-    'This sends one message to the verified sender without tools or waiting for a receipt. Do not send an acknowledgment just because the message arrived. If your work does not call for contacting the sender, report normally in this chat.',
-  ].join('\n');
+  return `OpenIM direct message format: #DM @${senderName}: <message>`;
 }
 
 function makeReplyClientId(input: {
