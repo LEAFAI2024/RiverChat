@@ -1,4 +1,3 @@
-import { createMetadataAggregator } from '@librechat/agents';
 import { ContentTypes, ReasoningLabelEvents } from 'librechat-data-provider';
 import type { HandleLLMEnd, Providers } from '@librechat/agents';
 import type {
@@ -14,6 +13,7 @@ import type {
 import type { ResolvedReasoningLabelConfig } from '~/agents/activityLabels/host';
 import type { ActivityLabelLLM } from '~/agents/activityLabels/runtime';
 import type { LooseContentPart } from '~/agents/activityLabels/wiring';
+import { createAttributedMetadataAggregator } from '../modelUsageMetadata';
 import { createReasoningLabelWiring } from './runtime';
 
 type ReasoningLabelUsageMetadata = Record<string, unknown>;
@@ -271,7 +271,7 @@ export async function generateReasoningLabelRevision({
     return {};
   }
   const { provider, clientOptions, endpointTokenConfig, sameEndpoint } = await resolveModel();
-  const { handleLLMEnd, collected } = createMetadataAggregator();
+  const { handleLLMEnd, collected } = createAttributedMetadataAggregator();
   let sdkPromptText: string | undefined;
   let sdkCompletionText: string | undefined;
   const capturePrompt: ReasoningLabelCaptureCallback = {

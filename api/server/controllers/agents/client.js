@@ -24,6 +24,7 @@ const {
   applyContextToAgent,
   isMemoryAgentEnabled,
   recordCollectedUsage,
+  createAttributedMetadataAggregator,
   assertModelUsageSource,
   resolveRunUsageContext,
   getScheduleMCPExecution,
@@ -224,7 +225,6 @@ const {
   TitleMethod,
   formatMessage,
   formatAgentMessages,
-  createMetadataAggregator,
 } = require('@librechat/agents');
 const {
   Constants,
@@ -1255,10 +1255,11 @@ class AgentClient extends BaseClient {
          * generation, distinct between generations.
          */
         runId:
-          this.jobCreatedAt != null
+          usage.runId ??
+          (this.jobCreatedAt != null
             ? `${this.responseMessageId}:${this.jobCreatedAt}`
-            : this.responseMessageId,
-        seq: -this.activityLabelUsageSeq,
+            : this.responseMessageId),
+        seq: usage.seq ?? -this.activityLabelUsageSeq,
         /** Cost coverage is all-or-nothing in `aggregateEmittedUsage`: an
          *  event without `cost` suppresses the whole response's cost when
          *  `interface.contextCost` is on. */
@@ -1345,7 +1346,7 @@ class AgentClient extends BaseClient {
     }
     const { provider, clientOptions, endpointTokenConfig, sameEndpoint } =
       await this.resolveActivityLabelLLM();
-    const { handleLLMEnd, collected: collectedMetadata } = createMetadataAggregator();
+    const { handleLLMEnd, collected: collectedMetadata } = createAttributedMetadataAggregator();
     /**
      * NO scope gate here: the hook invokes this ONLY for a COMMITTED fill,
      * and the commit flag is the single billing authority. A scope that
@@ -1486,7 +1487,7 @@ class AgentClient extends BaseClient {
     }
     const { provider, clientOptions, endpointTokenConfig, sameEndpoint } =
       await this.resolveActivityPhaseLabelLLM();
-    const { handleLLMEnd, collected } = createMetadataAggregator();
+    const { handleLLMEnd, collected } = createAttributedMetadataAggregator();
     let sdkPromptText;
     const capturePrompt = {
       handleLLMStart: (_llm, prompts) => {
@@ -1818,7 +1819,7 @@ class AgentClient extends BaseClient {
       /** Per-generation usage accounting for the direct fallback path;
        *  the SDK bridge records its own via chainOptions callbacks. */
       getInvokeCallbacks: () => {
-        const { handleLLMEnd, collected } = createMetadataAggregator();
+        const { handleLLMEnd, collected } = createAttributedMetadataAggregator();
         return {
           callbacks: [{ handleLLMEnd }],
           collect: async (estimate) => {
@@ -6340,7 +6341,7 @@ class AgentClient extends BaseClient {
         return;
       }
     }
-    const { handleLLMEnd, collected: collectedMetadata } = createMetadataAggregator();
+    const { handleLLMEnd, collected: collectedMetadata } = createAttributedMetadataAggregator();
     const { req, agent } = this.options;
 
     if (req?.body?.isTemporary) {

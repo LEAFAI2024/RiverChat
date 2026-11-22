@@ -50,6 +50,7 @@ export * from './prewarm';
 export * from './ptc';
 export * from './openai';
 export * from './transactions';
+export * from './modelUsageMetadata';
 export * from './traversal';
 export * from './usage';
 export * from './resources';
