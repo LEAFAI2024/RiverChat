@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { getVoiceConversationIdentity } = require('./voiceConversation');
+const { getVoiceConversationIdentity, canUseBoundVoiceAgent } = require('./voiceConversation');
 const { Types } = mongoose;
 const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
 const {
@@ -42,9 +42,6 @@ const {
   MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES,
   checkOpenAIStorage,
   PermissionTypes,
-  Permissions,
-  PermissionBits,
-  ResourceType,
 } = require('librechat-data-provider');
 const {
   findUser,
@@ -85,7 +82,6 @@ const {
   createPrivateEmailConversation,
 } = require('~/models');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
-const { checkPermission } = require('~/server/services/PermissionService');
 const { getModelsConfig } = require('~/server/controllers/ModelController');
 const { getAppConfig } = require('~/server/services/Config');
 const { createAgentAccessCheck } = require('~/server/controllers/agents/steer');
@@ -324,20 +320,13 @@ module.exports = createLeafRuntime({
   configureSpecialConversation: middleware.configMiddleware,
   getVoiceConversation: (userId, conversationId) =>
     getVoiceConversationIdentity(getConvo, getAgent, userId, conversationId),
-  canUseVoiceAgent: async (req, agentId) => {
-    if (!req.user?.id || !req.user.role) return false;
-    const role = await getRoleByName(req.user.role);
-    if (role?.permissions?.[PermissionTypes.AGENTS]?.[Permissions.USE] !== true) return false;
-    const agent = await getAgent({ id: agentId });
-    if (!agent?._id) return false;
-    return checkPermission({
-      userId: req.user.id,
-      role: req.user.role,
-      resourceType: ResourceType.AGENT,
-      resourceId: agent._id,
-      requiredPermission: PermissionBits.VIEW,
-    });
-  },
+  canUseVoiceAgent: (req, agentId) =>
+    canUseBoundVoiceAgent(
+      req,
+      agentId,
+      getAgent,
+      createAgentAccessCheck(req, (name) => module.exports.readRoleForRequest(req, name)),
+    ),
   canUseOpenAIModel: async (req, model) => {
     if (!req.user?.id || typeof model !== 'string') return false;
     const configured = await getModelsConfig(req);

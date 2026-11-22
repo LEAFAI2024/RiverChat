@@ -44,4 +44,11 @@ describe('saved Master Agent access', () => {
     await expect(createAgentAccessCheck({ user })(run)).resolves.toBe(false);
     expect(checkPermission).not.toHaveBeenCalled();
   });
+
+  it('allows an existing Agent management capability after the role gate', async () => {
+    hasCapability.mockResolvedValue(true);
+    await expect(createAgentAccessCheck({ user })(run)).resolves.toBe(true);
+    expect(checkAccess).toHaveBeenCalled();
+    expect(checkPermission).not.toHaveBeenCalled();
+  });
 });

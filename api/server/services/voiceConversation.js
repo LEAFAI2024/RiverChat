@@ -11,4 +11,11 @@ async function getVoiceConversationIdentity(getConvo, getAgent, userId, conversa
   return { endpoint: conversation.endpoint, model, agentId };
 }
 
-module.exports = { getVoiceConversationIdentity };
+async function canUseBoundVoiceAgent(req, agentId, getAgent, authorize) {
+  if (!req.user?.id || !req.user.role || !agentId) return false;
+  const agent = await getAgent({ id: agentId });
+  if (!agent?._id || agent.id !== agentId) return false;
+  return authorize({ agentId, endpoint: 'agents' });
+}
+
+module.exports = { getVoiceConversationIdentity, canUseBoundVoiceAgent };
