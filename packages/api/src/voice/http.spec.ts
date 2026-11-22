@@ -36,7 +36,7 @@ async function waitForSignal(signal: Promise<void>, message: string): Promise<vo
   }
 }
 
-function setup(authenticated = true, inputRepository?: VoiceInputRepository) {
+function setup(authenticated = true, inputRepository?: VoiceInputRepository, fencingV2 = false) {
   let admissionClosed = false;
   let engineClosed = false;
   let closeClaimToken: string | null = null;
@@ -179,6 +179,13 @@ function setup(authenticated = true, inputRepository?: VoiceInputRepository) {
   const admissions = {
     save: jest.fn(async () => undefined),
     saveForCleanup: jest.fn(async () => undefined),
+    ownsCleanupClaim: jest.fn(async () => true),
+    getClaimedRequestId: jest.fn(async () => '87654321-4321-4321-8321-abcdefabcdef'),
+    markEngineClosedForTenant: jest.fn(async () => undefined),
+    markClosedForTenant: jest.fn(async () => {
+      admissionClosed = true;
+      closeClaimToken = null;
+    }),
     listOpen: jest.fn(async (_tenantId: string, _groupId?: string) =>
       admissionClosed ? [] : [voiceSessionId],
     ),
@@ -222,7 +229,22 @@ function setup(authenticated = true, inputRepository?: VoiceInputRepository) {
     ),
   };
   const settings = { isEnabled: jest.fn(async () => true) };
-  const credentials = { client: jest.fn(async () => engine) };
+  const fencedEngine = {
+    status: jest.fn(async () => ({ owner_epoch: 0, media_close_confirmed: false })),
+    claim: jest.fn(async () => ({ owner_epoch: 1, media_close_confirmed: false })),
+    close: jest.fn(async () => ({
+      voice_session_id: voiceSessionId,
+      request_id: '87654321-4321-4321-8321-abcdefabcdef',
+      state: 'closed' as const,
+      expires_at: '2026-10-09T10:00:00Z',
+      expired: false,
+      media_close_confirmed: true,
+    })),
+  };
+  const credentials = {
+    client: jest.fn(async () => engine),
+    fencedClient: jest.fn(async () => fencedEngine as never),
+  };
   const getVoiceConversation = jest.fn(
     async (): Promise<VoiceConversationIdentity> => ({
       endpoint: 'agents',
@@ -260,6 +282,7 @@ function setup(authenticated = true, inputRepository?: VoiceInputRepository) {
       inputRepository: inputRepository ? () => inputRepository : undefined,
       settings,
       credentials,
+      fencingV2,
       publicOrigin: origin,
       reportFailure,
     }),
@@ -268,6 +291,7 @@ function setup(authenticated = true, inputRepository?: VoiceInputRepository) {
     journal,
     app,
     engine,
+    fencedEngine,
     bridge,
     conversations,
     admissions,
@@ -925,7 +949,66 @@ it('permits the owner to close after the global voice switch is off', async () =
   );
 });
 
-it('treats repeated close as idempotent after Engine status confirms it is closed', async () => {
+it('uses v2 confirmed room deletion for an explicitly enabled user close', async () => {
+  const { app, engine, fencedEngine, admissions } = setup(true, undefined, true);
+  const result = await request(app)
+    .post(`/voice/admission/${voiceSessionId}/close`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .expect(200);
+  expect(result.body).toMatchObject({
+    contract_version: '1',
+    state: 'closed',
+    voice_session_id: voiceSessionId,
+  });
+  expect(engine.close).not.toHaveBeenCalled();
+  expect(fencedEngine.claim).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'close' }));
+  expect(admissions.markClosedForTenant).toHaveBeenCalledTimes(1);
+});
+
+it('does not finalize or fall back to v1 if fenced user close fails', async () => {
+  const { app, engine, fencedEngine, admissions } = setup(true, undefined, true);
+  fencedEngine.close.mockRejectedValueOnce(new Error('remote close failed'));
+  await request(app)
+    .post(`/voice/admission/${voiceSessionId}/close`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .expect(503);
+  expect(engine.close).not.toHaveBeenCalled();
+  expect(admissions.markClosedForTenant).not.toHaveBeenCalled();
+});
+
+it('returns a repeated close only when the Engine confirms the same room was deleted', async () => {
+  const { app, engine, fencedEngine } = setup(true, undefined, true);
+  await request(app)
+    .post(`/voice/admission/${voiceSessionId}/close`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .expect(200);
+  fencedEngine.status.mockResolvedValueOnce({
+    voice_session_id: voiceSessionId,
+    request_id: '87654321-4321-4321-8321-abcdefabcdef',
+    state: 'closed',
+    expires_at: '2026-10-09T10:00:00Z',
+    expired: false,
+    owner_epoch: 1,
+    media_close_confirmed: true,
+  } as never);
+  const repeated = await request(app)
+    .post(`/voice/admission/${voiceSessionId}/close`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .expect(200);
+  expect(repeated.body.state).toBe('closed');
+  await request(app)
+    .post(`/voice/admission/${voiceSessionId}/close`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .expect(503);
+  expect(engine.close).not.toHaveBeenCalled();
+});
+
+it('does not assert room closure on a repeated close without a claim', async () => {
   const { app, engine, admissions } = setup();
   await request(app)
     .post(`/voice/admission/${voiceSessionId}/close`)
@@ -936,11 +1019,11 @@ it('treats repeated close as idempotent after Engine status confirms it is close
     .post(`/voice/admission/${voiceSessionId}/close`)
     .set('Origin', origin)
     .set('Cookie', 'leaf_bridge=session')
-    .expect(200);
+    .expect(503);
 
-  expect(repeated.body.state).toBe('closed');
+  expect(repeated.body.error_code).toBe('VOICE_ADMISSION_CLOSE_STATE_UNCONFIRMED');
   expect(engine.close).toHaveBeenCalledTimes(1);
-  expect(engine.status).toHaveBeenCalledTimes(1);
+  expect(engine.status).not.toHaveBeenCalled();
   expect(admissions.markClosed).toHaveBeenCalledTimes(1);
 });
 
@@ -967,7 +1050,7 @@ it('does not issue a second Engine close after an uncertain close outcome', asyn
     .expect(409);
   expect(retry.body.error_code).toBe('VOICE_ADMISSION_CLOSE_IN_PROGRESS');
   expect(engine.close).toHaveBeenCalledTimes(1);
-  expect(engine.status).toHaveBeenCalledWith(voiceSessionId);
+  expect(engine.status).not.toHaveBeenCalled();
   expect(admissions.markClosed).not.toHaveBeenCalled();
 });
 
@@ -985,7 +1068,7 @@ it('returns the service-failure status for admission close persistence errors', 
   expect(engine.close).not.toHaveBeenCalled();
 });
 
-it('reconciles a close confirmed by Engine status without issuing a duplicate close', async () => {
+it('does not reconcile an uncertain close even when Engine reports closed', async () => {
   const { app, engine, admissions } = setup();
   engine.close.mockImplementationOnce(async () => {
     throw new Error('response lost after Engine closed');
@@ -1007,11 +1090,11 @@ it('reconciles a close confirmed by Engine status without issuing a duplicate cl
     .post(`/voice/admission/${voiceSessionId}/close`)
     .set('Origin', origin)
     .set('Cookie', 'leaf_bridge=session')
-    .expect(200);
+    .expect(503);
 
-  expect(result.body.state).toBe('closed');
+  expect(result.body.error_code).toBe('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
   expect(engine.close).toHaveBeenCalledTimes(1);
-  expect(admissions.reconcileClosed).toHaveBeenCalledWith(owner, voiceSessionId);
+  expect(admissions.reconcileClosed).not.toHaveBeenCalled();
   expect(admissions.markClosed).not.toHaveBeenCalled();
 });
 
@@ -1059,7 +1142,7 @@ it('allows concurrent close requests one Engine owner and rejects the duplicate 
   expect(admissions.markClosed).toHaveBeenCalledTimes(1);
 });
 
-it('keeps both close callers successful when status reconciles the first caller claim', async () => {
+it('does not let a busy second caller reconcile the first caller claim', async () => {
   const { app, engine, admissions } = setup();
   let resolveClose!: () => void;
   let reachedClose!: () => void;
@@ -1104,9 +1187,9 @@ it('keeps both close callers successful when status reconciles the first caller 
     .post(`/voice/admission/${voiceSessionId}/close`)
     .set('Origin', origin)
     .set('Cookie', 'leaf_bridge=session')
-    .expect(200);
-  expect(secondClose.body.state).toBe('closed');
-  expect(admissions.reconcileClosed).toHaveBeenCalledWith(owner, voiceSessionId);
+    .expect(409);
+  expect(secondClose.body.error_code).toBe('VOICE_ADMISSION_CLOSE_IN_PROGRESS');
+  expect(admissions.reconcileClosed).not.toHaveBeenCalled();
 
   resolveClose();
   expect((await firstClose).status).toBe(200);
@@ -1207,7 +1290,7 @@ it('fails closed when a join commit error cannot be compensated with a confirmed
     write_allowed: false,
   });
   expect(result.body).not.toHaveProperty('participant_token');
-  expect(test.engine.status).toHaveBeenCalledWith(voiceSessionId);
+  expect(test.engine.status).not.toHaveBeenCalled();
   expect(test.admissions.markEngineClosed).not.toHaveBeenCalled();
   expect(test.admissions.markClosed).not.toHaveBeenCalled();
   expect(test.admissions.reconcileClosed).not.toHaveBeenCalled();

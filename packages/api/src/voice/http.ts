@@ -7,16 +7,18 @@ import type { LeafConversationStore } from '../leaf/login/conversations';
 import type { LeafFailureDiagnostic } from '../leaf/login/http';
 import type { EngineAdmission, EngineJoin } from './client';
 import type { LeafLoginBridge } from '../leaf/login/bridge';
+import type { AuthContext } from '../leaf/foundation/types';
 import type { VoiceCredentialsStore } from './credentials';
 import type { VoiceSettingsStore } from './settings';
 import type { VoiceInputRepository } from './input';
-import type { AuthContext } from '../leaf/foundation/types';
+import type { FencedEngineStatus } from './fencing';
 import { isVoiceInputContext } from '../../../../vendor/voice/text-bridge/input';
-import { preserveVoiceInput } from './input';
 import { voiceJournalBatch, createVoiceJournal } from './journal';
 import { FoundationError } from '../leaf/foundation/types';
 import { LEAF_SESSION_COOKIE } from '../leaf/login/http';
 import { getSafeErrorMetadata } from '../utils/errors';
+import { closeFencedClaim } from './fenced-cleanup';
+import { preserveVoiceInput } from './input';
 import { sessionIdSchema } from './schema';
 
 const createBody = z
@@ -57,11 +59,15 @@ export interface VoiceHttpOptions {
     | 'claimClose'
     | 'markEngineClosed'
     | 'markClosed'
-    | 'reconcileClosed'
+    | 'ownsCleanupClaim'
+    | 'getClaimedRequestId'
+    | 'markEngineClosedForTenant'
+    | 'markClosedForTenant'
   >;
   journal?: ReturnType<typeof createVoiceJournal>;
   settings: Pick<VoiceSettingsStore, 'isEnabled'>;
-  credentials: Pick<VoiceCredentialsStore, 'client'>;
+  credentials: Pick<VoiceCredentialsStore, 'client' | 'fencedClient'>;
+  fencingV2?: boolean;
   publicOrigin: string;
   reportFailure: (code: string, diagnostic?: LeafFailureDiagnostic) => void;
   inputRepository?: (request: Request, owner: AuthContext) => VoiceInputRepository;
@@ -211,20 +217,45 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
     engine: Awaited<ReturnType<VoiceCredentialsStore['client']>>,
     enterPhase?: (phase: string) => void,
   ): Promise<EngineAdmission> {
+    const toReceipt = (status: FencedEngineStatus): EngineAdmission => {
+      if (status.state !== 'closed' || !status.media_close_confirmed)
+        throw new FoundationError('VOICE_ADMISSION_CLOSE_STATE_UNCONFIRMED');
+      return {
+        contract_version: '1',
+        voice_session_id: status.voice_session_id,
+        request_id: status.request_id,
+        state: 'closed',
+        expires_at: status.expires_at,
+        expired: status.expired,
+        media_ready: false,
+        join_allowed: false,
+      };
+    };
     enterPhase?.('admission-close-claim');
     const claim = await options.admissions.claimClose(principal, sessionId);
     if (claim.state !== 'claimed') {
-      enterPhase?.('admission-close-status-check');
-      const status = await engine.status(sessionId);
-      if (status.state !== 'closed')
-        throw new FoundationError(
-          claim.state === 'closed' || claim.state === 'engine_confirmed'
-            ? 'VOICE_ADMISSION_CLOSE_STATE_UNCONFIRMED'
-            : 'VOICE_ADMISSION_CLOSE_IN_PROGRESS',
-        );
-      enterPhase?.('admission-close-reconcile-persist');
-      await options.admissions.reconcileClosed(principal, sessionId);
-      return status;
+      if (options.fencingV2 && claim.state === 'closed') {
+        const binding = await options.admissions.get(principal, sessionId);
+        const fenced = await options.credentials.fencedClient(principal.tenantId);
+        return toReceipt(await fenced.status(principal.tenantId, sessionId, binding.requestId));
+      }
+      throw new FoundationError(
+        claim.state === 'closed' || claim.state === 'engine_confirmed'
+          ? 'VOICE_ADMISSION_CLOSE_STATE_UNCONFIRMED'
+          : 'VOICE_ADMISSION_CLOSE_IN_PROGRESS',
+      );
+    }
+
+    if (options.fencingV2) {
+      const fenced = await options.credentials.fencedClient(principal.tenantId);
+      const status = await closeFencedClaim({
+        tenantId: principal.tenantId,
+        sessionId,
+        token: claim.token,
+        admissions: options.admissions,
+        engine: fenced,
+      });
+      return toReceipt(status);
     }
 
     let closed: EngineAdmission;
@@ -232,18 +263,7 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
       enterPhase?.('admission-close-engine-request');
       closed = await engine.close(sessionId);
     } catch {
-      let observed: EngineAdmission;
-      try {
-        enterPhase?.('admission-close-outcome-status');
-        observed = await engine.status(sessionId);
-      } catch {
-        throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
-      }
-      if (observed.state !== 'closed')
-        throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
-      enterPhase?.('admission-close-reconcile-persist');
-      await options.admissions.reconcileClosed(principal, sessionId);
-      return observed;
+      throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
     }
 
     if (closed.state !== 'closed')

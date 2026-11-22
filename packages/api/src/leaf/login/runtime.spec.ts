@@ -221,6 +221,8 @@ async function createWorkRuntimeFixture(
     reportFailure?: jest.Mock;
     skipWorkContext?: boolean;
     voiceBootstrapError?: Error;
+    voiceFencingEnabled?: boolean;
+    voiceDue?: boolean;
     systemWorkSyncError?: Error;
     queryRefreshError?: Error;
     syncStatusError?: Error;
@@ -291,6 +293,11 @@ async function createWorkRuntimeFixture(
   );
   track(jest.spyOn(VoiceCredentialsStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(VoiceAdmissionsStore.prototype, 'bootstrap').mockResolvedValue(undefined));
+  track(
+    jest
+      .spyOn(VoiceAdmissionsStore.prototype, 'listCleanupDue')
+      .mockResolvedValue(options.voiceDue ? ['11111111-1111-4111-8111-111111111111'] : []),
+  );
   track(jest.spyOn(WhatsAppStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(WhatsAppSummaryStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   if (options.getFilexRuntimeConfig) {
@@ -502,6 +509,7 @@ async function createWorkRuntimeFixture(
     LEAF_PUBLIC_ORIGIN: 'http://127.0.0.1',
     LEAF_DATABASE_URL: 'postgres://unused:unused@127.0.0.1:1/leaf_runtime_unit_test',
     LEAF_TENANT_ID: context.tenantId,
+    ...(options.voiceFencingEnabled ? { VOICE_ENGINE_FENCING_V2: 'true' } : {}),
     LEAF_SESSION_ENCRYPTION_KEY: Buffer.alloc(32, 8).toString('base64'),
     LEAF_SESSION_TTL_MS: String(60_000),
     LEAF_ACCESS_MCP_URL: 'http://127.0.0.1:1/api/mcp',
@@ -1343,6 +1351,38 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
       unhandled.stop();
       warning.mockRestore();
       await fixture.dispose();
+    }
+  });
+
+  it('leaves automatic voice cleanup disabled by default', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false);
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(VoiceAdmissionsStore.prototype.listCleanupDue).not.toHaveBeenCalled();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('reports failed v2 capability checks without using the legacy Engine client', async () => {
+    const capabilities = jest.fn().mockRejectedValue(new Error('unsupported'));
+    const fenced = jest
+      .spyOn(VoiceCredentialsStore.prototype, 'fencedClient')
+      .mockResolvedValue({ capabilities } as never);
+    const legacy = jest.spyOn(VoiceCredentialsStore.prototype, 'client');
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      voiceFencingEnabled: true,
+      voiceDue: true,
+    });
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(capabilities).toHaveBeenCalledTimes(1);
+      expect(legacy).not.toHaveBeenCalled();
+      expect(fixture.reportFailure).toHaveBeenCalledWith('VOICE_CLEANUP_UNAVAILABLE');
+    } finally {
+      await fixture.dispose();
+      fenced.mockRestore();
+      legacy.mockRestore();
     }
   });
 

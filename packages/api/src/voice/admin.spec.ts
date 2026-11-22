@@ -5,7 +5,7 @@ import { createVoiceAdminRouter } from './admin';
 const sessionId = '12345678-1234-4234-8234-123456789abc';
 const laterSessionId = '22345678-1234-4234-8234-123456789abc';
 
-function setup() {
+function setup(fencingV2 = false) {
   const openSessionIds = new Set([sessionId]);
   const claimedSessionIds = new Set<string>();
   const engineClosedSessionIds = new Set<string>();
@@ -17,6 +17,8 @@ function setup() {
   };
   const admissions = {
     listOpen: jest.fn(async () => [...openSessionIds]),
+    ownsCleanupClaim: jest.fn(async () => true),
+    getClaimedRequestId: jest.fn(async () => '87654321-4321-4321-8321-abcdefabcdef'),
     claimCloseForTenant: jest.fn(async (_tenantId: string, claimedSessionId: string) => {
       if (!openSessionIds.has(claimedSessionId)) return { state: 'closed' as const };
       if (claimedSessionIds.has(claimedSessionId)) {
@@ -84,8 +86,14 @@ function setup() {
       };
     }),
   };
+  const fencedEngine = {
+    status: jest.fn(async () => ({ owner_epoch: 0, media_close_confirmed: false })),
+    claim: jest.fn(async () => ({ owner_epoch: 1, media_close_confirmed: false })),
+    close: jest.fn(async () => ({ media_close_confirmed: true })),
+  };
   const credentials = {
     client: jest.fn(async () => engine),
+    fencedClient: jest.fn(async () => fencedEngine as never),
     save: jest.fn(async () => undefined),
     publicState: jest.fn<
       Promise<{ configured: boolean; baseUrl?: string; keyPreview?: string }>,
@@ -102,6 +110,7 @@ function setup() {
       tenantId: 'tenant-1',
       settings,
       credentials,
+      fencingV2,
       admissions,
       reportFailure,
     }),
@@ -111,6 +120,7 @@ function setup() {
     settings,
     admissions,
     engine,
+    fencedEngine,
     credentials,
     reportFailure,
     openSessionIds,
@@ -221,6 +231,23 @@ it('disables a Group then closes its open admissions before returning success', 
   );
 });
 
+it('uses the fenced Engine for explicitly enabled administrative close', async () => {
+  const { app, engine, fencedEngine, admissions } = setup(true);
+  await request(app).put('/voice/groups/764').send({ enabled: false }).expect(200);
+  expect(engine.close).not.toHaveBeenCalled();
+  expect(fencedEngine.claim).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'close' }));
+  expect(admissions.markClosedForTenant).toHaveBeenCalledTimes(1);
+});
+
+it('retains the admission when fenced administrative close fails', async () => {
+  const { app, engine, fencedEngine, admissions, openSessionIds } = setup(true);
+  fencedEngine.close.mockRejectedValueOnce(new Error('remote close failed'));
+  await request(app).put('/voice/groups/764').send({ enabled: false }).expect(503);
+  expect(engine.close).not.toHaveBeenCalled();
+  expect(admissions.markClosedForTenant).not.toHaveBeenCalled();
+  expect([...openSessionIds]).toEqual([sessionId]);
+});
+
 it('continues revocation and keeps uncertain close claims from being repeated', async () => {
   const { app, settings, engine, admissions, openSessionIds } = setup();
   openSessionIds.add(laterSessionId);
@@ -251,11 +278,12 @@ it('continues revocation and keeps uncertain close claims from being repeated', 
   expect(retry.status).toBe(503);
   expect(retry.body.failed_session_ids).toEqual([sessionId]);
   expect(engine.close).toHaveBeenCalledTimes(2);
-  expect(engine.status).toHaveBeenCalledWith(sessionId);
+  expect(engine.status).not.toHaveBeenCalled();
+  expect(admissions.reconcileClosedForTenant).not.toHaveBeenCalled();
   expect([...openSessionIds]).toEqual([sessionId]);
 });
 
-it('reconciles a revocation when Engine status confirms a close despite a lost close response', async () => {
+it('retains an uncertain revocation even when Engine state is closed', async () => {
   const { app, admissions, engine, engineClosedSessionIds, openSessionIds } = setup();
   engine.close.mockImplementationOnce(async (closedSessionId: string) => {
     engineClosedSessionIds.add(closedSessionId);
@@ -264,10 +292,10 @@ it('reconciles a revocation when Engine status confirms a close despite a lost c
 
   const result = await request(app).put('/voice/groups/764').send({ enabled: false });
 
-  expect(result.status).toBe(200);
+  expect(result.status).toBe(503);
   expect(engine.close).toHaveBeenCalledTimes(1);
-  expect(engine.status).toHaveBeenCalledWith(sessionId);
-  expect(admissions.reconcileClosedForTenant).toHaveBeenCalledWith('tenant-1', sessionId);
+  expect(engine.status).not.toHaveBeenCalled();
+  expect(admissions.reconcileClosedForTenant).not.toHaveBeenCalled();
   expect(admissions.markClosedForTenant).not.toHaveBeenCalled();
-  expect([...openSessionIds]).toEqual([]);
+  expect([...openSessionIds]).toEqual([sessionId]);
 });

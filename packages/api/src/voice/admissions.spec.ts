@@ -24,6 +24,27 @@ describe('VoiceAdmissionsStore', () => {
   const pool = new Pool();
   afterAll(async () => pool.end());
 
+  it('does not select or claim an admission solely because it expired', async () => {
+    const query = jest.spyOn(pool, 'query').mockImplementation(async () => ({
+      rows: [],
+      rowCount: 0,
+      command: 'SELECT',
+      oid: 0,
+      fields: [],
+    }));
+    const admissions = new VoiceAdmissionsStore(pool);
+    await admissions.listCleanupDue('tenant-1');
+    await admissions.claimCleanup('tenant-1', binding.sessionId);
+    expect(query).toHaveBeenCalledTimes(2);
+    for (const [sql, params] of query.mock.calls) {
+      expect(String(sql)).not.toMatch(/expires_at\s*<=/);
+      expect(String(sql)).toContain('cleanup_pending_at IS NOT NULL');
+      expect(String(sql)).toContain('close_claimed_at');
+      expect(params?.[0]).toBe('tenant-1');
+    }
+    query.mockRestore();
+  });
+
   it('adds cleanup and close-claim fields without replacing admission data', async () => {
     const query = jest.spyOn(pool, 'query').mockImplementation(async () => ({
       rows: [],

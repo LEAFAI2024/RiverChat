@@ -68,7 +68,9 @@ export interface EngineClient {
 }
 
 /** Server-only transport. Callers must authorize context before using this client. */
-export function createEngineClient(configuration: EngineConfiguration): EngineClient {
+export function createEngineTransport(
+  configuration: EngineConfiguration,
+): (path: string, method: 'GET' | 'POST', body?: string) => Promise<Response> {
   configuration = Object.freeze({ ...configuration });
   const base = new URL(configuration.baseUrl);
   const loopback = base.hostname === '127.0.0.1' || base.hostname === '[::1]';
@@ -109,6 +111,11 @@ export function createEngineClient(configuration: EngineConfiguration): EngineCl
     return response;
   };
 
+  return request;
+}
+
+export function createEngineClient(configuration: EngineConfiguration): EngineClient {
+  const request = createEngineTransport(configuration);
   return {
     status: (sessionId: string) => {
       if (!sessionIdSchema.safeParse(sessionId).success)

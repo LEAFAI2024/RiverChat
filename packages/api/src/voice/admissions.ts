@@ -18,7 +18,8 @@ export interface VoiceAdmissionBinding {
 }
 
 export type VoiceCloseClaim =
-  { state: 'claimed'; token: string } | { state: 'busy' | 'engine_confirmed' | 'closed' };
+  | { state: 'claimed'; token: string }
+  | { state: 'busy' | 'engine_confirmed' | 'closed' };
 
 export type VoiceAdmissionQueryExecutor = Pick<PoolClient, 'query'>;
 
@@ -344,25 +345,6 @@ export class VoiceAdmissionsStore {
     if (current.rowCount !== 1) throw new FoundationError('VOICE_ADMISSION_CLOSE_FAILED');
   }
 
-  async reconcileClosed(owner: AuthContext, sessionId: string): Promise<void> {
-    const result = await this.pool.query(
-      `UPDATE leaf_foundation.voice_admissions
-       SET closed_at=clock_timestamp(),cleanup_pending_at=NULL,
-           close_claim_token=NULL,close_claimed_at=NULL,close_engine_confirmed_at=NULL
-       WHERE tenant_id=$1 AND river_user_id=$2 AND bridge_session_hash=$3
-         AND session_id=$4 AND closed_at IS NULL AND close_claim_token IS NOT NULL`,
-      [owner.tenantId, owner.riverUserId, hash(owner.sessionId), sessionId],
-    );
-    if (result.rowCount === 1) return;
-    const current = await this.pool.query(
-      `SELECT 1 FROM leaf_foundation.voice_admissions
-       WHERE tenant_id=$1 AND river_user_id=$2 AND bridge_session_hash=$3
-         AND session_id=$4 AND closed_at IS NOT NULL`,
-      [owner.tenantId, owner.riverUserId, hash(owner.sessionId), sessionId],
-    );
-    if (current.rowCount !== 1) throw new FoundationError('VOICE_ADMISSION_CLOSE_FAILED');
-  }
-
   async listOpen(tenantId: string, groupId?: string): Promise<string[]> {
     const result = await this.pool.query<{ session_id: string }>(
       `SELECT session_id FROM leaf_foundation.voice_admissions
@@ -371,6 +353,54 @@ export class VoiceAdmissionsStore {
       [tenantId, groupId ?? null],
     );
     return result.rows.map((row) => row.session_id);
+  }
+
+  /** Revisit failed compensation and abandoned explicit close attempts. */
+  async listCleanupDue(tenantId: string): Promise<string[]> {
+    const result = await this.pool.query<{ session_id: string }>(
+      `SELECT session_id FROM leaf_foundation.voice_admissions
+       WHERE tenant_id=$1 AND closed_at IS NULL
+         AND (cleanup_pending_at IS NOT NULL
+           OR close_claimed_at < clock_timestamp()-interval '2 minutes')
+         AND (close_claim_token IS NULL OR close_claimed_at < clock_timestamp()-interval '2 minutes')
+       ORDER BY COALESCE(close_claimed_at, created_at) LIMIT 50`,
+      [tenantId],
+    );
+    return result.rows.map((row) => row.session_id);
+  }
+
+  async claimCleanup(tenantId: string, sessionId: string): Promise<VoiceCloseClaim> {
+    const token = randomUUID();
+    const result = await this.pool.query(
+      `UPDATE leaf_foundation.voice_admissions
+       SET close_claim_token=$3, close_claimed_at=clock_timestamp()
+       WHERE tenant_id=$1 AND session_id=$2 AND closed_at IS NULL
+         AND (cleanup_pending_at IS NOT NULL
+           OR close_claimed_at < clock_timestamp()-interval '2 minutes')
+         AND (close_claim_token IS NULL OR close_claimed_at < clock_timestamp()-interval '2 minutes')
+       RETURNING session_id`,
+      [tenantId, sessionId, token],
+    );
+    return result.rowCount === 1 ? { state: 'claimed', token } : { state: 'busy' };
+  }
+
+  async ownsCleanupClaim(tenantId: string, sessionId: string, token: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `SELECT 1 FROM leaf_foundation.voice_admissions
+       WHERE tenant_id=$1 AND session_id=$2 AND close_claim_token=$3 AND closed_at IS NULL`,
+      [tenantId, sessionId, token],
+    );
+    return result.rowCount === 1;
+  }
+
+  async getClaimedRequestId(tenantId: string, sessionId: string, token: string): Promise<string> {
+    const result = await this.pool.query<{ request_id: string }>(
+      `SELECT request_id FROM leaf_foundation.voice_admissions
+       WHERE tenant_id=$1 AND session_id=$2 AND close_claim_token=$3 AND closed_at IS NULL`,
+      [tenantId, sessionId, token],
+    );
+    if (result.rows.length !== 1) throw new FoundationError('VOICE_ADMISSION_CLOSE_FAILED');
+    return result.rows[0].request_id;
   }
 
   async claimCloseForTenant(tenantId: string, sessionId: string): Promise<VoiceCloseClaim> {
@@ -427,23 +457,6 @@ export class VoiceAdmissionsStore {
        WHERE tenant_id=$1 AND session_id=$2 AND close_claim_token=$3
          AND close_engine_confirmed_at IS NOT NULL AND closed_at IS NULL`,
       [tenantId, sessionId, token],
-    );
-    if (result.rowCount === 1) return;
-    const current = await this.pool.query(
-      `SELECT 1 FROM leaf_foundation.voice_admissions
-       WHERE tenant_id=$1 AND session_id=$2 AND closed_at IS NOT NULL`,
-      [tenantId, sessionId],
-    );
-    if (current.rowCount !== 1) throw new FoundationError('VOICE_ADMISSION_CLOSE_FAILED');
-  }
-
-  async reconcileClosedForTenant(tenantId: string, sessionId: string): Promise<void> {
-    const result = await this.pool.query(
-      `UPDATE leaf_foundation.voice_admissions
-       SET closed_at=clock_timestamp(),cleanup_pending_at=NULL,
-           close_claim_token=NULL,close_claimed_at=NULL,close_engine_confirmed_at=NULL
-       WHERE tenant_id=$1 AND session_id=$2 AND closed_at IS NULL AND close_claim_token IS NOT NULL`,
-      [tenantId, sessionId],
     );
     if (result.rowCount === 1) return;
     const current = await this.pool.query(

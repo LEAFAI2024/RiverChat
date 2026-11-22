@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import type { Pool } from 'pg';
-import { createEngineClient } from './client';
 import { FoundationError } from '../leaf/foundation/types';
+import { createFencedEngineClient } from './fencing';
+import { createEngineClient } from './client';
 
 function encryptionKey(): Buffer {
   const raw = process.env.CREDS_KEY;
@@ -87,6 +88,12 @@ export class VoiceCredentialsStore {
     const config = await this.read(tenantId);
     if (!config) throw new FoundationError('VOICE_ENGINE_CONFIGURATION_MISSING_OR_INVALID');
     return createEngineClient({ ...config, timeoutMs: this.timeoutMs });
+  }
+
+  async fencedClient(tenantId: string): Promise<ReturnType<typeof createFencedEngineClient>> {
+    const config = await this.read(tenantId);
+    if (!config) throw new FoundationError('VOICE_ENGINE_CONFIGURATION_MISSING_OR_INVALID');
+    return createFencedEngineClient({ ...config, timeoutMs: this.timeoutMs });
   }
 
   async publicState(

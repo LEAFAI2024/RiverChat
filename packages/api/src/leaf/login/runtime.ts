@@ -178,6 +178,7 @@ import { installRequestCapabilityScope } from '../capabilities/request';
 import { whatsappActionPhotoFilename } from '../whatsapp/photoEvidence';
 import { createPrivateEmailProjectGrant } from '../email/projectAccess';
 import { LeafMasterSettingsStore, matchesMasterTenant } from './master';
+import { runConfiguredFencedCleanup } from '../../voice/fenced-cleanup';
 import { WHATSAPP_UPLOAD_MAX_BYTES } from '../whatsapp/uploadSecurity';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
 import { FoundationError, validateContext } from '../foundation/types';
@@ -1532,6 +1533,42 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   });
   void voiceReady.catch(() =>
     reportFailureSafely(options.reportFailure, 'VOICE_STORAGE_UNAVAILABLE'),
+  );
+  let voiceCleanupRunning: Promise<void> | null = null;
+  let voiceCleanupStopping = false;
+  const runVoiceCleanup = () => {
+    if (
+      options.env.VOICE_ENGINE_FENCING_V2 !== 'true' ||
+      voiceCleanupStopping ||
+      voiceCleanupRunning
+    )
+      return;
+    voiceCleanupRunning = voiceReady
+      .then(() =>
+        runConfiguredFencedCleanup({
+          enabled: true,
+          tenantId: required('LEAF_TENANT_ID'),
+          admissions: voiceAdmissions,
+          credentials: voiceCredentials,
+          reportFailure: (code) => reportFailureSafely(options.reportFailure, code),
+        }),
+      )
+      .catch(() => reportFailureSafely(options.reportFailure, 'VOICE_CLEANUP_UNAVAILABLE'))
+      .finally(() => {
+        voiceCleanupRunning = null;
+      });
+  };
+  void voiceReady.then(runVoiceCleanup).catch(() => undefined);
+  const voiceCleanupTimer = setInterval(runVoiceCleanup, 60_000);
+  voiceCleanupTimer.unref();
+  registerShutdownTask(
+    'voice admission cleanup',
+    async () => {
+      voiceCleanupStopping = true;
+      clearInterval(voiceCleanupTimer);
+      await voiceCleanupRunning;
+    },
+    { phase: 'pre-drain', priority: 9 },
   );
   const whatsapp = createWhatsAppRuntime({
     pool,
@@ -3146,6 +3183,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       admissions: voiceAdmissions,
       settings: voiceSettings,
       credentials: voiceCredentials,
+      fencingV2: options.env.VOICE_ENGINE_FENCING_V2 === 'true',
       publicOrigin: publicOrigin.origin,
       reportFailure: options.reportFailure,
     }),
@@ -3503,6 +3541,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       settings: voiceSettings,
       credentials: voiceCredentials,
       admissions: voiceAdmissions,
+      fencingV2: options.env.VOICE_ENGINE_FENCING_V2 === 'true',
       reportFailure: options.reportFailure,
     }),
     whatsappCompanyLineAdminRouter,

@@ -1,5 +1,23 @@
 # M10 Voice
 
+### Fenced cleanup rollout
+
+`VOICE_ENGINE_FENCING_V2=true` enables fenced user/admin close and the admission cleanup
+scheduler for the single configured `LEAF_TENANT_ID`. It is disabled by default; disabling
+it stops automatic admission cleanup but leaves existing v1 voice admission, join, and close
+in place. The switch does not convert active sessions to v2 until close is claimed.
+
+Deploy and verify an Engine that supports the complete v2 capability contract before
+enabling the switch. The scheduler obtains the configured tenant's server-side credential,
+checks the v2 capability response, and refuses cleanup on any capability or connection
+failure; it never falls back to the legacy unfenced scheduler. Only admissions already
+marked for cleanup or with an abandoned explicit close claim are considered. Expiry by
+itself is not evidence that a call has ended, so expiry-only admissions are not cleaned.
+Engine media-close confirmation must be verified before an admission is finalized. During
+rollout, retain the v1 Engine routes for existing voice sessions; after a session transitions
+to v2, the Engine must reject v1 join/close for that session. Multi-tenant scheduler coverage,
+Engine deployment, and end-to-end verification require separate confirmation.
+
 複查：2026-10-17。未啟用麥克風、連Engine或測試通話。流程見 [W22](../workflows/chat-access-runtime.md)。
 
 | 子模組 | 頁面與能力 | 實作／接通 | 驗收 |

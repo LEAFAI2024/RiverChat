@@ -1,10 +1,11 @@
-import { Router } from 'express';
 import { z } from 'zod';
+import { Router } from 'express';
 import type { Response } from 'express';
+import type { VoiceCredentialsStore } from './credentials';
 import type { VoiceAdmissionsStore } from './admissions';
 import type { VoiceSettingsStore } from './settings';
-import type { VoiceCredentialsStore } from './credentials';
 import { FoundationError } from '../leaf/foundation/types';
+import { closeFencedClaim } from './fenced-cleanup';
 
 const settingBody = z.object({ enabled: z.boolean() }).strict();
 const groupIdSchema = z.string().regex(/^[1-9]\d*$/);
@@ -19,14 +20,16 @@ export interface VoiceAdminOptions {
   ready: Promise<void>;
   tenantId: string;
   settings: Pick<VoiceSettingsStore, 'readGlobal' | 'readGroup' | 'setGlobal' | 'setGroup'>;
-  credentials: Pick<VoiceCredentialsStore, 'save' | 'client' | 'publicState'>;
+  credentials: Pick<VoiceCredentialsStore, 'save' | 'client' | 'fencedClient' | 'publicState'>;
+  fencingV2?: boolean;
   admissions: Pick<
     VoiceAdmissionsStore,
     | 'listOpen'
     | 'claimCloseForTenant'
     | 'markEngineClosedForTenant'
     | 'markClosedForTenant'
-    | 'reconcileClosedForTenant'
+    | 'ownsCleanupClaim'
+    | 'getClaimedRequestId'
   >;
   reportFailure: (code: string) => void;
 }
@@ -49,8 +52,10 @@ export function createVoiceAdminRouter(options: VoiceAdminOptions): Router {
     const open = await options.admissions.listOpen(options.tenantId, groupId);
     if (open.length === 0) return;
     let engine: Awaited<ReturnType<VoiceAdminOptions['credentials']['client']>>;
+    let fenced: Awaited<ReturnType<VoiceAdminOptions['credentials']['fencedClient']>> | undefined;
     try {
       engine = await options.credentials.client(options.tenantId);
+      if (options.fencingV2) fenced = await options.credentials.fencedClient(options.tenantId);
     } catch {
       throw new VoiceRevocationError(open);
     }
@@ -66,37 +71,29 @@ export function createVoiceAdminRouter(options: VoiceAdminOptions): Router {
 
       if (claim.state === 'closed') continue;
       if (claim.state !== 'claimed') {
-        try {
-          const status = await engine.status(sessionId);
-          if (status.state === 'closed') {
-            await options.admissions.reconcileClosedForTenant(options.tenantId, sessionId);
-            continue;
-          }
-        } catch {
-          // A failed status check is not evidence that the Engine session is closed.
-        }
         failedSessionIds.push(sessionId);
         continue;
       }
 
       try {
-        await engine.close(sessionId);
-        await options.admissions.markEngineClosedForTenant(
-          options.tenantId,
-          sessionId,
-          claim.token,
-        );
-        await options.admissions.markClosedForTenant(options.tenantId, sessionId, claim.token);
-      } catch {
-        try {
-          const status = await engine.status(sessionId);
-          if (status.state === 'closed') {
-            await options.admissions.reconcileClosedForTenant(options.tenantId, sessionId);
-            continue;
-          }
-        } catch {
-          // Preserve the claim: a failed close/status exchange has an unknown outcome.
+        if (fenced) {
+          await closeFencedClaim({
+            tenantId: options.tenantId,
+            sessionId,
+            token: claim.token,
+            admissions: options.admissions,
+            engine: fenced,
+          });
+        } else {
+          await engine.close(sessionId);
+          await options.admissions.markEngineClosedForTenant(
+            options.tenantId,
+            sessionId,
+            claim.token,
+          );
+          await options.admissions.markClosedForTenant(options.tenantId, sessionId, claim.token);
         }
+      } catch {
         failedSessionIds.push(sessionId);
       }
     }
