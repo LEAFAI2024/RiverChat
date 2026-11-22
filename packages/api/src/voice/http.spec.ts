@@ -8,6 +8,7 @@ import type { VoiceAdmissionQueryExecutor } from './admissions';
 import type { VoiceConversationIdentity } from './http';
 import type { EngineCapabilities } from './client';
 import { FoundationError } from '../leaf/foundation/types';
+import { createVoiceReadiness } from './readiness';
 import { createEngineClient } from './client';
 import { createVoiceRouter } from './http';
 
@@ -36,7 +37,12 @@ async function waitForSignal(signal: Promise<void>, message: string): Promise<vo
   }
 }
 
-function setup(authenticated = true, inputRepository?: VoiceInputRepository, fencingV2 = false) {
+function setup(
+  authenticated = true,
+  inputRepository?: VoiceInputRepository,
+  fencingV2 = false,
+  ready = () => Promise.resolve(),
+) {
   let admissionClosed = false;
   let engineClosed = false;
   let closeClaimToken: string | null = null;
@@ -260,7 +266,7 @@ function setup(authenticated = true, inputRepository?: VoiceInputRepository, fen
   app.use(
     '/voice',
     createVoiceRouter({
-      ready: Promise.resolve(),
+      ready,
       requireAuth: (req, res, next) => {
         if (!authenticated) {
           res.status(401).end();
@@ -879,6 +885,31 @@ it('denies a Group that has not been explicitly enabled', async () => {
   expect(result.status).toBe(403);
   expect(result.body.error_code).toBe('VOICE_GROUP_DISABLED');
   expect(engine.create).not.toHaveBeenCalled();
+});
+
+it('rejects admission when storage is unavailable and permits it after initialization succeeds', async () => {
+  const initialize = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('storage unavailable'))
+    .mockResolvedValue(undefined);
+  const readiness = createVoiceReadiness(initialize);
+  const { app, engine } = setup(true, undefined, false, readiness.ensure);
+  const sendAdmission = () =>
+    request(app)
+      .post('/voice/admission')
+      .set('Origin', origin)
+      .set('Cookie', 'leaf_bridge=session')
+      .send({ groupId: '764', conversationId, request_id: requestId });
+  expect((await sendAdmission()).status).toBe(503);
+  expect(engine.create).not.toHaveBeenCalled();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 1001);
+  try {
+    expect((await sendAdmission()).status).toBe(201);
+    expect(engine.create).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+    await readiness.stop();
+  }
 });
 
 it('creates only for a verified conversation and never returns the admission ticket', async () => {

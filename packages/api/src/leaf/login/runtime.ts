@@ -203,6 +203,7 @@ import { createLeafNativeUserProvisioner } from './provision';
 import { VoiceAdmissionsStore } from '../../voice/admissions';
 import { WorkOrderSearchService } from '../workorders/search';
 import { describeWorkOrderCapability } from '../work/catalog';
+import { createVoiceReadiness } from '../../voice/readiness';
 import { createRcAdminWriteRouter } from '../rc/writeRouter';
 import { createSpecialConversationHandler } from './special';
 import { createFilexOperations } from '../filex/operations';
@@ -1526,39 +1527,38 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           response.set('Cache-Control', 'no-store');
           response.status(503).json({ success: false, code: 'WORK_SOURCE_UNAVAILABLE' });
         });
-  const voiceReady = ready.then(async () => {
+  const voiceReadiness = createVoiceReadiness(async () => {
+    await ready;
     await voiceSettings.bootstrap();
     await voiceCredentials.bootstrap();
     await voiceAdmissions.bootstrap();
   });
-  void voiceReady.catch(() =>
-    reportFailureSafely(options.reportFailure, 'VOICE_STORAGE_UNAVAILABLE'),
-  );
   let voiceCleanupRunning: Promise<void> | null = null;
   let voiceCleanupStopping = false;
   const runVoiceCleanup = () => {
-    if (
-      options.env.VOICE_ENGINE_FENCING_V2 !== 'true' ||
-      voiceCleanupStopping ||
-      voiceCleanupRunning
-    )
-      return;
-    voiceCleanupRunning = voiceReady
-      .then(() =>
-        runConfiguredFencedCleanup({
-          enabled: true,
-          tenantId: required('LEAF_TENANT_ID'),
-          admissions: voiceAdmissions,
-          credentials: voiceCredentials,
-          reportFailure: (code) => reportFailureSafely(options.reportFailure, code),
-        }),
-      )
-      .catch(() => reportFailureSafely(options.reportFailure, 'VOICE_CLEANUP_UNAVAILABLE'))
+    if (voiceCleanupStopping || voiceCleanupRunning) return;
+    voiceCleanupRunning = voiceReadiness
+      .ensure()
+      .then(async () => {
+        if (voiceCleanupStopping || options.env.VOICE_ENGINE_FENCING_V2 !== 'true') return;
+        try {
+          await runConfiguredFencedCleanup({
+            enabled: true,
+            tenantId: required('LEAF_TENANT_ID'),
+            admissions: voiceAdmissions,
+            credentials: voiceCredentials,
+            reportFailure: (code) => reportFailureSafely(options.reportFailure, code),
+          });
+        } catch {
+          reportFailureSafely(options.reportFailure, 'VOICE_CLEANUP_UNAVAILABLE');
+        }
+      })
+      .catch(() => reportFailureSafely(options.reportFailure, 'VOICE_STORAGE_UNAVAILABLE'))
       .finally(() => {
         voiceCleanupRunning = null;
       });
   };
-  void voiceReady.then(runVoiceCleanup).catch(() => undefined);
+  runVoiceCleanup();
   const voiceCleanupTimer = setInterval(runVoiceCleanup, 60_000);
   voiceCleanupTimer.unref();
   registerShutdownTask(
@@ -1566,6 +1566,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     async () => {
       voiceCleanupStopping = true;
       clearInterval(voiceCleanupTimer);
+      await voiceReadiness.stop();
       await voiceCleanupRunning;
     },
     { phase: 'pre-drain', priority: 9 },
@@ -3169,7 +3170,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   router.use(
     '/voice',
     createVoiceRouter({
-      ready: voiceReady,
+      ready: voiceReadiness.ensure,
       requireAuth,
       isLeafUser: options.isLeafUser,
       getNativeUserId: options.getNativeUserId,
@@ -3536,7 +3537,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       matchesMasterTenant(required('LEAF_TENANT_ID'), tenantId),
     agentAdminDeploymentTenant: () => required('LEAF_TENANT_ID'),
     voiceAdminRouter: createVoiceAdminRouter({
-      ready: voiceReady,
+      ready: voiceReadiness.ensure,
       tenantId: required('LEAF_TENANT_ID'),
       settings: voiceSettings,
       credentials: voiceCredentials,

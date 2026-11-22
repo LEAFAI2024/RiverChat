@@ -1,11 +1,12 @@
 import express from 'express';
 import request from 'supertest';
+import { createVoiceReadiness } from './readiness';
 import { createVoiceAdminRouter } from './admin';
 
 const sessionId = '12345678-1234-4234-8234-123456789abc';
 const laterSessionId = '22345678-1234-4234-8234-123456789abc';
 
-function setup(fencingV2 = false) {
+function setup(fencingV2 = false, ready: () => Promise<void> = () => Promise.resolve()) {
   const openSessionIds = new Set([sessionId]);
   const claimedSessionIds = new Set<string>();
   const engineClosedSessionIds = new Set<string>();
@@ -106,7 +107,7 @@ function setup(fencingV2 = false) {
   app.use(
     '/voice',
     createVoiceAdminRouter({
-      ready: Promise.resolve(),
+      ready,
       tenantId: 'tenant-1',
       settings,
       credentials,
@@ -130,6 +131,27 @@ function setup(fencingV2 = false) {
 }
 
 beforeEach(() => jest.clearAllMocks());
+
+it('recovers the admin route after voice storage becomes ready', async () => {
+  const initialize = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('storage down'))
+    .mockResolvedValue(undefined);
+  const readiness = createVoiceReadiness(initialize);
+  const { app, settings } = setup(false, readiness.ensure);
+  const first = await request(app).get('/voice/global');
+  expect(first.status).toBe(503);
+  expect(settings.readGlobal).not.toHaveBeenCalled();
+  const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 1001);
+  try {
+    const next = await request(app).get('/voice/global');
+    expect(next.status).toBe(200);
+    expect(initialize).toHaveBeenCalledTimes(2);
+  } finally {
+    now.mockRestore();
+    await readiness.stop();
+  }
+});
 
 it('reads only the explicit Group ID setting', async () => {
   const { app, settings } = setup();

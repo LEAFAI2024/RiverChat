@@ -17,7 +17,7 @@ const engineBody = z
   .strict();
 
 export interface VoiceAdminOptions {
-  ready: Promise<void>;
+  ready: () => Promise<void>;
   tenantId: string;
   settings: Pick<VoiceSettingsStore, 'readGlobal' | 'readGroup' | 'setGlobal' | 'setGroup'>;
   credentials: Pick<VoiceCredentialsStore, 'save' | 'client' | 'fencedClient' | 'publicState'>;
@@ -121,7 +121,7 @@ export function createVoiceAdminRouter(options: VoiceAdminOptions): Router {
 
   router.get('/engine', async (_req, res) => {
     try {
-      await options.ready;
+      await options.ready();
       res.json(await options.credentials.publicState(options.tenantId));
     } catch (error) {
       fail(res, error);
@@ -132,7 +132,7 @@ export function createVoiceAdminRouter(options: VoiceAdminOptions): Router {
     try {
       const parsed = engineBody.safeParse(req.body);
       if (!parsed.success) throw new FoundationError('VOICE_ADMIN_REQUEST_INVALID');
-      await options.ready;
+      await options.ready();
       if ((await options.admissions.listOpen(options.tenantId)).length > 0)
         throw new FoundationError('VOICE_ACTIVE_SESSIONS_BLOCK_CHANGE');
       await options.credentials.save(options.tenantId, parsed.data.baseUrl, parsed.data.serviceKey);
@@ -144,7 +144,7 @@ export function createVoiceAdminRouter(options: VoiceAdminOptions): Router {
 
   router.post('/engine/test', async (_req, res) => {
     try {
-      await options.ready;
+      await options.ready();
       const capabilities = await (
         await options.credentials.client(options.tenantId)
       ).capabilities();
@@ -156,7 +156,7 @@ export function createVoiceAdminRouter(options: VoiceAdminOptions): Router {
 
   router.get('/global', async (_req, res) => {
     try {
-      await options.ready;
+      await options.ready();
       res.json({ enabled: await options.settings.readGlobal(options.tenantId) });
     } catch (error) {
       fail(res, error);
@@ -168,7 +168,7 @@ export function createVoiceAdminRouter(options: VoiceAdminOptions): Router {
     try {
       const parsed = settingBody.safeParse(req.body);
       if (!parsed.success) throw new FoundationError('VOICE_ADMIN_REQUEST_INVALID');
-      await options.ready;
+      await options.ready();
       await options.settings.setGlobal(options.tenantId, parsed.data.enabled);
       settingDisabled = !parsed.data.enabled;
       if (!parsed.data.enabled) await closeOpen();
@@ -182,7 +182,7 @@ export function createVoiceAdminRouter(options: VoiceAdminOptions): Router {
     try {
       const groupId = groupIdSchema.safeParse(req.params.groupId);
       if (!groupId.success) throw new FoundationError('VOICE_ADMIN_REQUEST_INVALID');
-      await options.ready;
+      await options.ready();
       res.json({
         groupId: groupId.data,
         enabled: await options.settings.readGroup(options.tenantId, groupId.data),
@@ -199,7 +199,7 @@ export function createVoiceAdminRouter(options: VoiceAdminOptions): Router {
       const parsed = settingBody.safeParse(req.body);
       if (!groupId.success || !parsed.success)
         throw new FoundationError('VOICE_ADMIN_REQUEST_INVALID');
-      await options.ready;
+      await options.ready();
       await options.settings.setGroup(options.tenantId, groupId.data, parsed.data.enabled);
       settingDisabled = !parsed.data.enabled;
       if (!parsed.data.enabled) await closeOpen(groupId.data);

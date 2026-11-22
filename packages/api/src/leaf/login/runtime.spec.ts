@@ -1364,6 +1364,36 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
     }
   });
 
+  it('retries voice storage after an initial failure before scheduling cleanup', async () => {
+    const timers = jest.spyOn(global, 'setInterval');
+    const options = {
+      voiceBootstrapError: new Error('voice database unavailable') as Error | undefined,
+      voiceFencingEnabled: true,
+    };
+    const fixture = await createWorkRuntimeFixture(() => false, options);
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(fixture.reportFailure).toHaveBeenCalledWith('VOICE_STORAGE_UNAVAILABLE');
+      expect(VoiceAdmissionsStore.prototype.listCleanupDue).not.toHaveBeenCalled();
+      const cleanupTimer = timers.mock.calls.find(
+        ([callback]) => typeof callback === 'function' && callback.name === 'runVoiceCleanup',
+      )?.[0];
+      expect(cleanupTimer).toBeDefined();
+      options.voiceBootstrapError = undefined;
+      const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 1001);
+      try {
+        (cleanupTimer as () => void)();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(VoiceAdmissionsStore.prototype.listCleanupDue).toHaveBeenCalledTimes(1);
+      } finally {
+        now.mockRestore();
+      }
+    } finally {
+      await fixture.dispose();
+      timers.mockRestore();
+    }
+  });
+
   it('reports failed v2 capability checks without using the legacy Engine client', async () => {
     const capabilities = jest.fn().mockRejectedValue(new Error('unsupported'));
     const fenced = jest

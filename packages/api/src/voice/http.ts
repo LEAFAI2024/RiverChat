@@ -36,7 +36,7 @@ export interface VoiceConversationIdentity {
 }
 
 export interface VoiceHttpOptions {
-  ready: Promise<void>;
+  ready: () => Promise<void>;
   requireAuth: RequestHandler;
   isLeafUser: (request: Request) => boolean;
   getNativeUserId: (request: Request) => string;
@@ -88,7 +88,7 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
   }
 
   async function owner(req: Request) {
-    await options.ready;
+    await options.ready();
     if (!options.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
     const cookie = req.cookies?.[LEAF_SESSION_COOKIE];
     if (typeof cookie !== 'string') throw new FoundationError('SESSION_INVALID');
