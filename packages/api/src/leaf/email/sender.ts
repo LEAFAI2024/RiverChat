@@ -629,12 +629,12 @@ export function createPrivateEmailSender(
               return false;
             }
           },
-          assess: async (content) => {
+          assess: async (content, crsContext, signal) => {
             const assessment = await createPrivateEmailCrsAssessor({
               resolveProjectGroup: resolveGroup,
               readPolicies: requestPolicies,
               assessContent,
-            })(content);
+            })(content, crsContext, signal);
             return applyPrivateEmailReviewMode(assessment, await reviewMode(content));
           },
           resolveAssessment,

@@ -1,4 +1,5 @@
 import type { ActionPolicy } from 'librechat-data-provider';
+import type { PrivateEmailCrsInvocationContext } from './sendRisk';
 import {
   applyPrivateEmailReviewMode,
   createPrivateEmailCrsAssessor,
@@ -28,6 +29,16 @@ const content = parsePrivateEmailSendContent({
   text: 'Hello',
   attachments: [],
 });
+const context: PrivateEmailCrsInvocationContext = {
+  moduleCode: 'email',
+  actionCode: 'crs_assess',
+  capabilityId: 'rc.email.message.send',
+  userId: content.userId,
+  tenantId: content.tenantId,
+  assistantMessageId: 'response',
+  runEpoch: 1,
+  toolCallId: 'call',
+};
 const policy: ActionPolicy = {
   scopeType: 'project',
   scopeId: '764',
@@ -135,7 +146,7 @@ it.each([
   });
   const assess = jest.spyOn(crs, 'assessCrsAction');
   try {
-    const email = await assessEmail(content);
+    const email = await assessEmail(content, context);
     const whatsapp = await execution.prepare(
       {
         ...source,
@@ -171,7 +182,7 @@ it('scores email content with CRS only and binds only the CRS scoring configurat
     readPolicies: async () => [policy],
     assessContent: async () => ({ factors }),
   });
-  await expect(assessor(content)).resolves.toEqual({
+  await expect(assessor(content, context)).resolves.toEqual({
     decision: 'auto_execute',
     report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 0, threshold: 16 },
     policyVersion: 3,
@@ -203,7 +214,7 @@ it('holds when the CRS policy or score is unavailable instead of inventing a low
     readPolicies,
     assessContent,
   });
-  await expect(assessor(content)).resolves.toMatchObject({
+  await expect(assessor(content, context)).resolves.toMatchObject({
     decision: 'unscorable',
     report: { reasonCode: 'CRS_SCORE_REQUIRED' },
     policyGroupId: '764',
@@ -214,7 +225,7 @@ it('holds when the CRS policy or score is unavailable instead of inventing a low
     readPolicies: async () => [],
     assessContent: jest.fn(),
   });
-  await expect(missing(content)).resolves.toMatchObject({
+  await expect(missing(content, context)).resolves.toMatchObject({
     decision: 'unscorable',
     report: { reasonCode: 'CRS_POLICY_REQUIRED' },
     policyGroupId: '764',
@@ -235,7 +246,10 @@ it('does not let quote wording introduce a separate CRS gate', async () => {
     assessContent,
   });
   await expect(
-    assessor({ ...content, subject: 'Service quotation', text: 'Please see the pricing.' }),
+    assessor(
+      { ...content, subject: 'Service quotation', text: 'Please see the pricing.' },
+      context,
+    ),
   ).resolves.toMatchObject({
     decision: 'auto_execute',
     report: { reasonCode: 'CRS_AUTO_EXECUTION_ALLOWED', score: 0 },
@@ -248,11 +262,11 @@ it('keeps policy/group failures from authorizing a dispatch', async () => {
     readPolicies: async () => [{ ...policy, scopeId: '765' }],
     assessContent: async () => ({ factors }),
   });
-  await expect(mismatched(content)).rejects.toThrow('EMAIL_SEND_POLICY_UNAVAILABLE');
+  await expect(mismatched(content, context)).rejects.toThrow('EMAIL_SEND_POLICY_UNAVAILABLE');
   const changed = createPrivateEmailCrsAssessor({
     resolveProjectGroup: jest.fn().mockResolvedValueOnce('764').mockResolvedValueOnce('765'),
     readPolicies: async () => [policy],
     assessContent: async () => ({ factors }),
   });
-  await expect(changed(content)).rejects.toThrow('EMAIL_SEND_POLICY_CHANGED');
+  await expect(changed(content, context)).rejects.toThrow('EMAIL_SEND_POLICY_CHANGED');
 });

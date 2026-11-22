@@ -3,14 +3,18 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import { createPrivateEmailSendJournal, tenantStorage } from '@librechat/data-schemas';
 import type { ActionPolicy } from 'librechat-data-provider';
+import type { PrivateEmailCrsInvocationContext } from './sendRisk';
+import {
+  createPrivateDraftGenerationVerifier,
+  snapshotPrivateDraftInvocation,
+} from './draftInvocation';
+import { createPrivateEmailSendService as createPrivateEmailSendServiceImpl } from './sendService';
 import { InMemoryEventTransport } from '../../stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '../../stream/implementations/InMemoryJobStore';
 import { digestActionApprovalArguments } from '../../actionGovernance/approval';
 import { GenerationJobManagerClass } from '../../stream/GenerationJobManager';
-import { createPrivateDraftGenerationVerifier } from './draftInvocation';
 import { createPrivateEmailSendAuthority } from './sendAuthority';
 import { createPrivateEmailSendIntentVault } from './sendIntent';
-import { createPrivateEmailSendService } from './sendService';
 import { createPrivateEmailCrsAssessor } from './sendCrs';
 import { buildPrivateEmailSendMime } from './sendMime';
 
@@ -58,6 +62,44 @@ const scorePolicyDigest = (policy: ActionPolicy) =>
     factorWeights: policy.factorWeights,
     amountPoints: policy.amountPoints,
   });
+
+const createPrivateEmailSendService = (
+  dependencies: Parameters<typeof createPrivateEmailSendServiceImpl>[0],
+) => {
+  const resolveAssessment =
+    dependencies.resolveAssessment ??
+    (async ({ content: sendContent, invocation, assess, signal }) => {
+      const snapshot = snapshotPrivateDraftInvocation(invocation);
+      if (!snapshot) throw new Error('EMAIL_SEND_EXECUTION_CONTEXT_INVALID');
+      let coordinates: unknown;
+      try {
+        coordinates = JSON.parse(snapshot.configurable[TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]);
+      } catch {
+        throw new Error('EMAIL_SEND_EXECUTION_CONTEXT_INVALID');
+      }
+      if (
+        !Array.isArray(coordinates) ||
+        coordinates.length !== 2 ||
+        typeof coordinates[0] !== 'string' ||
+        coordinates[0].length === 0 ||
+        !Number.isSafeInteger(coordinates[1]) ||
+        coordinates[1] <= 0
+      )
+        throw new Error('EMAIL_SEND_EXECUTION_CONTEXT_INVALID');
+      const context: PrivateEmailCrsInvocationContext = {
+        moduleCode: 'email',
+        actionCode: 'crs_assess',
+        capabilityId: 'rc.email.message.send',
+        userId: sendContent.userId,
+        tenantId: sendContent.tenantId,
+        assistantMessageId: coordinates[0],
+        runEpoch: coordinates[1],
+        toolCallId: snapshot.toolCall.id,
+      };
+      return assess(context, signal);
+    });
+  return createPrivateEmailSendServiceImpl({ ...dependencies, resolveAssessment });
+};
 
 describe('private email send service candidate', () => {
   let mongo: MongoMemoryServer;
@@ -108,6 +150,39 @@ describe('private email send service candidate', () => {
         service(content, session, { toolCall: { id: 'call-without-scope' } }),
       ).resolves.toEqual({ ok: false, code: 'EMAIL_SEND_EXECUTION_CONTEXT_INVALID' });
     });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('does not score or dispatch when the trusted CRS assessment resolver is absent', async () => {
+    const assess = jest.fn().mockResolvedValue({
+      decision: 'auto_execute',
+      policyVersion: 1,
+      policyGroupId: '764',
+      policyDigest: 'a'.repeat(64),
+    });
+    const send = jest.fn();
+    const service = createPrivateEmailSendServiceImpl({
+      ...generation,
+      journal,
+      send,
+      authorize: async () => true,
+      prepareMime: async (item, operationId) =>
+        buildPrivateEmailSendMime(item, { operationId, files: [], maxBytes: 100_000 }),
+      assess,
+      hasApproval: async () => false,
+      authorizeAndBegin: async (reservation) => {
+        await journal.markDispatch(reservation);
+        return true;
+      },
+    });
+
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_POLICY_DENIED',
+      });
+    });
+    expect(assess).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });
 

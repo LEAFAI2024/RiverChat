@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ActionPolicy } from 'librechat-data-provider';
+import type { PrivateEmailCrsInvocationContext } from './sendRisk';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { CrsFactors } from '../../actionGovernance/crs';
 import type { PrivateEmailCrsReport } from './report';
@@ -94,11 +95,23 @@ function digestPrivateEmailCrsPolicy(policy: ActionPolicy): string {
 export function createScopedEmailCrsAssessor<T extends { tenantId: string }>(deps: {
   resolveProjectGroup: (content: T) => Promise<string | null>;
   readPolicies: (tenantId: string, groupId: string) => Promise<ActionPolicy[]>;
-  assessContent: (content: T) => Promise<{
+  assessContent: (
+    content: T,
+    context: PrivateEmailCrsInvocationContext,
+    signal?: AbortSignal,
+  ) => Promise<{
     factors?: CrsFactors;
   }>;
-}): (content: T) => Promise<PrivateEmailCrsResult> {
-  return async (content: T): Promise<PrivateEmailCrsResult> => {
+}): (
+  content: T,
+  context: PrivateEmailCrsInvocationContext,
+  signal?: AbortSignal,
+) => Promise<PrivateEmailCrsResult> {
+  return async (
+    content: T,
+    context: PrivateEmailCrsInvocationContext,
+    signal?: AbortSignal,
+  ): Promise<PrivateEmailCrsResult> => {
     const groupId = await deps.resolveProjectGroup(content);
     if (!groupId || groupId.trim() !== groupId) throw new Error('EMAIL_SEND_POLICY_UNAVAILABLE');
     const policies = await deps.readPolicies(content.tenantId, groupId);
@@ -119,7 +132,7 @@ export function createScopedEmailCrsAssessor<T extends { tenantId: string }>(dep
     let evaluated: Awaited<ReturnType<typeof deps.assessContent>> = {};
     if (policy) {
       try {
-        evaluated = await deps.assessContent(content);
+        evaluated = await deps.assessContent(content, context, signal);
       } catch {
         // An unavailable classifier cannot authorize automation without a CRS score.
         evaluated = {};
@@ -153,6 +166,10 @@ export function createScopedEmailCrsAssessor<T extends { tenantId: string }>(dep
 
 export function createPrivateEmailCrsAssessor(
   deps: Parameters<typeof createScopedEmailCrsAssessor<PrivateEmailSendContent>>[0],
-): (content: PrivateEmailSendContent) => Promise<PrivateEmailCrsResult> {
+): (
+  content: PrivateEmailSendContent,
+  context: PrivateEmailCrsInvocationContext,
+  signal?: AbortSignal,
+) => Promise<PrivateEmailCrsResult> {
   return createScopedEmailCrsAssessor<PrivateEmailSendContent>(deps);
 }

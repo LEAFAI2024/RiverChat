@@ -8,8 +8,8 @@ import type {
   PrivateEmailSendInstruction,
 } from './sendInstruction';
 import type { PrivateEmailCrsAssessment as Assessment } from './sendCrs';
-import type { PrivateEmailSendContent } from './sendApproval';
 import type { PrivateEmailCrsInvocationContext } from './sendRisk';
+import type { PrivateEmailSendContent } from './sendApproval';
 import type { RoundcubeSendOutcome } from './sendTransport';
 import type { PrivateEmailCrsReport } from './report';
 import {
@@ -217,23 +217,26 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     signal?: AbortSignal,
     argumentsDigest?: string,
   ): Promise<AssessedPlan> => {
+    const resolveAssessment = deps.resolveAssessment;
+    if (typeof resolveAssessment !== 'function') {
+      logger.error(
+        '[PrivateEmailSend] EMAIL_SEND_ASSESSMENT_RESOLVER_UNAVAILABLE stage=assessment_configuration',
+      );
+      throw new Error('EMAIL_SEND_ASSESSMENT_RESOLVER_UNAVAILABLE');
+    }
     const score = (context: PrivateEmailCrsInvocationContext, assessmentSignal?: AbortSignal) =>
       deps.assess(plan.content, context, assessmentSignal);
     const assessmentDigest = digestPrivateEmailCrsProposal(plan.content);
-    const assessment = await (
-      deps.resolveAssessment
-        ? deps.resolveAssessment({
-            content: plan.content,
-            digest: plan.digest,
-            assessmentDigest,
-            toolInput,
-            argumentsDigest,
-            invocation,
-            signal,
-            assess: score,
-          })
-        : score()
-    ).then(
+    const assessment = await resolveAssessment({
+      content: plan.content,
+      digest: plan.digest,
+      assessmentDigest,
+      toolInput,
+      argumentsDigest,
+      invocation,
+      signal,
+      assess: score,
+    }).then(
       (result) => {
         const parsed = privateEmailCrsAssessmentSchema.safeParse(result);
         if (!parsed.success) {
