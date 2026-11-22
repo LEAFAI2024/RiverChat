@@ -2,6 +2,7 @@ services:
   api:
     environment:
       NODE_EXTRA_CA_CERTS: /opt/voice-control/ca.crt
+      VOICE_ENGINE_FENCING_V2: ${RIVERCHAT_VOICE_FENCING_V2:-false}
     volumes:
       - type: bind
         source: ${RIVERCHAT_VOICE_CA_FILE:?Set the approved Voice Engine public CA file}

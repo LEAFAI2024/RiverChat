@@ -18,6 +18,13 @@ rollout, retain the v1 Engine routes for existing voice sessions; after a sessio
 to v2, the Engine must reject v1 join/close for that session. Multi-tenant scheduler coverage,
 Engine deployment, and end-to-end verification require separate confirmation.
 
+For the local native runtime, `voice-compose.yaml` maps the protected release setting
+`RIVERCHAT_VOICE_FENCING_V2` to the API switch, defaulting to `false`. The voice overlay
+is included only when its CA and network are available. The local proxy and Engine have
+independent lifecycles; configuring this switch does not start them or prove cold-start
+recovery. Enable it only after the Engine and stored credential pass the v2 capability
+check and after legacy-session and concurrent cleanup verification.
+
 複查：2026-10-17。未啟用麥克風、連Engine或測試通話。流程見 [W22](../workflows/chat-access-runtime.md)。
 
 | 子模組 | 頁面與能力 | 實作／接通 | 驗收 |
