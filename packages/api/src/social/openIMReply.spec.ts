@@ -4,7 +4,9 @@ import {
   getOpenIMReplyInstructions,
   getOpenIMSourceMessageHeader,
 } from './openIMReply';
+import { getSocialInboundMessageId } from './continuation';
 
+const inboundMessageId = getSocialInboundMessageId('tenant-1', 'owner', 'openim:message-1');
 const proof = {
   kind: 'openim' as const,
   userId: 'owner',
@@ -17,6 +19,7 @@ const proof = {
   conversationId: 'staff-conversation',
   parentMessageId: 'parent-1',
   hubMessageId: 'openim:message-1',
+  userMessageId: inboundMessageId,
 };
 const request = {
   userId: 'owner',
@@ -25,9 +28,9 @@ const request = {
   agentId: 'agent_staff',
   conversationId: 'staff-conversation',
 };
-const sourceRequest = { ...request, overrideUserMessageId: 'inbound-1' };
+const sourceRequest = { ...request, overrideUserMessageId: inboundMessageId };
 const sourceMessage = {
-  messageId: 'inbound-1',
+  messageId: inboundMessageId,
   conversationId: 'staff-conversation',
   parentMessageId: 'parent-1',
   user: 'owner',
@@ -37,7 +40,7 @@ const sourceMessage = {
   socialSource: { kind: 'openim', agentId: 'agent_master', agentName: 'Master Agent' },
 };
 const assembledSourceMessage = {
-  messageId: 'inbound-1',
+  messageId: inboundMessageId,
   conversationId: 'staff-conversation',
   parentMessageId: 'parent-1',
   sender: 'User',
@@ -176,6 +179,13 @@ it.each([
   ['wrong target Agent', { request: { ...sourceRequest, agentId: 'agent_other' } }],
   ['wrong conversation', { request: { ...sourceRequest, conversationId: 'other' } }],
   ['wrong current message', { request: { ...sourceRequest, overrideUserMessageId: 'other' } }],
+  [
+    'request and assembled message changed to the same noncanonical ID',
+    {
+      request: { ...sourceRequest, overrideUserMessageId: 'attacker-chosen' },
+      message: { ...sourceMessage, messageId: 'attacker-chosen' },
+    },
+  ],
   ['wrong message owner', { message: { ...sourceMessage, user: 'other' } }],
   ['wrong message conversation', { message: { ...sourceMessage, conversationId: 'other' } }],
   ['wrong message parent', { message: { ...sourceMessage, parentMessageId: 'other' } }],

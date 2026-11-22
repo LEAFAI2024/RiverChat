@@ -4,7 +4,11 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1,
 } from '@librechat/data-schemas';
 import type { Request } from 'express';
-import { createSocialContinuation, createOpenIMContinuation } from './continuation';
+import {
+  createSocialContinuation,
+  createOpenIMContinuation,
+  getSocialInboundMessageId,
+} from './continuation';
 import { getAgentTriggerIdempotencyKey } from '../agents/triggers/envelope';
 import { createSocialSessionResolver } from './continuationSession';
 import { generateSocialContinuationToken } from '../crypto/jwt';
@@ -41,6 +45,7 @@ it('binds OpenIM agent source only after the leased route and current authority 
         clientRequestId: deliveryKey,
         text: 'hello',
         parentMessageId: 'parent',
+        overrideUserMessageId: getSocialInboundMessageId('tenant', 'owner', 'openim:server'),
       },
     });
     const resolve = createSocialSessionResolver({
@@ -81,10 +86,93 @@ it('binds OpenIM agent source only after the leased route and current authority 
       kind: 'openim',
       senderAgentId: 'master',
       senderAgentName: 'Master Agent',
+      userMessageId: getSocialInboundMessageId('tenant', 'owner', 'openim:server'),
     });
+    expect(Object.isFrozen(Reflect.get(req, '_socialContinuationProof'))).toBe(true);
   } finally {
     if (previous === undefined) delete process.env.JWT_SECRET;
     else process.env.JWT_SECRET = previous;
+  }
+});
+
+it('rejects an OpenIM continuation with a noncanonical inbound message ID', async () => {
+  const old = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = 'social-test-secret';
+  try {
+    const envelope = createOpenIMContinuation({
+      tenantId: 'tenant',
+      ownerUserId: 'owner',
+      agentId: 'staff',
+      senderAgentId: 'master',
+      correlationId: 'client',
+      sourceHash: 'a'.repeat(64),
+      conversationId: 'staff-chat',
+      parentMessageId: 'parent',
+      messageId: 'server',
+      occurredAt: 1000,
+      body: 'hello',
+    });
+    const deliveryKey = getAgentTriggerIdempotencyKey(envelope);
+    const token = generateSocialContinuationToken('owner', {
+      agentId: 'staff',
+      deliveryKey,
+      claimToken: 'claim',
+    });
+    const req: Request = Object.assign(Object.create(express.request), {
+      user: { id: 'owner', tenantId: 'tenant' },
+      headers: { 'x-lc-agent-trigger': '1', authorization: `Bearer ${token}` },
+      body: {
+        agent_id: 'staff',
+        conversationId: 'staff-chat',
+        clientRequestId: deliveryKey,
+        text: 'hello',
+        parentMessageId: 'parent',
+        overrideUserMessageId: 'attacker-chosen',
+      },
+    });
+    const authorize = jest.fn(async () => true);
+    const resolveSession = jest.fn(async () => 'session');
+    const resolve = createSocialSessionResolver({
+      load: async () => ({
+        canonicalBody: 'hello',
+        kind: 'openim' as const,
+        senderAgentName: 'Master Agent',
+        delivery: {
+          deliveryKey,
+          status: 'capability_leased',
+          claimToken: 'claim',
+          leaseUntil: new Date(2000),
+          requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1,
+          envelope,
+        },
+        route: {
+          tenantId: 'tenant',
+          ownerUserId: 'owner',
+          state: 'accepted' as const,
+          messageId: 'server',
+          receiveParentMessageId: 'parent',
+          route: {
+            sourceConversationId: 'master-chat',
+            senderAgentId: 'master',
+            targetConversationId: 'staff-chat',
+            recipientAgentId: 'staff',
+            leafSessionHash: 'a'.repeat(64),
+          },
+        },
+      }),
+      authorize,
+      resolveSession,
+      tenantId: () => 'tenant',
+      now: () => 1000,
+    });
+
+    expect(await resolve(req)).toBeUndefined();
+    expect(authorize).not.toHaveBeenCalled();
+    expect(resolveSession).not.toHaveBeenCalled();
+    expect(Reflect.get(req, '_socialContinuationProof')).toBeUndefined();
+  } finally {
+    if (old === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = old;
   }
 });
 

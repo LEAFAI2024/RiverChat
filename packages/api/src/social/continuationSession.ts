@@ -1,5 +1,6 @@
 import type { Request } from 'express';
 import { getSocialContinuationClaim, type SocialContinuationExecutionProof } from '../crypto/jwt';
+import { getSocialInboundMessageId } from './continuation';
 import { resolveSocialAdmission } from './admission';
 
 type AdmissionInput = Parameters<typeof resolveSocialAdmission>[0];
@@ -67,6 +68,9 @@ export function createSocialSessionResolver(deps: {
     if (
       !proof ||
       !loaded.route?.route ||
+      (loaded.kind === 'openim' &&
+        req.body.overrideUserMessageId !==
+          getSocialInboundMessageId(tenantId, claim.userId, proof.hubMessageId)) ||
       !(await deps.authorize({
         userId: claim.userId,
         tenantId,
@@ -91,6 +95,7 @@ export function createSocialSessionResolver(deps: {
         conversationId: req.body.conversationId,
         parentMessageId: req.body.parentMessageId,
         hubMessageId: proof.hubMessageId,
+        userMessageId: getSocialInboundMessageId(tenantId, claim.userId, proof.hubMessageId),
         senderAgentId: loaded.route.route.senderAgentId,
         ...(loaded.senderAgentName ? { senderAgentName: loaded.senderAgentName } : {}),
         ...(loaded.kind === 'openim' ? { kind: 'openim' } : {}),

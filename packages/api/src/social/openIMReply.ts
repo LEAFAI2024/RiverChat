@@ -56,7 +56,9 @@ function hasVerifiedOpenIMSource(input: {
       input.request.agentId === proof.agentId &&
       input.request.conversationId === proof.conversationId &&
       hasText(input.request.overrideUserMessageId) &&
-      input.message.messageId === input.request.overrideUserMessageId &&
+      hasText(proof.userMessageId) &&
+      input.request.overrideUserMessageId === proof.userMessageId &&
+      input.message.messageId === proof.userMessageId &&
       input.message.conversationId === proof.conversationId &&
       getMessageOwnerId(input.message.user) === proof.userId &&
       input.message.parentMessageId === proof.parentMessageId &&
