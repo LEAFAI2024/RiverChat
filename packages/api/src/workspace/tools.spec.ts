@@ -1,6 +1,21 @@
 import type { WorkspacePort } from './tools';
-import { createWorkspaceTools } from './tools';
+import { createWorkspaceTools, masterWorkspaceInstructions } from './tools';
 import { WorkspaceError } from './service';
+
+describe('Master workspace instructions', () => {
+  it('keeps workspace dispatch separate from internal agent messaging', () => {
+    expect(masterWorkspaceInstructions).toContain(
+      "For work organized in the owner's ordinary chat windows",
+    );
+    expect(masterWorkspaceInstructions).toContain('When dispatching work to a window');
+    expect(masterWorkspaceInstructions).not.toContain(
+      'Cross-employee communication requires the separate authorized Message Board/PMS workflow.',
+    );
+    expect(masterWorkspaceInstructions).not.toContain(
+      'Delegate actual business work to the selected window.',
+    );
+  });
+});
 
 describe('Master common workspace capability', () => {
   it('returns a typed failure without exposing backend exception content', async () => {
