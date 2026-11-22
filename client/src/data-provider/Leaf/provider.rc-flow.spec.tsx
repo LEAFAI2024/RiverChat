@@ -1,5 +1,5 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
 import { requestRcAccount } from 'librechat-data-provider';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { leafRcSelectionQueryKey } from './requestRoom';
 import { LeafLifecycleProvider } from './provider';
@@ -20,6 +20,7 @@ jest.mock('librechat-data-provider', () => ({
 jest.mock('./hooks', () => ({ useLeafContext: () => mockContext(), useLeafRefresh: () => ({}) }));
 jest.mock('./session', () => ({
   canRecheckRemoteLeafLogin: () => false,
+  getLeafSessionState: () => 'active',
   captureLeafSession: (accountId: string) => ({ accountId, generation: 1 }),
   isLeafSessionCurrent: () => mockActive,
   subscribeLeafSession: () => () => {},

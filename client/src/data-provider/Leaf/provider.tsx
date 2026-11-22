@@ -2,10 +2,10 @@ import { createContext, useContext, useEffect, useRef } from 'react';
 import { Button } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { LeafComposerProvider, NativeComposerBoundary } from './composer-provider';
+import { canRecheckRemoteLeafLogin, getLeafSessionState } from './session';
 import RcSelectionBootstrap from './RcSelectionBootstrap';
 import { useLeafContext, useLeafRefresh } from './hooks';
 import RcAutoSetup from '~/components/Leaf/RcAutoSetup';
-import { canRecheckRemoteLeafLogin } from './session';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -34,7 +34,13 @@ function AccountLifecycle({ accountId, children }: { accountId: string; children
   }, []);
   const value = { accountId, context, refresh };
   let content: ReactNode;
-  if (context.locked) {
+  if (context.locked && getLeafSessionState() === 'uninitialized') {
+    content = (
+      <div className="p-2">
+        <progress aria-label={localize('com_ui_loading')} className="w-full" />
+      </div>
+    );
+  } else if (context.locked) {
     content = (
       <div role="alert" className="text-text-primary p-2 text-sm">
         {localize('com_ui_leaf_session_locked')}

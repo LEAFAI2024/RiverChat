@@ -2,42 +2,109 @@ import { render, screen } from '@testing-library/react';
 import { LeafLifecycleProvider } from './provider';
 
 const mockContext = jest.fn();
+const testContent = 'content';
 const mockAuth = jest.fn();
 const mockSetup = jest.fn();
+const mockSessionState = jest.fn();
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => mockAuth() }));
 jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
 jest.mock('@librechat/client', () => ({ Button: () => null }));
 jest.mock('./hooks', () => ({ useLeafContext: () => mockContext(), useLeafRefresh: () => ({}) }));
-jest.mock('./session', () => ({ canRecheckRemoteLeafLogin: () => false }));
+jest.mock('./session', () => ({
+  canRecheckRemoteLeafLogin: () => false,
+  getLeafSessionState: () => mockSessionState(),
+}));
 jest.mock('./composer-provider', () => ({
   LeafComposerProvider: ({ children }: React.PropsWithChildren) => <>{children}</>,
   NativeComposerBoundary: ({ children }: React.PropsWithChildren) => <>{children}</>,
 }));
 jest.mock('~/components/Leaf/RcAutoSetup', () => ({
   __esModule: true,
-  default: (props: object) => { mockSetup(props); return null; },
+  default: (props: object) => {
+    mockSetup(props);
+    return null;
+  },
 }));
 // The separate provider.rc-flow suite exercises the real selection bootstrap.
 jest.mock('./RcSelectionBootstrap', () => ({ __esModule: true, default: () => null }));
 
 it('mounts one RC setup for the authenticated LEAF context and follows the selected site', () => {
   mockAuth.mockReturnValue({ isAuthenticated: true, user: { provider: 'leaf', id: 'B' } });
-  mockContext.mockReturnValue({ locked: false, data: { room: { type: 'single', groupIds: ['one'], state: 'READY' } } });
-  const view = render(<LeafLifecycleProvider><div>content</div></LeafLifecycleProvider>);
+  mockContext.mockReturnValue({
+    locked: false,
+    data: { room: { type: 'single', groupIds: ['one'], state: 'READY' } },
+  });
+  const view = render(
+    <LeafLifecycleProvider>
+      <div>{testContent}</div>
+    </LeafLifecycleProvider>,
+  );
   expect(screen.getByText('content')).toBeTruthy();
-  expect(mockSetup).toHaveBeenLastCalledWith({ accountId: 'B', room: { type: 'single', groupIds: ['one'], state: 'READY' } });
-  mockContext.mockReturnValue({ locked: false, data: { room: { type: 'single', groupIds: ['two'], state: 'READY' } } });
-  view.rerender(<LeafLifecycleProvider><div>content</div></LeafLifecycleProvider>);
-  expect(mockSetup).toHaveBeenLastCalledWith({ accountId: 'B', room: { type: 'single', groupIds: ['two'], state: 'READY' } });
+  expect(mockSetup).toHaveBeenLastCalledWith({
+    accountId: 'B',
+    room: { type: 'single', groupIds: ['one'], state: 'READY' },
+  });
+  mockContext.mockReturnValue({
+    locked: false,
+    data: { room: { type: 'single', groupIds: ['two'], state: 'READY' } },
+  });
+  view.rerender(
+    <LeafLifecycleProvider>
+      <div>{testContent}</div>
+    </LeafLifecycleProvider>,
+  );
+  expect(mockSetup).toHaveBeenLastCalledWith({
+    accountId: 'B',
+    room: { type: 'single', groupIds: ['two'], state: 'READY' },
+  });
 });
 
 it('does not start RC setup when the LEAF session is locked or for a native account', () => {
   mockSetup.mockClear();
   mockAuth.mockReturnValue({ isAuthenticated: true, user: { provider: 'leaf', id: 'B' } });
   mockContext.mockReturnValue({ locked: true });
-  const view = render(<LeafLifecycleProvider><div>content</div></LeafLifecycleProvider>);
+  const view = render(
+    <LeafLifecycleProvider>
+      <div>{testContent}</div>
+    </LeafLifecycleProvider>,
+  );
   expect(mockSetup).not.toHaveBeenCalled();
   mockAuth.mockReturnValue({ isAuthenticated: true, user: { provider: 'local', id: 'B' } });
-  view.rerender(<LeafLifecycleProvider><div>content</div></LeafLifecycleProvider>);
+  view.rerender(
+    <LeafLifecycleProvider>
+      <div>{testContent}</div>
+    </LeafLifecycleProvider>,
+  );
   expect(mockSetup).not.toHaveBeenCalled();
+});
+
+it('shows progress instead of a lock while the LEAF session is restoring', () => {
+  mockAuth.mockReturnValue({ isAuthenticated: true, user: { provider: 'leaf', id: 'B' } });
+  mockSessionState.mockReturnValue('uninitialized');
+  mockContext.mockReturnValue({ locked: true });
+
+  render(
+    <LeafLifecycleProvider>
+      <div>{testContent}</div>
+    </LeafLifecycleProvider>,
+  );
+
+  expect(screen.getByRole('progressbar', { name: 'com_ui_loading' })).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.queryByText('com_ui_leaf_session_locked')).toBeNull();
+});
+
+it('shows the lock message only after the LEAF session is explicitly locked', () => {
+  mockAuth.mockReturnValue({ isAuthenticated: true, user: { provider: 'leaf', id: 'B' } });
+  mockSessionState.mockReturnValue('locked');
+  mockContext.mockReturnValue({ locked: true });
+
+  render(
+    <LeafLifecycleProvider>
+      <div>{testContent}</div>
+    </LeafLifecycleProvider>,
+  );
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_session_locked');
+  expect(screen.queryByRole('progressbar')).toBeNull();
 });
