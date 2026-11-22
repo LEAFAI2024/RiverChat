@@ -1,0 +1,51 @@
+import { atom } from 'jotai';
+import type { TFileUpload } from 'librechat-data-provider';
+
+export type WhatsAppAgentShareTarget = {
+  agentId: string;
+  name: string;
+  file: TFileUpload;
+};
+
+export type WhatsAppAgentShareQueue = {
+  id: string;
+  masterAgentId?: string;
+  accountId: string;
+  chatId: string;
+  returnTo: string;
+  targets: WhatsAppAgentShareTarget[];
+  index: number;
+  phase: 'ready' | 'starting' | 'running' | 'opening' | 'error';
+};
+
+/** In-memory handoff from WhatsApp to the standard Agent composer. */
+export const whatsappAgentShareAtom = atom<WhatsAppAgentShareQueue | null>(null);
+export const whatsappAgentShareCompletionAtom = atom<{
+  accountId: string;
+  chatId: string;
+  returnTo: string;
+  delivered: Pick<WhatsAppAgentShareTarget, 'agentId' | 'name'>[];
+  pending: Pick<WhatsAppAgentShareTarget, 'agentId' | 'name'>[];
+  masterAgentId?: string;
+  openError?: string;
+} | null>(null);
+
+const claimedActions = new Set<string>();
+
+export function claimWhatsAppAgentShareAction(
+  shareId: string,
+  index: number,
+  action: 'submit' | 'open' | 'complete',
+): boolean {
+  const key = `${shareId}:${index}:${action}`;
+  if (claimedActions.has(key)) return false;
+  claimedActions.add(key);
+  return true;
+}
+
+export function clearWhatsAppAgentShareActions(shareId: string): void {
+  const prefix = `${shareId}:`;
+  for (const action of claimedActions) {
+    if (action.startsWith(prefix)) claimedActions.delete(action);
+  }
+}

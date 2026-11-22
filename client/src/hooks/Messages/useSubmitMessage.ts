@@ -34,6 +34,7 @@ export default function useSubmitMessage() {
       overrideQueuedMessageOrigin?: unknown;
       submittedUserMessageId?: string;
       browserRunId?: string;
+      preserveComposer?: boolean;
     }) => {
       if (!data) {
         return console.warn('No data provided to submitMessage');
@@ -90,7 +91,7 @@ export default function useSubmitMessage() {
       if (submitted === false) {
         return false;
       }
-      methods.reset();
+      if (data.preserveComposer !== true) methods.reset();
       return data.submittedUserMessageId;
     },
     [ask, methods, addedConvo, setMessages, getMessages, getLatestMessage, workSelection],

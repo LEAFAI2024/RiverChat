@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useAtom } from 'jotai';
 import * as Ariakit from '@ariakit/react';
 import { useMutation } from '@tanstack/react-query';
 import { MutationKeys, request } from 'librechat-data-provider';
@@ -10,6 +11,7 @@ import {
   Ellipsis,
   Reply,
   Search,
+  Share2,
   Send,
   Trash2,
   UserRound,
@@ -52,12 +54,15 @@ import {
 } from './composerMentions';
 import { useWhatsAppGroupInfo, useWhatsAppQuotedMessage } from '~/data-provider/Leaf/whatsappGroup';
 import { useWhatsAppForwardPreview, useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
+import { whatsappAgentShareCompletionAtom } from '~/data-provider/Leaf/whatsappAgentShare';
 import { FilePicker, FileStrip, MemberSelector, ReplyStrip } from './ComposerControls';
 import { useWhatsAppFailedSends } from '~/data-provider/Leaf/whatsappFailures';
 import { useWhatsAppUpload } from '~/data-provider/Leaf/whatsappUpload';
 import { useWhatsAppAvatars } from '~/data-provider/Leaf/whatsappAvatars';
+import AgentShareCompletionDialog from './AgentShareCompletionDialog';
 import { getWhatsAppConnectionDisplay } from './connectionStatus';
 import SettingsDialog from '~/components/Nav/Settings/Dialog';
+import ShareWithAgentDialog from './ShareWithAgentDialog';
 import { isWhatsAppSessionInvalid } from './errors';
 import { groupPhotoMessages } from './photoGroups';
 import useLocalize from '~/hooks/useLocalize';
@@ -699,6 +704,7 @@ export function Message({
   onQuote,
   onReply,
   onForward,
+  onShareAttachment,
   onDelete,
   onExpand,
 }: {
@@ -709,6 +715,7 @@ export function Message({
   onQuote?: (messageId: string) => void;
   onReply?: (message: WhatsAppMessage) => void;
   onForward?: (message: WhatsAppMessage) => void;
+  onShareAttachment?: (message: WhatsAppMessage) => void;
   onDelete?: (message: WhatsAppMessage) => void;
   onExpand?: () => void;
 }) {
@@ -760,7 +767,7 @@ export function Message({
       </time>
     </div>
   );
-  const actions = (onReply || onForward || (onDelete && message.fromMe)) && (
+  const actions = (onReply || onForward || onShareAttachment || (onDelete && message.fromMe)) && (
     <>
       <Ariakit.PopoverDisclosure
         store={actionsStore}
@@ -807,6 +814,21 @@ export function Message({
           >
             <Reply aria-hidden="true" className="size-4" />
             {localize('com_ui_whatsapp_reply')}
+          </Button>
+        )}
+        {onShareAttachment && retrievable && message.media && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={localize('com_ui_whatsapp_share_attachment')}
+            className="justify-start"
+            onClick={() => {
+              actionsStore.hide();
+              onShareAttachment(message);
+            }}
+          >
+            <Share2 aria-hidden="true" className="size-4" />
+            {localize('com_ui_whatsapp_share_attachment')}
           </Button>
         )}
         {onDelete && message.fromMe && (
@@ -1100,6 +1122,8 @@ export default function Conversation({
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const [reply, setReply] = useState<WhatsAppMessage>();
   const [forward, setForward] = useState<WhatsAppMessage>();
+  const [shareAttachment, setShareAttachment] = useState<WhatsAppMessage>();
+  const [shareCompletion, setShareCompletion] = useAtom(whatsappAgentShareCompletionAtom);
   const [deleteMessage, setDeleteMessage] = useState<WhatsAppMessage>();
   const deletionScope = JSON.stringify([userId, accountId, chat.id, scope.session.generation]);
   const [deleted, setDeleted] = useState<{ scope: string; ids: Set<string> }>({
@@ -1140,6 +1164,7 @@ export default function Conversation({
   useEffect(() => {
     setReply(undefined);
     setForward(undefined);
+    setShareAttachment(undefined);
     setDeleteMessage(undefined);
     setSelectedQuote(undefined);
     setShowSearch(false);
@@ -1155,6 +1180,7 @@ export default function Conversation({
   const [showLatest, setShowLatest] = useState(false);
   const [newMessages, setNewMessages] = useState(false);
   const pagingIdentity = JSON.stringify([userId, accountId, chat.id, scope.session.generation]);
+  const currentLocation = `${window.location.pathname}${window.location.search}${window.location.hash}`;
   const pagingRef = useRef({
     identity: pagingIdentity,
     inFlight: false,
@@ -1588,6 +1614,24 @@ export default function Conversation({
           close={() => setForward(undefined)}
         />
       )}
+      {shareAttachment && scope.active && mediaEnabled && shareAttachment.media && (
+        <ShareWithAgentDialog
+          key={`${userId}:${scope.session.generation}:${accountId}:${chat.id}:${shareAttachment.id}`}
+          userId={userId}
+          accountId={accountId}
+          chatId={chat.id}
+          message={shareAttachment}
+          close={() => setShareAttachment(undefined)}
+        />
+      )}
+      {shareCompletion?.accountId === accountId &&
+        shareCompletion.chatId === chat.id &&
+        shareCompletion.returnTo === currentLocation && (
+          <AgentShareCompletionDialog
+            completion={shareCompletion}
+            close={() => setShareCompletion(null)}
+          />
+        )}
       {deleteMessage && scope.active && (
         <Dialog
           open
@@ -1846,6 +1890,7 @@ export default function Conversation({
                   onExpand={readExpandedText}
                   onReply={scope.active ? setReply : undefined}
                   onForward={scope.active ? setForward : undefined}
+                  onShareAttachment={scope.active && mediaEnabled ? setShareAttachment : undefined}
                   onDelete={scope.active && deleteEnabled ? setDeleteMessage : undefined}
                 />
               </li>

@@ -1,7 +1,7 @@
 import { memo, useRef, useMemo, useEffect, useState, useCallback } from 'react';
-import { useAtom } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useWatch } from 'react-hook-form';
+import { useAtom, useSetAtom } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { showStopButtonByIndex } from '@librechat/chat/react';
 import {
@@ -37,6 +37,12 @@ import {
   isPastedTextFileMarked,
 } from '~/utils';
 import {
+  claimWhatsAppAgentShareAction,
+  clearWhatsAppAgentShareActions,
+  whatsappAgentShareCompletionAtom,
+  whatsappAgentShareAtom,
+} from '~/data-provider/Leaf/whatsappAgentShare';
+import {
   useTextarea,
   useAutoSave,
   useLocalize,
@@ -62,6 +68,7 @@ import {
 import { appendSelectedReferenceLabels, withSelectedReferences } from '../Selection/work';
 import { LeafComposerScopeRecovery } from '~/data-provider/Leaf/composer-provider';
 import { NaturalVoiceProvider, useNaturalVoice } from '~/voice/Provider';
+import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import usePastedTextEdit from '~/hooks/Files/usePastedTextEdit';
@@ -209,6 +216,7 @@ const ChatForm = memo(function ChatForm({
   const workSelection = useWorkSelection();
   const selectedReferences = workSelection?.references;
   const remScale = useRemScale();
+  const navigate = useNavigate();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [, setIsScrollable] = useState(false);
@@ -226,6 +234,9 @@ const ChatForm = memo(function ChatForm({
   const { isTemporary } = useChatSettings();
 
   const [showStopButton, setShowStopButton] = useAtom(showStopButtonByIndex(index));
+  const [agentShare, setAgentShare] = useAtom(whatsappAgentShareAtom);
+  const setAgentShareCompletion = useSetAtom(whatsappAgentShareCompletionAtom);
+  const openSpecialAgent = useSpecialAgent();
   const plusPopoverAtom = useMemo(() => store.showPlusPopoverFamily(index), [index]);
   const mentionPopoverAtom = useMemo(() => store.showMentionPopoverFamily(index), [index]);
 
@@ -466,6 +477,121 @@ const ChatForm = memo(function ChatForm({
   );
 
   const { submitMessage, submitPrompt } = useSubmitMessage();
+  const { submissionReady, canSubmit } = useChatContext();
+
+  useEffect(() => {
+    if (!agentShare || index !== 0) return;
+    const target = agentShare.targets[agentShare.index];
+    if (!target) {
+      clearWhatsAppAgentShareActions(agentShare.id);
+      setAgentShare(null);
+      return;
+    }
+    const isTargetConversation =
+      conversation?.leafFixedAssistant === true && conversation.agent_id === target.agentId;
+    if (!isTargetConversation) return;
+
+    if (agentShare.phase === 'opening') {
+      setAgentShare({ ...agentShare, phase: 'ready' });
+      return;
+    }
+    if (agentShare.phase === 'ready') {
+      if (isSubmitting || !submissionReady || !canSubmit()) return;
+      if (!claimWhatsAppAgentShareAction(agentShare.id, agentShare.index, 'submit')) return;
+      const submitted = submitMessage({
+        text: 'Please read the attached WhatsApp file and summarize its contents and key points.',
+        overrideFiles: [target.file],
+        preserveComposer: true,
+      });
+      if (submitted === false) {
+        clearWhatsAppAgentShareActions(agentShare.id);
+        setAgentShare(null);
+        if (agentShare.index > 0) {
+          setAgentShareCompletion({
+            accountId: agentShare.accountId,
+            chatId: agentShare.chatId,
+            returnTo: agentShare.returnTo,
+            delivered: agentShare.targets.slice(0, agentShare.index),
+            pending: agentShare.targets.slice(agentShare.index),
+            ...(agentShare.masterAgentId ? { masterAgentId: agentShare.masterAgentId } : {}),
+          });
+          navigate(agentShare.returnTo);
+          return;
+        }
+        showToast({
+          message: localize('com_ui_whatsapp_share_attachment_send_failed', { name: target.name }),
+          status: 'error',
+        });
+        return;
+      }
+      setAgentShare({ ...agentShare, phase: 'starting' });
+      return;
+    }
+    if (agentShare.phase === 'starting' && isSubmitting) {
+      setAgentShare({ ...agentShare, phase: 'running' });
+      return;
+    }
+    if (agentShare.phase !== 'running' || isSubmitting) return;
+    if (!claimWhatsAppAgentShareAction(agentShare.id, agentShare.index, 'complete')) return;
+
+    const nextIndex = agentShare.index + 1;
+    if (nextIndex >= agentShare.targets.length) {
+      clearWhatsAppAgentShareActions(agentShare.id);
+      setAgentShare(null);
+      setAgentShareCompletion({
+        accountId: agentShare.accountId,
+        chatId: agentShare.chatId,
+        returnTo: agentShare.returnTo,
+        delivered: agentShare.targets,
+        pending: [],
+        ...(agentShare.masterAgentId ? { masterAgentId: agentShare.masterAgentId } : {}),
+      });
+      navigate(agentShare.returnTo);
+      return;
+    }
+
+    const nextTarget = agentShare.targets[nextIndex];
+    if (!claimWhatsAppAgentShareAction(agentShare.id, nextIndex, 'open')) return;
+    setAgentShare({ ...agentShare, index: nextIndex, phase: 'opening' });
+    if (nextTarget.agentId === agentShare.masterAgentId) {
+      window.dispatchEvent(new Event('leaf:open-master'));
+      return;
+    }
+    void openSpecialAgent(nextTarget.agentId)
+      .then((opened) => {
+        if (!opened) throw new Error('SPECIAL_AGENT_CONVERSATION_UNAVAILABLE');
+      })
+      .catch((cause) => {
+        clearWhatsAppAgentShareActions(agentShare.id);
+        setAgentShare(null);
+        setAgentShareCompletion({
+          accountId: agentShare.accountId,
+          chatId: agentShare.chatId,
+          returnTo: agentShare.returnTo,
+          delivered: agentShare.targets.slice(0, nextIndex),
+          pending: agentShare.targets.slice(nextIndex),
+          openError:
+            cause instanceof Error ? cause.message : 'SPECIAL_AGENT_CONVERSATION_UNAVAILABLE',
+          ...(agentShare.masterAgentId ? { masterAgentId: agentShare.masterAgentId } : {}),
+        });
+        navigate(agentShare.returnTo);
+      });
+  }, [
+    agentShare,
+    canSubmit,
+    conversation?.agent_id,
+    conversation?.leafFixedAssistant,
+    localize,
+    isSubmitting,
+    index,
+    openSpecialAgent,
+    navigate,
+    setAgentShareCompletion,
+    setAgentShare,
+    showToast,
+    submitMessage,
+    submissionReady,
+  ]);
   const codeWorkspace = useCodeWorkspace(conversation, addedConvo);
 
   /** Queued/steered sends carry their FULL submission context: explicit
@@ -489,7 +615,6 @@ const ChatForm = memo(function ChatForm({
     },
     [submitMessage],
   );
-  const navigate = useNavigate();
   /** A queued message becomes the first message of a fresh chat through the same
    *  `prompt` + `submit` query contract that deep links already use. */
   const startQueuedInNewChat = useCallback(
