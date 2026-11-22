@@ -3,6 +3,7 @@ const {
   createTodoWakeMethods,
   createTodoWakeAgentLookup,
   createWorkspaceMethods,
+  ResourceCapabilityMap,
   logger,
 } = require('@librechat/data-schemas');
 const {
@@ -16,6 +17,7 @@ const { ResourceType, PermissionBits } = require('librechat-data-provider');
 const methods = require('~/models');
 const { getAppConfig } = require('~/server/services/Config');
 const { checkPermission } = require('~/server/services/PermissionService');
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
 
 module.exports = createTodoWakeHost({
   store: createTodoWakeMethods(mongoose),
@@ -29,14 +31,17 @@ module.exports = createTodoWakeHost({
   getAgentResourceId: createTodoWakeAgentLookup(mongoose),
   isPrincipalActive: methods.isAgentTriggerPrincipalActive,
   loadConfig: getAppConfig,
-  canViewAgent: (user, resourceId) =>
-    checkPermission({
+  // Match interactive Agent access: the host already checks USE and resolves
+  // the Agent in the principal's tenant before this resource-policy check.
+  canViewAgent: async (user, resourceId) =>
+    (await hasCapability(user, ResourceCapabilityMap[ResourceType.AGENT])) ||
+    (await checkPermission({
       userId: user.id,
       role: user.role,
       resourceType: ResourceType.AGENT,
       resourceId,
       requiredPermission: PermissionBits.VIEW,
-    }),
+    })),
   resolveLeafAuthority: (...args) => require('./leaf').resolveWorkspaceWakeAuthority(...args),
   queueDependencies: (_user, checkAgentAccess) => ({
     methods,
