@@ -124,7 +124,10 @@ export function createVerifiedLeafRoleScopeResolver(deps: LeafRoleScopeDependenc
       try {
         context = await resolveContext(userId, sessionId);
       } catch (error) {
-        if (error instanceof FoundationError && error.code === 'SESSION_INVALID') {
+        if (
+          error instanceof FoundationError &&
+          (error.code === 'SESSION_INVALID' || error.code === 'AUTH_REAUTH_REQUIRED')
+        ) {
           throw new FoundationError('LEAF_ROLE_SCOPE_SESSION_INVALID');
         }
         throw new FoundationError('LEAF_ROLE_SCOPE_UNAVAILABLE');

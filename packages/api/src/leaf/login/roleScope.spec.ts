@@ -1,13 +1,13 @@
-import { tenantStorage, getTenantId } from '@librechat/data-schemas';
 import { PermissionTypes } from 'librechat-data-provider';
+import { tenantStorage, getTenantId } from '@librechat/data-schemas';
 import type { IRole } from '@librechat/data-schemas';
 import type { Request } from 'express';
 import type { AuthContext } from '../foundation/types';
+import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
 import { nativePrincipalGuard, resolveNativeRequestTenantId } from '../../middleware/tenant';
+import { createLeafFeatureAuthorizer } from '../features/permissions';
 import { FoundationError } from '../foundation/types';
 import { prepareLeafRequestSession } from './session';
-import { createLeafFeatureAuthorizer } from '../features/permissions';
-import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
 
 const sessionId = 'a'.repeat(64);
 const context: AuthContext = {
@@ -37,6 +37,7 @@ function request(options: { tenantId?: string; cookie?: unknown } = {}): TestReq
       idOnTheSource: 'leaf-a',
       ...(options.tenantId ? { tenantId: options.tenantId } : {}),
     },
+    headers: {},
     cookies: { leaf_bridge: options.cookie === undefined ? sessionId : options.cookie },
   } as unknown as TestRequest;
 }
@@ -268,19 +269,25 @@ describe('verified LEAF role scope', () => {
     },
   );
 
-  it('does not cache an invalid or unavailable bridge session', async () => {
-    const bridge = jest
-      .fn()
-      .mockRejectedValueOnce(new FoundationError('SESSION_INVALID'))
-      .mockResolvedValueOnce(context);
-    const resolve = createVerifiedLeafRoleScopeResolver({
-      tenantId: 'leaf-tenant',
-      resolveContext: bridge,
-    });
-    const req = request();
-    await expect(resolve(req)).rejects.toThrow('LEAF_ROLE_SCOPE_SESSION_INVALID');
-    await expect(resolve(req)).resolves.toBe('leaf-tenant');
-    expect(bridge).toHaveBeenCalledTimes(2);
+  it.each(['SESSION_INVALID', 'AUTH_REAUTH_REQUIRED'])(
+    'does not cache a %s bridge session failure',
+    async (code) => {
+      const bridge = jest
+        .fn()
+        .mockRejectedValueOnce(new FoundationError(code))
+        .mockResolvedValueOnce(context);
+      const resolve = createVerifiedLeafRoleScopeResolver({
+        tenantId: 'leaf-tenant',
+        resolveContext: bridge,
+      });
+      const req = request();
+      await expect(resolve(req)).rejects.toThrow('LEAF_ROLE_SCOPE_SESSION_INVALID');
+      await expect(resolve(req)).resolves.toBe('leaf-tenant');
+      expect(bridge).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('does not cache an unavailable bridge session', async () => {
     const unavailable = createVerifiedLeafRoleScopeResolver({
       tenantId: 'leaf-tenant',
       resolveContext: async () => {
@@ -333,9 +340,12 @@ describe('verified LEAF role scope', () => {
     expect(req.cookies.leaf_bridge).toBeUndefined();
   });
 
-  it.each(['invalid', 'b'.repeat(64)])(
-    'revalidates a changed cookie for a cached feature role: %s',
-    async (cookie) => {
+  it.each([
+    { cookie: 'invalid', expectedCode: 'LEAF_ROLE_SCOPE_SESSION_INVALID' },
+    { cookie: 'b'.repeat(64), expectedCode: 'LEAF_ROLE_LOOKUP_UNAVAILABLE' },
+  ])(
+    'revalidates a changed cookie for a cached feature role: $cookie',
+    async ({ cookie, expectedCode }) => {
       const req = request();
       Object.assign(req.user, { role: 'USER' });
       const resolve = createVerifiedLeafRoleScopeResolver({
@@ -360,7 +370,7 @@ describe('verified LEAF role scope', () => {
       await expect(authorize(PermissionTypes.LEAF_TODOS, 'READ')).resolves.toBeUndefined();
       req.cookies.leaf_bridge = cookie;
       await expect(authorize(PermissionTypes.LEAF_TODOS, 'READ')).rejects.toMatchObject({
-        code: 'LEAF_ROLE_LOOKUP_UNAVAILABLE',
+        code: expectedCode,
       });
       expect(getRoleByName).toHaveBeenCalledTimes(1);
     },
@@ -422,7 +432,7 @@ describe('verified LEAF role scope', () => {
       authorize(PermissionTypes.LEAF_TODOS, 'READ'),
     );
     await expect(authorize(PermissionTypes.LEAF_TODOS, 'READ')).rejects.toMatchObject({
-      code: 'LEAF_ROLE_LOOKUP_UNAVAILABLE',
+      code: 'LEAF_ROLE_SCOPE_SESSION_INVALID',
     });
     expect(getRoleByName).toHaveBeenCalledTimes(1);
   });
