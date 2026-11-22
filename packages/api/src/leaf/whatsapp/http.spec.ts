@@ -2,7 +2,7 @@ import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync, renameSync, symlinkSync } from 'node:fs';
@@ -220,7 +220,7 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
       ]);
       expect(readAvatars).toHaveBeenCalledWith(
         expect.objectContaining({ executablePath: 'mock-avatar-reader' }),
-        binding,
+        { ...binding, storePath: dirname(canonicalWhatsAppSource(binding)) },
         [capturedChatId, contactId],
       );
       const duplicate = await auth(request(app).post(route('/avatars')))
