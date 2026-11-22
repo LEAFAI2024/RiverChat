@@ -152,7 +152,6 @@ import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from 
 import { createWorkCatalogTool, createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
 import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
-import { hasFilexCreateFileApproval, hasFilexWriteApproval } from '../leaf/filex/approval';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { createTodoReminderPort, createTodoReminderTool } from '../todo/assistant-tools';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
@@ -183,6 +182,7 @@ import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { resolveNativeOwnerTenantId } from '~/middleware/tenant';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
+import { hasFilexWriteApproval } from '../leaf/filex/approval';
 import { createRequestAgentExecutionContext } from './runtime';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
@@ -2838,7 +2838,6 @@ export async function initializeAgent(
         remoteWriteNames.every((name) => policy.ask?.includes(name)) &&
         /^\/api\/agents\/chat\//.test(req.originalUrl);
       res.locals.leafFilexWriteApproval = hasFilexWriteApproval(policy, req.originalUrl);
-      res.locals.leafFilexCreateFileApproval = hasFilexCreateFileApproval(policy, req.originalUrl);
       workTools.push(...res.locals.leafRemoteTools);
     }
     structuredTools.push(...workTools);

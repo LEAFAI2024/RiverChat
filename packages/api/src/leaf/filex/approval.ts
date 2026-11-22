@@ -4,7 +4,6 @@ export const filexWriteToolNames: readonly string[] = [
   'leaf_filex_delete',
   'leaf_filex_create_folder',
 ];
-export const filexCreateFileToolName = 'leaf_filex_create_file';
 
 function hasToolAskApproval(
   policy: { enabled?: boolean; ask?: readonly string[] } | undefined,
@@ -27,9 +26,7 @@ export function hasFilexWriteApproval(
   return filexWriteToolNames.every((name) => hasToolAskApproval(policy, name, originalUrl));
 }
 
-export function hasFilexCreateFileApproval(
-  policy: { enabled?: boolean; ask?: readonly string[] } | undefined,
-  originalUrl: string,
-): boolean {
-  return hasToolAskApproval(policy, filexCreateFileToolName, originalUrl);
+/** File creation uses project and FileX ACL checks; other writes retain their approval gate. */
+export function filexActionApprovalSatisfied(operation: string, approved: boolean): boolean {
+  return operation === 'create' || approved;
 }

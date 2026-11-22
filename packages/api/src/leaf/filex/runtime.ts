@@ -86,7 +86,7 @@ export function createFilexCapabilityTools(
     if (definition.operation === 'status') {
       verification = 'provider_identity_acl_and_observed_operation_rechecked_on_invocation';
     } else if (definition.operation === 'create') {
-      verification = 'human_approval_provider_identity_acl_no_overwrite_and_sha256_readback';
+      verification = 'provider_identity_acl_no_overwrite_and_sha256_readback';
     }
     options.resolvers.set(definition.id, async (groupId) => {
       await options.authorizeGroup(groupId);

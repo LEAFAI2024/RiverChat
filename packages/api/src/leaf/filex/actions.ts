@@ -77,7 +77,7 @@ const definitions = [
     name: 'leaf_filex_create_file',
     id: 'rc.filex.documents.create',
     description:
-      'Create one new file in an existing folder in the current authorized FileX project. path is the destination folder relative to the assigned root (empty means root); name is a single filename with its extension; contentBase64 is the complete file bytes encoded as standard base64. Supports any format accepted by FileX, including valid Office files supplied as bytes. Requires human approval and FileX files.create permission. Never overwrites. Verify success from the returned SHA-256 and openUrl; after an unconfirmed result inspect the folder before retrying.',
+      'Create one new file in an existing folder in the current authorized FileX project when the user requests it. path is the destination folder relative to the assigned root (empty means root); name is a single filename with its extension; contentBase64 is the complete file bytes encoded as standard base64. Supports any format accepted by FileX, including valid Office files supplied as bytes. Requires FileX files.create permission. Never overwrites. Verify success from the returned SHA-256 and openUrl; after an unconfirmed result inspect the folder before retrying.',
   },
   {
     operation: 'status',

@@ -192,6 +192,7 @@ import { HttpLeafLoginAuthorityClient } from './authority-client';
 import { readOwnedWhatsAppPhoto } from '../whatsapp/photoSource';
 import { LeafTaskMutationService } from '../work/task-mutations';
 import { createLeafPrivateEmailRuntime } from '../email/runtime';
+import { filexActionApprovalSatisfied } from '../filex/approval';
 import { whatsappActionInputs } from '../whatsapp/action-tools';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
@@ -2600,9 +2601,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
                 return operations.status(actor, input.groupId, input.operationId);
               }
               if (
-                operation === 'create'
-                  ? res.locals.leafFilexCreateFileApproval !== true
-                  : res.locals.leafFilexWriteApproval !== true
+                !filexActionApprovalSatisfied(operation, res.locals.leafFilexWriteApproval === true)
               )
                 throw new FoundationError('FILEX_WRITE_APPROVAL_REQUIRED');
               if (input.path === undefined) throw new FoundationError('FILEX_INVALID_REQUEST');
