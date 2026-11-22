@@ -793,6 +793,42 @@ it('rejects an OpenAI model absent from current configuration', async () => {
   expect(admissions.save).not.toHaveBeenCalled();
 });
 
+it('still requires Agent permission when the server resolves its model', async () => {
+  const { app, getVoiceConversation, canUseVoiceAgent, admissions, engine } = setup();
+  getVoiceConversation.mockResolvedValue({
+    endpoint: 'agents',
+    model: 'agent-model',
+    agentId: 'agent_verified',
+  });
+  canUseVoiceAgent.mockResolvedValue(false);
+  const result = await request(app)
+    .post('/voice/admission')
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .send({ groupId: '764', conversationId });
+  expect(result.status).toBe(403);
+  expect(result.body.error_code).toBe('VOICE_AGENT_DENIED');
+  expect(engine.create).not.toHaveBeenCalled();
+  expect(admissions.save).not.toHaveBeenCalled();
+});
+
+it('rejects a missing server-resolved Agent model before admission', async () => {
+  const { app, getVoiceConversation, engine } = setup();
+  getVoiceConversation.mockResolvedValue({
+    endpoint: 'agents',
+    model: '',
+    agentId: 'agent_verified',
+  });
+  const result = await request(app)
+    .post('/voice/admission')
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .send({ groupId: '764', conversationId });
+  expect(result.status).toBe(403);
+  expect(result.body.error_code).toBe('VOICE_MODEL_DENIED');
+  expect(engine.create).not.toHaveBeenCalled();
+});
+
 beforeEach(() => jest.clearAllMocks());
 
 it('rejects a missing Origin and invalid Group before Engine calls', async () => {

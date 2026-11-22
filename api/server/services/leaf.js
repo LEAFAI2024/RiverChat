@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { getVoiceConversationIdentity } = require('./voiceConversation');
 const { Types } = mongoose;
 const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
 const {
@@ -321,15 +322,8 @@ module.exports = createLeafRuntime({
   canUseSpecialAgent: (req, agentId, readRole) =>
     createAgentAccessCheck(req, readRole)({ agentId, endpoint: 'agents' }),
   configureSpecialConversation: middleware.configMiddleware,
-  getVoiceConversation: async (userId, conversationId) => {
-    const conversation = await getConvo(userId, conversationId);
-    if (!conversation) return null;
-    return {
-      endpoint: conversation.endpoint,
-      model: conversation.model,
-      agentId: conversation.endpoint === 'agents' ? conversation.agent_id : null,
-    };
-  },
+  getVoiceConversation: (userId, conversationId) =>
+    getVoiceConversationIdentity(getConvo, getAgent, userId, conversationId),
   canUseVoiceAgent: async (req, agentId) => {
     if (!req.user?.id || !req.user.role) return false;
     const role = await getRoleByName(req.user.role);
