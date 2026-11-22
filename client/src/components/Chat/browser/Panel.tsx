@@ -153,6 +153,7 @@ export function BrowserViewerPanel({
   const [startInFlight, setStartInFlight] = useState(false);
   const [queuedUrl, setQueuedUrl] = useState<string>();
   const autoStarted = useRef(false);
+  const replaceEndedRunOnRetry = useRef(false);
   const startOnOpenRef = useRef(startOnOpen);
   startOnOpenRef.current = startOnOpen;
   const startRef = useRef(onStartBrowser);
@@ -388,6 +389,7 @@ export function BrowserViewerPanel({
         event.data.sessionId === access.current.sessionId
       ) {
         window.clearTimeout(timeout);
+        replaceEndedRunOnRetry.current = false;
         setStatus('connected');
       } else if (
         event.data?.type === 'leaf-browser-viewer:status' &&
@@ -576,6 +578,7 @@ export function BrowserViewerPanel({
         autoStarted.current = true;
         onStartIntentConsumed?.();
         setEndedNoticeOpen(false);
+        replaceEndedRunOnRetry.current = true;
         startRequestedBrowser({ replaceFailedRun: true });
       } else if (createdAt == null && status === 'error') {
         autoStarted.current = true;
@@ -590,6 +593,7 @@ export function BrowserViewerPanel({
       onStartIntentConsumed?.();
       setEndedNoticeOpen(false);
       setEndError(false);
+      replaceEndedRunOnRetry.current = true;
       startRequestedBrowser({ replaceFailedRun: true });
       return;
     }
@@ -1005,6 +1009,10 @@ export function BrowserViewerPanel({
                     variant="outline"
                     size="sm"
                     onClick={() => {
+                      if (replaceEndedRunOnRetry.current) {
+                        startRequestedBrowser({ replaceFailedRun: true });
+                        return;
+                      }
                       if (!browserRunId && createdAt == null) {
                         startRequestedBrowser();
                         return;
@@ -1102,6 +1110,7 @@ export function BrowserViewerPanel({
                     setEndedNoticeOpen(false);
                     closeRequested.current = false;
                     setEndError(false);
+                    replaceEndedRunOnRetry.current = true;
                     startRequestedBrowser({ replaceFailedRun: true });
                   }}
                 >

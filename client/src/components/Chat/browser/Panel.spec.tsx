@@ -190,6 +190,25 @@ describe('BrowserViewerPanel', () => {
     expect(await screen.findByText('com_ui_browser_ended_title')).toBeInTheDocument();
   });
 
+  it('retries by replacing the ended browser run when the first replacement fails', async () => {
+    jest.mocked(dataService.exchangeBrowserViewer).mockRejectedValueOnce({
+      response: { status: 410, data: { code: 'BROWSER_SESSION_ENDED' } },
+    });
+    const onStartBrowser = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    renderPanel(null, onStartBrowser, undefined, 'browser-run-1', undefined, undefined, true);
+    fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
+
+    await waitFor(() =>
+      expect(onStartBrowser).toHaveBeenNthCalledWith(1, 'https://duckduckgo.com/', true),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+
+    await waitFor(() =>
+      expect(onStartBrowser).toHaveBeenNthCalledWith(2, 'https://duckduckgo.com/', true),
+    );
+    expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1);
+  });
+
   it('saves the actual page reported by the viewer for the signed-in user', async () => {
     renderPanel(null, undefined, undefined, 'browser-run-1');
     const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
