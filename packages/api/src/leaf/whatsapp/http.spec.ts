@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, renameSync, symlinkSync } from 'node:fs';
 import type { PoolClient } from 'pg';
 import type { WhatsAppBinding } from './types';
 import { FoundationError } from '../foundation/types';
+import * as avatarModule from './avatars';
 import { createWhatsAppRouter } from './http';
 import { WhatsAppStore } from './store';
 
@@ -88,6 +89,7 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
     routePool: Pool = pool,
     afterFinalContext?: (client: PoolClient) => void,
     includeReplyText?: () => Promise<boolean>,
+    companyOnly = false,
   ) {
     const instance = express();
     instance.use(express.json());
@@ -96,6 +98,20 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
       createWhatsAppRouter({
         pool: routePool,
         bindings: JSON.stringify(bindings),
+        avatars: { executablePath: 'mock-avatar-reader', executableSha256: '0'.repeat(64) },
+        ...(companyOnly
+          ? {
+              companyLines: {
+                isCompanyAccount: async () => true,
+                resolveReadScope: async (owner: { tenantId: string }, accountId: string) => ({
+                  tenantId: owner.tenantId,
+                  lineId: accountId,
+                  identityGeneration: 1,
+                  providerAccountReference: 'synthetic-company-line',
+                }),
+              } as never,
+            }
+          : {}),
         includeReplyText,
         publicOrigin: origin,
         requireAuth(req, res, next) {
@@ -169,6 +185,107 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
     await auth(request(app).post(route('/sync')), 'synthetic-other')
       .send({})
       .expect(404);
+  });
+
+  test('avatar batches preserve captured chats and exact account contacts while isolating unknown JIDs', async () => {
+    await auth(request(app).get('/accounts')).expect(200);
+    const capturedChatId = '60111111111@s.whatsapp.net';
+    await pool.query(
+      `INSERT INTO leaf_whatsapp.chats (tenant_id,river_user_id,account_id,chat_id)
+       VALUES ($1,$2,$3,$4)`,
+      [tenantId, binding.riverUserId, binding.accountId, capturedChatId],
+    );
+    const contactId = '60222222222@s.whatsapp.net';
+    const unknownId = '60333333333@s.whatsapp.net';
+    source.prepare('INSERT INTO contacts(jid,full_name) VALUES(?,?)').run(contactId, 'Synthetic');
+    const readAvatars = jest
+      .spyOn(avatarModule, 'readWhatsAppAvatars')
+      .mockImplementation(async (_config, _binding, ids) =>
+        ids.map((chatId) => ({ chatId, dataUrl: 'data:image/png;base64,AAAA' })),
+      );
+    try {
+      const response = await auth(request(app).post(route('/avatars')))
+        .send({ chatIds: [capturedChatId, contactId, unknownId] })
+        .expect(200);
+      expect(response.body.items).toEqual([
+        { chatId: capturedChatId, dataUrl: 'data:image/png;base64,AAAA' },
+        { chatId: contactId, dataUrl: 'data:image/png;base64,AAAA' },
+        { chatId: unknownId, errorCode: 'WHATSAPP_AVATAR_CONTACT_UNAVAILABLE' },
+      ]);
+      expect(readAvatars).toHaveBeenCalledWith(
+        expect.objectContaining({ executablePath: 'mock-avatar-reader' }),
+        binding,
+        [capturedChatId, contactId],
+      );
+      const duplicate = await auth(request(app).post(route('/avatars')))
+        .send({ chatIds: [contactId, contactId] })
+        .expect(400);
+      expect(duplicate.body.error_code).toBe('WHATSAPP_AVATAR_INPUT_INVALID');
+    } finally {
+      readAvatars.mockRestore();
+      await pool.query(
+        `DELETE FROM leaf_whatsapp.chats
+         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 AND chat_id=$4`,
+        [tenantId, binding.riverUserId, binding.accountId, capturedChatId],
+      );
+    }
+  });
+
+  test('avatar contact lookup cannot cross accounts or tenants and still rejects company lines', async () => {
+    const contactId = '60222222222@s.whatsapp.net';
+    source.prepare('INSERT INTO contacts(jid,full_name) VALUES(?,?)').run(contactId, 'Synthetic');
+    const otherDirectory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-http-other-'));
+    const otherSource = new DatabaseSync(join(otherDirectory, 'wacli.db'));
+    otherSource.exec('CREATE TABLE contacts (jid TEXT PRIMARY KEY)');
+    const otherBinding: WhatsAppBinding = {
+      ...binding,
+      accountId: randomUUID(),
+      label: 'Other personal account',
+      storePath: otherDirectory,
+    };
+    owned.push(otherBinding);
+    const readAvatars = jest
+      .spyOn(avatarModule, 'readWhatsAppAvatars')
+      .mockImplementation(async (_config, _binding, ids) =>
+        ids.map((chatId) => ({ chatId, dataUrl: 'data:image/png;base64,AAAA' })),
+      );
+    try {
+      const otherAccountApp = createApp([binding, otherBinding]);
+      const otherAccount = await auth(request(otherAccountApp).post(
+        `/whatsapp/accounts/${otherBinding.accountId}/avatars`,
+      ))
+        .send({ chatIds: [contactId] })
+        .expect(200);
+      expect(otherAccount.body.items).toEqual([
+        { chatId: contactId, errorCode: 'WHATSAPP_AVATAR_CONTACT_UNAVAILABLE' },
+      ]);
+      expect(readAvatars).not.toHaveBeenCalled();
+
+      const crossTenantBinding: WhatsAppBinding = {
+        ...binding,
+        tenantId: 'another-tenant',
+        accountId: randomUUID(),
+        label: 'Other tenant account',
+      };
+      const crossTenantApp = createApp([crossTenantBinding]);
+      const crossTenant = await auth(
+        request(crossTenantApp).post(`/whatsapp/accounts/${crossTenantBinding.accountId}/avatars`),
+      )
+        .send({ chatIds: [contactId] })
+        .expect(404);
+      expect(crossTenant.body.error_code).toBe('WHATSAPP_ACCOUNT_NOT_FOUND');
+
+      const companyApp = createApp([binding], pool, undefined, undefined, true);
+      const company = await auth(request(companyApp).post(route('/avatars')))
+        .send({ chatIds: [contactId] })
+        .expect(404);
+      expect(company.body.error_code).toBe('WHATSAPP_ACCOUNT_NOT_FOUND');
+      expect(readAvatars).not.toHaveBeenCalled();
+    } finally {
+      readAvatars.mockRestore();
+      otherSource.close();
+      rmSync(otherDirectory, { recursive: true, force: true });
+    }
   });
 
   test('rejects CSRF origins and forged owner/source inputs before capture', async () => {

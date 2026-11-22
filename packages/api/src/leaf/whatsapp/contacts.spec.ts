@@ -7,6 +7,7 @@ import {
   readWhatsAppContactsSource,
   readWhatsAppContactSource,
   readWhatsAppContactNames,
+  readWhatsAppContactIds,
   resolveWhatsAppContactName,
   withWhatsAppContactsSnapshot,
 } from './contacts';
@@ -101,6 +102,27 @@ describe('WhatsApp contacts from real read-only SQLite', () => {
     expect(contacts.map((item) => item.id)).toEqual([jid, lid]);
     expect(contacts[0].phone).toBe('+60 111-111-111');
     expect(contacts[1]).not.toHaveProperty('phone');
+  });
+
+  test('authorizes only exact personal JIDs present in this SQLite account contact table', () => {
+    const contact = '60222222222@s.whatsapp.net';
+    const unknown = '60333333333@s.whatsapp.net';
+    insert(contact);
+    expect(readWhatsAppContactIds(path, [contact, unknown, '120363@g.us', contact])).toEqual(
+      new Set([contact]),
+    );
+
+    const otherDirectory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-contacts-other-'));
+    const otherDatabase = new DatabaseSync(join(otherDirectory, 'wacli.db'));
+    try {
+      otherDatabase.exec('CREATE TABLE contacts (jid TEXT PRIMARY KEY)');
+      expect(readWhatsAppContactIds(join(otherDirectory, 'wacli.db'), [contact])).toEqual(
+        new Set(),
+      );
+    } finally {
+      otherDatabase.close();
+      rmSync(otherDirectory, { recursive: true, force: true });
+    }
   });
 
   test('excludes device LID addresses from direct contacts without inventing phone identities', () => {

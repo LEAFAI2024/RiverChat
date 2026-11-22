@@ -174,7 +174,21 @@ function mount(usePage = false) {
   return { client, ...view, changeContact: (value: WhatsAppContact) => view.rerender(tree(value)) };
 }
 function serve(data = page) {
-  const post = jest.spyOn(axios, 'post').mockResolvedValue({ data: link });
+  const post = jest.spyOn(axios, 'post').mockImplementation(async (url, payload) => {
+    if (String(url).includes('/avatars')) {
+      const ids = (payload as { chatIds?: string[] } | undefined)?.chatIds ?? [];
+      return {
+        data: {
+          items: ids.map((chatId) => ({
+            chatId,
+            errorCode: 'WHATSAPP_AVATAR_CONTACT_UNAVAILABLE',
+          })),
+        },
+      };
+    }
+    if (String(url).endsWith('/resolve')) return { data: link };
+    throw new Error(`UNEXPECTED_POST:${url}`);
+  });
   const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
     if (String(url).includes('/interactions')) return { data };
     if (url === '/api/auth/leaf/whatsapp/accounts')
@@ -256,7 +270,9 @@ test('detail gives synchronous name/phone/provenance and loading feedback while 
   expect(screen.getByText('Original full name')).not.toBeVisible();
   expect(screen.getByText('Original full name').closest('details')).not.toHaveAttribute('open');
   expect(screen.getByText(translation.com_ui_contacts_interactions_loading)).toBeInTheDocument();
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  await waitFor(() =>
+    expect(post.mock.calls.filter(([url]) => String(url).endsWith('/resolve'))).toHaveLength(1),
+  );
   expect(get).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: /Approve|Review/ })).not.toBeInTheDocument();
   expect(screen.queryByText(link.contactId)).not.toBeInTheDocument();
@@ -306,7 +322,7 @@ test('shows friendly history rows with actual timestamps and collapsed source re
   expect(within(history).getByText('actual-source-message')).toBeInTheDocument();
   expect(within(history).queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument();
   expect(get.mock.calls[1][0]).toContain('?cursor=second%2Fpage%2B1');
-  expect(post).toHaveBeenCalledTimes(1);
+  expect(post.mock.calls.filter(([url]) => String(url).endsWith('/resolve'))).toHaveLength(1);
 });
 
 test('contact source ID and raw names remain traceable only after expanding Source details and collapse on selection change', async () => {
@@ -346,11 +362,13 @@ test.each(['resolve', 'history'])(
     expect(
       screen.queryByText(translation.com_ui_contacts_interactions_empty),
     ).not.toBeInTheDocument();
-    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls.filter(([url]) => String(url).endsWith('/resolve'))).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await screen.findByText(translation.com_ui_contacts_interactions_empty);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(post).toHaveBeenCalledTimes(stage === 'resolve' ? 2 : 1);
+    expect(post.mock.calls.filter(([url]) => String(url).endsWith('/resolve'))).toHaveLength(
+      stage === 'resolve' ? 2 : 1,
+    );
   },
 );
 
@@ -407,7 +425,9 @@ test.each(['logout', 'unmount'])(
     const { post, get } = serve();
     post.mockReturnValue(pending.promise);
     const view = mount();
-    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(post.mock.calls.filter(([url]) => String(url).endsWith('/resolve'))).toHaveLength(1),
+    );
     if (kind === 'logout') act(() => lockActiveLeafSession());
     else view.unmount();
     await act(async () => pending.complete({ data: link }));
@@ -435,7 +455,7 @@ test('Page selection integrates local resolve while keeping exact WhatsApp navig
   const { post } = serve({ ...page, nextCursor: null });
   mount(true);
   const row = await screen.findByRole('button', { name: /Work supplier/ });
-  expect(post).not.toHaveBeenCalled();
+  expect(post.mock.calls.filter(([url]) => String(url).endsWith('/resolve'))).toHaveLength(0);
   fireEvent.click(row);
   expect(screen.getByRole('heading', { level: 2, name: 'Work supplier' })).toBeInTheDocument();
   expect(screen.getByText(translation.com_ui_contacts_interactions_loading)).toBeInTheDocument();
@@ -446,9 +466,10 @@ test('Page selection integrates local resolve while keeping exact WhatsApp navig
   expect(path.pathname).toBe('/whatsapp');
   expect(path.searchParams.get('accountId')).toBe(contact.accountId);
   expect(path.searchParams.get('chatId')).toBe(contact.id);
-  expect(post).toHaveBeenCalledTimes(1);
-  expect(post.mock.calls[0][0]).toMatch(/\/resolve$/);
-  expect(post.mock.calls[0][1]).toBe('{}');
+  const resolveCalls = post.mock.calls.filter(([url]) => String(url).endsWith('/resolve'));
+  expect(resolveCalls).toHaveLength(1);
+  expect(resolveCalls[0][0]).toMatch(/\/resolve$/);
+  expect(resolveCalls[0][1]).toBe('{}');
 });
 
 test('Page account switch removes detail and ignores its late history response', async () => {
@@ -506,5 +527,5 @@ test('Page account switch removes detail and ignores its late history response',
   await act(async () => pending.complete({ data: page }));
   expect(screen.queryByText('actual-source-message')).not.toBeInTheDocument();
   expect(view.client.getQueryCache().findAll(['leaf-contact-references'])).toHaveLength(0);
-  expect(post).toHaveBeenCalledTimes(1);
+  expect(post.mock.calls.filter(([url]) => String(url).endsWith('/resolve'))).toHaveLength(1);
 });

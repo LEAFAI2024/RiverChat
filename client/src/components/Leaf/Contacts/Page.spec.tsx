@@ -349,7 +349,17 @@ beforeEach(() => {
   mockPersonalContactPhoto.isLoading = false;
   mockPersonalContactPhoto.error = null;
   mockPersonalContactPhoto.refetch.mockReset();
-  jest.spyOn(axios, 'post').mockRejectedValue(new Error('NO_WRITE_ALLOWED'));
+  jest.spyOn(axios, 'post').mockImplementation(async (url, payload) => {
+    if (String(url).includes('/avatars')) {
+      const ids = (payload as { chatIds?: string[] } | undefined)?.chatIds ?? [];
+      return {
+        data: {
+          items: ids.map((chatId) => ({ chatId, dataUrl: 'data:image/png;base64,AAAA' })),
+        },
+      };
+    }
+    throw new Error('NO_WRITE_ALLOWED');
+  });
 });
 afterEach(() => {
   cleanup();
@@ -433,7 +443,9 @@ test('personal contact details show its relationship and retained original busin
   Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: jest.fn() });
   mount({ source: 'saved' });
 
-  fireEvent.click(await screen.findByRole('button', { name: /Casey Tan/ }));
+  const row = await screen.findByRole('button', { name: /Casey Tan/ });
+  fireEvent.click(row);
+  await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Casey Tan' })).toHaveFocus());
   expect(screen.getByText(/Contact type or relationship/)).toBeInTheDocument();
   expect(screen.getByText('customer')).toBeInTheDocument();
   expect(screen.getByText('Original business card')).toBeInTheDocument();
@@ -441,6 +453,8 @@ test('personal contact details show its relationship and retained original busin
     'src',
     'blob:business-card',
   );
+  fireEvent.click(screen.getByRole('button', { name: 'Back to contacts' }));
+  await waitFor(() => expect(row).toHaveFocus());
 });
 
 test('personal contact card image exposes loading and retry when saved photo is unavailable', async () => {
@@ -521,7 +535,9 @@ test('shows loading on mount, actual source/phone/raw names, detail focus, back 
   expect(path.pathname).toBe('/whatsapp');
   expect(path.searchParams.get('accountId')).toBe(personal.id);
   expect(path.searchParams.get('chatId')).toBe(contact.id);
-  expect(axios.post).not.toHaveBeenCalled();
+  expect(axios.post.mock.calls.filter(([url]) => !String(url).includes('/avatars'))).toHaveLength(
+    0,
+  );
 });
 
 test.each([
