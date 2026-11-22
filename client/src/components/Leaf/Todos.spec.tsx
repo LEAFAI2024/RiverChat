@@ -66,6 +66,12 @@ beforeEach(() => {
   });
 });
 
+it('uses the wider workspace layout', () => {
+  render(<Todos />);
+  const content = screen.getByRole('main').firstElementChild;
+  expect(content).toHaveClass('mx-auto', 'w-full', 'max-w-7xl');
+});
+
 it('saves an explicit Master wake with the instruction and scheduled time', async () => {
   render(<Todos />);
   fireEvent.click(screen.getByText('com_ui_todo_add'));

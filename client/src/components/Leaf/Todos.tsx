@@ -80,7 +80,7 @@ function TodoWorkspace({ userId }: { userId?: string }) {
   );
   return (
     <main className="bg-surface-primary text-text-primary h-full overflow-y-auto p-4 sm:p-6">
-      <div className="mx-auto max-w-4xl space-y-6">
+      <div className="mx-auto w-full max-w-7xl space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-3">
           <OpenSidebar className="md:hidden" testId="todo-open-sidebar-button" />
           <div>
