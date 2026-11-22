@@ -45,6 +45,7 @@ function mockRes(): Response {
   const res = {
     status: jest.fn().mockReturnThis(),
     json: jest.fn().mockReturnThis(),
+    setHeader: jest.fn().mockReturnThis(),
   };
   return res as unknown as Response;
 }
@@ -79,7 +80,10 @@ function runMiddlewareContext(
   });
 }
 
-function runRequestContext(req: Parameters<typeof requestContextMiddleware>[0]): Promise<{
+function runRequestContext(
+  req: Parameters<typeof requestContextMiddleware>[0],
+  res: Response = mockRes(),
+): Promise<{
   tenantId?: string;
   userId?: string;
   requestId?: string;
@@ -87,7 +91,7 @@ function runRequestContext(req: Parameters<typeof requestContextMiddleware>[0]):
   path?: string;
 }> {
   return new Promise((resolve) => {
-    requestContextMiddleware(req, mockRes(), async () => {
+    requestContextMiddleware(req, res, async () => {
       await new Promise((nextTick) => setImmediate(nextTick));
       resolve({
         tenantId: getTenantId(),
@@ -110,12 +114,14 @@ describe('requestContextMiddleware', () => {
       originalUrl: '/api/banner',
     };
 
-    const context = await runRequestContext(req);
+    const res = mockRes();
+    const context = await runRequestContext(req, res);
 
     expect(context.requestId).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     );
     expect(req.requestId).toBe(context.requestId);
+    expect(res.setHeader).toHaveBeenCalledWith('X-Request-Id', context.requestId);
   });
 
   it('does not trust tenant or user identity before authentication', async () => {

@@ -47,6 +47,28 @@ describe('handleTransportFailure', () => {
     expect(host.subscribe).toHaveBeenCalledWith(expect.objectContaining({ isResume: true }));
   });
 
+  it('surfaces an HTTP 4xx rejection with safe code and request ID instead of retrying it', async () => {
+    const { ctx, fetchStatus, host, run } = setup();
+    fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
+    await handleTransportFailure(ctx, {
+      status: 403,
+      data: { code: 'LEAF_LOGIN_DISABLED', error: 'sensitive detail must not be shown' },
+      requestId: 'request-403',
+    });
+
+    expect(host.events.showError).toHaveBeenCalledWith(
+      'Generation request rejected (HTTP 403; code=LEAF_LOGIN_DISABLED; request_id=request-403).',
+      ctx.sub.submission,
+    );
+    expect(host.logger.warn).toHaveBeenCalledWith('ResumableSSE', 'Generation request rejected', {
+      status: 403,
+      code: 'LEAF_LOGIN_DISABLED',
+      requestId: 'request-403',
+    });
+    expect(run.reconnectAttempt).toBe(0);
+    expect(host.subscribe).not.toHaveBeenCalled();
+  });
+
   it('writes a served error once the status proves the run over', async () => {
     const { ctx, host, fetchStatus } = setup();
     fetchStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });

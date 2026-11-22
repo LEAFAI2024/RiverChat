@@ -177,7 +177,7 @@ export function buildRequestContext(req: ContextRequest): TenantContext {
  */
 export function requestContextMiddleware(
   req: ContextRequest,
-  _res: Response,
+  res: Response,
   next: NextFunction,
 ): void {
   const context = buildRequestContext(req);
@@ -185,6 +185,7 @@ export function requestContextMiddleware(
     context.requestId = randomUUID();
   }
   req.requestId = context.requestId;
+  res.setHeader('X-Request-Id', context.requestId);
   runWithTenantContext(context, next);
 }
 

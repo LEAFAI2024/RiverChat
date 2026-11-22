@@ -14,6 +14,7 @@ class FakeXHR {
   readyState = 0;
   response = '';
   responseText = '';
+  responseHeaders: Record<string, string> = {};
   withCredentials = false;
   headers: Record<string, string> = {};
   body: string | null = null;
@@ -44,6 +45,10 @@ class FakeXHR {
 
   abort() {
     this.emit('abort');
+  }
+
+  getResponseHeader(name: string) {
+    return this.responseHeaders[name.toLowerCase()] ?? null;
   }
 
   emit(type: string) {
@@ -178,14 +183,14 @@ describe('createSSETransport', () => {
     current().status = 500;
     current().write('Internal Server Error');
 
-    expect(events).toEqual([{ type: 'error', data: undefined }]);
+    expect(events).toEqual([{ type: 'error', data: undefined, status: 500 }]);
   });
 
   it('refreshes the token once on a 401 and retries on a new connection', async () => {
     jest.spyOn(request, 'refreshToken').mockResolvedValue({ token: 'token-2' } as never);
     const dispatchTokenUpdated = jest
       .spyOn(request, 'dispatchTokenUpdatedEvent')
-      .mockImplementation(() => undefined);
+      .mockReturnValue(false);
     send();
     current().status = 401;
     current().write('Unauthorized');
@@ -202,7 +207,7 @@ describe('createSSETransport', () => {
     const refreshToken = jest
       .spyOn(request, 'refreshToken')
       .mockResolvedValue({ token: 'token-2' } as never);
-    jest.spyOn(request, 'dispatchTokenUpdatedEvent').mockImplementation(() => undefined);
+    jest.spyOn(request, 'dispatchTokenUpdatedEvent').mockReturnValue(false);
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
     send();
@@ -216,7 +221,7 @@ describe('createSSETransport', () => {
 
     expect(refreshToken).toHaveBeenCalledTimes(1);
     expect(xhrs).toHaveLength(2);
-    expect(events).toEqual([{ type: 'error', data: undefined }]);
+    expect(events).toEqual([{ type: 'error', data: undefined, status: 401 }]);
   });
 
   it('leaves for setup on an enrollment 403 instead of reporting a stream error', () => {
@@ -229,12 +234,20 @@ describe('createSSETransport', () => {
     expect(events).toEqual([]);
   });
 
-  it('reports a 403 that is not an enrollment response', () => {
+  it('reports a 403 and safe response request ID that are not enrollment responses', () => {
     send();
+    current().responseHeaders['x-request-id'] = 'request-403';
     current().status = 403;
     current().write(JSON.stringify({ message: 'Forbidden' }));
 
-    expect(events).toEqual([{ type: 'error', data: { message: 'Forbidden' } }]);
+    expect(events).toEqual([
+      {
+        type: 'error',
+        data: { message: 'Forbidden' },
+        status: 403,
+        requestId: 'request-403',
+      },
+    ]);
   });
 
   it('leaves for setup when the 401 refresh answers with enrollment', async () => {
@@ -242,7 +255,7 @@ describe('createSSETransport', () => {
     const redirect = jest.spyOn(request, 'redirectIfTwoFactorSetupPayload').mockReturnValue(true);
     const dispatchTokenUpdated = jest
       .spyOn(request, 'dispatchTokenUpdatedEvent')
-      .mockImplementation(() => undefined);
+      .mockReturnValue(false);
     send();
     current().status = 401;
     current().write('Unauthorized');
@@ -264,7 +277,7 @@ describe('createSSETransport', () => {
       jest.spyOn(request, 'refreshToken').mockImplementation(refresh as never);
       const dispatchTokenUpdated = jest
         .spyOn(request, 'dispatchTokenUpdatedEvent')
-        .mockImplementation(() => undefined);
+        .mockReturnValue(false);
       send();
       current().status = 401;
       current().write('Unauthorized');
@@ -468,7 +481,7 @@ describe('createSSETransport().reconnectToStream', () => {
 
   it('reports a body that ends without the final frame after a 401 reattachment', async () => {
     jest.spyOn(request, 'refreshToken').mockResolvedValue({ token: 'token-2' } as never);
-    jest.spyOn(request, 'dispatchTokenUpdatedEvent').mockImplementation(() => undefined);
+    jest.spyOn(request, 'dispatchTokenUpdatedEvent').mockReturnValue(false);
     attach();
     current().status = 401;
     current().write('Unauthorized');
@@ -489,7 +502,7 @@ describe('createSSETransport().reconnectToStream', () => {
     jest.spyOn(request, 'refreshToken').mockResolvedValue({ token: 'token-2' } as never);
     const dispatchTokenUpdated = jest
       .spyOn(request, 'dispatchTokenUpdatedEvent')
-      .mockImplementation(() => undefined);
+      .mockReturnValue(false);
     attach();
     current().status = 401;
     current().write('Unauthorized');
@@ -510,7 +523,7 @@ describe('createSSETransport().reconnectToStream', () => {
     const refreshToken = jest
       .spyOn(request, 'refreshToken')
       .mockResolvedValue({ token: 'token-2' } as never);
-    jest.spyOn(request, 'dispatchTokenUpdatedEvent').mockImplementation(() => undefined);
+    jest.spyOn(request, 'dispatchTokenUpdatedEvent').mockReturnValue(false);
     attach();
 
     for (const _attempt of [1, 2]) {
@@ -571,7 +584,7 @@ describe('createSSETransport().reconnectToStream', () => {
     jest.spyOn(request, 'refreshToken').mockResolvedValue({ token: 'token-2' } as never);
     const dispatchTokenUpdated = jest
       .spyOn(request, 'dispatchTokenUpdatedEvent')
-      .mockImplementation(() => undefined);
+      .mockReturnValue(false);
     attach();
     current().status = 401;
     current().write('Unauthorized');

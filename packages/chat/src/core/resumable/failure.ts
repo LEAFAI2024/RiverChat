@@ -135,7 +135,11 @@ async function handleServedError(
  */
 export async function handleTransportFailure(
   ctx: TerminalContext,
-  { status: responseCode, data }: Pick<Extract<ChatEvent, { type: 'error' }>, 'status' | 'data'>,
+  {
+    status: responseCode,
+    data,
+    requestId,
+  }: Pick<Extract<ChatEvent, { type: 'error' }>, 'status' | 'data' | 'requestId'>,
 ): Promise<void> {
   const { sub, host } = ctx;
   const { run, generationCreatedAt } = sub;
@@ -166,6 +170,38 @@ export async function handleTransportFailure(
   // 404 → job completed & was cleaned up; messages are persisted in DB.
   if (responseCode === 404) {
     await recoverMissingStream(ctx);
+    return;
+  }
+
+  if (responseCode != null && responseCode >= 400 && responseCode < 500) {
+    const payload = typeof data === 'object' && data !== null ? data : undefined;
+    let codeValue: unknown;
+    if (payload && 'code' in payload) {
+      codeValue = payload.code;
+    } else if (payload && 'error_code' in payload) {
+      codeValue = payload.error_code;
+    }
+    const code =
+      typeof codeValue === 'string' && /^[A-Z0-9][A-Z0-9_.:-]{0,79}$/.test(codeValue)
+        ? codeValue
+        : undefined;
+    const safeRequestId =
+      typeof requestId === 'string' &&
+      requestId.length <= 128 &&
+      /^[A-Za-z0-9_.:-]+$/.test(requestId)
+        ? requestId
+        : undefined;
+    const details = [
+      `HTTP ${responseCode}`,
+      ...(code ? [`code=${code}`] : []),
+      ...(safeRequestId ? [`request_id=${safeRequestId}`] : []),
+    ].join('; ');
+    host.logger.warn('ResumableSSE', 'Generation request rejected', {
+      status: responseCode,
+      ...(code && { code }),
+      ...(safeRequestId && { requestId: safeRequestId }),
+    });
+    await handleServedError(ctx, `Generation request rejected (${details}).`);
     return;
   }
 

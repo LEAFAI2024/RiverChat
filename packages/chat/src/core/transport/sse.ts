@@ -18,6 +18,13 @@ const jsonHeaders = (token?: string) => ({
   Authorization: `Bearer ${token}`,
 });
 
+const getSafeRequestId = (value: string | null | undefined): string | undefined => {
+  const requestId = value?.trim();
+  return requestId && requestId.length <= 128 && /^[A-Za-z0-9_.:-]+$/.test(requestId)
+    ? requestId
+    : undefined;
+};
+
 /** Parses one `message` event and emits it normalized; a frame that is not JSON is skipped. */
 const emitFrame = (onEvent: EventCallback) => (e: MessageEvent) => {
   let frame: ChatFrame;
@@ -135,14 +142,14 @@ export function createSSETransport({ token }: { token?: string }): ChatTransport
           }
         }
 
-        let data: ChatErrorData | null | undefined;
-        try {
-          data = JSON.parse(e.data);
-        } catch (error) {
-          console.error(error);
-          console.log(e);
-        }
-        onEvent({ type: 'error', data });
+        const data = parseErrorBody(e.data, e.responseCode);
+        const requestId = getSafeRequestId(sse.xhr?.getResponseHeader('X-Request-Id'));
+        onEvent({
+          type: 'error',
+          data,
+          ...(e.responseCode != null && { status: e.responseCode }),
+          ...(requestId && { requestId }),
+        });
       });
 
       sse.addEventListener('cancel', () => {
@@ -217,10 +224,12 @@ export function createSSETransport({ token }: { token?: string }): ChatTransport
             return;
           }
         }
+        const requestId = getSafeRequestId(sse.xhr?.getResponseHeader('X-Request-Id'));
         dispatch({
           type: 'error',
           status: e.responseCode,
           data: parseErrorBody(e.data, e.responseCode),
+          ...(requestId && { requestId }),
         });
       });
 

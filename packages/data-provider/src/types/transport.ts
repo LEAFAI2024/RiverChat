@@ -170,6 +170,8 @@ export type ChatErrorData =
   | {
       text?: string;
       message?: string;
+      code?: string;
+      error_code?: string;
       /** `true` from `sendError` once headers are sent, else the reason. */
       error?: boolean | string | { message?: string };
       generationProtocolVersion?: number;
@@ -230,11 +232,12 @@ export type ChatEvent =
   | { type: 'text'; data: ChatTextFrame }
   /**
    * AI SDK: `error`. `data` is `undefined` when the error body was not JSON.
-   * `status` is set by `reconnectToStream` only: the HTTP status of a failed
-   * connection, `0` when it dropped (including a cancel the caller did not
-   * issue), and absent for an error event the server wrote into the stream.
+   * `status` is the HTTP status of a failed send or reconnect connection, `0`
+   * when it dropped (including a cancel the caller did not issue), and absent
+   * for an error event the server wrote into the stream. `requestId` is the
+   * validated server correlation ID when the response exposes one.
    */
-  | { type: 'error'; data?: ChatErrorData | null; status?: number }
+  | { type: 'error'; data?: ChatErrorData | null; status?: number; requestId?: string }
   /** AI SDK: `abort`. The caller closed a stream that was still open. */
   | { type: 'abort' };
 
