@@ -530,7 +530,7 @@ export function createUserMethods(
         .limit(limit + 1)
         .lean<
           Array<{
-            _id: Types.ObjectId;
+            _id: mongoose.Types.ObjectId;
             provider: string;
             idOnTheSource?: string;
             tenantId?: string;
@@ -554,7 +554,7 @@ export function createUserMethods(
         : await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, async () =>
             User.find({ provider: 'leaf', idOnTheSource: { $in: leafUserIds } })
               .select('_id idOnTheSource')
-              .lean<Array<{ _id: Types.ObjectId; idOnTheSource?: string }>>(),
+              .lean<Array<{ _id: mongoose.Types.ObjectId; idOnTheSource?: string }>>(),
           );
     const accountsByLeafId = new Map<string, Set<string>>();
     for (const account of otherAccounts) {

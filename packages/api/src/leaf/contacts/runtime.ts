@@ -3,6 +3,7 @@ import type { TenantLeafDirectoryPage } from '@librechat/data-schemas';
 import type { Request, Router } from 'express';
 import type { Pool } from 'pg';
 import type { LeafFoundation } from '../foundation/service';
+import type { NativeLeafUser } from '../login/provision';
 import type { AuthContext } from '../foundation/types';
 import type { LeafLoginBridge } from '../login/bridge';
 import type { ContactProfileReader } from './profiles';
