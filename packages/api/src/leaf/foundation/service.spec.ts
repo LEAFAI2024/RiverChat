@@ -68,7 +68,13 @@ describe('LeafFoundation project directory authorization', () => {
         return { rows: rows as Row[], rowCount: rows.length };
       },
     );
-    const connection: SqlConnection = { query, release: jest.fn() };
+    const connection: SqlConnection = {
+      async query<Row extends object = object>(sql: string, values?: SqlValue[]) {
+        const result = await query(sql, values);
+        return { ...result, rows: result.rows as Row[] };
+      },
+      release: jest.fn(),
+    };
     const pool: SqlPool = { connect: async () => connection };
     const getUserAccess =
       input.accessCalls ??
@@ -227,7 +233,13 @@ describe('LeafFoundation project directory authorization', () => {
       const rows = lookupCount === 1 ? [identity] : [];
       return { rows: rows as Row[], rowCount: rows.length };
     });
-    const connection: SqlConnection = { query, release: jest.fn() };
+    const connection: SqlConnection = {
+      async query<Row extends object = object>(sql: string) {
+        const result = await query(sql);
+        return { ...result, rows: result.rows as Row[] };
+      },
+      release: jest.fn(),
+    };
     const foundation = new LeafFoundation({
       pool: { connect: async () => connection },
       accessClient: {

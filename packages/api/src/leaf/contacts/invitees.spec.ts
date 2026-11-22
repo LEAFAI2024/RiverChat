@@ -62,7 +62,7 @@ function page<T extends { riverUserId: string }>(
     items,
     coverage,
     hasMore,
-    nextRiverUserId: hasMore ? (items.at(-1)?.riverUserId ?? null) : null,
+    nextRiverUserId: hasMore ? (items[items.length - 1]?.riverUserId ?? null) : null,
   };
 }
 

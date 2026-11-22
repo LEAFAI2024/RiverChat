@@ -387,7 +387,7 @@ export function createProjectInviteeRouter(options: ProjectInviteeHttpOptions): 
       const items = resolvedItems.filter((item): item is ProjectInvitee => item !== undefined);
 
       await authorizeCurrent();
-      const lastCandidate = pageCandidates.at(-1);
+      const lastCandidate = pageCandidates[pageCandidates.length - 1];
       if (hasMore && !lastCandidate) throw new FoundationError('CONTACTS_DIRECTORY_PAGE_INVALID');
       const response: ProjectInviteePage = {
         groupId,
