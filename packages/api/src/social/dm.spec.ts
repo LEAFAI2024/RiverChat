@@ -24,11 +24,33 @@ function setup() {
   const getAgentTenantId = jest.fn().mockResolvedValue('tenant-1');
   const agents = [
     { id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' },
+    { id: 'agent_staff_colon', name: 'Staff Agent:', tenantId: 'tenant-1' },
+    { id: 'agent_staff_colon_hello', name: 'Staff Agent: Hello', tenantId: 'tenant-1' },
+    { id: 'agent_staff_assistant', name: 'Staff Agent Assistant', tenantId: 'tenant-1' },
+    { id: 'agent_staff_time', name: 'Staff Agent 請在14', tenantId: 'tenant-1' },
+    { id: 'agent_staff_url', name: 'Staff Agent 請查 https', tenantId: 'tenant-1' },
+    { id: 'agent_staff_chinese_colon', name: 'Staff Agent 請注意', tenantId: 'tenant-1' },
     { id: 'agent_operating', name: 'Operating Agent', tenantId: 'tenant-1' },
+    { id: 'agent_to_agent', name: 'To Agent', tenantId: 'tenant-1' },
+    { id: 'agent_agent', name: 'Agent', tenantId: 'tenant-1' },
+    { id: 'agent_given_agent', name: '給Agent', tenantId: 'tenant-1' },
+    { id: 'agent_given_space_agent', name: '給 Agent', tenantId: 'tenant-1' },
+    { id: 'agent_give_space_agent', name: '给 Agent', tenantId: 'tenant-1' },
+    { id: 'agent_research_development', name: 'Research and Development', tenantId: 'tenant-1' },
+    { id: 'agent_research', name: 'Research', tenantId: 'tenant-1' },
+    { id: 'agent_development', name: 'Development', tenantId: 'tenant-1' },
+    { id: 'agent_chinese_full', name: '研和發', tenantId: 'tenant-1' },
+    { id: 'agent_chinese_research', name: '研', tenantId: 'tenant-1' },
+    { id: 'agent_chinese_development', name: '發', tenantId: 'tenant-1' },
+    { id: 'agent_tony', name: 'Tony', tenantId: 'tenant-1' },
+    { id: 'agent_tommy', name: 'Tommy', tenantId: 'tenant-1' },
+    { id: 'agent_toby', name: 'Toby', tenantId: 'tenant-1' },
   ];
   const findAgentsByName = jest
     .fn()
-    .mockImplementation(async (name) => agents.filter((agent) => agent.name === name));
+    .mockImplementation(async (name) =>
+      agents.filter((agent) => agent.name.toLowerCase() === name.toLowerCase()),
+    );
   const claim = jest.fn().mockResolvedValue({ claimed: true });
   const initializeModel = jest.fn((_req, res) => res.sendStatus(204));
   const app = express();
@@ -104,14 +126,305 @@ it('sends literal body once, persists status, never initializes a model', async 
   ]);
   expect(s.initializeModel).not.toHaveBeenCalled();
 });
+it('routes inline #DM commands, including lowercase recipient names, before model discovery', async () => {
+  const s = setup();
+  const text = '你幫我傳#DM給staff agent 請他幫忙計算3+90 然後請他計算後回覆信息給你';
+  expect(parseDirectMessage(text)).toEqual({
+    kind: 'dm',
+    candidates: [
+      {
+        recipientNames: ['staff agent'],
+        text: '請他幫忙計算3+90 然後請他計算後回覆信息給你',
+        sendable: true,
+      },
+    ],
+  });
+
+  const response = await request(s.app)
+    .post('/')
+    .send({ ...body, text });
+
+  expect(response.status).toBe(200);
+  expect(s.findAgentsByName).toHaveBeenCalledWith('staff agent');
+  expect(s.send).toHaveBeenCalledTimes(1);
+  expect(s.send).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ recipientAgentId: 'agent_staff' }),
+  );
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
+it.each([
+  ['請你幫我傳#DM給staff agent 請他回覆', 'agent_staff', '請他回覆'],
+  ['帮我发#DM给staff agent请他回复', 'agent_staff', '请他回复'],
+  ['#DM@staff agent hello', 'agent_staff', 'hello'],
+  ['#DM @Staff Agent: hello', 'agent_staff', 'hello'],
+])(
+  'routes an explicit single-recipient DM form before model discovery: %s',
+  async (text, recipientAgentId, messageText) => {
+    const s = setup();
+    const response = await request(s.app)
+      .post('/')
+      .send({ ...body, text });
+    expect(response.status).toBe(200);
+    expect(s.send).toHaveBeenCalledTimes(1);
+    expect(s.send).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ recipientAgentId, text: messageText }),
+    );
+    expect(s.initializeModel).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  ['#DM Staff Agent: 請幫忙', '請幫忙'],
+  ['#DM Staff Agent: please review', 'please review'],
+])('uses the colon as the recipient/body boundary: %s', async (text, messageText) => {
+  const s = setup();
+  const response = await request(s.app)
+    .post('/')
+    .send({ ...body, text });
+  expect(response.status).toBe(200);
+  expect(s.findAgentsByName).toHaveBeenCalledWith('Staff Agent');
+  expect(s.findAgentsByName).not.toHaveBeenCalledWith('Staff Agent:');
+  expect(s.send).toHaveBeenCalledTimes(1);
+  expect(s.send).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ recipientAgentId: 'agent_staff', text: messageText }),
+  );
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
+it('uses the first-line colon as the boundary even if the whole line matches another Agent', async () => {
+  const s = setup();
+  const response = await request(s.app)
+    .post('/')
+    .send({ ...body, text: '#DM Staff Agent: Hello\nWorld' });
+  expect(response.status).toBe(200);
+  expect(s.findAgentsByName).toHaveBeenCalledWith('Staff Agent');
+  expect(s.findAgentsByName).not.toHaveBeenCalledWith('Staff Agent: Hello');
+  expect(s.send).toHaveBeenCalledTimes(1);
+  expect(s.send).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ recipientAgentId: 'agent_staff', text: 'Hello\nWorld' }),
+  );
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
+it('keeps all following lines in the body when only the colon recipient resolves', async () => {
+  const s = setup();
+  s.findAgentsByName.mockImplementation(async (name) =>
+    name === 'Staff Agent'
+      ? [{ id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' }]
+      : [],
+  );
+  const response = await request(s.app)
+    .post('/')
+    .send({ ...body, text: '#DM Staff Agent: Hello\nWorld' });
+  expect(response.status).toBe(200);
+  expect(s.send).toHaveBeenCalledTimes(1);
+  expect(s.send).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ recipientAgentId: 'agent_staff', text: 'Hello\nWorld' }),
+  );
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
+it('does not reinterpret the whole first line as a colon-containing Agent name', async () => {
+  const s = setup();
+  s.findAgentsByName.mockImplementation(async (name) =>
+    name === 'Staff Agent: Hello'
+      ? [{ id: 'agent_staff_colon_hello', name: 'Staff Agent: Hello', tenantId: 'tenant-1' }]
+      : [],
+  );
+  expect(parseDirectMessage('#DM Staff Agent: Hello\nWorld')).toEqual({
+    kind: 'dm',
+    candidates: [{ recipientNames: ['Staff Agent'], text: 'Hello\nWorld', sendable: true }],
+  });
+  const response = await request(s.app)
+    .post('/')
+    .send({ ...body, text: '#DM Staff Agent: Hello\nWorld' });
+  expect(response.status).toBe(403);
+  expect(response.body).toEqual({ code: 'SOCIAL_AGENT_DM_UNAUTHORIZED' });
+  expect(s.findAgentsByName).toHaveBeenCalledWith('Staff Agent');
+  expect(s.findAgentsByName).not.toHaveBeenCalledWith('Staff Agent: Hello');
+  expect(s.send).not.toHaveBeenCalled();
+  expect(s.saveUserMessage).not.toHaveBeenCalled();
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
+it.each([
+  ['#DM Staff Agent 請在14:30回覆', 'Staff Agent 請在14'],
+  ['#DM Staff Agent 請查 https://example.com', 'Staff Agent 請查 https'],
+  ['#DM Staff Agent 請注意：明天', 'Staff Agent 請注意'],
+])(
+  'rejects a body punctuation collision with a saved Agent name: %s',
+  async (text, collisionName) => {
+    const s = setup();
+    const response = await request(s.app)
+      .post('/')
+      .send({ ...body, text });
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ code: 'AMBIGUOUS_DM_RECIPIENT' });
+    expect(s.findAgentsByName).toHaveBeenCalledWith(collisionName);
+    expect(s.send).not.toHaveBeenCalled();
+    expect(s.saveUserMessage).not.toHaveBeenCalled();
+    expect(s.saveStatus).not.toHaveBeenCalled();
+    expect(s.claim).not.toHaveBeenCalled();
+    expect(s.initializeModel).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  ['請在14:30回覆', '#DM Staff Agent 請在14:30回覆'],
+  ['請查 https://example.com', '#DM Staff Agent 請查 https://example.com'],
+  ['請注意：明天', '#DM Staff Agent 請注意：明天'],
+])(
+  'preserves the complete inline body when punctuation is not a recipient match: %s',
+  async (messageText, text) => {
+    const s = setup();
+    s.findAgentsByName.mockImplementation(async (name) =>
+      name === 'Staff Agent'
+        ? [{ id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' }]
+        : [],
+    );
+    const response = await request(s.app)
+      .post('/')
+      .send({ ...body, text });
+    expect(response.status).toBe(200);
+    expect(s.send).toHaveBeenCalledTimes(1);
+    expect(s.send).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ recipientAgentId: 'agent_staff', text: messageText }),
+    );
+    expect(s.initializeModel).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  ['#DM To Agent: hello', 'Agent', 'agent_agent', 'To Agent'],
+  ['#DM給Agent: hello', 'Agent', 'agent_agent', '給Agent'],
+  ['#DM给 Agent: hello', 'Agent', 'agent_agent', '给 Agent'],
+])(
+  'treats a plain recipient prefix as syntax, independent of saved names: %s',
+  async (text, recipientName, recipientId, literalName) => {
+    const s = setup();
+    const response = await request(s.app)
+      .post('/')
+      .send({ ...body, text });
+    expect(response.status).toBe(200);
+    expect(s.findAgentsByName).toHaveBeenCalledWith(recipientName);
+    expect(s.findAgentsByName).not.toHaveBeenCalledWith(literalName);
+    expect(s.send).toHaveBeenCalledTimes(1);
+    expect(s.send).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ recipientAgentId: recipientId, text: 'hello' }),
+    );
+    expect(s.initializeModel).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  ['#DM@To Agent: hello', 'To Agent', 'agent_to_agent', 'Agent'],
+  ['#DM@給Agent: hello', '給Agent', 'agent_given_agent', 'Agent'],
+  ['#DM@给 Agent: hello', '给 Agent', 'agent_give_space_agent', 'Agent'],
+])(
+  'treats @ as an exact saved Agent name: %s',
+  async (text, literalName, recipientId, prefixName) => {
+    const s = setup();
+    const response = await request(s.app)
+      .post('/')
+      .send({ ...body, text });
+    expect(response.status).toBe(200);
+    expect(s.findAgentsByName).toHaveBeenCalledWith(literalName);
+    expect(s.findAgentsByName).not.toHaveBeenCalledWith(prefixName);
+    expect(s.send).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ recipientAgentId: recipientId, text: 'hello' }),
+    );
+    expect(s.initializeModel).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  ['#DM To Agent: hello', 'To Agent', 'Agent'],
+  ['#DM給Agent: hello', '給Agent', 'Agent'],
+  ['#DM给 Agent: hello', '给 Agent', 'Agent'],
+])(
+  'does not send when only the literal-prefixed name exists: %s',
+  async (text, literalName, recipientName) => {
+    const s = setup();
+    s.findAgentsByName.mockImplementation(async (name) =>
+      name === literalName
+        ? [{ id: 'wrong_literal_match', name: literalName, tenantId: 'tenant-1' }]
+        : [],
+    );
+    expect(parseDirectMessage(text)).toEqual({
+      kind: 'dm',
+      candidates: [{ recipientNames: [recipientName], text: 'hello', sendable: true }],
+    });
+    const response = await request(s.app)
+      .post('/')
+      .send({ ...body, text });
+    expect(response.status).toBe(403);
+    expect(response.body).toEqual({ code: 'SOCIAL_AGENT_DM_UNAUTHORIZED' });
+    expect(s.findAgentsByName).toHaveBeenCalledWith(recipientName);
+    expect(s.findAgentsByName).not.toHaveBeenCalledWith(literalName);
+    expect(s.send).not.toHaveBeenCalled();
+    expect(s.saveUserMessage).not.toHaveBeenCalled();
+    expect(s.initializeModel).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  ['#DM Tony\nHello', 'Tony', 'Hello'],
+  ['#DM Tony: hello', 'Tony', 'hello'],
+  ['#DM Tommy: hello', 'Tommy', 'hello'],
+  ['#DM Toby: hello', 'Toby', 'hello'],
+  ['#DM to Tony\nHello', 'Tony', 'Hello'],
+])('preserves recipient names that begin with "To": %s', (text, recipientAgentName, message) => {
+  const parsed = parseDirectMessage(text);
+  expect(parsed.kind).toBe('dm');
+  if (parsed.kind !== 'dm') return;
+  expect(parsed.candidates).toContainEqual({
+    recipientNames: [recipientAgentName],
+    text: message,
+    sendable: true,
+  });
+});
+it('uses an explicit separator for an Agent name containing Agent and Assistant', async () => {
+  const s = setup();
+  const response = await request(s.app)
+    .post('/')
+    .send({ ...body, text: '#DM給Staff Agent Assistant: hello' });
+  expect(response.status).toBe(200);
+  expect(s.findAgentsByName).toHaveBeenCalledWith('Staff Agent Assistant');
+  expect(s.send).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ recipientAgentId: 'agent_staff_assistant', text: 'hello' }),
+  );
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
+it('uses an explicit @ separator for an Agent name containing Agent and Assistant', async () => {
+  const s = setup();
+  const response = await request(s.app)
+    .post('/')
+    .send({ ...body, text: '#DM@Staff Agent Assistant: hello' });
+  expect(response.status).toBe(200);
+  expect(s.findAgentsByName).toHaveBeenCalledWith('Staff Agent Assistant');
+  expect(s.send).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ recipientAgentId: 'agent_staff_assistant', text: 'hello' }),
+  );
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
 it('sends the exact natural-language body once to both named Agents without model or Hub tools', async () => {
   const s = setup();
   const text = '請你幫我聯絡 Staff Agent 跟 Operating Agent。要特別注意這兩天來的抱怨。';
   const parsed = parseDirectMessage(text);
   expect(parsed).toEqual({
     kind: 'dm',
-    recipientAgentNames: ['Staff Agent', 'Operating Agent'],
-    text: '要特別注意這兩天來的抱怨。',
+    candidates: [
+      {
+        recipientNames: ['Staff Agent 跟 Operating Agent'],
+        text: '要特別注意這兩天來的抱怨。',
+        sendable: true,
+      },
+      {
+        recipientNames: ['Staff Agent', 'Operating Agent'],
+        text: '要特別注意這兩天來的抱怨。',
+        sendable: true,
+      },
+    ],
   });
 
   const response = await request(s.app)
@@ -131,7 +444,11 @@ it('sends the exact natural-language body once to both named Agents without mode
       text: '要特別注意這兩天來的抱怨。',
     }),
   ]);
-  expect(s.findAgentsByName.mock.calls).toEqual([['Staff Agent'], ['Operating Agent']]);
+  expect(s.findAgentsByName.mock.calls).toEqual([
+    ['Staff Agent 跟 Operating Agent'],
+    ['Staff Agent'],
+    ['Operating Agent'],
+  ]);
   expect(s.saveUserMessage).toHaveBeenCalledTimes(1);
   expect(s.statuses).toHaveLength(2);
   expect(s.statuses.map((status) => (status.socialDelivery as { state: string }).state)).toEqual([
@@ -148,8 +465,18 @@ it('extracts the message body from the explicit DirectMessage instruction form',
     ),
   ).toEqual({
     kind: 'dm',
-    recipientAgentNames: ['Staff Agent', 'Operating Agent'],
-    text: '請特別注意這兩天來的抱怨。',
+    candidates: [
+      {
+        recipientNames: ['Staff Agent 和 Operating Agent'],
+        text: '請特別注意這兩天來的抱怨。',
+        sendable: true,
+      },
+      {
+        recipientNames: ['Staff Agent', 'Operating Agent'],
+        text: '請特別注意這兩天來的抱怨。',
+        sendable: true,
+      },
+    ],
   });
 });
 it('does not send to any Agent if one recipient is unresolved', async () => {
@@ -213,21 +540,32 @@ it('treats an incoming Agent message starting with #DM as content, without sendi
   expect(s.initializeModel).toHaveBeenCalledTimes(1);
   expect(s.send).not.toHaveBeenCalled();
 });
-it.each(['#DM', '#DM Staff Agent', '#DM Staff Agent\n', '#DM Staff Agent\n' + 'x'.repeat(4097)])(
-  'rejects malformed command without model or send: %s',
-  async (text) => {
-    const s = setup();
-    expect(
-      (
-        await request(s.app)
-          .post('/')
-          .send({ ...body, text })
-      ).status,
-    ).toBe(400);
-    expect(s.initializeModel).not.toHaveBeenCalled();
-    expect(s.send).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  '#DM',
+  '#DM Staff Agent',
+  '#DM Staff Agent\n',
+  '#DM給staff agent',
+  '#DM Staff Agent and Operating Agent hello',
+  '#DM給staff agent和operating agent請他回覆',
+  '#DM@',
+  '#DM@staff agent',
+  '#DM給Staff Agent Assistant hello',
+  '#DM@Staff Agent Assistant hello',
+  '#DM@staff agent and operating agent hello',
+  '帮我发#DM给staff agent',
+  '#DM Staff Agent\n' + 'x'.repeat(4097),
+])('rejects malformed command without model or send: %s', async (text) => {
+  const s = setup();
+  expect(
+    (
+      await request(s.app)
+        .post('/')
+        .send({ ...body, text })
+    ).status,
+  ).toBe(400);
+  expect(s.initializeModel).not.toHaveBeenCalled();
+  expect(s.send).not.toHaveBeenCalled();
+});
 it('rejects denied permissions before persistence/send', async () => {
   const s = setup();
   s.authorize.mockResolvedValue(false);
@@ -313,12 +651,104 @@ it('does not persist or send when the recipient belongs to another tenant', asyn
 });
 it('does not treat quoted/embedded #DM as a command', () => {
   expect(parseDirectMessage('please explain #DM')).toEqual({ kind: 'chat' });
+  expect(parseDirectMessage('說明#DM是什麼')).toEqual({ kind: 'chat' });
+});
+it.each(['#DM 研和發: hello', '#DM Research and Development: hello'])(
+  'rejects a full-name versus split-name recipient ambiguity: %s',
+  async (text) => {
+    const s = setup();
+    const response = await request(s.app)
+      .post('/')
+      .send({ ...body, text });
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ code: 'AMBIGUOUS_DM_RECIPIENT' });
+    expect(s.send).not.toHaveBeenCalled();
+    expect(s.saveUserMessage).not.toHaveBeenCalled();
+    expect(s.saveStatus).not.toHaveBeenCalled();
+    expect(s.claim).not.toHaveBeenCalled();
+    expect(s.initializeModel).not.toHaveBeenCalled();
+  },
+);
+it('resolves a connector-containing Agent name when no split recipients exist', async () => {
+  const s = setup();
+  s.findAgentsByName.mockImplementation(async (name) =>
+    name === 'Research and Development'
+      ? [
+          {
+            id: 'agent_research_development',
+            name: 'Research and Development',
+            tenantId: 'tenant-1',
+          },
+        ]
+      : [],
+  );
+  const response = await request(s.app)
+    .post('/')
+    .send({ ...body, text: '#DM Research and Development: hello' });
+  expect(response.status).toBe(200);
+  expect(s.send).toHaveBeenCalledTimes(1);
+  expect(s.send).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ recipientAgentId: 'agent_research_development', text: 'hello' }),
+  );
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
+it.each([
+  '請你幫我用#DM給 Staff Agent: hello',
+  '請用 #DM 給 Staff Agent: hello',
+  '麻煩幫我傳#DM給 Staff Agent: hello',
+  '請透過 #DM 給 Staff Agent: hello',
+  '請通過 #DM 發送給 Staff Agent: hello',
+  'Please send via #DM to Staff Agent: hello',
+])('blocks an explicit but noncanonical #DM request before model discovery: %s', async (text) => {
+  const s = setup();
+  const response = await request(s.app)
+    .post('/')
+    .send({ ...body, text });
+  expect(response.status).toBe(400);
+  expect(response.body).toEqual({ code: 'INVALID_DM_COMMAND' });
+  expect(s.send).not.toHaveBeenCalled();
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
+it('keeps ordinary discussion of #DM on the existing chat path', async () => {
+  const s = setup();
+  const response = await request(s.app)
+    .post('/')
+    .send({ ...body, text: '說明#DM是什麼' });
+  expect(response.status).toBe(204);
+  expect(s.initializeModel).toHaveBeenCalledTimes(1);
+  expect(s.send).not.toHaveBeenCalled();
 });
 it('accepts multiple exact recipients in the #DM header', () => {
   expect(parseDirectMessage('#DM Staff Agent 跟 Operating Agent\nHello')).toEqual({
     kind: 'dm',
-    recipientAgentNames: ['Staff Agent', 'Operating Agent'],
-    text: 'Hello',
+    candidates: [
+      {
+        recipientNames: ['Staff Agent 跟 Operating Agent'],
+        text: 'Hello',
+        sendable: true,
+      },
+      { recipientNames: ['Staff Agent', 'Operating Agent'], text: 'Hello', sendable: true },
+    ],
+  });
+});
+it('accepts multiple recipients in the inline #DM form', () => {
+  expect(
+    parseDirectMessage('#DM給Staff Agent 和 Operating Agent 請特別注意這兩天的抱怨。'),
+  ).toEqual({
+    kind: 'dm',
+    candidates: [
+      {
+        recipientNames: ['Staff Agent 和 Operating Agent'],
+        text: '請特別注意這兩天的抱怨。',
+        sendable: true,
+      },
+      {
+        recipientNames: ['Staff Agent', 'Operating Agent'],
+        text: '請特別注意這兩天的抱怨。',
+        sendable: true,
+      },
+    ],
   });
 });
 

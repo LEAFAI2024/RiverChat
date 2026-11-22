@@ -74,6 +74,10 @@ function authorizeAgentResource(req, agentId, requiredPermission) {
   });
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * Replay the paused turn's graph-determining config onto a resume request BEFORE the
  * rest of the chain (PII filter, agent-access, buildEndpointOption) reads it. The client
@@ -121,7 +125,10 @@ router.use(
     tenantId: getConfiguredSocialTenantId(process.env),
     findAgentsByName: (name) =>
       getAgents(
-        { name, tenantId: getConfiguredSocialTenantId(process.env) },
+        {
+          name: new RegExp(`^${escapeRegExp(name)}$`, 'i'),
+          tenantId: getConfiguredSocialTenantId(process.env),
+        },
         { id: 1, name: 1, tenantId: 1 },
       ),
     getAgentTenantId: async (id) => {

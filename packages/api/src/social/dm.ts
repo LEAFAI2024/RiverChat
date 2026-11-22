@@ -33,42 +33,207 @@ type Message = {
   };
 };
 
-/** A command header occupies its own line; names may contain spaces. */
-export function parseDirectMessage(
-  text: unknown,
-):
+/** Names may contain spaces; #DM commands can use a header line or inline instruction. */
+export function parseDirectMessage(text: unknown):
   | { kind: 'chat' }
   | { kind: 'invalid' }
-  | { kind: 'dm'; recipientAgentNames: string[]; text: string } {
+  | {
+      kind: 'dm';
+      candidates: Array<{ recipientNames: string[]; text: string; sendable: boolean }>;
+    } {
   if (typeof text !== 'string') return { kind: 'chat' };
 
-  const parseRecipients = (value: string): string[] | undefined => {
-    const names = value
-      .split(/\s*(?:,|，|、|&|\band\b|和|與|及|跟)\s*/i)
-      .map((name) => name.trim());
-    if (
-      names.length === 0 ||
-      names.some((name) => !name) ||
-      new Set(names.map((name) => name.toLocaleLowerCase())).size !== names.length
-    ) {
-      return undefined;
+  const parseRecipientCandidates = (
+    value: string,
+    messageText: string,
+    isLiteralMention: boolean,
+    sendable: boolean,
+  ): Array<{ recipientNames: string[]; text: string; sendable: boolean }> => {
+    const completeName = value.trim();
+    if (!completeName || !messageText.trim()) return [];
+    let nameVariants = [completeName];
+    if (!isLiteralMention) {
+      // Plain prefixes are syntax, not database-dependent name alternatives; use @ for literal names.
+      const englishPrefix = /^to[ \t]+(.+)$/iu.exec(completeName);
+      const chinesePrefix = /^(?:給|给)[ \t]*(.+)$/u.exec(completeName);
+      const strippedPrefix = englishPrefix?.[1]?.trim() ?? chinesePrefix?.[1]?.trim();
+      if (strippedPrefix) nameVariants = [strippedPrefix];
     }
-    return names;
+    const candidates: Array<{ recipientNames: string[]; text: string; sendable: boolean }> = [];
+    for (const name of new Set(nameVariants)) {
+      const splitNames = name
+        .split(/\s*(?:,|，|、|&|\band\b|和|與|及|跟)\s*/i)
+        .map((part) => part.trim());
+      const recipientNameGroups = [[name]];
+      if (
+        splitNames.length > 1 &&
+        splitNames.every(Boolean) &&
+        new Set(splitNames.map((part) => part.toLocaleLowerCase())).size === splitNames.length
+      ) {
+        recipientNameGroups.push(splitNames);
+      }
+      for (const recipientNames of recipientNameGroups) {
+        candidates.push({ recipientNames, text: messageText, sendable });
+      }
+    }
+    return candidates;
   };
 
-  if (/^#DM(?:\s|$)/i.test(text)) {
-    const match = /^#DM[ \t]+([^\r\n]+)\r?\n([\s\S]+)$/i.exec(text);
-    const recipientAgentNames = match && parseRecipients(match[1]);
-    if (
-      !match ||
-      !recipientAgentNames ||
-      !match[2].trim() ||
-      Buffer.byteLength(match[2], 'utf8') > 4096
-    ) {
+  const dmCommand =
+    /^\s*(?:(?:(?:請|请)?(?:你|您)?|(?:你|您)?(?:請|请)?)(?:幫我|帮我)?(?:傳(?:送)?(?:訊息|消息)?|传(?:送)?(?:訊息|消息)?|發送|发送|發|发|聯絡|联络)[ \t]*)?#DM([\s\S]*)$/iu.exec(
+      text,
+    );
+  if (dmCommand) {
+    const rawBody = dmCommand[1].trimStart();
+    const isLiteralMention = rawBody.startsWith('@');
+    const commandBody = isLiteralMention ? rawBody.slice(1) : rawBody;
+    const newlineIndex = commandBody.indexOf('\n');
+    const candidates: Array<{ recipientNames: string[]; text: string; sendable: boolean }> = [];
+    let primaryBodyOversized = false;
+    let primaryBoundaryInvalid = false;
+    const addBoundary = (header: string, messageText: string, sendable: boolean) => {
+      if (sendable && (!header.trim() || !messageText.trim())) {
+        primaryBoundaryInvalid = true;
+        return;
+      }
+      if (sendable && Buffer.byteLength(messageText, 'utf8') > 4096) {
+        primaryBodyOversized = true;
+        return;
+      }
+      candidates.push(...parseRecipientCandidates(header, messageText, isLiteralMention, sendable));
+    };
+
+    if (newlineIndex >= 0) {
+      const firstLine = commandBody.slice(0, newlineIndex).replace(/\r$/, '');
+      const followingLines = commandBody.slice(newlineIndex + 1);
+      const lineColonIndexes = [...firstLine.matchAll(/[:：]/gu)].map((match) => match.index!);
+      if (lineColonIndexes.length === 0) {
+        addBoundary(firstLine, followingLines, true);
+      } else {
+        const [firstColonIndex, ...laterColonIndexes] = lineColonIndexes;
+        const colonBody = firstLine.slice(firstColonIndex + 1).trimStart();
+        const bodyWithFollowingLines = colonBody
+          ? `${colonBody}\n${followingLines}`
+          : followingLines;
+        addBoundary(firstLine.slice(0, firstColonIndex), bodyWithFollowingLines, true);
+        for (const colonIndex of laterColonIndexes) {
+          const laterColonBody = firstLine.slice(colonIndex + 1).trimStart();
+          addBoundary(
+            firstLine.slice(0, colonIndex),
+            laterColonBody ? `${laterColonBody}\n${followingLines}` : followingLines,
+            false,
+          );
+        }
+      }
+    } else {
+      const colonIndexes: number[] = [];
+      for (let index = 0; index < commandBody.length; index++) {
+        if (commandBody[index] === ':' || commandBody[index] === '：') colonIndexes.push(index);
+      }
+      const instructionBoundaryPattern =
+        /[ \t]+(?=(?:請|请|麻煩|麻烦|幫|帮|要|告訴|告诉|通知|計算|计算|回覆|回复|please\b|ask\b|tell\b|calculate\b))/giu;
+      const instructionMatch = instructionBoundaryPattern.exec(commandBody);
+      const mentionRoleMatch = isLiteralMention
+        ? /^(.+?\b(?:agent|assistant))[ \t]+([\s\S]+)$/iu.exec(commandBody)
+        : undefined;
+      const roleInstructionMatch = isLiteralMention
+        ? undefined
+        : /^(.+?\b(?:agent|assistant))((?:請|请|麻煩|麻烦|幫|帮|通知|計算|计算|回覆|回复|please\b|ask\b|tell\b|calculate\b)[\s\S]+)$/iu.exec(
+            commandBody,
+          );
+      const instructionIndex = instructionMatch?.index;
+      const roleBoundaryMatch = isLiteralMention ? mentionRoleMatch : roleInstructionMatch;
+      const roleBoundaryNameCount =
+        roleBoundaryMatch?.[1].match(/\b(?:agent|assistant)\b/giu)?.length ?? 0;
+      const roleInstructionIndex =
+        roleBoundaryMatch && roleBoundaryNameCount === 1 ? roleBoundaryMatch[1].length : undefined;
+      let inlineIndex = instructionIndex ?? roleInstructionIndex;
+      if (instructionIndex != null && roleInstructionIndex != null) {
+        inlineIndex = Math.min(instructionIndex, roleInstructionIndex);
+      }
+      const firstColonIndex = colonIndexes[0];
+      const mentionColonEndsRole =
+        isLiteralMention &&
+        firstColonIndex != null &&
+        /\b(?:agent|assistant)[ \t]*$/iu.test(commandBody.slice(0, firstColonIndex));
+
+      if (
+        isLiteralMention &&
+        firstColonIndex != null &&
+        (inlineIndex == null || firstColonIndex < inlineIndex || mentionColonEndsRole)
+      ) {
+        addBoundary(
+          commandBody.slice(0, firstColonIndex),
+          commandBody.slice(firstColonIndex + 1).trimStart(),
+          true,
+        );
+        for (const colonIndex of colonIndexes.slice(1)) {
+          addBoundary(
+            commandBody.slice(0, colonIndex),
+            commandBody.slice(colonIndex + 1).trimStart(),
+            false,
+          );
+        }
+      } else if (
+        inlineIndex != null &&
+        (firstColonIndex == null || inlineIndex < firstColonIndex || isLiteralMention)
+      ) {
+        let inlineBodyIndex = inlineIndex;
+        if (instructionIndex != null && instructionIndex === inlineIndex) {
+          inlineBodyIndex += instructionMatch?.[0].length ?? 0;
+        }
+        const inlineText = commandBody.slice(inlineBodyIndex).trimStart();
+        if (
+          isLiteralMention &&
+          (/^(?:agent|assistant)\b/i.test(inlineText) ||
+            /\b(?:agent|assistant)\b/i.test(inlineText) ||
+            /^(?:and|&|,|，|、|及|和|與|与|跟)\s/i.test(inlineText))
+        ) {
+          return { kind: 'invalid' };
+        }
+        addBoundary(commandBody.slice(0, inlineIndex), inlineText, true);
+        for (const colonIndex of colonIndexes.filter((index) => index > inlineIndex)) {
+          addBoundary(
+            commandBody.slice(0, colonIndex),
+            commandBody.slice(colonIndex + 1).trimStart(),
+            false,
+          );
+        }
+      } else if (firstColonIndex != null) {
+        addBoundary(
+          commandBody.slice(0, firstColonIndex),
+          commandBody.slice(firstColonIndex + 1).trimStart(),
+          true,
+        );
+        for (const colonIndex of colonIndexes.slice(1)) {
+          addBoundary(
+            commandBody.slice(0, colonIndex),
+            commandBody.slice(colonIndex + 1).trimStart(),
+            false,
+          );
+        }
+      }
+    }
+
+    const uniqueCandidates = [
+      ...new Map(
+        candidates
+          .filter((candidate) => Buffer.byteLength(candidate.text, 'utf8') <= 4096)
+          .map((candidate) => [
+            JSON.stringify([candidate.recipientNames, candidate.text, candidate.sendable]),
+            candidate,
+          ]),
+      ).values(),
+    ];
+    if (primaryBoundaryInvalid || primaryBodyOversized || uniqueCandidates.length === 0) {
       return { kind: 'invalid' };
     }
-    return { kind: 'dm', recipientAgentNames, text: match[2] };
+    return { kind: 'dm', candidates: uniqueCandidates };
   }
+
+  const explicitDmRequest =
+    /^\s*(?:(?:請|请|麻煩|麻烦|please)\s*)?(?:(?:你|您)\s*)?(?:(?:幫我|帮我)\s*)?(?:用|使用|透過|通过|通過|經由|经由|傳(?:送)?(?:訊息|消息)?|传(?:送)?(?:訊息|消息)?|發送|发送|聯絡|联络|send(?:[ \t]+(?:a[ \t]+)?message)?[ \t]+via)[ \t]*#DM\b/iu;
+  if (explicitDmRequest.test(text)) return { kind: 'invalid' };
 
   const directIntent =
     /^\s*請(?:你)?(?:幫我)?(?:以\s+OpenIM\s+DirectMessage\s+)?(?:分別\s*)?(?:單向\s*)?(?:通知|聯絡|聯繫|傳訊息給|傳送給|告訴)\s+/i;
@@ -83,16 +248,18 @@ export function parseDirectMessage(
     /^\s*請(?:你)?(?:幫我)?(?:以\s+OpenIM\s+DirectMessage\s+)?(?:分別\s*)?(?:單向\s*)?(?:通知|聯絡|聯繫|傳訊息給|傳送給|告訴)\s+(.+?)[，,。.!?]\s*([\s\S]+)$/i.exec(
       text,
     );
-  const recipientAgentNames = simpleMatch && parseRecipients(simpleMatch[1]);
+  const candidates = simpleMatch
+    ? parseRecipientCandidates(simpleMatch[1], simpleMatch[2].trim(), false, true)
+    : [];
   if (
     !simpleMatch ||
-    !recipientAgentNames ||
+    candidates.length === 0 ||
     !simpleMatch[2].trim() ||
     Buffer.byteLength(simpleMatch[2], 'utf8') > 4096
   ) {
     return { kind: 'invalid' };
   }
-  return { kind: 'dm', recipientAgentNames, text: simpleMatch[2].trim() };
+  return { kind: 'dm', candidates };
 }
 
 /** Terminates #DM before model initialization and tool discovery. */
@@ -204,25 +371,59 @@ export function createDirectMessageHandler(deps: {
     }> = [];
     let remoteAttemptRecipientId: string | undefined;
     try {
-      const recipients = await Promise.all(
-        command.recipientAgentNames.map(async (recipientAgentName) => {
+      const recipientNames = [
+        ...new Set(command.candidates.flatMap((candidate) => candidate.recipientNames)),
+      ];
+      const agentIdsByName = new Map<string, string | undefined>();
+      await Promise.all(
+        recipientNames.map(async (recipientAgentName) => {
           const candidates = await deps.findAgentsByName(recipientAgentName);
           const matches = candidates.filter(
             (agent) =>
-              agent.name === recipientAgentName && agent.id && agent.tenantId === deps.tenantId,
+              agent.name?.toLowerCase() === recipientAgentName.toLowerCase() &&
+              agent.id &&
+              agent.tenantId === deps.tenantId,
           );
-          return matches.length === 1 && matches[0].id ? matches[0].id : undefined;
+          agentIdsByName.set(
+            recipientAgentName.toLowerCase(),
+            matches.length === 1 && matches[0].id ? matches[0].id : undefined,
+          );
         }),
       );
+      const resolvedRecipientPlans = command.candidates.flatMap((candidate) => {
+        const ids = candidate.recipientNames.map((name) => agentIdsByName.get(name.toLowerCase()));
+        if (ids.some((id) => !id) || new Set(ids).size !== ids.length) return [];
+        return [
+          {
+            recipientAgentIds: ids as string[],
+            text: candidate.text,
+            sendable: candidate.sendable,
+          },
+        ];
+      });
+      const sendableRecipientPlans = new Map(
+        resolvedRecipientPlans
+          .filter((plan) => plan.sendable)
+          .map((plan) => [JSON.stringify([plan.recipientAgentIds, plan.text]), plan]),
+      );
+      const uniqueSendableRecipientPlans = [...sendableRecipientPlans.values()];
       if (
-        recipients.some((recipientAgentId) => !recipientAgentId) ||
-        new Set(recipients).size !== recipients.length ||
-        recipients.includes(senderAgentId)
+        resolvedRecipientPlans.some((plan) => !plan.sendable) ||
+        uniqueSendableRecipientPlans.length > 1
       ) {
+        reject(400, 'AMBIGUOUS_DM_RECIPIENT');
+        return;
+      }
+      const selectedRecipientPlan = uniqueSendableRecipientPlans[0];
+      if (!selectedRecipientPlan) {
         reject(403, 'SOCIAL_AGENT_DM_UNAUTHORIZED');
         return;
       }
-      const recipientAgentIds = recipients as string[];
+      const { recipientAgentIds, text: messageText } = selectedRecipientPlan;
+      if (recipientAgentIds.includes(senderAgentId)) {
+        reject(403, 'SOCIAL_AGENT_DM_UNAUTHORIZED');
+        return;
+      }
       const permissionResults = await Promise.all([
         deps.authorize(req, senderAgentId, 'edit'),
         ...recipientAgentIds.map((recipientAgentId) =>
@@ -369,7 +570,7 @@ export function createDirectMessageHandler(deps: {
             return deps.send(req, message);
           },
         });
-        await port({ senderAgentId, recipientAgentId, text: command.text });
+        await port({ senderAgentId, recipientAgentId, text: messageText });
         const delivery = reservedStatuses.find((item) => item.status.messageId === statusId);
         if (!delivery?.status.socialDelivery) throw new Error('DM_PERSIST_FAILED');
         const acceptedStatus = {
