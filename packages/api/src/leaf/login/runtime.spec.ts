@@ -812,6 +812,69 @@ it('binds a Social send to the current user and rechecks the pinned chat on rece
   }
 });
 
+describe.each(['master', 'staff'] as const)('Social pinned %s sender authority', (senderKind) => {
+  it.each([
+    'valid',
+    'wrong-sender',
+    'wrong-owner',
+    'wrong-tenant',
+    'not-pinned',
+    'recipient-denied',
+  ])('resolves only server-bound owner, scope and recipient: %s', async (scenario) => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      canUseSpecialAgent: async () => scenario !== 'recipient-denied',
+      getOwnedConversation: async () => scenario !== 'wrong-owner',
+    });
+    const source = randomUUID();
+    const target = randomUUID();
+    const room = { type: 'single' as const, groupIds: ['901'] };
+    const get = jest.spyOn(LeafConversationStore.prototype, 'get').mockResolvedValue({
+      ...room,
+      state: 'READY',
+      updatedAt: new Date().toISOString(),
+    });
+    const master = jest
+      .spyOn(LeafConversationStore.prototype, 'resolveMasterBinding')
+      .mockImplementation(async (_owner, conversationId) => ({
+        isMaster:
+          scenario !== 'not-pinned' && (senderKind === 'master' || conversationId === target),
+        agentId:
+          scenario !== 'not-pinned' && (senderKind === 'master' || conversationId === target)
+            ? 'master'
+            : null,
+      }));
+    const special = jest
+      .spyOn(LeafConversationStore.prototype, 'resolveAgentBinding')
+      .mockResolvedValue(scenario !== 'not-pinned' && senderKind === 'staff' ? 'staff' : null);
+    const masterChat = jest
+      .spyOn(LeafConversationStore.prototype, 'masterConversation')
+      .mockResolvedValue(target);
+    const agentChat = jest
+      .spyOn(LeafConversationStore.prototype, 'agentConversation')
+      .mockResolvedValue(target);
+    try {
+      const binding = await fixture.runtime.resolveSocialPinnedChat(fixture.request, {
+        tenantId: scenario === 'wrong-tenant' ? 'other' : 'runtime-test-tenant',
+        sourceConversationId: source,
+        senderAgentId: scenario === 'wrong-sender' ? 'forged' : senderKind,
+        recipientAgentId: senderKind === 'master' ? 'staff' : 'master',
+      });
+      if (scenario === 'valid') {
+        expect(binding?.conversationId).toBe(target);
+        expect(binding?.userId).toBe('authenticated-river-user-42');
+        if (senderKind === 'staff') expect(agentChat).not.toHaveBeenCalled();
+      } else expect(binding).toBeNull();
+    } finally {
+      agentChat.mockRestore();
+      masterChat.mockRestore();
+      special.mockRestore();
+      master.mockRestore();
+      get.mockRestore();
+      await fixture.dispose();
+    }
+  });
+});
+
 describe('report generation source API runtime configuration', () => {
   it('registers the source API in the Capability Hub and still checks Group scope', async () => {
     const fixture = await createWorkRuntimeFixture(() => true, {

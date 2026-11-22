@@ -1463,13 +1463,29 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     if (owner.riverUserId !== userId || owner.tenantId !== input.tenantId) return null;
     const room = await conversations.get(owner, input.sourceConversationId);
     if (!room || room.state !== 'READY') return null;
+    if (!(await options.getOwnedConversation?.(userId, input.sourceConversationId))) return null;
     const scope = { type: room.type, groupIds: room.groupIds };
     const master = await conversations.resolveMasterBinding(
       owner,
       input.sourceConversationId,
       scope,
     );
-    if (!master.isMaster || master.agentId !== input.senderAgentId) return null;
+    if (master.isMaster) {
+      if (master.agentId !== input.senderAgentId) return null;
+    } else {
+      const specialAgentId = await conversations.resolveAgentBinding(
+        owner,
+        input.sourceConversationId,
+        scope,
+      );
+      if (!specialAgentId || specialAgentId !== input.senderAgentId) return null;
+      const targetMasterId = await conversations.masterConversation(owner, scope);
+      if (targetMasterId) {
+        const targetMaster = await conversations.resolveMasterBinding(owner, targetMasterId, scope);
+        if (targetMaster.isMaster && targetMaster.agentId === input.recipientAgentId)
+          return targetMasterId;
+      }
+    }
     return conversations.agentConversation(owner, input.recipientAgentId, scope);
   };
 

@@ -40,6 +40,12 @@ type ReceiveStage =
   | 'HEAD'
   | 'SCHEDULE';
 const receiveFailureStages = new WeakMap<object, ReceiveStage>();
+const notSentErrors = new WeakSet<object>();
+
+/** A branded adapter failure proves that the upstream send has not been invoked. */
+export function isDirectSendNotSentError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && notSentErrors.has(error);
+}
 
 /** Exposes only a fixed stage, never the exception or message content. */
 export function getDirectReceiveFailureStage(error: unknown): ReceiveStage | undefined {
@@ -138,8 +144,22 @@ export function createDirectChatDelivery(deps: {
         senderAgentId: message.senderAgentId,
         recipientAgentId: message.recipientAgentId,
       };
-      const binding = await deps.resolve(req, selection);
-      if (!binding) throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
+      const binding = await (async () => {
+        try {
+          const resolved = await deps.resolve(req, selection);
+          if (!resolved) throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
+          return resolved;
+        } catch (error) {
+          const failure = new Error(
+            error instanceof Error && error.message === 'SOCIAL_AGENT_DM_UNAUTHORIZED'
+              ? 'SOCIAL_AGENT_DM_UNAUTHORIZED'
+              : 'DM_NOT_SENT',
+            { cause: error },
+          );
+          notSentErrors.add(failure);
+          throw failure;
+        }
+      })();
       const key = {
         tenantId: message.tenantId,
         ownerUserId: binding.userId,

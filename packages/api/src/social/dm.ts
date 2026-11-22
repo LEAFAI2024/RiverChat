@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { createOpenIMAgentChatSendPort, resolveOpenIMAgentSenderId } from './openIMAgentSend';
+import { isDirectSendNotSentError } from './directDelivery';
 
 type DirectMessageRequest = Request & { user?: { id: string; provider?: string } };
 
@@ -588,6 +589,8 @@ export function createDirectMessageHandler(deps: {
       res.set('x-librechat-generation-protocol', '2');
       res.json({ status: 'settled', conversationId, generationProtocolVersion: 2 });
     } catch (error) {
+      const definitelyNotSent = isDirectSendNotSentError(error);
+      if (definitelyNotSent) remoteAttemptRecipientId = undefined;
       let statusWriteFailed = false;
       for (const delivery of reservedStatuses) {
         if (delivery.state !== 'pending' || !delivery.status.socialDelivery) continue;
@@ -613,18 +616,13 @@ export function createDirectMessageHandler(deps: {
         reject(503, 'DM_OUTCOME_UNCONFIRMED');
         return;
       }
-      reject(
+      const unauthorized =
         !remoteAttemptRecipientId &&
-          error instanceof Error &&
-          error.message === 'SOCIAL_AGENT_DM_UNAUTHORIZED'
-          ? 403
-          : 503,
-        !remoteAttemptRecipientId &&
-          error instanceof Error &&
-          error.message === 'SOCIAL_AGENT_DM_UNAUTHORIZED'
-          ? 'SOCIAL_AGENT_DM_UNAUTHORIZED'
-          : 'DM_OUTCOME_UNCONFIRMED',
-      );
+        error instanceof Error &&
+        error.message === 'SOCIAL_AGENT_DM_UNAUTHORIZED';
+      let code = definitelyNotSent ? 'DM_NOT_SENT' : 'DM_OUTCOME_UNCONFIRMED';
+      if (unauthorized) code = 'SOCIAL_AGENT_DM_UNAUTHORIZED';
+      reject(unauthorized ? 403 : 503, code);
     }
   };
 }

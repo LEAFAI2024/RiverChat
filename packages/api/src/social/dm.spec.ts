@@ -2,6 +2,7 @@ import express from 'express';
 import request from 'supertest';
 import { createHash } from 'node:crypto';
 import { createDirectMessageHandler, parseDirectMessage } from './dm';
+import { createDirectChatDelivery } from './directDelivery';
 
 const conversationId = 'cf121d42-0cf4-44c5-a1b7-96a752325cc2';
 function setup() {
@@ -102,6 +103,35 @@ const body = {
   messageId: 'user-message-1',
   conversationId,
 };
+it('records resolver rejection as failed instead of unknown and exposes only a fixed code', async () => {
+  const s = setup();
+  const rawSend = jest.fn();
+  const begin = jest.fn();
+  const delivery = createDirectChatDelivery({
+    tenantId: 'tenant-1',
+    resolve: async () => null,
+    send: rawSend,
+    inOwnerScope: (_owner, _tenant, fn) => fn(),
+    inIdentityScope: (_tenant, fn) => fn(),
+    attempts: { begin, markAccepted: jest.fn(), findRoute: jest.fn() },
+    verify: jest.fn(),
+    getPeer: jest.fn(),
+    getSender: jest.fn(),
+    authorizeRecipient: jest.fn(),
+    getConversation: jest.fn(),
+    getMessages: jest.fn(),
+    getJob: jest.fn(),
+    schedule: jest.fn(),
+  });
+  s.send.mockImplementation(delivery.send);
+  const response = await request(s.app).post('/').send(body);
+  expect(response.status).toBe(403);
+  expect(response.body).toEqual({ code: 'SOCIAL_AGENT_DM_UNAUTHORIZED' });
+  expect(s.statuses.map((status) => status.socialDelivery?.state)).toEqual(['failed']);
+  expect(rawSend).not.toHaveBeenCalled();
+  expect(begin).not.toHaveBeenCalled();
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
 it('sends literal body once, persists status, never initializes a model', async () => {
   const s = setup();
   const response = await request(s.app).post('/').send(body);

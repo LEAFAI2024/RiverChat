@@ -3,6 +3,7 @@ import {
   createDirectChatDelivery,
   createDirectRecipientAuthorizer,
   getDirectReceiveFailureStage,
+  isDirectSendNotSentError,
 } from './directDelivery';
 
 function setup() {
@@ -14,6 +15,11 @@ function setup() {
   const getJob = jest.fn().mockResolvedValue(undefined);
   const verify = jest.fn().mockResolvedValue(true);
   const authorizeRecipient = jest.fn().mockResolvedValue(true);
+  const resolve = jest.fn().mockResolvedValue({
+    userId: 'actual-user',
+    conversationId: 'original-staff-chat',
+    sessionHash: 'hash',
+  });
   const delivery = createDirectChatDelivery({
     tenantId: 'tenant-1',
     inOwnerScope: (_owner, _tenant, fn) => fn(),
@@ -33,11 +39,7 @@ function setup() {
       findRoute: async (selector) =>
         attempt?.route?.responseMessageId === selector.responseMessageId ? attempt : null,
     },
-    resolve: async () => ({
-      userId: 'actual-user',
-      conversationId: 'original-staff-chat',
-      sessionHash: 'hash',
-    }),
+    resolve,
     verify,
     send: rawSend,
     getPeer: async () => ({
@@ -73,8 +75,33 @@ function setup() {
         text,
       },
     );
-  return { send, receive, rawSend, write, verify, authorizeRecipient, getJob };
+  return { send, receive, rawSend, write, verify, authorizeRecipient, getJob, resolve };
 }
+it('brands resolver rejection as definitely not sent, but not a network exception', async () => {
+  const s = setup();
+  s.resolve.mockResolvedValueOnce(null);
+  const rejected = await s.send().catch((error: unknown) => error);
+  expect(isDirectSendNotSentError(rejected)).toBe(true);
+  expect(s.rawSend).not.toHaveBeenCalled();
+  const network = new Error('private upstream error');
+  s.rawSend.mockRejectedValueOnce(network);
+  const uncertain = await s.send().catch((error: unknown) => error);
+  expect(uncertain).toBe(network);
+  expect(isDirectSendNotSentError(uncertain)).toBe(false);
+});
+it('does not carry a resolver classification onto a reused upstream Error instance', async () => {
+  const s = setup();
+  const reused = new Error('private shared dependency exception');
+  s.resolve.mockRejectedValueOnce(reused);
+  const rejected = await s.send().catch((error: unknown) => error);
+  expect(isDirectSendNotSentError(rejected)).toBe(true);
+  expect(rejected).not.toBe(reused);
+  expect(isDirectSendNotSentError(reused)).toBe(false);
+  s.rawSend.mockRejectedValueOnce(reused);
+  const uncertain = await s.send().catch((error: unknown) => error);
+  expect(uncertain).toBe(reused);
+  expect(isDirectSendNotSentError(uncertain)).toBe(false);
+});
 it('stores send binding and receives in actual user pinned chat rather than author/new chat', async () => {
   const s = setup();
   await s.send();
