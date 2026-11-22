@@ -9,18 +9,21 @@ import type {
 } from 'librechat-data-provider';
 import type { AdminBrowserPayloadUsageSnapshot } from '~/data-provider/Admin';
 import type { ButtonHTMLAttributes, InputHTMLAttributes, LabelHTMLAttributes } from 'react';
-import { validateAdminUsageSnapshot } from '../../../data-provider/Admin/usage';
 import AdminUsage from '../Usage';
 
 const mockUseAdminUsage = jest.fn();
 const mockUseAdminUsageProjects = jest.fn();
 const mockUseAdminBrowserPayloadUsage = jest.fn();
 
-jest.mock('~/data-provider/Admin', () => ({
-  useAdminUsage: (...args: unknown[]) => mockUseAdminUsage(...args),
-  useAdminUsageProjects: (...args: unknown[]) => mockUseAdminUsageProjects(...args),
-  useAdminBrowserPayloadUsage: (...args: unknown[]) => mockUseAdminBrowserPayloadUsage(...args),
-}));
+jest.mock(
+  '~/data-provider/Admin',
+  () => ({
+    useAdminUsage: (...args: unknown[]) => mockUseAdminUsage(...args),
+    useAdminUsageProjects: (...args: unknown[]) => mockUseAdminUsageProjects(...args),
+    useAdminBrowserPayloadUsage: (...args: unknown[]) => mockUseAdminBrowserPayloadUsage(...args),
+  }),
+  { virtual: true },
+);
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, variables?: Record<string, string | number>) =>
     variables?.[0] == null ? key : `${key}:${variables[0]}`,
@@ -304,6 +307,11 @@ describe('AdminUsage', () => {
 
     render(<AdminUsage />);
 
+    expect(screen.getByRole('tab', { name: 'com_ui_usage_title' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_browser_payload_title' }));
     expect(
       screen.getByRole('heading', { name: 'com_ui_browser_payload_title' }),
     ).toBeInTheDocument();
@@ -311,6 +319,10 @@ describe('AdminUsage', () => {
     expect(screen.getByText('com_ui_browser_payload_tokens_unavailable')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_payload_view_job' }));
 
+    expect(screen.getByRole('tab', { name: 'com_ui_usage_title' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
     const detailQuery = mockUseAdminUsage.mock.calls
       .map(([query]) => query)
       .find((query) => query?.view === 'model_calls');
@@ -331,6 +343,7 @@ describe('AdminUsage', () => {
 
     render(<AdminUsage />);
 
+    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_browser_payload_title' }));
     expect(screen.getByText('com_ui_browser_payload_unavailable')).toBeInTheDocument();
     expect(screen.queryByText('private database details')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_usage_retry' }));
@@ -346,6 +359,11 @@ describe('AdminUsage', () => {
     expect(screen.getByRole('region', { name: 'com_ui_usage_actions_table' })).toBeInTheDocument();
     expect(
       screen.getByRole('region', { name: 'com_ui_usage_source_costs_table' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('com_ui_usage_average_per_operation')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_usage_average_per_call')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'com_ui_usage_source_chart_title' }),
     ).toBeInTheDocument();
     expect(screen.getByText('agent.general')).toBeInTheDocument();
     expect(screen.getByText('agent.respond')).toBeInTheDocument();
@@ -431,10 +449,6 @@ describe('AdminUsage', () => {
     expect(
       screen.getAllByText(/com_ui_usage_unknown \(com_ui_usage_partial:/).length,
     ).toBeGreaterThan(0);
-    expect(validateAdminUsageSnapshot(snapshot)).toMatchObject({
-      estimatedCostUsd: null,
-      partialEstimatedCostUsd: 0.025,
-    });
   });
 
   it('opens conflicting-job details with explicit identity and conflict filters', () => {

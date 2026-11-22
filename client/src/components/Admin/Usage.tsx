@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { Button, Input, Label } from '@librechat/client';
 import type {
@@ -8,7 +8,7 @@ import type {
   AdminUsageModelCallJob,
   AdminUsageQuery,
 } from 'librechat-data-provider';
-import type { FormEvent } from 'react';
+import type { FormEvent, KeyboardEvent } from 'react';
 import { useAdminUsage, useAdminUsageProjects } from '~/data-provider/Admin';
 import BrowserPayloadUsage from './BrowserPayloadUsage';
 import { formatDisplayDateTime } from '~/utils/date';
@@ -67,6 +67,78 @@ function SummaryCard({ label, value }: { label: string; value: string | number }
       <p className="text-text-secondary text-sm">{label}</p>
       <p className="mt-1 text-xl font-semibold">{value}</p>
     </div>
+  );
+}
+
+function SourceCostChart({
+  rows,
+  localize,
+}: {
+  rows: Array<{
+    moduleCode: string;
+    actionCode: string;
+    estimatedCostUsd: number | null;
+    partialEstimatedCostUsd: number;
+    modelCalls: number;
+  }>;
+  localize: ReturnType<typeof useLocalize>;
+}) {
+  const chartRows = rows
+    .map((row) => ({
+      ...row,
+      label: `${row.moduleCode} · ${row.actionCode}`,
+      knownCost: row.estimatedCostUsd ?? row.partialEstimatedCostUsd,
+    }))
+    .filter((row) => row.knownCost > 0 || row.modelCalls > 0)
+    .sort((a, b) => b.knownCost - a.knownCost)
+    .slice(0, 10);
+  const maxCost = Math.max(0, ...chartRows.map((row) => row.knownCost));
+
+  return (
+    <section aria-labelledby="usage-source-chart-heading" className="space-y-3">
+      <h2 id="usage-source-chart-heading" className="font-medium">
+        {localize('com_ui_usage_source_chart_title')}
+      </h2>
+      <p className="text-text-secondary text-sm">{localize('com_ui_usage_source_chart_note')}</p>
+      {chartRows.length === 0 ? (
+        <p role="status" className="border-border-light border-t py-4">
+          {localize('com_ui_usage_no_recorded_usage')}
+        </p>
+      ) : (
+        <ol className="space-y-3">
+          {chartRows.map((row) => (
+            <li
+              key={`${row.moduleCode}|${row.actionCode}`}
+              className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(10rem,1fr)_minmax(8rem,2fr)_auto]"
+            >
+              <span className="truncate font-mono text-xs" title={row.label}>
+                {row.label}
+              </span>
+              <div
+                aria-hidden="true"
+                className="bg-surface-secondary h-3 overflow-hidden rounded-full"
+              >
+                <div
+                  className="bg-text-primary h-full rounded-full"
+                  style={{ width: `${maxCost === 0 ? 0 : (row.knownCost / maxCost) * 100}%` }}
+                />
+              </div>
+              <span className="text-sm tabular-nums sm:text-right">
+                {row.estimatedCostUsd == null
+                  ? `${localize('com_ui_usage_known_partial')}: ${formatUsd(
+                      row.knownCost,
+                      localize('com_ui_usage_unknown'),
+                    )}`
+                  : formatUsd(row.estimatedCostUsd, localize('com_ui_usage_unknown'))}
+                <span className="text-text-secondary ml-2 text-xs">
+                  {localize('com_ui_usage_model_calls')}: {row.modelCalls}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }
 
@@ -360,6 +432,9 @@ export default function AdminUsage() {
   });
   const [appliedFilters, setAppliedFilters] = useState<AdminUsageFilters>({});
   const [selectedJob, setSelectedJob] = useState<AdminUsageModelCallJob>();
+  const [activeTab, setActiveTab] = useState<'overview' | 'browser'>('overview');
+  const overviewTabRef = useRef<HTMLButtonElement>(null);
+  const browserTabRef = useRef<HTMLButtonElement>(null);
   const [modelCallPage, setModelCallPage] = useState(0);
   const [jobPage, setJobPage] = useState(0);
   const baseQuery = useMemo<AdminUsageQuery>(
@@ -422,6 +497,25 @@ export default function AdminUsage() {
   function selectJob(job: AdminUsageModelCallJob) {
     setSelectedJob(job);
     setModelCallPage(0);
+  }
+
+  function selectJobFromBrowser(job: AdminUsageModelCallJob) {
+    selectJob(job);
+    setActiveTab('overview');
+    overviewTabRef.current?.focus();
+  }
+
+  function onReportTabKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const nextTab =
+      event.key === 'Home' || (event.key === 'ArrowLeft' && activeTab === 'browser')
+        ? 'overview'
+        : event.key === 'End' || (event.key === 'ArrowRight' && activeTab === 'overview')
+          ? 'browser'
+          : activeTab;
+    setActiveTab(nextTab);
+    (nextTab === 'overview' ? overviewTabRef : browserTabRef).current?.focus();
   }
 
   const usage = overview.data;
@@ -551,14 +645,40 @@ export default function AdminUsage() {
         <Button type="submit">{localize('com_ui_usage_apply')}</Button>
       </form>
 
-      <BrowserPayloadUsage
-        key={`${filter.from}:${filter.to}:${appliedFilters.userId ?? ''}`}
-        from={filter.from}
-        to={filter.to}
-        userId={appliedFilters.userId}
-        jobs={visibleJobs}
-        onSelectJob={selectJob}
-      />
+      <div
+        role="tablist"
+        aria-label={localize('com_ui_usage_tabs_label')}
+        className="border-border-light flex w-fit max-w-full gap-2 overflow-x-auto border-b"
+      >
+        <button
+          ref={overviewTabRef}
+          id="usage-tab-overview"
+          aria-controls="usage-panel-overview"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'overview'}
+          tabIndex={activeTab === 'overview' ? 0 : -1}
+          onClick={() => setActiveTab('overview')}
+          onKeyDown={onReportTabKeyDown}
+          className={`min-h-10 shrink-0 border-b-2 border-transparent px-4 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 ${activeTab === 'overview' ? 'border-b-text-primary font-semibold' : 'text-text-secondary'}`}
+        >
+          {localize('com_ui_usage_title')}
+        </button>
+        <button
+          ref={browserTabRef}
+          id="usage-tab-browser"
+          aria-controls="usage-panel-browser"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'browser'}
+          tabIndex={activeTab === 'browser' ? 0 : -1}
+          onClick={() => setActiveTab('browser')}
+          onKeyDown={onReportTabKeyDown}
+          className={`min-h-10 shrink-0 border-b-2 border-transparent px-4 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 ${activeTab === 'browser' ? 'border-b-text-primary font-semibold' : 'text-text-secondary'}`}
+        >
+          {localize('com_ui_browser_payload_title')}
+        </button>
+      </div>
 
       {overview.isLoading && <p role="status">{localize('com_ui_usage_loading')}</p>}
       {overview.error && (
@@ -570,592 +690,646 @@ export default function AdminUsage() {
         </div>
       )}
 
-      {usage && (
-        <>
-          <aside className="border-border-light bg-surface-secondary rounded-lg border p-4 text-sm">
-            <p>{localize('com_ui_usage_estimate_note')}</p>
-            <p className="mt-2">{localize('com_ui_usage_project_scope_note')}</p>
-            {coverage === 'disabled_for_tenant' && (
-              <p className="mt-2">{localize('com_ui_usage_coverage_disabled')}</p>
-            )}
-            {coverage === 'not_assessed_for_system_scope' && (
-              <p className="mt-2">{localize('com_ui_usage_coverage_unknown')}</p>
-            )}
-            {coverage === 'enabled_for_tenant' && (
-              <p className="mt-2">{localize('com_ui_usage_coverage_enabled')}</p>
-            )}
-          </aside>
-
-          <section
-            aria-label={localize('com_ui_usage_summary')}
-            className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
-          >
-            <SummaryCard
-              label={localize('com_ui_usage_estimated_cost')}
-              value={
-                usage.transactionRows === 0
-                  ? localize('com_ui_usage_no_recorded_usage')
-                  : formatAggregateUsd(
-                      usage.estimatedCostUsd,
-                      usage.partialEstimatedCostUsd,
-                      localize,
-                    )
-              }
-            />
-            <SummaryCard label={localize('com_ui_usage_model_jobs')} value={visibleJobs.length} />
-            <SummaryCard
-              label={localize('com_ui_usage_token_io')}
-              value={`${usage.inputTokens.toLocaleString()} / ${usage.outputTokens.toLocaleString()}`}
-            />
-            <SummaryCard
-              label={localize('com_ui_usage_unpriced_rows')}
-              value={usage.unpricedRows}
-            />
-            <SummaryCard
-              label={localize('com_ui_usage_multi_project_cost')}
-              value={formatAggregateUsd(
-                usage.breakdowns.multiGroupScope.estimatedCostUsd,
-                usage.breakdowns.multiGroupScope.partialEstimatedCostUsd,
-                localize,
-              )}
-            />
-            <SummaryCard
-              label={localize('com_ui_usage_unattributed_cost')}
-              value={formatAggregateUsd(
-                usage.breakdowns.unattributed.estimatedCostUsd,
-                usage.breakdowns.unattributed.partialEstimatedCostUsd,
-                localize,
-              )}
-            />
-          </section>
-
-          <section aria-labelledby="usage-modules-heading" className="space-y-3">
-            <h2 id="usage-modules-heading" className="font-medium">
-              {localize('com_ui_usage_modules_title')}
-            </h2>
-            {usage.breakdowns.capabilities.length === 0 ? (
-              <p role="status" className="border-border-light border-t py-4">
-                {localize('com_ui_usage_no_recorded_usage')}
-              </p>
-            ) : (
-              <div
-                role="region"
-                tabIndex={0}
-                aria-label={localize('com_ui_usage_modules_table')}
-                className="border-border-light overflow-x-auto border-y"
-              >
-                <table className="w-full border-collapse text-left text-sm">
-                  <caption className="sr-only">{localize('com_ui_usage_modules_title')}</caption>
-                  <thead>
-                    <tr className="border-border-light text-text-secondary border-b">
-                      <th scope="col" className="px-3 py-2 font-medium">
-                        {localize('com_ui_usage_module')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_cost')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_transaction_rows')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_unpriced_rows')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_token_io')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {usage.breakdowns.capabilities.map((module) => (
-                      <tr
-                        key={module.capabilityId}
-                        className="border-border-light border-b last:border-0"
-                      >
-                        <th scope="row" className="px-3 py-2 font-mono text-xs font-medium">
-                          {module.capabilityId === 'unclassified'
-                            ? localize('com_ui_usage_unclassified')
-                            : module.capabilityId}
-                        </th>
-                        <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {formatAggregateUsd(
-                            module.estimatedCostUsd,
-                            module.partialEstimatedCostUsd,
-                            localize,
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-right">{module.transactionRows}</td>
-                        <td className="px-3 py-2 text-right">{module.unpricedRows}</td>
-                        <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {module.inputTokens.toLocaleString()} /{' '}
-                          {module.outputTokens.toLocaleString()}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {usage.breakdowns.capabilitiesTruncated && (
-              <p role="note" className="text-text-secondary text-sm">
-                {localize('com_ui_usage_breakdown_limit_note')}
-              </p>
-            )}
-          </section>
-
-          <section aria-labelledby="usage-actions-heading" className="space-y-3">
-            <h2 id="usage-actions-heading" className="font-medium">
-              {localize('com_ui_usage_actions_title')}
-            </h2>
+      <section
+        role="tabpanel"
+        id="usage-panel-browser"
+        aria-labelledby="usage-tab-browser"
+        hidden={activeTab !== 'browser'}
+        tabIndex={activeTab === 'browser' ? 0 : -1}
+      >
+        {activeTab === 'browser' && (
+          <div className="space-y-4">
             <p className="text-text-secondary text-sm">
-              {localize('com_ui_usage_action_attribution_note')}
+              {localize('com_ui_browser_payload_cost_note')}
             </p>
-            {usage.breakdowns.executions.length === 0 ? (
-              <p role="status" className="border-border-light border-t py-4">
-                {localize('com_ui_usage_no_recorded_usage')}
-              </p>
-            ) : (
-              <div
-                role="region"
-                tabIndex={0}
-                aria-label={localize('com_ui_usage_actions_table')}
-                className="border-border-light overflow-x-auto border-y"
-              >
-                <table className="w-full border-collapse text-left text-sm">
-                  <caption className="sr-only">{localize('com_ui_usage_actions_title')}</caption>
-                  <thead>
-                    <tr className="border-border-light text-text-secondary border-b">
-                      <th scope="col" className="px-3 py-2 font-medium">
-                        {localize('com_ui_usage_module')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 font-medium">
-                        {localize('com_ui_usage_execution')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 font-medium">
-                        {localize('com_ui_usage_action_id')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_cost')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_unpriced_rows')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {usage.breakdowns.executions.map((action) => (
-                      <tr
-                        key={[
-                          action.capabilityId,
-                          action.capabilityExecutionId,
-                          action.operationId,
-                        ].join('|')}
-                        className="border-border-light border-b last:border-0"
-                      >
-                        <th scope="row" className="px-3 py-2 font-mono text-xs font-medium">
-                          {action.capabilityId === 'unclassified'
-                            ? localize('com_ui_usage_unclassified')
-                            : action.capabilityId}
-                        </th>
-                        <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">
-                          {action.capabilityExecutionId === 'unclassified'
-                            ? localize('com_ui_usage_unclassified')
-                            : action.capabilityExecutionId}
-                        </td>
-                        <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">
-                          {action.operationId === 'unclassified'
-                            ? localize('com_ui_usage_unclassified')
-                            : action.operationId}
-                        </td>
-                        <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {formatAggregateUsd(
-                            action.estimatedCostUsd,
-                            action.partialEstimatedCostUsd,
-                            localize,
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-right">{action.unpricedRows}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {usage.breakdowns.executionsTruncated && (
-              <p role="note" className="text-text-secondary text-sm">
-                {localize('com_ui_usage_breakdown_limit_note')}
-              </p>
-            )}
-          </section>
+            <BrowserPayloadUsage
+              key={`${filter.from}:${filter.to}:${appliedFilters.userId ?? ''}`}
+              from={filter.from}
+              to={filter.to}
+              userId={appliedFilters.userId}
+              jobs={visibleJobs}
+              onSelectJob={selectJobFromBrowser}
+            />
+          </div>
+        )}
+      </section>
 
-          <section aria-labelledby="usage-source-costs-heading" className="space-y-3">
-            <h2 id="usage-source-costs-heading" className="font-medium">
-              {localize('com_ui_usage_source_costs_title')}
-            </h2>
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_usage_source_costs_note')}
-            </p>
-            {usage.breakdowns.sourceBreakdowns.length === 0 ? (
-              <p role="status" className="border-border-light border-t py-4">
-                {localize('com_ui_usage_no_recorded_usage')}
-              </p>
-            ) : (
-              <div
-                role="region"
-                tabIndex={0}
-                aria-label={localize('com_ui_usage_source_costs_table')}
-                className="border-border-light overflow-x-auto border-y"
-              >
-                <table className="w-full border-collapse text-left text-sm">
-                  <caption className="sr-only">
-                    {localize('com_ui_usage_source_costs_title')}
-                  </caption>
-                  <thead>
-                    <tr className="border-border-light text-text-secondary border-b">
-                      <th scope="col" className="px-3 py-2 font-medium">
-                        {localize('com_ui_usage_module')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 font-medium">
-                        {localize('com_ui_usage_source_action')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_cost')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_model_calls')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_unpriced_calls')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_rows_without_call_id')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_token_io')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {usage.breakdowns.sourceBreakdowns.map((source) => (
-                      <tr
-                        key={`${source.moduleCode}|${source.actionCode}`}
-                        className="border-border-light border-b last:border-0"
-                      >
-                        <th scope="row" className="px-3 py-2 font-mono text-xs font-medium">
-                          {source.moduleCode === 'unclassified'
-                            ? localize('com_ui_usage_unclassified')
-                            : source.moduleCode}
-                        </th>
-                        <td className="px-3 py-2 font-mono text-xs">
-                          {source.actionCode === 'unclassified'
-                            ? localize('com_ui_usage_unclassified')
-                            : source.actionCode}
-                        </td>
-                        <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {formatAggregateUsd(
-                            source.estimatedCostUsd,
-                            source.partialEstimatedCostUsd,
-                            localize,
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-right">{source.modelCalls}</td>
-                        <td className="px-3 py-2 text-right">{source.unpricedModelCalls}</td>
-                        <td className="px-3 py-2 text-right">
-                          {source.transactionRowsWithoutCallId}
-                        </td>
-                        <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {source.inputTokens.toLocaleString()} /{' '}
-                          {source.outputTokens.toLocaleString()}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
+      <section
+        role="tabpanel"
+        id="usage-panel-overview"
+        aria-labelledby="usage-tab-overview"
+        hidden={activeTab !== 'overview'}
+        tabIndex={activeTab === 'overview' ? 0 : -1}
+      >
+        {usage && (
+          <>
+            <aside className="border-border-light bg-surface-secondary rounded-lg border p-4 text-sm">
+              <p>{localize('com_ui_usage_estimate_note')}</p>
+              <p className="mt-2">{localize('com_ui_usage_project_scope_note')}</p>
+              {coverage === 'disabled_for_tenant' && (
+                <p className="mt-2">{localize('com_ui_usage_coverage_disabled')}</p>
+              )}
+              {coverage === 'not_assessed_for_system_scope' && (
+                <p className="mt-2">{localize('com_ui_usage_coverage_unknown')}</p>
+              )}
+              {coverage === 'enabled_for_tenant' && (
+                <p className="mt-2">{localize('com_ui_usage_coverage_enabled')}</p>
+              )}
+            </aside>
 
-          <section aria-labelledby="usage-projects-heading" className="space-y-3">
-            <h2 id="usage-projects-heading" className="font-medium">
-              {localize('com_ui_usage_projects_title')}
-            </h2>
-            {usage.breakdowns.groups.length === 0 ? (
-              <p role="status" className="border-border-light border-t py-4">
-                {localize('com_ui_usage_no_projects')}
-              </p>
-            ) : (
-              <div className="border-border-light overflow-x-auto border-y">
-                <table className="w-full border-collapse text-left text-sm">
-                  <caption className="sr-only">{localize('com_ui_usage_projects_title')}</caption>
-                  <thead>
-                    <tr className="border-border-light text-text-secondary border-b">
-                      <th scope="col" className="px-3 py-2 font-medium">
-                        {localize('com_ui_usage_project')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_cost')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_unpriced_rows')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_token_io')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {usage.breakdowns.groups.map((group) => (
-                      <tr
-                        key={group.groupId}
-                        className="border-border-light border-b last:border-0"
-                      >
-                        <th scope="row" className="px-3 py-2 font-medium">
-                          {projectNames.get(group.groupId) ?? group.groupId}
-                          {projectNames.has(group.groupId) && (
-                            <span className="text-text-secondary block font-mono text-xs">
-                              {group.groupId}
-                            </span>
-                          )}
-                        </th>
-                        <td className="px-3 py-2 text-right">
-                          {formatAggregateUsd(
-                            group.estimatedCostUsd,
-                            group.partialEstimatedCostUsd,
-                            localize,
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-right">{group.unpricedRows}</td>
-                        <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {group.inputTokens.toLocaleString()} /{' '}
-                          {group.outputTokens.toLocaleString()}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {usage.breakdowns.groupsTruncated && (
-              <p role="note" className="text-text-secondary text-sm">
-                {localize('com_ui_usage_project_limit_note')}
-              </p>
-            )}
-          </section>
+            <section
+              aria-label={localize('com_ui_usage_summary')}
+              className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
+            >
+              <SummaryCard
+                label={localize('com_ui_usage_estimated_cost')}
+                value={
+                  usage.transactionRows === 0
+                    ? localize('com_ui_usage_no_recorded_usage')
+                    : formatAggregateUsd(
+                        usage.estimatedCostUsd,
+                        usage.partialEstimatedCostUsd,
+                        localize,
+                      )
+                }
+              />
+              <SummaryCard label={localize('com_ui_usage_model_jobs')} value={visibleJobs.length} />
+              <SummaryCard
+                label={localize('com_ui_usage_token_io')}
+                value={`${usage.inputTokens.toLocaleString()} / ${usage.outputTokens.toLocaleString()}`}
+              />
+              <SummaryCard
+                label={localize('com_ui_usage_unpriced_rows')}
+                value={usage.unpricedRows}
+              />
+              <SummaryCard
+                label={localize('com_ui_usage_multi_project_cost')}
+                value={formatAggregateUsd(
+                  usage.breakdowns.multiGroupScope.estimatedCostUsd,
+                  usage.breakdowns.multiGroupScope.partialEstimatedCostUsd,
+                  localize,
+                )}
+              />
+              <SummaryCard
+                label={localize('com_ui_usage_unattributed_cost')}
+                value={formatAggregateUsd(
+                  usage.breakdowns.unattributed.estimatedCostUsd,
+                  usage.breakdowns.unattributed.partialEstimatedCostUsd,
+                  localize,
+                )}
+              />
+            </section>
 
-          <section aria-labelledby="usage-daily-heading" className="space-y-3">
-            <h2 id="usage-daily-heading" className="font-medium">
-              {localize('com_ui_usage_daily_average_title')}
-            </h2>
-            {usage.breakdowns.days.length === 0 ? (
-              <p role="status" className="border-border-light border-t py-4">
-                {localize('com_ui_usage_no_recorded_usage')}
-              </p>
-            ) : (
-              <>
-                <DailyCostChart
-                  days={usage.breakdowns.days}
-                  from={filter.from}
-                  to={filter.to}
-                  localize={localize}
-                />
-                <div className="border-border-light overflow-x-auto border-y">
+            <section aria-labelledby="usage-modules-heading" className="space-y-3">
+              <h2 id="usage-modules-heading" className="font-medium">
+                {localize('com_ui_usage_modules_title')}
+              </h2>
+              {usage.breakdowns.capabilities.length === 0 ? (
+                <p role="status" className="border-border-light border-t py-4">
+                  {localize('com_ui_usage_no_recorded_usage')}
+                </p>
+              ) : (
+                <div
+                  role="region"
+                  tabIndex={0}
+                  aria-label={localize('com_ui_usage_modules_table')}
+                  className="border-border-light overflow-x-auto border-y"
+                >
                   <table className="w-full border-collapse text-left text-sm">
-                    <caption className="sr-only">
-                      {localize('com_ui_usage_daily_average_title')}
-                    </caption>
+                    <caption className="sr-only">{localize('com_ui_usage_modules_title')}</caption>
                     <thead>
                       <tr className="border-border-light text-text-secondary border-b">
                         <th scope="col" className="px-3 py-2 font-medium">
-                          {localize('com_ui_usage_time')}
+                          {localize('com_ui_usage_module')}
                         </th>
                         <th scope="col" className="px-3 py-2 text-right font-medium">
-                          {localize('com_ui_usage_daily_conversations')}
+                          {localize('com_ui_usage_cost')}
                         </th>
                         <th scope="col" className="px-3 py-2 text-right font-medium">
-                          {localize('com_ui_usage_daily_average_cost')}
+                          {localize('com_ui_usage_average_per_operation')}
                         </th>
                         <th scope="col" className="px-3 py-2 text-right font-medium">
-                          {localize('com_ui_usage_daily_unpriced')}
+                          {localize('com_ui_usage_transaction_rows')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_unpriced_rows')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_token_io')}
                         </th>
                       </tr>
                     </thead>
                     <tbody>
-                      {usage.breakdowns.days.map((day) => (
-                        <tr key={day.date} className="border-border-light border-b last:border-0">
-                          <td className="px-3 py-2">{day.date}</td>
-                          <td className="px-3 py-2 text-right">
-                            {day.conversationsWithRecordedTokenUsage.toLocaleString()}
-                          </td>
-                          <td className="px-3 py-2 text-right">
+                      {usage.breakdowns.capabilities.map((module) => (
+                        <tr
+                          key={module.capabilityId}
+                          className="border-border-light border-b last:border-0"
+                        >
+                          <th scope="row" className="px-3 py-2 font-mono text-xs font-medium">
+                            {module.capabilityId === 'unclassified'
+                              ? localize('com_ui_usage_unclassified')
+                              : module.capabilityId}
+                          </th>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
                             {formatAggregateUsd(
-                              day.averageCostPerConversationUsd,
-                              day.conversationsWithRecordedTokenUsage > 0
-                                ? day.partialConversationAttributedCostUsd /
-                                    day.conversationsWithRecordedTokenUsage
-                                : 0,
+                              module.estimatedCostUsd,
+                              module.partialEstimatedCostUsd,
                               localize,
                             )}
                           </td>
-                          <td className="px-3 py-2 text-right">{day.unpricedConversationRows}</td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            {formatUsd(
+                              module.averageCostPerOperationUsd,
+                              localize('com_ui_usage_unknown'),
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right">{module.transactionRows}</td>
+                          <td className="px-3 py-2 text-right">{module.unpricedRows}</td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            {module.inputTokens.toLocaleString()} /{' '}
+                            {module.outputTokens.toLocaleString()}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-              </>
-            )}
-          </section>
+              )}
+              {usage.breakdowns.capabilitiesTruncated && (
+                <p role="note" className="text-text-secondary text-sm">
+                  {localize('com_ui_usage_breakdown_limit_note')}
+                </p>
+              )}
+            </section>
 
-          {usage.breakdowns.unassignedToJob.transactionRows > 0 && (
-            <aside role="note" className="border-border-light rounded-lg border p-4 text-sm">
-              <p>{localize('com_ui_usage_unassigned_job_note')}</p>
-              <p className="mt-2">
-                {localize('com_ui_usage_unassigned_job_count', {
-                  0: usage.breakdowns.unassignedToJob.transactionRows,
-                  1: formatAggregateUsd(
-                    usage.breakdowns.unassignedToJob.estimatedCostUsd,
-                    usage.breakdowns.unassignedToJob.partialEstimatedCostUsd,
-                    localize,
-                  ),
-                  2: usage.breakdowns.unassignedToJob.unpricedRows,
-                })}
-              </p>
-            </aside>
-          )}
-
-          <section aria-labelledby="usage-jobs-heading" className="space-y-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 id="usage-jobs-heading" className="font-medium">
-                {localize('com_ui_usage_jobs_title')}
+            <section aria-labelledby="usage-actions-heading" className="space-y-3">
+              <h2 id="usage-actions-heading" className="font-medium">
+                {localize('com_ui_usage_actions_title')}
               </h2>
               <p className="text-text-secondary text-sm">
-                {localize('com_ui_usage_jobs_page', { 0: jobPage + 1 })}
+                {localize('com_ui_usage_action_attribution_note')}
               </p>
-            </div>
-            {jobPage > 0 && jobPageDetail.isLoading && (
-              <p role="status">{localize('com_ui_usage_loading')}</p>
-            )}
-            {jobPage > 0 && jobPageDetail.error && (
-              <p role="alert">{errorMessage(jobPageDetail.error, localize)}</p>
-            )}
-            {visibleJobs.length === 0 ? (
-              <p role="status" className="border-border-light border-t py-4">
-                {localize('com_ui_usage_no_jobs')}
-              </p>
-            ) : (
-              <div className="border-border-light overflow-x-auto border-y">
-                <table className="w-full border-collapse text-left text-sm">
-                  <caption className="sr-only">{localize('com_ui_usage_jobs_title')}</caption>
-                  <thead>
-                    <tr className="border-border-light text-text-secondary border-b">
-                      <th scope="col" className="px-3 py-2 font-medium">
-                        {localize('com_ui_usage_job_id')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_calls')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_cost')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">
-                        {localize('com_ui_usage_unpriced')}
-                      </th>
-                      <th scope="col" className="px-3 py-2 font-medium">
-                        {localize('com_ui_usage_latest_call')}
-                      </th>
-                      <th scope="col" className="px-3 py-2" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleJobs.map((job) => (
-                      <JobRow
-                        key={`${job.tenantId ?? 'legacy'}-${job.tenantIdMissing}-${job.userId ?? 'unknown'}-${job.jobAttributionConflict ? 'unattributed' : job.capabilityHubRunId}`}
-                        job={job}
-                        selected={
-                          selectedJob != null &&
-                          job.tenantId === selectedJob.tenantId &&
-                          job.tenantIdMissing === selectedJob.tenantIdMissing &&
-                          job.userId === selectedJob.userId &&
-                          job.capabilityHubRunId === selectedJob.capabilityHubRunId &&
-                          job.jobAttributionConflict === selectedJob.jobAttributionConflict
-                        }
-                        localize={localize}
-                        onSelect={() => selectJob(job)}
-                      />
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            {visibleJobs.length > 0 && (
-              <nav aria-label={localize('com_ui_usage_job_pages')} className="flex gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={jobPage === 0 || jobPageDetail.isFetching}
-                  onClick={() => setJobPage(Math.max(0, jobPage - 1))}
+              {usage.breakdowns.executions.length === 0 ? (
+                <p role="status" className="border-border-light border-t py-4">
+                  {localize('com_ui_usage_no_recorded_usage')}
+                </p>
+              ) : (
+                <div
+                  role="region"
+                  tabIndex={0}
+                  aria-label={localize('com_ui_usage_actions_table')}
+                  className="border-border-light overflow-x-auto border-y"
                 >
-                  {localize('com_ui_usage_previous')}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={
-                    !jobPageUsage?.breakdowns.modelCallJobsHasMore || jobPageDetail.isFetching
-                  }
-                  onClick={() => setJobPage(jobPage + 1)}
-                >
-                  {localize('com_ui_usage_next')}
-                </Button>
-              </nav>
-            )}
-          </section>
-
-          {selectedJob && (
-            <section aria-labelledby="usage-calls-heading" className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 id="usage-calls-heading" className="font-medium">
-                    {localize('com_ui_usage_calls_title')}
-                  </h2>
-                  <p className="text-text-secondary font-mono text-xs">
-                    {selectedJob.jobAttributionConflict || selectedJob.capabilityHubRunId == null
-                      ? localize('com_ui_usage_unclassified')
-                      : selectedJob.capabilityHubRunId}
-                  </p>
+                  <table className="w-full border-collapse text-left text-sm">
+                    <caption className="sr-only">{localize('com_ui_usage_actions_title')}</caption>
+                    <thead>
+                      <tr className="border-border-light text-text-secondary border-b">
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          {localize('com_ui_usage_module')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          {localize('com_ui_usage_execution')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          {localize('com_ui_usage_action_id')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_cost')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_unpriced_rows')}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {usage.breakdowns.executions.map((action) => (
+                        <tr
+                          key={[
+                            action.capabilityId,
+                            action.capabilityExecutionId,
+                            action.operationId,
+                          ].join('|')}
+                          className="border-border-light border-b last:border-0"
+                        >
+                          <th scope="row" className="px-3 py-2 font-mono text-xs font-medium">
+                            {action.capabilityId === 'unclassified'
+                              ? localize('com_ui_usage_unclassified')
+                              : action.capabilityId}
+                          </th>
+                          <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">
+                            {action.capabilityExecutionId === 'unclassified'
+                              ? localize('com_ui_usage_unclassified')
+                              : action.capabilityExecutionId}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">
+                            {action.operationId === 'unclassified'
+                              ? localize('com_ui_usage_unclassified')
+                              : action.operationId}
+                          </td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            {formatAggregateUsd(
+                              action.estimatedCostUsd,
+                              action.partialEstimatedCostUsd,
+                              localize,
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right">{action.unpricedRows}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-                <Button type="button" variant="outline" onClick={() => setSelectedJob(undefined)}>
-                  {localize('com_ui_usage_back_to_jobs')}
-                </Button>
-              </div>
-              {detail.isLoading && <p role="status">{localize('com_ui_usage_loading')}</p>}
-              {detail.error && <p role="alert">{errorMessage(detail.error, localize)}</p>}
-              {detailData && (
+              )}
+              {usage.breakdowns.executionsTruncated && (
+                <p role="note" className="text-text-secondary text-sm">
+                  {localize('com_ui_usage_breakdown_limit_note')}
+                </p>
+              )}
+            </section>
+
+            <section aria-labelledby="usage-source-costs-heading" className="space-y-3">
+              <h2 id="usage-source-costs-heading" className="font-medium">
+                {localize('com_ui_usage_source_costs_title')}
+              </h2>
+              <p className="text-text-secondary text-sm">
+                {localize('com_ui_usage_source_costs_note')}
+              </p>
+              {usage.breakdowns.sourceBreakdowns.length === 0 ? (
+                <p role="status" className="border-border-light border-t py-4">
+                  {localize('com_ui_usage_no_recorded_usage')}
+                </p>
+              ) : (
+                <div
+                  role="region"
+                  tabIndex={0}
+                  aria-label={localize('com_ui_usage_source_costs_table')}
+                  className="border-border-light overflow-x-auto border-y"
+                >
+                  <table className="w-full border-collapse text-left text-sm">
+                    <caption className="sr-only">
+                      {localize('com_ui_usage_source_costs_title')}
+                    </caption>
+                    <thead>
+                      <tr className="border-border-light text-text-secondary border-b">
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          {localize('com_ui_usage_module')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          {localize('com_ui_usage_source_action')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_cost')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_model_calls')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_average_per_call')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_unpriced_calls')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_rows_without_call_id')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_token_io')}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {usage.breakdowns.sourceBreakdowns.map((source) => (
+                        <tr
+                          key={`${source.moduleCode}|${source.actionCode}`}
+                          className="border-border-light border-b last:border-0"
+                        >
+                          <th scope="row" className="px-3 py-2 font-mono text-xs font-medium">
+                            {source.moduleCode === 'unclassified'
+                              ? localize('com_ui_usage_unclassified')
+                              : source.moduleCode}
+                          </th>
+                          <td className="px-3 py-2 font-mono text-xs">
+                            {source.actionCode === 'unclassified'
+                              ? localize('com_ui_usage_unclassified')
+                              : source.actionCode}
+                          </td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            {formatAggregateUsd(
+                              source.estimatedCostUsd,
+                              source.partialEstimatedCostUsd,
+                              localize,
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right">{source.modelCalls}</td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            {formatUsd(
+                              source.estimatedCostUsd != null && source.modelCalls > 0
+                                ? source.estimatedCostUsd / source.modelCalls
+                                : null,
+                              localize('com_ui_usage_unknown'),
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right">{source.unpricedModelCalls}</td>
+                          <td className="px-3 py-2 text-right">
+                            {source.transactionRowsWithoutCallId}
+                          </td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            {source.inputTokens.toLocaleString()} /{' '}
+                            {source.outputTokens.toLocaleString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            <SourceCostChart rows={usage.breakdowns.sourceBreakdowns} localize={localize} />
+
+            <section aria-labelledby="usage-projects-heading" className="space-y-3">
+              <h2 id="usage-projects-heading" className="font-medium">
+                {localize('com_ui_usage_projects_title')}
+              </h2>
+              {usage.breakdowns.groups.length === 0 ? (
+                <p role="status" className="border-border-light border-t py-4">
+                  {localize('com_ui_usage_no_projects')}
+                </p>
+              ) : (
+                <div className="border-border-light overflow-x-auto border-y">
+                  <table className="w-full border-collapse text-left text-sm">
+                    <caption className="sr-only">{localize('com_ui_usage_projects_title')}</caption>
+                    <thead>
+                      <tr className="border-border-light text-text-secondary border-b">
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          {localize('com_ui_usage_project')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_cost')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_unpriced_rows')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_token_io')}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {usage.breakdowns.groups.map((group) => (
+                        <tr
+                          key={group.groupId}
+                          className="border-border-light border-b last:border-0"
+                        >
+                          <th scope="row" className="px-3 py-2 font-medium">
+                            {projectNames.get(group.groupId) ?? group.groupId}
+                            {projectNames.has(group.groupId) && (
+                              <span className="text-text-secondary block font-mono text-xs">
+                                {group.groupId}
+                              </span>
+                            )}
+                          </th>
+                          <td className="px-3 py-2 text-right">
+                            {formatAggregateUsd(
+                              group.estimatedCostUsd,
+                              group.partialEstimatedCostUsd,
+                              localize,
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right">{group.unpricedRows}</td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            {group.inputTokens.toLocaleString()} /{' '}
+                            {group.outputTokens.toLocaleString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {usage.breakdowns.groupsTruncated && (
+                <p role="note" className="text-text-secondary text-sm">
+                  {localize('com_ui_usage_project_limit_note')}
+                </p>
+              )}
+            </section>
+
+            <section aria-labelledby="usage-daily-heading" className="space-y-3">
+              <h2 id="usage-daily-heading" className="font-medium">
+                {localize('com_ui_usage_daily_average_title')}
+              </h2>
+              {usage.breakdowns.days.length === 0 ? (
+                <p role="status" className="border-border-light border-t py-4">
+                  {localize('com_ui_usage_no_recorded_usage')}
+                </p>
+              ) : (
                 <>
-                  <CallRows calls={detailData.breakdowns.modelCalls} localize={localize} />
-                  <nav aria-label={localize('com_ui_usage_call_pages')} className="flex gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={modelCallPage === 0 || detail.isFetching}
-                      onClick={() => setModelCallPage(Math.max(0, modelCallPage - 1))}
-                    >
-                      {localize('com_ui_usage_previous')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={!detailData.breakdowns.modelCallsHasMore || detail.isFetching}
-                      onClick={() => setModelCallPage(modelCallPage + 1)}
-                    >
-                      {localize('com_ui_usage_next')}
-                    </Button>
-                  </nav>
+                  <DailyCostChart
+                    days={usage.breakdowns.days}
+                    from={filter.from}
+                    to={filter.to}
+                    localize={localize}
+                  />
+                  <div className="border-border-light overflow-x-auto border-y">
+                    <table className="w-full border-collapse text-left text-sm">
+                      <caption className="sr-only">
+                        {localize('com_ui_usage_daily_average_title')}
+                      </caption>
+                      <thead>
+                        <tr className="border-border-light text-text-secondary border-b">
+                          <th scope="col" className="px-3 py-2 font-medium">
+                            {localize('com_ui_usage_time')}
+                          </th>
+                          <th scope="col" className="px-3 py-2 text-right font-medium">
+                            {localize('com_ui_usage_daily_conversations')}
+                          </th>
+                          <th scope="col" className="px-3 py-2 text-right font-medium">
+                            {localize('com_ui_usage_daily_average_cost')}
+                          </th>
+                          <th scope="col" className="px-3 py-2 text-right font-medium">
+                            {localize('com_ui_usage_daily_unpriced')}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {usage.breakdowns.days.map((day) => (
+                          <tr key={day.date} className="border-border-light border-b last:border-0">
+                            <td className="px-3 py-2">{day.date}</td>
+                            <td className="px-3 py-2 text-right">
+                              {day.conversationsWithRecordedTokenUsage.toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              {formatAggregateUsd(
+                                day.averageCostPerConversationUsd,
+                                day.conversationsWithRecordedTokenUsage > 0
+                                  ? day.partialConversationAttributedCostUsd /
+                                      day.conversationsWithRecordedTokenUsage
+                                  : 0,
+                                localize,
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-right">{day.unpricedConversationRows}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </>
               )}
             </section>
-          )}
-        </>
-      )}
+
+            {usage.breakdowns.unassignedToJob.transactionRows > 0 && (
+              <aside role="note" className="border-border-light rounded-lg border p-4 text-sm">
+                <p>{localize('com_ui_usage_unassigned_job_note')}</p>
+                <p className="mt-2">
+                  {localize('com_ui_usage_unassigned_job_count', {
+                    0: usage.breakdowns.unassignedToJob.transactionRows,
+                    1: formatAggregateUsd(
+                      usage.breakdowns.unassignedToJob.estimatedCostUsd,
+                      usage.breakdowns.unassignedToJob.partialEstimatedCostUsd,
+                      localize,
+                    ),
+                    2: usage.breakdowns.unassignedToJob.unpricedRows,
+                  })}
+                </p>
+              </aside>
+            )}
+
+            <section aria-labelledby="usage-jobs-heading" className="space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h2 id="usage-jobs-heading" className="font-medium">
+                  {localize('com_ui_usage_jobs_title')}
+                </h2>
+                <p className="text-text-secondary text-sm">
+                  {localize('com_ui_usage_jobs_page', { 0: jobPage + 1 })}
+                </p>
+              </div>
+              {jobPage > 0 && jobPageDetail.isLoading && (
+                <p role="status">{localize('com_ui_usage_loading')}</p>
+              )}
+              {jobPage > 0 && jobPageDetail.error && (
+                <p role="alert">{errorMessage(jobPageDetail.error, localize)}</p>
+              )}
+              {visibleJobs.length === 0 ? (
+                <p role="status" className="border-border-light border-t py-4">
+                  {localize('com_ui_usage_no_jobs')}
+                </p>
+              ) : (
+                <div className="border-border-light overflow-x-auto border-y">
+                  <table className="w-full border-collapse text-left text-sm">
+                    <caption className="sr-only">{localize('com_ui_usage_jobs_title')}</caption>
+                    <thead>
+                      <tr className="border-border-light text-text-secondary border-b">
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          {localize('com_ui_usage_job_id')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_calls')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_cost')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_unpriced')}
+                        </th>
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          {localize('com_ui_usage_latest_call')}
+                        </th>
+                        <th scope="col" className="px-3 py-2" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleJobs.map((job) => (
+                        <JobRow
+                          key={`${job.tenantId ?? 'legacy'}-${job.tenantIdMissing}-${job.userId ?? 'unknown'}-${job.jobAttributionConflict ? 'unattributed' : job.capabilityHubRunId}`}
+                          job={job}
+                          selected={
+                            selectedJob != null &&
+                            job.tenantId === selectedJob.tenantId &&
+                            job.tenantIdMissing === selectedJob.tenantIdMissing &&
+                            job.userId === selectedJob.userId &&
+                            job.capabilityHubRunId === selectedJob.capabilityHubRunId &&
+                            job.jobAttributionConflict === selectedJob.jobAttributionConflict
+                          }
+                          localize={localize}
+                          onSelect={() => selectJob(job)}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {visibleJobs.length > 0 && (
+                <nav aria-label={localize('com_ui_usage_job_pages')} className="flex gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={jobPage === 0 || jobPageDetail.isFetching}
+                    onClick={() => setJobPage(Math.max(0, jobPage - 1))}
+                  >
+                    {localize('com_ui_usage_previous')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={
+                      !jobPageUsage?.breakdowns.modelCallJobsHasMore || jobPageDetail.isFetching
+                    }
+                    onClick={() => setJobPage(jobPage + 1)}
+                  >
+                    {localize('com_ui_usage_next')}
+                  </Button>
+                </nav>
+              )}
+            </section>
+
+            {selectedJob && (
+              <section aria-labelledby="usage-calls-heading" className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 id="usage-calls-heading" className="font-medium">
+                      {localize('com_ui_usage_calls_title')}
+                    </h2>
+                    <p className="text-text-secondary font-mono text-xs">
+                      {selectedJob.jobAttributionConflict || selectedJob.capabilityHubRunId == null
+                        ? localize('com_ui_usage_unclassified')
+                        : selectedJob.capabilityHubRunId}
+                    </p>
+                  </div>
+                  <Button type="button" variant="outline" onClick={() => setSelectedJob(undefined)}>
+                    {localize('com_ui_usage_back_to_jobs')}
+                  </Button>
+                </div>
+                {detail.isLoading && <p role="status">{localize('com_ui_usage_loading')}</p>}
+                {detail.error && <p role="alert">{errorMessage(detail.error, localize)}</p>}
+                {detailData && (
+                  <>
+                    <CallRows calls={detailData.breakdowns.modelCalls} localize={localize} />
+                    <nav aria-label={localize('com_ui_usage_call_pages')} className="flex gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={modelCallPage === 0 || detail.isFetching}
+                        onClick={() => setModelCallPage(Math.max(0, modelCallPage - 1))}
+                      >
+                        {localize('com_ui_usage_previous')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={!detailData.breakdowns.modelCallsHasMore || detail.isFetching}
+                        onClick={() => setModelCallPage(modelCallPage + 1)}
+                      >
+                        {localize('com_ui_usage_next')}
+                      </Button>
+                    </nav>
+                  </>
+                )}
+              </section>
+            )}
+          </>
+        )}
+      </section>
     </main>
   );
 }

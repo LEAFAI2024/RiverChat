@@ -5762,5 +5762,12 @@
   "com_ui_browser_viewer_loading": "Opening the browser in this chat…",
   "com_ui_browser_viewer_connecting": "Connecting the browser to this chat…",
   "com_ui_browser_viewer_connected": "Browser connected",
-  "com_ui_browser_viewer_idle": "Send a message in this chat to ask the assistant to open a browser. The live view will appear here."
+  "com_ui_browser_viewer_idle": "Send a message in this chat to ask the assistant to open a browser. The live view will appear here.",
+  "com_ui_usage_tabs_label": "Usage report sections",
+  "com_ui_usage_average_per_operation": "Average cost / operation",
+  "com_ui_usage_average_per_call": "Average cost / model call",
+  "com_ui_browser_payload_cost_note": "This tab measures Browser activity counts, bytes, and elapsed time; these are not USD charges. Use View job to open the linked run and its recorded model calls in Overview. A Browser action's individual USD cost and daily Browser cost trend are unavailable until model calls are linked to that exact action.",
+  "com_ui_usage_source_chart_title": "Estimated cost by module and action",
+  "com_ui_usage_source_chart_note": "Top 10 recorded module/action costs. Rows with unpriced calls show the known portion; see the table for unknown counts and full attribution details.",
+  "com_ui_usage_known_partial": "Known portion"
 }
