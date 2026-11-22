@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Router } from 'express';
+import { dirname } from 'node:path';
 import {
   companyChatPreferences,
   WhatsAppAccessError,
@@ -25,25 +26,25 @@ import type {
 } from '../whatsapp-company-lines/line-data';
 import type { WhatsAppOwner, WhatsAppBinding } from './types';
 import type { LeafFailureDiagnostic } from '../login/http';
-import {
-  WhatsAppSourceBatchValidationError,
-  type WhatsAppSourceBatchValidationIssue,
-} from './store';
-import { normalizeWhatsAppChatSearch, normalizeWhatsAppMessageQuery, WhatsAppStore } from './store';
+import type { WhatsAppAvatarConfig } from './avatars';
 import {
   normalizeWhatsAppContactQuery,
   readWhatsAppContactIds,
   readWhatsAppContacts,
 } from './contacts';
-import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
+import {
+  WhatsAppSourceBatchValidationError,
+  type WhatsAppSourceBatchValidationIssue,
+} from './store';
+import { normalizeWhatsAppChatSearch, normalizeWhatsAppMessageQuery, WhatsAppStore } from './store';
 import { canonicalWhatsAppSource, parseWhatsAppBindings, ownedWhatsAppBinding } from './bindings';
+import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
 import { FoundationError } from '../foundation/types';
 import { preferenceInputSchema } from './preferences';
 import { captureWhatsAppSource } from './capture';
 import { readWhatsAppTimeline } from './timeline';
-import { readWhatsAppGroup } from './groups';
 import { readWhatsAppAvatars } from './avatars';
-import type { WhatsAppAvatarConfig } from './avatars';
+import { readWhatsAppGroup } from './groups';
 
 interface WhatsAppSourceBatchFailureDiagnostic extends LeafFailureDiagnostic {
   subsystem: 'whatsapp';
@@ -752,14 +753,32 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
       const { owner, binding } = await account(req);
       if (input.data.chatIds.some((id) => id !== id.trim() || id.includes('\0')))
         throw new FoundationError('WHATSAPP_AVATAR_INPUT_INVALID');
+      const sourcePath = canonicalWhatsAppSource(binding);
+      const verifyAvatarSource = async () => {
+        const currentSourcePath = canonicalWhatsAppSource(binding);
+        await store.verifySource(owner, binding.accountId, currentSourcePath);
+        if (currentSourcePath !== sourcePath)
+          throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
+      };
+      await store.verifySource(owner, binding.accountId, sourcePath);
       const captured = await store.capturedChatIds(owner, binding.accountId, input.data.chatIds);
       const contactCandidates = input.data.chatIds.filter((id) => !captured.has(id));
-      const contacts = readWhatsAppContactIds(canonicalWhatsAppSource(binding), contactCandidates);
+      await verifyAvatarSource();
+      const contacts = readWhatsAppContactIds(sourcePath, contactCandidates);
       const allowed = new Set([...captured, ...contacts]);
       const readableIds = input.data.chatIds.filter((id) => allowed.has(id));
-      const readable = readableIds.length
-        ? await readWhatsAppAvatars(options.avatars, binding, readableIds)
-        : [];
+      let readable: Awaited<ReturnType<typeof readWhatsAppAvatars>> = [];
+      if (readableIds.length > 0) {
+        await verifyAvatarSource();
+        // Use the resolved directory so a later change to a configured symlink
+        // cannot redirect wacli to a different account while this request runs.
+        readable = await readWhatsAppAvatars(
+          options.avatars,
+          { ...binding, storePath: dirname(sourcePath) },
+          readableIds,
+        );
+        await verifyAvatarSource();
+      }
       const byId = new Map(readable.map((item) => [item.chatId, item]));
       return {
         items: input.data.chatIds.map(

@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, renameSync, symlinkSync } from 'node:fs';
 import type { PoolClient } from 'pg';
 import type { WhatsAppBinding } from './types';
 import { FoundationError } from '../foundation/types';
+import { canonicalWhatsAppSource } from './bindings';
 import { createWhatsAppRouter } from './http';
 import * as avatarModule from './avatars';
 import { WhatsAppStore } from './store';
@@ -189,6 +190,11 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
 
   test('avatar batches preserve captured chats and exact account contacts while isolating unknown JIDs', async () => {
     await auth(request(app).get('/whatsapp/accounts')).expect(200);
+    await pool.query(
+      `UPDATE leaf_whatsapp.accounts SET canonical_source_ref=$4
+       WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3`,
+      [tenantId, binding.riverUserId, binding.accountId, canonicalWhatsAppSource(binding)],
+    );
     const capturedChatId = '60111111111@s.whatsapp.net';
     await pool.query(
       `INSERT INTO leaf_whatsapp.chats (tenant_id,river_user_id,account_id,chat_id)
@@ -251,6 +257,17 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
       );
     try {
       const otherAccountApp = createApp([binding, otherBinding]);
+      await auth(request(otherAccountApp).get('/whatsapp/accounts')).expect(200);
+      await pool.query(
+        `UPDATE leaf_whatsapp.accounts SET canonical_source_ref=$4
+         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3`,
+        [
+          tenantId,
+          otherBinding.riverUserId,
+          otherBinding.accountId,
+          canonicalWhatsAppSource(otherBinding),
+        ],
+      );
       const otherAccount = await auth(
         request(otherAccountApp).post(`/whatsapp/accounts/${otherBinding.accountId}/avatars`),
       )
@@ -284,6 +301,89 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
     } finally {
       readAvatars.mockRestore();
       otherSource.close();
+      rmSync(otherDirectory, { recursive: true, force: true });
+    }
+  });
+
+  test('rechecks a claimed source when its configured alias is retargeted mid-request', async () => {
+    const contactId = '60444444444@s.whatsapp.net';
+    const sourceDirectory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-avatar-source-'));
+    const sourceFixture = new DatabaseSync(join(sourceDirectory, 'wacli.db'));
+    sourceFixture.exec('CREATE TABLE contacts (jid TEXT PRIMARY KEY)');
+    sourceFixture.prepare('INSERT INTO contacts(jid) VALUES(?)').run(contactId);
+    const otherDirectory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-avatar-target-'));
+    const otherSource = new DatabaseSync(join(otherDirectory, 'wacli.db'));
+    otherSource.exec('CREATE TABLE contacts (jid TEXT PRIMARY KEY)');
+    const alias = join(directory, `avatar-source-${randomUUID()}`);
+    symlinkSync(sourceDirectory, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const aliasBinding: WhatsAppBinding = {
+      ...binding,
+      accountId: randomUUID(),
+      label: 'Synthetic aliased account',
+      storePath: alias,
+    };
+    const targetBinding: WhatsAppBinding = {
+      ...binding,
+      accountId: randomUUID(),
+      label: 'Synthetic claimed target account',
+      storePath: otherDirectory,
+    };
+    owned.push(aliasBinding, targetBinding);
+    const readAvatars = jest
+      .spyOn(avatarModule, 'readWhatsAppAvatars')
+      .mockImplementation(async (_config, _binding, ids) =>
+        ids.map((chatId) => ({ chatId, dataUrl: 'data:image/png;base64,AAAA' })),
+      );
+    const originalVerifySource = WhatsAppStore.prototype.verifySource;
+    let retargeted = false;
+    const verify = jest
+      .spyOn(WhatsAppStore.prototype, 'verifySource')
+      .mockImplementation(async function (this: WhatsAppStore, ...args) {
+        await originalVerifySource.apply(this, args);
+        if (retargeted) return;
+        retargeted = true;
+        rmSync(alias, { recursive: true, force: true });
+        symlinkSync(otherDirectory, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      });
+    try {
+      const sourceApp = createApp([aliasBinding, targetBinding]);
+      await auth(request(sourceApp).get('/whatsapp/accounts')).expect(200);
+      await pool.query(
+        `UPDATE leaf_whatsapp.accounts SET canonical_source_ref=$4
+         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3`,
+        [
+          tenantId,
+          aliasBinding.riverUserId,
+          aliasBinding.accountId,
+          canonicalWhatsAppSource(aliasBinding),
+        ],
+      );
+      await pool.query(
+        `UPDATE leaf_whatsapp.accounts SET canonical_source_ref=$4
+         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3`,
+        [
+          tenantId,
+          targetBinding.riverUserId,
+          targetBinding.accountId,
+          canonicalWhatsAppSource(targetBinding),
+        ],
+      );
+
+      const rejected = await auth(
+        request(sourceApp).post(`/whatsapp/accounts/${aliasBinding.accountId}/avatars`),
+      )
+        .send({ chatIds: [contactId] })
+        .expect(409);
+      expect(rejected.body.error_code).toBe('WHATSAPP_BINDING_CONFLICT');
+      expect(retargeted).toBe(true);
+      expect(readAvatars).not.toHaveBeenCalled();
+    } finally {
+      verify.mockRestore();
+      readAvatars.mockRestore();
+      rmSync(alias, { recursive: true, force: true });
+      sourceFixture.close();
+      otherSource.close();
+      rmSync(sourceDirectory, { recursive: true, force: true });
       rmSync(otherDirectory, { recursive: true, force: true });
     }
   });

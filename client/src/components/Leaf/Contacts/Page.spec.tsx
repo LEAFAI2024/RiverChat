@@ -538,9 +538,9 @@ test('shows loading on mount, actual source/phone/raw names, detail focus, back 
   expect(path.pathname).toBe('/whatsapp');
   expect(path.searchParams.get('accountId')).toBe(personal.id);
   expect(path.searchParams.get('chatId')).toBe(contact.id);
-  expect(axios.post.mock.calls.filter(([url]) => !String(url).includes('/avatars'))).toHaveLength(
-    0,
-  );
+  expect(
+    jest.mocked(axios.post).mock.calls.filter(([url]) => !String(url).includes('/avatars')),
+  ).toHaveLength(0);
 });
 
 test.each([
