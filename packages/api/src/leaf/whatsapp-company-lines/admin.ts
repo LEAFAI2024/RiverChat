@@ -53,7 +53,8 @@ export type WhatsAppCompanyLineAdminMutationAction =
   | 'number.type'
   | 'company.number_link'
   | 'project.company_link'
-  | 'project.filex_service';
+  | 'project.filex_service'
+  | 'project.riverchat_service';
 
 export interface WhatsAppCompanyLineAdminAuditIntent extends CompanyLineAuditInput {
   readonly action: WhatsAppCompanyLineAdminMutationAction;
@@ -128,7 +129,11 @@ export interface WhatsAppCompanyLineAdminOptions {
   >;
   readonly projectServices: Pick<
     ProjectServicesStore,
-    'listFilexSettings' | 'setFilexEnabled' | 'setFilexResource'
+    | 'listFilexSettings'
+    | 'setFilexEnabled'
+    | 'setFilexResource'
+    | 'listRiverchatSettings'
+    | 'setRiverchatEnabled'
   >;
   readonly accessStore: Pick<WhatsAppAccessStore, 'listProjectLines' | 'configure'>;
   readonly listEnrollments: (tenantId: string) => Promise<readonly WhatsAppLineEnrollment[]>;
@@ -680,22 +685,59 @@ export function createWhatsAppCompanyLineAdminRouter(
   router.get('/projects', async (request, response) => {
     await execute(request, response, 'read', async (context) => {
       parseEmptyQuery(request.query);
-      const [projects, settings] = await Promise.all([
+      const [projects, settings, riverchatSettings] = await Promise.all([
         options.registryStore.listProjects(context.tenantId),
         options.projectServices.listFilexSettings(context.tenantId),
+        options.projectServices.listRiverchatSettings(context.tenantId),
       ]);
       const enabledByProject = new Map(
         settings.map((setting) => [setting.groupId, setting.enabled]),
       );
       const settingByProject = new Map(settings.map((setting) => [setting.groupId, setting]));
+      const riverchatByProject = new Map(
+        riverchatSettings.map((setting) => [setting.groupId, setting]),
+      );
       response.json({
         projects: projects.map((project) => ({
           ...project,
           filexEnabled: enabledByProject.get(project.groupId) === true,
           filexResource: settingByProject.get(project.groupId)?.resource ?? null,
+          services: {
+            riverchat: (() => {
+              const setting = riverchatByProject.get(project.groupId);
+              return {
+                status: setting ? (setting.enabled ? 'enabled' : 'disabled') : 'not_configured',
+                enabled: setting?.enabled ?? false,
+                updatedByUserId: setting?.updatedByUserId ?? null,
+                updatedAt: setting?.updatedAt ?? null,
+              };
+            })(),
+          },
         })),
         sourceCoverage: 'verified_user_membership_observations',
       });
+    });
+  });
+
+  router.put('/projects/:groupId/services/riverchat', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      const groupId = parseProjectId(request.params.groupId);
+      const input = parseBody(z.object({ enabled: z.boolean() }).strict(), request.body);
+      await options.recordMutationIntent(
+        auditIntent(
+          context,
+          'project.riverchat_service',
+          groupId,
+          systemAuditNote('project.riverchat_service'),
+        ),
+      );
+      const setting = await options.projectServices.setRiverchatEnabled({
+        tenantId: context.tenantId,
+        groupId,
+        enabled: input.enabled,
+        actorUserId: context.actorUserId,
+      });
+      response.json({ setting });
     });
   });
 

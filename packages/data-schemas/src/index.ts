@@ -449,6 +449,7 @@ export { applyTenantIsolation } from './models/plugins/tenantIsolation';
 export { ProjectServicesStore, ProjectServicesError } from './methods/projectServices';
 export type {
   ProjectFilexSetting,
+  ProjectRiverchatSetting,
   ProjectFilexResource,
   ProjectFilexResourceInput,
   ProjectServiceClient,

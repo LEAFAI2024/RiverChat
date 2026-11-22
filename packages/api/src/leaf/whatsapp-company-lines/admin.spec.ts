@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
-import { WhatsAppNumberNameError } from '@librechat/data-schemas';
+import { ProjectServicesError, WhatsAppNumberNameError } from '@librechat/data-schemas';
 import type { WhatsAppCompanyPolicy } from '@librechat/data-schemas';
 import type { Request } from 'express';
 import type {
@@ -219,6 +219,7 @@ function setup() {
   }));
   const projectServices: WhatsAppCompanyLineAdminOptions['projectServices'] = {
     listFilexSettings: jest.fn(async () => []),
+    listRiverchatSettings: jest.fn(async () => []),
     setFilexEnabled: async (input: {
       tenantId: string;
       groupId: string;
@@ -241,6 +242,13 @@ function setup() {
         groupId: input.groupId,
         ...input.resource,
       },
+      updatedByUserId: input.actorUserId,
+      updatedAt: occurredAt,
+    })),
+    setRiverchatEnabled: jest.fn(async (input) => ({
+      groupId: input.groupId,
+      serviceKey: 'riverchat' as const,
+      enabled: input.enabled,
       updatedByUserId: input.actorUserId,
       updatedAt: occurredAt,
     })),
@@ -466,14 +474,153 @@ test('administrator can register and rename an independent Company record', asyn
 
 test('administrator reads the locally persisted PMS Project directory', async () => {
   const state = setup();
+  jest.mocked(state.registryStore.listProjects).mockResolvedValue([
+    {
+      groupId: '315',
+      name: 'Hillcrest',
+      sourceScope: 'membership_observation',
+      firstObservedAt: occurredAt,
+      lastObservedAt: occurredAt,
+      activeMemberCount: 1,
+      memberUserIds: [platformUserId],
+    },
+    {
+      groupId: '316',
+      name: 'River View',
+      sourceScope: 'membership_observation',
+      firstObservedAt: occurredAt,
+      lastObservedAt: occurredAt,
+      activeMemberCount: 1,
+      memberUserIds: [platformUserId],
+    },
+  ]);
+  jest.mocked(state.projectServices.listRiverchatSettings).mockResolvedValue([
+    {
+      groupId: '315',
+      serviceKey: 'riverchat',
+      enabled: true,
+      updatedByUserId: actorUserId,
+      updatedAt: occurredAt,
+    },
+  ]);
   const response = await request(state.app).get('/admin/whatsapp-company-lines/projects');
 
   expect(response.status).toBe(200);
   expect(response.body).toEqual({
-    projects: [],
+    projects: [
+      {
+        groupId: '315',
+        name: 'Hillcrest',
+        sourceScope: 'membership_observation',
+        firstObservedAt: occurredAt,
+        lastObservedAt: occurredAt,
+        activeMemberCount: 1,
+        memberUserIds: [platformUserId],
+        filexEnabled: false,
+        filexResource: null,
+        services: {
+          riverchat: {
+            status: 'enabled',
+            enabled: true,
+            updatedByUserId: actorUserId,
+            updatedAt: occurredAt,
+          },
+        },
+      },
+      {
+        groupId: '316',
+        name: 'River View',
+        sourceScope: 'membership_observation',
+        firstObservedAt: occurredAt,
+        lastObservedAt: occurredAt,
+        activeMemberCount: 1,
+        memberUserIds: [platformUserId],
+        filexEnabled: false,
+        filexResource: null,
+        services: {
+          riverchat: {
+            status: 'not_configured',
+            enabled: false,
+            updatedByUserId: null,
+            updatedAt: null,
+          },
+        },
+      },
+    ],
     sourceCoverage: 'verified_user_membership_observations',
   });
   expect(state.registryStore.listProjects).toHaveBeenCalledWith(tenantId);
+  expect(state.projectServices.listRiverchatSettings).toHaveBeenCalledWith(tenantId);
+});
+
+test('administrator records an explicit RiverChat service switch for one Project', async () => {
+  const state = setup();
+  const response = await request(state.app)
+    .put('/admin/whatsapp-company-lines/projects/315/services/riverchat')
+    .send({ enabled: true });
+
+  expect(response.status).toBe(200);
+  expect(response.body.setting).toEqual({
+    groupId: '315',
+    serviceKey: 'riverchat',
+    enabled: true,
+    updatedByUserId: actorUserId,
+    updatedAt: occurredAt,
+  });
+  expect(state.authorize).toHaveBeenLastCalledWith(
+    expect.anything(),
+    { tenantId, actorUserId },
+    'manage',
+  );
+  expect(state.recordMutationIntent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      action: 'project.riverchat_service',
+      tenantId,
+      resourceId: '315',
+      changedByUserId: actorUserId,
+    }),
+  );
+  expect(state.projectServices.setRiverchatEnabled).toHaveBeenCalledWith({
+    tenantId,
+    groupId: '315',
+    enabled: true,
+    actorUserId,
+  });
+});
+
+test('RiverChat service updates validate the request and require manage authorization', async () => {
+  const state = setup();
+
+  const invalid = await request(state.app)
+    .put('/admin/whatsapp-company-lines/projects/315/services/riverchat')
+    .send({ enabled: true, extra: 'not accepted' });
+  expect(invalid.status).toBe(400);
+  expect(state.projectServices.setRiverchatEnabled).not.toHaveBeenCalled();
+
+  state.authorize.mockResolvedValue(false);
+  const forbidden = await request(state.app)
+    .put('/admin/whatsapp-company-lines/projects/315/services/riverchat')
+    .send({ enabled: true });
+  expect(forbidden.status).toBe(403);
+  expect(state.projectServices.setRiverchatEnabled).not.toHaveBeenCalled();
+});
+
+test('RiverChat service updates fail closed when the Project is not in the tenant', async () => {
+  const state = setup();
+  jest
+    .mocked(state.projectServices.setRiverchatEnabled)
+    .mockRejectedValueOnce(new ProjectServicesError('PROJECT_SERVICE_PROJECT_NOT_FOUND'));
+
+  const response = await request(state.app)
+    .put('/admin/whatsapp-company-lines/projects/315/services/riverchat')
+    .send({ enabled: true });
+
+  expect(response.status).toBe(404);
+  expect(response.body).toEqual({
+    success: false,
+    error_code: 'PROJECT_SERVICE_PROJECT_NOT_FOUND',
+    write_allowed: false,
+  });
 });
 
 test('administrator configures a FileX resource for one Project and keeps it disabled by default', async () => {

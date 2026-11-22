@@ -15,12 +15,22 @@ interface StoredSetting {
   updatedAt: Date;
 }
 
+interface StoredRiverchatSetting {
+  tenantId: string;
+  groupId: string;
+  enabled: boolean;
+  updatedByUserId: string;
+  updatedAt: Date;
+}
+
 class ProjectServicesTestDatabase implements ProjectServicePool {
   private readonly settings = new Map<string, StoredSetting>();
+  private readonly riverchatSettings = new Map<string, StoredRiverchatSetting>();
   private readonly lockTails = new Map<string, Promise<void>>();
 
   async connect(): Promise<ProjectServiceClient> {
     let pending: StoredSetting | undefined;
+    let pendingRiverchat: StoredRiverchatSetting | undefined;
     let releaseLock: (() => void) | undefined;
     const client: ProjectServiceClient = {
       query: async <Row extends object = object>(sql: string, values: unknown[] = []) => {
@@ -40,6 +50,43 @@ class ProjectServicesTestDatabase implements ProjectServicePool {
           };
         } else if (sql.includes('SELECT EXISTS (')) {
           rows = [{ present: true }];
+        } else if (
+          sql.includes('SELECT group_id,service_key,enabled,updated_by_user_id,updated_at')
+        ) {
+          const tenantId = String(values[0]);
+          rows = [...this.riverchatSettings.values()]
+            .filter((setting) => setting.tenantId === tenantId)
+            .sort((first, second) => first.groupId.localeCompare(second.groupId))
+            .map((setting) => ({
+              group_id: setting.groupId,
+              service_key: 'riverchat',
+              enabled: setting.enabled,
+              updated_by_user_id: setting.updatedByUserId,
+              updated_at: setting.updatedAt,
+            }));
+        } else if (sql.includes("VALUES ($1,$2,'riverchat',$3,$4,NULL")) {
+          const [tenantId, groupId, enabled, actorUserId] = values as [
+            string,
+            string,
+            boolean,
+            string,
+          ];
+          pendingRiverchat = {
+            tenantId,
+            groupId,
+            enabled,
+            updatedByUserId: actorUserId,
+            updatedAt: new Date('2026-11-23T00:00:00.000Z'),
+          };
+          rows = [
+            {
+              group_id: groupId,
+              service_key: 'riverchat',
+              enabled,
+              updated_by_user_id: actorUserId,
+              updated_at: pendingRiverchat.updatedAt,
+            },
+          ];
         } else if (sql.includes('SELECT group_id,service_config')) {
           const tenantId = String(values[0]);
           rows = [...this.settings.values()]
@@ -48,7 +95,7 @@ class ProjectServicesTestDatabase implements ProjectServicePool {
               group_id: setting.groupId,
               service_config: setting.resource,
             }));
-        } else if (sql.includes("INSERT INTO leaf_foundation.project_services")) {
+        } else if (sql.includes('INSERT INTO leaf_foundation.project_services')) {
           const [tenantId, groupId, actorUserId, resourceJson] = values as [
             string,
             string,
@@ -75,9 +122,16 @@ class ProjectServicesTestDatabase implements ProjectServicePool {
           if (pending) {
             this.settings.set(JSON.stringify([pending.tenantId, pending.groupId]), pending);
           }
+          if (pendingRiverchat) {
+            this.riverchatSettings.set(
+              JSON.stringify([pendingRiverchat.tenantId, pendingRiverchat.groupId]),
+              pendingRiverchat,
+            );
+          }
           releaseLock?.();
         } else if (sql.includes('ROLLBACK')) {
           pending = undefined;
+          pendingRiverchat = undefined;
           releaseLock?.();
         } else if (
           sql.includes('SELECT group_id,enabled,service_config,updated_by_user_id,updated_at')
@@ -207,4 +261,50 @@ test('rejects a multiply encoded traversal root before any database write', asyn
       resource: { ...input('tenant-a', '501').resource, rootPath: 'Documents://folder/%252e%252e' },
     }),
   ).rejects.toMatchObject({ code: 'PROJECT_SERVICE_RESOURCE_INVALID' });
+});
+
+test('keeps RiverChat switches separate from existing FileX settings', async () => {
+  const store = new ProjectServicesStore(new ProjectServicesTestDatabase());
+  await store.setFilexResource({
+    ...input('tenant-a', '601'),
+    validateEffectiveResources: validateForTenant('tenant-a'),
+  });
+  await store.setRiverchatEnabled({
+    tenantId: 'tenant-a',
+    groupId: '601',
+    enabled: true,
+    actorUserId: 'riverchat-admin',
+  });
+
+  await expect(store.listFilexSettings('tenant-a')).resolves.toMatchObject([
+    {
+      groupId: '601',
+      enabled: false,
+      resource: { rootPath: 'Documents://601' },
+    },
+  ]);
+  await expect(store.listRiverchatSettings('tenant-a')).resolves.toEqual([
+    {
+      groupId: '601',
+      serviceKey: 'riverchat',
+      enabled: true,
+      updatedByUserId: 'riverchat-admin',
+      updatedAt: '2026-11-23T00:00:00.000Z',
+    },
+  ]);
+});
+
+test('an unconfigured RiverChat switch reads as no stored setting and writes only on explicit update', async () => {
+  const store = new ProjectServicesStore(new ProjectServicesTestDatabase());
+  await expect(store.listRiverchatSettings('tenant-a')).resolves.toEqual([]);
+
+  await store.setRiverchatEnabled({
+    tenantId: 'tenant-a',
+    groupId: '602',
+    enabled: false,
+    actorUserId: 'riverchat-admin',
+  });
+  await expect(store.listRiverchatSettings('tenant-a')).resolves.toMatchObject([
+    { groupId: '602', serviceKey: 'riverchat', enabled: false },
+  ]);
 });
