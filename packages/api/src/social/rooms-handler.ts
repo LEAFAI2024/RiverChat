@@ -54,17 +54,105 @@ export function createSocialRoomsListHandler(deps: {
         ...(unavailableCount ? { unavailableRoomCount: unavailableCount } : {}),
         rooms: rooms
           .filter((room) => allowed.has(room.roomId))
-          .map(({ roomId, openIMGroupId, createdBy, state, title }) => ({
+          .map(({ roomId, openIMGroupId, createdBy, state, title, scope }) => ({
             roomId,
             openIMGroupId,
             createdBy,
             state,
             title,
+            ...(scope?.kind === 'leaf_group' ? { groupId: scope.groupId } : {}),
           })),
       });
     } catch {
       deps.logError('[Social] Room listing failed');
       res.status(500).json({ code: 'SOCIAL_ROOMS_UNAVAILABLE' });
+    }
+  };
+}
+
+const pendingRoomsQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    cursor: z.string().trim().min(1).max(255).optional(),
+  })
+  .strict();
+
+export function createSocialRoomProvisioningListHandler(deps: {
+  db: Pick<SocialMethods, 'listPendingSocialRooms'>;
+  getTenantId: (req: Request) => string;
+  resolveLeafGroupScope?: (
+    req: SocialRequest,
+    groupId: string,
+  ) => Promise<{ scope: SocialRoomScope; userId: string; sessionId: string } | null>;
+  logError: (message: string) => void;
+}) {
+  return async (req: SocialRequest, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (typeof req.user?.id !== 'string') {
+      res.status(401).json({ code: 'UNAUTHORIZED' });
+      return;
+    }
+    if (typeof deps.resolveLeafGroupScope !== 'function') {
+      res.status(503).json({ code: 'SOCIAL_SCOPE_NOT_CONFIGURED' });
+      return;
+    }
+    const parsedQuery = pendingRoomsQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) {
+      res.status(400).json({ code: 'SOCIAL_ROOM_REQUEST_INVALID' });
+      return;
+    }
+    try {
+      const tenantId = deps.getTenantId(req as unknown as Request);
+      const page = await deps.db.listPendingSocialRooms({
+        target: { kind: 'tenant', tenantId },
+        limit: parsedQuery.data.limit,
+        ...(parsedQuery.data.cursor ? { cursor: parsedQuery.data.cursor } : {}),
+      });
+      const candidates = page.rooms.filter(
+        (room) =>
+          room.scopeStatus === 'valid' &&
+          room.createdBy === req.user.id &&
+          room.scope?.kind === 'leaf_group' &&
+          room.scope.tenantId === tenantId &&
+          typeof room.idempotencyKey === 'string' &&
+          typeof room.title === 'string',
+      );
+      const groupIds = [...new Set(candidates.flatMap((room) =>
+        room.scope?.kind === 'leaf_group' ? [room.scope.groupId] : [],
+      ))];
+      const allowedGroups = new Set<string>();
+      await Promise.all(
+        groupIds.map(async (groupId) => {
+          const current = await deps.resolveLeafGroupScope!(req, groupId);
+          if (
+            current?.userId === req.user.id &&
+            current.scope.kind === 'leaf_group' &&
+            current.scope.tenantId === tenantId &&
+            current.scope.groupId === groupId &&
+            scopeId.safeParse(current.sessionId).success
+          ) {
+            allowedGroups.add(groupId);
+          }
+        }),
+      );
+      res.status(200).json({
+        rooms: candidates.flatMap((room) => {
+          if (room.scope?.kind !== 'leaf_group' || !allowedGroups.has(room.scope.groupId))
+            return [];
+          return [
+            {
+              roomId: room.roomId,
+              idempotencyKey: room.idempotencyKey,
+              title: room.title,
+              groupId: room.scope.groupId,
+            },
+          ];
+        }),
+        nextCursor: page.nextCursor,
+      });
+    } catch {
+      deps.logError('[Social] Pending room listing failed');
+      res.status(500).json({ code: 'SOCIAL_ROOM_PROVISIONING_UNAVAILABLE' });
     }
   };
 }
@@ -115,6 +203,10 @@ export function createSocialRoomHandler(deps: {
     req: SocialRequest,
     groupId: string,
   ) => Promise<{ scope: SocialRoomScope; userId: string; sessionId: string } | null>;
+  withProjectMembershipLock?: <T>(
+    membership: { tenantId: string; riverUserId: string; groupId: string },
+    operation: (active: boolean) => Promise<T>,
+  ) => Promise<T>;
   logError: (message: string) => void;
 }) {
   return async (req: SocialRequest, res: Response): Promise<void> => {
@@ -226,6 +318,9 @@ export function createSocialRoomHandler(deps: {
               (current.data.kind === 'leaf_group' && current.data.groupId === scope.groupId))
           );
         },
+        ...(deps.withProjectMembershipLock
+          ? { withProjectMembershipLock: deps.withProjectMembershipLock }
+          : {}),
         ...(sourceConversationId ? { sourceConversationId } : {}),
         db: deps.db,
         openIM: createOpenIMClient(config),

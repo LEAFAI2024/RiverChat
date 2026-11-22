@@ -76,6 +76,15 @@ export interface ProjectIdentityPage {
   readonly hasMore: boolean;
   readonly nextRiverUserId: string | null;
 }
+export type SocialRoomRevocation = {
+  id: string;
+  tenantId: string;
+  riverUserId: string;
+  groupId: string;
+  revokedAt: Date;
+  cursorRoomId: string | null;
+  attempts: number;
+};
 interface GroupRow {
   group_id: string;
   name: string;
@@ -273,6 +282,219 @@ export class LeafFoundation {
     });
   }
 
+  private async enqueueSocialRoomRevocation(
+    connection: SqlConnection,
+    input: { tenantId: string; riverUserId: string; groupId: string; revokedAt: Date },
+  ): Promise<void> {
+    await connection.query(
+      `INSERT INTO leaf_foundation.social_room_revocations
+        (tenant_id,river_user_id,group_id,revoked_at)
+       VALUES ($1,$2,$3,$4)
+       ON CONFLICT (tenant_id,river_user_id,group_id,revoked_at) DO NOTHING`,
+      [input.tenantId, input.riverUserId, input.groupId, input.revokedAt],
+    );
+  }
+
+  /**
+   * Atomically claims a bounded batch of permission revocations. Expired leases are
+   * reclaimable by another API replica; the OpenIM side effect is idempotently observed.
+   */
+  async claimSocialRoomRevocations(input: {
+    limit: number;
+    leaseMs: number;
+  }): Promise<SocialRoomRevocation[]> {
+    if (
+      !Number.isSafeInteger(input.limit) ||
+      input.limit < 1 ||
+      input.limit > 100 ||
+      !Number.isSafeInteger(input.leaseMs) ||
+      input.leaseMs < 1_000 ||
+      input.leaseMs > 600_000
+    ) {
+      throw new FoundationError('INVALID_SOCIAL_REVOCATION_CLAIM');
+    }
+    return this.transaction(async (connection) => {
+      const result = await connection.query<{
+        id: string;
+        tenant_id: string;
+        river_user_id: string;
+        group_id: string;
+        revoked_at: Date;
+        cursor_room_id: string | null;
+        attempts: number;
+      }>(
+        `WITH candidates AS (
+           SELECT id FROM leaf_foundation.social_room_revocations
+           WHERE status <> 'complete' AND available_at <= clock_timestamp()
+             AND (lease_until IS NULL OR lease_until <= clock_timestamp())
+           ORDER BY id FOR UPDATE SKIP LOCKED LIMIT $1
+         )
+         UPDATE leaf_foundation.social_room_revocations AS event
+         SET status='processing', lease_until=clock_timestamp()+($2::text || ' milliseconds')::interval,
+             attempts=event.attempts+1
+         FROM candidates WHERE event.id=candidates.id
+         RETURNING event.id::text,event.tenant_id,event.river_user_id,event.group_id,
+           event.revoked_at,event.cursor_room_id,event.attempts`,
+        [input.limit, input.leaseMs],
+      );
+      return result.rows.map((row) => ({
+        id: row.id,
+        tenantId: row.tenant_id,
+        riverUserId: row.river_user_id,
+        groupId: row.group_id,
+        revokedAt: row.revoked_at,
+        cursorRoomId: row.cursor_room_id,
+        attempts: row.attempts,
+      }));
+    });
+  }
+
+  /** A successful LEAF login can restore access before an older removal event is handled. */
+  async hasActiveSocialGroupMembership(input: {
+    tenantId: string;
+    riverUserId: string;
+    groupId: string;
+  }): Promise<boolean> {
+    const result = await this.options.pool.connect();
+    try {
+      const rows = await result.query<{ active: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM leaf_foundation.memberships
+           WHERE tenant_id=$1 AND river_user_id=$2 AND group_id=$3 AND revoked_at IS NULL
+         ) AS active`,
+        [input.tenantId, input.riverUserId, input.groupId],
+      );
+      return rows.rows[0]?.active === true;
+    } finally {
+      result.release();
+    }
+  }
+
+  /** Serializes one room-membership side effect with LEAF membership revocation/restoration. */
+  async withSocialGroupMembershipLock<T>(
+    input: { tenantId: string; riverUserId: string; groupId: string },
+    operation: (active: boolean) => Promise<T>,
+  ): Promise<T> {
+    requireId(input.tenantId);
+    requireId(input.riverUserId);
+    requireId(input.groupId);
+    return this.transaction(async (connection) => {
+      await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        JSON.stringify(['leaf-foundation', input.tenantId, input.riverUserId]),
+      ]);
+      const result = await connection.query<{ revoked_at: Date | null }>(
+        `SELECT revoked_at FROM leaf_foundation.memberships
+         WHERE tenant_id=$1 AND river_user_id=$2 AND group_id=$3 FOR UPDATE`,
+        [input.tenantId, input.riverUserId, input.groupId],
+      );
+      const active = result.rows.length === 1 && result.rows[0].revoked_at === null;
+      return operation(active);
+    });
+  }
+
+  async continueSocialRoomRevocation(input: {
+    id: string;
+    cursorRoomId: string | null;
+  }): Promise<boolean> {
+    const result = await this.options.pool.connect();
+    try {
+      const updated = await result.query(
+        `UPDATE leaf_foundation.social_room_revocations
+         SET status='pending',cursor_room_id=$2,available_at=clock_timestamp(),lease_until=NULL,
+             last_error_code=NULL
+         WHERE id=$1 AND status='processing'`,
+        [input.id, input.cursorRoomId],
+      );
+      return updated.rowCount === 1;
+    } finally {
+      result.release();
+    }
+  }
+
+  async retrySocialRoomRevocation(input: { id: string; errorCode: string }): Promise<boolean> {
+    if (!/^[A-Z][A-Z0-9_]{0,95}$/.test(input.errorCode))
+      throw new FoundationError('INVALID_SOCIAL_REVOCATION_ERROR_CODE');
+    const result = await this.options.pool.connect();
+    try {
+      const updated = await result.query(
+        `UPDATE leaf_foundation.social_room_revocations
+         SET status='pending',available_at=clock_timestamp()+
+             (LEAST(300000,1000*power(2,LEAST(attempts,8)))::text || ' milliseconds')::interval,
+             lease_until=NULL,last_error_code=$2
+         WHERE id=$1 AND status='processing'`,
+        [input.id, input.errorCode],
+      );
+      return updated.rowCount === 1;
+    } finally {
+      result.release();
+    }
+  }
+
+  async completeSocialRoomRevocation(id: string): Promise<boolean> {
+    const result = await this.options.pool.connect();
+    try {
+      const updated = await result.query(
+        `UPDATE leaf_foundation.social_room_revocations
+         SET status='complete',completed_at=clock_timestamp(),lease_until=NULL,last_error_code=NULL
+         WHERE id=$1 AND status='processing'`,
+        [id],
+      );
+      return updated.rowCount === 1;
+    } finally {
+      result.release();
+    }
+  }
+
+  private async persistGroupAccessRevocation(input: {
+    tenantId: string;
+    riverUserId: string;
+    leafUserId: string;
+    groupId: string;
+  }): Promise<void> {
+    await this.transaction(async (connection) => {
+      await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        JSON.stringify(['leaf-foundation', input.tenantId, input.riverUserId]),
+      ]);
+      const identity = await connection.query<{ leaf_user_id: string }>(
+        'SELECT leaf_user_id FROM leaf_foundation.identities WHERE tenant_id=$1 AND river_user_id=$2',
+        [input.tenantId, input.riverUserId],
+      );
+      if (identity.rows[0]?.leaf_user_id !== input.leafUserId) return;
+      const now = this.now();
+      const revoked = await connection.query<{ group_id: string; revoked_at: Date }>(
+        `UPDATE leaf_foundation.memberships SET revoked_at=$4
+         WHERE tenant_id=$1 AND river_user_id=$2 AND group_id=$3 AND revoked_at IS NULL
+         RETURNING group_id,revoked_at`,
+        [input.tenantId, input.riverUserId, input.groupId, now],
+      );
+      const prior =
+        revoked.rows[0] ??
+        (
+          await connection.query<{ group_id: string; revoked_at: Date }>(
+            `SELECT group_id,revoked_at FROM leaf_foundation.memberships
+             WHERE tenant_id=$1 AND river_user_id=$2 AND group_id=$3 AND revoked_at IS NOT NULL`,
+            [input.tenantId, input.riverUserId, input.groupId],
+          )
+        ).rows[0];
+      if (!prior) return;
+      if (revoked.rows.length) {
+        await connection.query(
+          `UPDATE leaf_foundation.snapshots
+           SET status='revoked',payload=NULL,payload_hash=NULL,version=NULL,captured_at=NULL,
+               last_error='MEMBERSHIP_REVOKED'
+           WHERE tenant_id=$1 AND river_user_id=$2 AND group_id=$3`,
+          [input.tenantId, input.riverUserId, input.groupId],
+        );
+      }
+      await this.enqueueSocialRoomRevocation(connection, {
+        tenantId: input.tenantId,
+        riverUserId: input.riverUserId,
+        groupId: input.groupId,
+        revokedAt: prior.revoked_at,
+      });
+    });
+  }
+
   /**
    * Bind an authenticated profile and session. If memberships are omitted, login did not
    * refresh them and existing membership/snapshot state is preserved. An explicit empty
@@ -344,11 +566,21 @@ export class LeafFoundation {
           throw new FoundationError('IDENTITY_REBIND_FORBIDDEN');
       }
       if (membershipsVerified) {
-        await connection.query(
+        const revoked = await connection.query<{ group_id: string; revoked_at: Date }>(
           `UPDATE leaf_foundation.memberships SET revoked_at=$3
-          WHERE tenant_id=$1 AND river_user_id=$2 AND NOT (group_id=ANY($4::text[]))`,
+          WHERE tenant_id=$1 AND river_user_id=$2 AND revoked_at IS NULL
+            AND NOT (group_id=ANY($4::text[]))
+          RETURNING group_id,revoked_at`,
           [...this.owner(context), this.now(), [...ids]],
         );
+        for (const membership of revoked.rows) {
+          await this.enqueueSocialRoomRevocation(connection, {
+            tenantId: context.tenantId,
+            riverUserId: context.riverUserId,
+            groupId: membership.group_id,
+            revokedAt: membership.revoked_at,
+          });
+        }
         await connection.query(
           `UPDATE leaf_foundation.snapshots SET status='revoked',payload=NULL,payload_hash=NULL,version=NULL,captured_at=NULL,last_error='MEMBERSHIP_REVOKED'
           WHERE tenant_id=$1 AND river_user_id=$2 AND NOT (group_id=ANY($3::text[]))`,
@@ -527,11 +759,25 @@ export class LeafFoundation {
     const leafUserId = await lookup();
     if (!leafUserId || (expectedLeafUserId !== undefined && leafUserId !== expectedLeafUserId))
       return false;
-    const payload = parseAccess(
-      await this.options.accessClient.getUserAccess(leafUserId, groupId),
-      leafUserId,
-      groupId,
-    );
+    let payload: AccessPayload;
+    try {
+      payload = parseAccess(
+        await this.options.accessClient.getUserAccess(leafUserId, groupId),
+        leafUserId,
+        groupId,
+      );
+    } catch (error) {
+      if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS') {
+        await this.persistGroupAccessRevocation({
+          tenantId,
+          riverUserId: userId,
+          leafUserId,
+          groupId,
+        });
+        return false;
+      }
+      throw error;
+    }
     if (permission && !hasPermission(payload, permission)) return false;
     return (await lookup()) === leafUserId;
   }

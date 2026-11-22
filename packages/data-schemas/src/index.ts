@@ -57,6 +57,7 @@ export type {
   SocialRoomRecord,
   SocialRoomMemberRecord,
 } from './methods/social';
+export type { SocialRoomScope } from './types/social';
 export { AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_AGENT_HUB_V1 } from './types/triggerDelivery';
 export { AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1 } from './types/triggerDelivery';
 

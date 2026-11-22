@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Response } from 'express';
+import type { ScopedRoomInviteScope } from './members';
 import type { ServerRequest } from '~/types';
 import { createOpenIMClient, OpenIMError, type OpenIMClientConfig } from './openim';
 import { inviteSocialRoomMembers, SocialMemberError } from './members';
@@ -21,9 +22,28 @@ const inviteMembersBodySchema = z
 
 export function createSocialRoomMembersHandler(deps: {
   db: Parameters<typeof inviteSocialRoomMembers>[0]['db'];
-  getUserProfile: Parameters<typeof inviteSocialRoomMembers>[0]['getUserProfile'];
+  getUserProfile: (
+    req: SocialRequest,
+    userId: string,
+  ) => ReturnType<Parameters<typeof inviteSocialRoomMembers>[0]['getUserProfile']>;
   getOpenIMConfig: () => OpenIMClientConfig | undefined;
-  authorizeRoom?: (req: SocialRequest, roomId: string, action: 'invite') => Promise<boolean>;
+  authorizeRoom?: (
+    req: SocialRequest,
+    roomId: string,
+    action: 'invite',
+    scope?: ScopedRoomInviteScope,
+  ) => Promise<boolean>;
+  authorizeInvitees?: (
+    req: SocialRequest,
+    roomId: string,
+    userIds: string[],
+    scope: ScopedRoomInviteScope,
+  ) => Promise<boolean>;
+  withProjectMembershipLock?: <T>(
+    userId: string,
+    scope: ScopedRoomInviteScope,
+    operation: (active: boolean) => Promise<T>,
+  ) => Promise<T>;
   logError: (message: string) => void;
 }) {
   return async (req: SocialRequest, res: Response): Promise<void> => {
@@ -56,7 +76,15 @@ export function createSocialRoomMembersHandler(deps: {
         roomId: req.params.roomId,
         actorUserId: req.user.id,
         invitedUserIds: parsedBody.data.userIds,
-        getUserProfile: deps.getUserProfile,
+        getUserProfile: (userId) => deps.getUserProfile(req, userId),
+        verifyInvitees: (userIds, scope) =>
+          deps.authorizeInvitees?.(req, req.params.roomId, userIds, scope) ??
+          Promise.resolve(false),
+        revalidateRoomAccess: (scope) =>
+          deps.authorizeRoom?.(req, req.params.roomId, 'invite', scope) ?? Promise.resolve(false),
+        withProjectMembershipLock: deps.withProjectMembershipLock
+          ? (userId, scope, operation) => deps.withProjectMembershipLock!(userId, scope, operation)
+          : undefined,
         db: deps.db,
         openIM: createOpenIMClient(config),
       });

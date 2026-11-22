@@ -96,6 +96,7 @@ const { initializeScheduleEngine, recordExpiredScheduleApproval } = require('./s
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { startExpiredFileSweep } = require('./services/Files/process');
 const { startNotebookDailyLogScheduler } = require('./services/notebookDaily');
+const { startSocialRoomRevocationWorker } = require('./services/socialRoomRevocations');
 const { checkMigrations } = require('./services/start/migration');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const initializeMCPs = require('./services/initializeMCPs');
@@ -647,6 +648,9 @@ const startServer = async () => {
           readAuthority: readLeafNativeNamespaceAuthorityFile,
         }),
       );
+      if (process.env.LEAF_LOGIN_ENABLED === 'true') {
+        startSocialRoomRevocationWorker(appConfig, require('./services/leaf'));
+      }
       serverReady = true;
       logger.info('Server readiness checks passing.');
       startSocialOpenIMAgentReceiversAfterReadiness();

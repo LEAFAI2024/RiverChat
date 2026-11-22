@@ -141,6 +141,11 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'capabilityHub.localPoc.maxOutcomeRecords',
   'capabilityHub.localPoc.cleanupTimeoutMs',
   'capabilityHub.localPoc.sources',
+  'leafSocialRooms.revocationSweepIntervalMs',
+  'leafSocialRooms.revocationClaimLeaseMs',
+  'leafSocialRooms.revocationBatchSize',
+  'leafSocialRooms.revocationPageSize',
+  'leafSocialRooms.revocationInviteSettleMs',
 ] as const;
 
 export const defaultRetrievalModels = [
@@ -4326,6 +4331,23 @@ export const configSchema = z.object({
     })
     .strict()
     .default(() => ({ personalCardImageMaxBytes: MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES })),
+  /** Background reconciliation for LEAF project access removed from shared Social rooms. */
+  leafSocialRooms: z
+    .object({
+      revocationSweepIntervalMs: z.number().int().min(1_000).max(3_600_000).default(30_000),
+      revocationClaimLeaseMs: z.number().int().min(1_000).max(600_000).default(120_000),
+      revocationBatchSize: z.number().int().min(1).max(100).default(10),
+      revocationPageSize: z.number().int().min(1).max(100).default(50),
+      revocationInviteSettleMs: z.number().int().min(1_000).max(600_000).default(60_000),
+    })
+    .strict()
+    .default(() => ({
+      revocationSweepIntervalMs: 30_000,
+      revocationClaimLeaseMs: 120_000,
+      revocationBatchSize: 10,
+      revocationPageSize: 50,
+      revocationInviteSettleMs: 60_000,
+    })),
   /** Provider-side silent socket failure detection for the LEAF WhatsApp receiver. */
   leafWhatsApp: z
     .object({
