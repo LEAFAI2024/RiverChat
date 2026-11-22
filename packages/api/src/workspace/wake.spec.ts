@@ -6,7 +6,7 @@ import { createWorkspaceService } from './service';
 const scope = { userId: '507f191e810c19729de860ea', tenantId: 'tenant-a' };
 const masterId = workspaceMasterConversationId(scope);
 const targetId = '9ca07e2b-c043-4217-b399-8aa91e717209';
-const assignment = { conversationId: targetId, descriptionRevision: 3 };
+const assignment = { conversationId: targetId, descriptionRevision: 3, agentId: 'agent_work' };
 
 function setup() {
   const master: WorkspaceWindow = {
@@ -56,7 +56,7 @@ describe('To-Do window selection before occurrence admission', () => {
       const { deps, target } = setup();
       target.agentId = agentId;
       await expect(
-        createWorkspaceService(deps).resolveWakeTarget(assignment),
+        createWorkspaceService(deps).resolveWakeTarget({ ...assignment, agentId }),
       ).rejects.toMatchObject({ code: 'WINDOW_AGENT_UNSUPPORTED' });
       expect(deps.enqueue).not.toHaveBeenCalled();
     },
@@ -88,22 +88,19 @@ describe('To-Do window selection before occurrence admission', () => {
     expect(deps.store.ensureMasterConversation).not.toHaveBeenCalled();
   });
 
-  it('routes a deleted or archived target to Master', async () => {
+  it('fails a deleted or archived fixed Agent instead of waking another destination', async () => {
     const { service, read } = setup();
     read.mockResolvedValueOnce(null);
-    expect(await service.resolveWakeTarget(assignment)).toMatchObject({
-      destination: 'master',
-      reason: 'window_unavailable',
-      window: { conversationId: masterId },
+    await expect(service.resolveWakeTarget(assignment)).rejects.toMatchObject({
+      code: 'WINDOW_NOT_FOUND',
     });
   });
 
-  it('routes a changed purpose to Master rather than guessing suitability from its title', async () => {
+  it('fails when the fixed Agent purpose changes instead of waking another destination', async () => {
     const { service, target } = setup();
     target.descriptionRevision++;
-    expect(await service.resolveWakeTarget(assignment)).toMatchObject({
-      destination: 'master',
-      reason: 'purpose_changed',
+    await expect(service.resolveWakeTarget(assignment)).rejects.toMatchObject({
+      code: 'WINDOW_CHANGED',
     });
   });
 
@@ -186,12 +183,16 @@ describe('To-Do window selection before occurrence admission', () => {
     await expect(service.resolveWakeTarget()).rejects.toMatchObject({ code: 'WINDOW_CHANGED' });
   });
 
-  it('retains the assigned purpose revision when Master changes during its extra read', async () => {
-    const { service, read, master } = setup();
-    read.mockResolvedValueOnce(master).mockResolvedValueOnce({ ...master, descriptionRevision: 1 });
+  it('rejects Master when a Special Agent assignment attempts to target it', async () => {
+    const { service, read } = setup();
     await expect(
-      service.resolveWakeTarget({ conversationId: masterId, descriptionRevision: 0 }),
-    ).rejects.toMatchObject({ code: 'WINDOW_CHANGED' });
+      service.resolveWakeTarget({
+        conversationId: masterId,
+        descriptionRevision: 0,
+        agentId: 'agent_master',
+      }),
+    ).rejects.toMatchObject({ code: 'WINDOW_AGENT_CHANGED' });
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a noncanonical window incorrectly marked as Master', async () => {

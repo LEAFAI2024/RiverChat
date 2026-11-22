@@ -6,7 +6,7 @@ export interface TodoAgentExecution {
   masterAgentId?: string;
   principalCreatedAt?: string;
   identityTenantId?: string;
-  assignment?: { conversationId: string; descriptionRevision: number };
+  assignment?: { conversationId: string; descriptionRevision: number; agentId?: string };
   leafSessionHash?: string;
 }
 

@@ -32,6 +32,8 @@ import type {
 import type {
   AppConfig,
   CalendarMethods,
+  TodoAgentExecution,
+  TodoMethods,
   IMongoFile,
   FileOwnerScope,
 } from '@librechat/data-schemas';
@@ -151,10 +153,12 @@ import { createWorkCatalogTool, createLeafWorkAssistantTools } from '../leaf/wor
 import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
+import { createTodoReminderPort, createTodoReminderTool } from '../todo/assistant-tools';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { createWorkspaceTools, masterWorkspaceInstructions } from '../workspace/tools';
 import { createWhatsAppCrsScorer } from '../actionGovernance/whatsappCrsScoring';
 import { createCalendarAssistantTools } from '../leaf/calendar/assistant-tools';
+import { todoReminderCreateCapabilityId } from '../leaf/capabilities/catalog';
 import { requireRequestCapabilityScope } from '../leaf/capabilities/request';
 import { createPrivateEmailCapabilities } from '../leaf/email/capabilities';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
@@ -1113,6 +1117,7 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
   createCalendarEvent?: CalendarMethods['createCalendarEvent'];
   updateCalendarEvent?: CalendarMethods['updateCalendarEvent'];
   removeCalendarEvent?: CalendarMethods['removeCalendarEvent'];
+  createTodo?: TodoMethods['createTodo'];
   /**
    * Names of every MCP server the user can reach (operator config + user DB).
    * Consulted by the legacy-key heal ONLY when a configured name needs
@@ -2655,6 +2660,43 @@ export async function initializeAgent(
       appendAdditionalInstructions(
         agent,
         'Use the available RiverChat personal Calendar tool that matches the requested action. For a full count or complete list over a time range, follow every nextCursor until none remains; never report a partial page as a total. Ask for missing dates, times, timezone, event ID, or revision instead of guessing. Update and delete must use the exact event revision returned by Calendar. Calendar events are personal and separate from Tasks and Work Orders.',
+      );
+    }
+    const todoReminderEnabled =
+      res.locals.leafTodoReminderAllowed === true &&
+      typeof db.createTodo === 'function' &&
+      typeof conversationId === 'string' &&
+      conversationId.trim() !== '' &&
+      typeof res.locals.leafTodoBindWakeExecution === 'function';
+    const todoGroupIds = Array.isArray(leafCalendarScope?.groupIds)
+      ? leafCalendarScope.groupIds.filter(
+          (id): id is string => typeof id === 'string' && /^[1-9][0-9]*$/.test(id),
+        )
+      : [];
+    // To-Do ownership is personal; this verified Group only supplies the request's Hub/session boundary.
+    const todoGroupId = todoGroupIds[0];
+    if (req.user?.id && todoReminderEnabled && todoGroupId) {
+      const capabilityScope = requireRequestCapabilityScope(res.locals);
+      const todoReminderPort = createTodoReminderPort({
+        methods: { createTodo: db.createTodo! },
+        scope: { userId: req.user.id, tenantId: resolveNativeOwnerTenantId(user) },
+        sourceConversationId: conversationId,
+        authorize: getLeafFeatureAuthorizer(res),
+        authorizeCapability: () =>
+          capabilityScope.outbound(todoReminderCreateCapabilityId)(todoGroupId),
+        bindExecution: () =>
+          (
+            res.locals.leafTodoBindWakeExecution as (
+              currentConversationId: string,
+              currentAgentId: string,
+            ) => Promise<TodoAgentExecution>
+          )(conversationId, agent.id),
+        runStorage: runAsSystem,
+      });
+      workTools.push(createTodoReminderTool(todoReminderPort));
+      appendAdditionalInstructions(
+        agent,
+        'For an explicit request to be reminded later, use leaf_todo_create_reminder. Give the To-Do a concise title and preserve the user’s requested action in purpose. Ask for the missing date/time or timezone when it is unclear; never invent one. The server queues the same fixed Special Agent when the current chat is bound to one; every other chat queues Master. Master must be configured, started, and accessible as the trusted handoff source. The To-Do stores the reminder instruction for the destination Agent. This capability handles direct reminders only, not Tasks, Work Orders, categories, or automatic Agent delegation.',
       );
     }
     const includedTools = appConfig?.includedTools;

@@ -917,6 +917,7 @@ const initializeClientWithProvider = async ({
       loadCodeApiKey,
       updateFile: db.updateFile,
       getRoleByName: db.getRoleByName,
+      createTodo: db.createTodo,
     },
   );
   startupTelemetry?.mark('primary_agent_initialized');

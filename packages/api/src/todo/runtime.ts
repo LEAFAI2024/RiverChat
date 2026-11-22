@@ -186,8 +186,17 @@ export function createTodoExecutionRuntime(deps: TodoExecutionDependencies): Tod
           });
         },
         isPrincipalActive: (todo) => deps.isPrincipalActive(todo.scope.userId),
-        resolveDestination: (todo) =>
-          current().workspace.resolveWakeTarget(todo.execution.assignment),
+        resolveDestination: (todo) => {
+          const assignment = todo.execution.assignment;
+          if (assignment === undefined) return current().workspace.resolveWakeTarget();
+          if (!assignment.agentId)
+            throw new WorkspaceError('TODO_SPECIAL_AGENT_BINDING_REQUIRED', 409);
+          return current().workspace.resolveWakeTarget({
+            conversationId: assignment.conversationId,
+            descriptionRevision: assignment.descriptionRevision,
+            agentId: assignment.agentId,
+          });
+        },
         publish: async (todo, signal) => {
           if (signal.aborted) throw new WorkspaceError('TODO_WAKE_STOPPING', 503);
           const { workspace, queue } = current();

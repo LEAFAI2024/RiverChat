@@ -81,18 +81,19 @@ import {
   createLeafRequestAuth,
 } from '../features/permissions';
 import {
+  calendarCapabilityIds,
+  reportGenerationCapabilityId,
+  workOrderQueryCapabilityId,
+  todoReminderCreateCapabilityId,
+  whatsappMessageSendCapabilityId,
+} from '../capabilities/catalog';
+import {
   createLeafNativeSessionIssuer,
   createSystemScopedNativeUserLookup,
   bindOnlyOfficeFilexRequestSession,
   getLeafRequestSessionId,
   prepareLeafRequestSession,
 } from './session';
-import {
-  calendarCapabilityIds,
-  reportGenerationCapabilityId,
-  workOrderQueryCapabilityId,
-  whatsappMessageSendCapabilityId,
-} from '../capabilities/catalog';
 import {
   createPrivateEmailAiProjectCheck,
   createPrivateEmailConversationGroupCheck,
@@ -164,6 +165,7 @@ import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/
 import { createVerifiedLeafIntegrationContextResolver } from './integrationPrincipal';
 import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
 import { canOpenOnlyOfficeFilex, createFilexIdentitySynchronizer } from '../filex';
+import { createTodoReminderCapabilityResolver } from '../../todo/assistant-tools';
 import { createWhatsAppActionGovernance } from '../../actionGovernance/whatsapp';
 import { createCalendarCapabilityResolvers } from '../calendar/assistant-tools';
 import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
@@ -2010,8 +2012,21 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     const calendarCreateAllowed = calendarAllowedOperations.includes('create');
     res.locals.leafCalendarAllowedOperations = calendarAllowedOperations;
     res.locals.leafCalendarAppointmentEnabled = calendarCreateAllowed;
+    let todoReminderCreateAllowed = false;
+    try {
+      await authorizeFeature(PermissionTypes.LEAF_TODOS, Permissions.CREATE);
+      const workspaceConfig = (req as ServerRequest).config?.config?.workspace;
+      todoReminderCreateAllowed =
+        workspaceConfig?.enabled === true && workspaceConfig.todoWake?.enabled === true;
+    } catch (error) {
+      if (!(error instanceof FoundationError && error.code === 'LEAF_FEATURE_DENIED')) throw error;
+    }
+    res.locals.leafTodoReminderAllowed = todoReminderCreateAllowed;
     const capabilityScope =
-      workToolsEnabled || res.locals.leafPrivateEmailMcpPort || calendarAllowedOperations.length > 0
+      workToolsEnabled ||
+      res.locals.leafPrivateEmailMcpPort ||
+      calendarAllowedOperations.length > 0 ||
+      todoReminderCreateAllowed
         ? installRequestCapabilityScope(res.locals, getWorkSessionId)
         : undefined;
     const capabilityResolvers = capabilityScope?.resolvers ?? new Map<string, CapabilityResolver>();
@@ -2020,6 +2035,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     for (const operation of ['list', 'create', 'update', 'delete'] as const) {
       capabilityResolvers.set(calendarCapabilityIds[operation], calendarResolvers[operation]);
     }
+    const todoReminderResolver = createTodoReminderCapabilityResolver(
+      getWorkSessionId,
+      authorizeFeature,
+    );
+    if (todoReminderCreateAllowed)
+      capabilityResolvers.set(todoReminderCreateCapabilityId, todoReminderResolver);
     if (workToolsEnabled) {
       if (options.env.LEAF_ALL_MCP_TOOLS === 'true' && options.env.LEAF_WORK_MCP_URL) {
         const remoteClient = new LeafRemoteClient(

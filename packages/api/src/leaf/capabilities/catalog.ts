@@ -8,7 +8,13 @@ export const calendarListCapabilityId = 'rc.calendar.personal.read';
 export const calendarAppointmentCapabilityId = 'rc.calendar.personal.create';
 export const calendarUpdateCapabilityId = 'rc.calendar.personal.update';
 export const calendarDeleteCapabilityId = 'rc.calendar.personal.delete';
-export const calendarCapabilityIds = {
+export const todoReminderCreateCapabilityId = 'rc.todo.reminder.create';
+export const calendarCapabilityIds: {
+  readonly list: typeof calendarListCapabilityId;
+  readonly create: typeof calendarAppointmentCapabilityId;
+  readonly update: typeof calendarUpdateCapabilityId;
+  readonly delete: typeof calendarDeleteCapabilityId;
+} = {
   list: calendarListCapabilityId,
   create: calendarAppointmentCapabilityId,
   update: calendarUpdateCapabilityId,

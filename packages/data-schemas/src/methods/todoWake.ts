@@ -113,6 +113,9 @@ function record(row: ITodoDocument): TodoWakeRecord {
         assignment: {
           conversationId: row.execution.assignment.conversationId,
           descriptionRevision: row.execution.assignment.descriptionRevision,
+          ...(row.execution.assignment.agentId !== undefined && {
+            agentId: row.execution.assignment.agentId,
+          }),
         },
       }),
     },
@@ -232,6 +235,9 @@ export function createTodoWakeMethods(mongoose: typeof import('mongoose')): Todo
     },
     recordTodoWakeFailure: async (todo, code) => {
       if (!/^[A-Z0-9_]{1,96}$/.test(code)) throw new Error('TODO_WAKE_FAILURE_CODE_INVALID');
+      const requiresAttention =
+        code === 'TODO_SPECIAL_AGENT_BINDING_REQUIRED' ||
+        code === 'TODO_WAKE_WORK_AUTHORITY_UNAVAILABLE';
       const result = await model()
         .updateOne(
           {
@@ -241,7 +247,13 @@ export function createTodoWakeMethods(mongoose: typeof import('mongoose')): Todo
             status: { $in: ['pending', 'running', 'waiting'] },
             wakeFailureCode: { $ne: code },
           },
-          { $set: { wakeFailureCode: code }, $inc: { __v: 1 } },
+          {
+            $set: {
+              wakeFailureCode: code,
+              ...(requiresAttention && { status: 'needs_attention' }),
+            },
+            $inc: { __v: 1 },
+          },
           { runValidators: true },
         )
         .exec();

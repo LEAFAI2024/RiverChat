@@ -105,6 +105,64 @@ it('leaves a recoverable outbox when a worker stops before queue publication', a
   expect(await scoped(() => reserve())).toBeNull();
 });
 
+it('moves a legacy unbound Agent wake to attention once instead of retrying every poll', async () => {
+  await scoped(() =>
+    Todo.updateOne(
+      { id: 'todo-1' },
+      {
+        $set: {
+          'execution.assignment': {
+            conversationId: destination.conversationId,
+            descriptionRevision: 3,
+          },
+        },
+      },
+    ),
+  );
+  const [due] = await scoped(() => methods.listDueTodoWakes(now, 10));
+  expect(due).toBeDefined();
+  if (!due) throw new Error('Missing due reminder');
+  expect(
+    await scoped(() => methods.recordTodoWakeFailure(due, 'TODO_SPECIAL_AGENT_BINDING_REQUIRED')),
+  ).toBe(true);
+
+  const attention = await scoped(() => Todo.findOne({ id: 'todo-1' }).orFail());
+  expect(attention).toMatchObject({
+    status: 'needs_attention',
+    wakeFailureCode: 'TODO_SPECIAL_AGENT_BINDING_REQUIRED',
+  });
+  expect(await scoped(() => methods.listDueTodoWakes(now, 10))).toEqual([]);
+  expect(
+    await scoped(() => methods.recordTodoWakeFailure(due, 'TODO_SPECIAL_AGENT_BINDING_REQUIRED')),
+  ).toBe(false);
+});
+
+it('moves deferred Task and Work Order wakes to attention instead of retrying every poll', async () => {
+  await scoped(async () => {
+    const row = await Todo.findOne({ id: 'todo-1' }).orFail();
+    row.action = 'resume_work';
+    row.source.kind = 'work';
+    row.work = { groupId: 'group-1', taskId: 'task-1' };
+    await row.save();
+  });
+  const [due] = await scoped(() => methods.listDueTodoWakes(now, 10));
+  expect(due?.requiresWorkAuthority).toBe(true);
+  if (!due) throw new Error('Missing due work reminder');
+  expect(
+    await scoped(() => methods.recordTodoWakeFailure(due, 'TODO_WAKE_WORK_AUTHORITY_UNAVAILABLE')),
+  ).toBe(true);
+
+  const attention = await scoped(() => Todo.findOne({ id: 'todo-1' }).orFail());
+  expect(attention).toMatchObject({
+    status: 'needs_attention',
+    wakeFailureCode: 'TODO_WAKE_WORK_AUTHORITY_UNAVAILABLE',
+  });
+  expect(await scoped(() => methods.listDueTodoWakes(now, 10))).toEqual([]);
+  expect(
+    await scoped(() => methods.recordTodoWakeFailure(due, 'TODO_WAKE_WORK_AUTHORITY_UNAVAILABLE')),
+  ).toBe(false);
+});
+
 it('blocks an old worker when cancellation wins first', async () => {
   expect(
     await scoped(() =>

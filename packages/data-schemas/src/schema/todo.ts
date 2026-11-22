@@ -80,6 +80,7 @@ const todoSchema: Schema<ITodoDocument> = new Schema(
               {
                 conversationId: { ...identifier, required: true },
                 descriptionRevision: { type: Number, min: 0, required: true },
+                agentId: identifier,
               },
               { _id: false },
             ),

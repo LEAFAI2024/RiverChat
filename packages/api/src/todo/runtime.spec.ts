@@ -145,6 +145,21 @@ it('retains an explicitly absent native namespace and the exact original session
   expect(mockStop).toHaveBeenCalledTimes(1);
 });
 
+it('rejects legacy unbound conversation targets instead of waking an arbitrary chat', async () => {
+  const { deps, todo, runtime } = setup();
+  todo.execution.assignment = {
+    conversationId: todo.occurrence!.conversationId,
+    descriptionRevision: 1,
+  };
+  await runtime.initialize();
+  await expect(
+    mockProducer.runScoped(todo, () => mockProducer.resolveDestination!(todo)),
+  ).rejects.toThrow('TODO_SPECIAL_AGENT_BINDING_REQUIRED');
+  expect(mockWorkspace.resolveWakeTarget).not.toHaveBeenCalled();
+  expect(deps.store.recordTodoWakeFailure).not.toHaveBeenCalled();
+  await runtime.stop();
+});
+
 it.each(['principal', 'namespace', 'role', 'session'])(
   'blocks publication when current %s authority is invalid',
   async (invalid) => {

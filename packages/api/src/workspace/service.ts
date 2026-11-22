@@ -24,10 +24,12 @@ export type WorkspaceWindow = WorkspaceConversation & { lastResponseMessageId?: 
 export interface WorkspaceWakeAssignment {
   conversationId: string;
   descriptionRevision: number;
+  /** Server-bound fixed Special Agent identity. Arbitrary conversations cannot be wake targets. */
+  agentId: string;
 }
 export type WorkspaceWakeRoute = {
   destination: 'assigned' | 'master';
-  reason: 'assigned' | 'unassigned' | 'window_unavailable' | 'purpose_changed';
+  reason: 'assigned' | 'unassigned';
   window: WorkspaceWindow & { agentId: string; lastResponseMessageId: string };
 };
 export type WorkspaceStore = Pick<
@@ -149,6 +151,13 @@ export function createWorkspaceService(deps: WorkspaceDependencies): WorkspaceSe
           descriptionRevision: assignment.descriptionRevision,
         });
       if (!parsed.success) throw new WorkspaceError('INVALID_WAKE_ASSIGNMENT', 400);
+      const strictAgentId = assignment.agentId;
+      if (
+        typeof strictAgentId !== 'string' ||
+        strictAgentId.trim() === '' ||
+        strictAgentId.length > 256
+      )
+        throw new WorkspaceError('INVALID_WAKE_ASSIGNMENT', 400);
       // A visibility denial is not evidence of deletion and must not reroute work.
       const ids = await deps.readableIds();
       if (ids != null && !ids.includes(assignment.conversationId))
@@ -157,11 +166,16 @@ export function createWorkspaceService(deps: WorkspaceDependencies): WorkspaceSe
         deps.scope,
         assignment.conversationId,
       );
-      if (!window) return masterWakeRoute('window_unavailable');
-      if (window.descriptionRevision !== assignment.descriptionRevision)
-        return masterWakeRoute('purpose_changed');
+      if (!window) {
+        throw new WorkspaceError('WINDOW_NOT_FOUND', 404);
+      }
       if (window.isMaster && window.conversationId !== workspaceMasterConversationId(deps.scope))
         throw new WorkspaceError('MASTER_IDENTITY_CONFLICT');
+      if (window.isMaster || window.agentId !== strictAgentId)
+        throw new WorkspaceError('WINDOW_AGENT_CHANGED');
+      if (window.descriptionRevision !== assignment.descriptionRevision) {
+        throw new WorkspaceError('WINDOW_CHANGED');
+      }
       const agentWindow = window.isMaster ? await master(window.conversationId) : window;
       if (
         agentWindow.descriptionRevision !== window.descriptionRevision ||

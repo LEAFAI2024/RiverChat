@@ -155,6 +155,58 @@ describe('Master workspace authorization and dispatch', () => {
     expect(store.getWorkspaceConversation).not.toHaveBeenCalledWith(deps.scope, TARGET);
     expect(enqueue).not.toHaveBeenCalled();
   });
+  it('keeps a strict Special Agent wake on its exact Agent and never falls back to Master', async () => {
+    const { deps, store, service } = setup();
+    await expect(
+      service.resolveWakeTarget({
+        conversationId: TARGET,
+        descriptionRevision: 3,
+        agentId: 'agent_work',
+      }),
+    ).resolves.toMatchObject({ destination: 'assigned', window: { agentId: 'agent_work' } });
+
+    await expect(
+      service.resolveWakeTarget({
+        conversationId: TARGET,
+        descriptionRevision: 3,
+        agentId: 'agent_replaced',
+      }),
+    ).rejects.toMatchObject({ code: 'WINDOW_AGENT_CHANGED' });
+
+    await expect(
+      service.resolveWakeTarget({
+        conversationId: MASTER,
+        descriptionRevision: 0,
+        agentId: 'agent_master',
+      }),
+    ).rejects.toMatchObject({ code: 'WINDOW_AGENT_CHANGED' });
+
+    jest.mocked(store.getWorkspaceConversation).mockClear();
+    jest.mocked(store.getWorkspaceConversation).mockResolvedValue(null);
+    await expect(
+      service.resolveWakeTarget({
+        conversationId: TARGET,
+        descriptionRevision: 3,
+        agentId: 'agent_work',
+      }),
+    ).rejects.toMatchObject({ code: 'WINDOW_NOT_FOUND' });
+    expect(store.getWorkspaceConversation).not.toHaveBeenCalledWith(deps.scope, MASTER);
+  });
+  it('does not route a strict Special Agent wake to Master when its stored purpose changes', async () => {
+    const { deps, store, service } = setup();
+    jest.mocked(store.getWorkspaceConversation).mockResolvedValueOnce({
+      ...target,
+      descriptionRevision: 4,
+    });
+    await expect(
+      service.resolveWakeTarget({
+        conversationId: TARGET,
+        descriptionRevision: 3,
+        agentId: 'agent_work',
+      }),
+    ).rejects.toMatchObject({ code: 'WINDOW_CHANGED' });
+    expect(store.getWorkspaceConversation).not.toHaveBeenCalledWith(deps.scope, MASTER);
+  });
   it('rejects a non-Master source without enqueueing', async () => {
     const { service, enqueue } = setup();
     await expect(

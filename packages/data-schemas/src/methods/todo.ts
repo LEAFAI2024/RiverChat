@@ -6,7 +6,8 @@ import { createTodoModel } from '~/models/todo';
 export type TodoOwnerScope = { userId: string; tenantId?: string };
 
 export type TodoUpdateResult =
-  { status: 'updated'; record: TodoRecord } | { status: 'not_found' | 'conflict' | 'running' };
+  | { status: 'updated'; record: TodoRecord }
+  | { status: 'not_found' | 'conflict' | 'running' };
 
 export type TodoMethods = {
   listTodos: (params: TodoOwnerScope & { cursor?: string }) => Promise<{
@@ -106,23 +107,72 @@ export function createTodoMethods(mongoose: typeof import('mongoose')): TodoMeth
     const { wake, ...input } = params.input;
     if (wake !== undefined && params.execution === undefined)
       throw new Error('TODO_EXECUTION_BINDING_REQUIRED');
-    const row = await getModel().create({
-      id: params.id,
+    const Model = getModel();
+    const owner = {
       user: params.scope.userId,
-      ...(params.scope.tenantId !== undefined ? { tenantId: params.scope.tenantId } : {}),
-      ...input,
-      nextWakeAt: new Date(params.input.nextWakeAt),
-      status: 'pending',
-      action: params.execution === undefined ? 'notify_user' : 'prepare_content',
-      ...(params.execution !== undefined && { execution: params.execution }),
-      wakeMode: 'time',
-      source: {
-        kind: 'instruction',
-        reference: `todo:${params.id}`,
-        instruction: params.input.purpose,
-      },
-    });
-    return toTodoRecord(row);
+      id: params.id,
+      $and: [{ tenantId: params.scope.tenantId ?? { $exists: false } }],
+    };
+    const sameExecution = (
+      existing: TodoAgentExecution | undefined,
+      expected: TodoAgentExecution | undefined,
+    ): boolean => {
+      if (existing === undefined || expected === undefined) return existing === expected;
+      const left = existing.assignment;
+      const right = expected.assignment;
+      return (
+        existing.channel === expected.channel &&
+        existing.masterAgentId === expected.masterAgentId &&
+        existing.principalCreatedAt === expected.principalCreatedAt &&
+        existing.identityTenantId === expected.identityTenantId &&
+        existing.leafSessionHash === expected.leafSessionHash &&
+        (left === undefined || right === undefined
+          ? left === right
+          : left.conversationId === right.conversationId &&
+            left.descriptionRevision === right.descriptionRevision &&
+            left.agentId === right.agentId)
+      );
+    };
+    const isSameRequest = (row: ITodoDocument): boolean => {
+      return (
+        row.title === input.title &&
+        row.purpose === input.purpose &&
+        row.nextWakeAt?.getTime() === new Date(params.input.nextWakeAt).getTime() &&
+        row.timezone === input.timezone &&
+        row.action === (params.execution === undefined ? 'notify_user' : 'prepare_content') &&
+        sameExecution(row.execution, params.execution)
+      );
+    };
+    const existing = await Model.findOne(owner).exec();
+    if (existing) {
+      if (!isSameRequest(existing)) throw new Error('TODO_REQUEST_ID_CONFLICT');
+      return toTodoRecord(existing);
+    }
+    try {
+      const row = await Model.create({
+        id: params.id,
+        user: params.scope.userId,
+        ...(params.scope.tenantId !== undefined ? { tenantId: params.scope.tenantId } : {}),
+        ...input,
+        nextWakeAt: new Date(params.input.nextWakeAt),
+        status: 'pending',
+        action: params.execution === undefined ? 'notify_user' : 'prepare_content',
+        ...(params.execution !== undefined && { execution: params.execution }),
+        wakeMode: 'time',
+        source: {
+          kind: 'instruction',
+          reference: `todo:${params.id}`,
+          instruction: params.input.purpose,
+        },
+      });
+      return toTodoRecord(row);
+    } catch (error) {
+      if (!(error instanceof mongoose.mongo.MongoServerError) || error.code !== 11000) throw error;
+      const duplicate = await Model.findOne(owner).exec();
+      if (duplicate && isSameRequest(duplicate)) return toTodoRecord(duplicate);
+      if (duplicate) throw new Error('TODO_REQUEST_ID_CONFLICT');
+      throw error;
+    }
   }
 
   async function updateTodo(params: {

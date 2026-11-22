@@ -224,12 +224,31 @@ it('stores a server-bound executable Master wake without exposing authority mate
     .post('/todos')
     .send({ ...input, wake: { target: 'master' } })
     .expect(201);
-  expect(bindExecution).toHaveBeenCalledWith(expect.anything(), undefined);
+  expect(bindExecution).toHaveBeenCalledWith(expect.anything());
   expect(response.body.wake).toEqual({ target: 'master' });
   expect(response.body).not.toHaveProperty('execution');
   const row = await Todo.findOne({ id: response.body.id }).orFail();
   expect(row.action).toBe('prepare_content');
   expect(row.execution?.leafSessionHash).toBe('a'.repeat(64));
+});
+
+it('rejects arbitrary conversation wake targets from the public To-Do endpoint', async () => {
+  const bindExecution = jest.fn();
+  const response = await request(app(user, undefined, { bindExecution }))
+    .post('/todos')
+    .send({
+      ...input,
+      wake: {
+        target: 'window',
+        conversationId: '9ca07e2b-c043-4217-b399-8aa91e717210',
+        descriptionRevision: 1,
+      },
+    })
+    .expect(403);
+
+  expect(response.body).toEqual({ error: 'TODO_SPECIAL_AGENT_REQUIRED' });
+  expect(bindExecution).not.toHaveBeenCalled();
+  expect(await Todo.countDocuments({})).toBe(0);
 });
 
 it('does not store an executable wake without server binding or accept client-supplied authority', async () => {

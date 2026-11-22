@@ -26,7 +26,7 @@ import type {
 } from './companyMailbox';
 import type { ScheduleMCPConsentStorage } from './scheduleConsent';
 import type { NotebookMethods } from './notebook';
-import type { TodoMethods } from './todo';
+import type { TodoMethods, TodoOwnerScope } from './todo';
 import type { CalendarMethods } from './calendar';
 import { createToolApprovalGrantMethods } from './toolApprovalGrant';
 import { createScheduleMCPConsentStorage } from './scheduleConsent';
@@ -845,6 +845,7 @@ export type {
   CompanyMailboxGroupDetails,
   CompanyMailboxGroupMember,
   TodoMethods,
+  TodoOwnerScope,
   AgentTriggerProducerLeaseStatus,
   AgentEventActorReceiptMetric,
   AgentEventActorReceiptStorageMetrics,

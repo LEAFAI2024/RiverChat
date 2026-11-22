@@ -58,7 +58,13 @@ export function createWorkspaceHandlers(deps: WorkspaceHandlerDependencies): {
   protectMaster: RequestHandler;
   bindTodoExecution: (
     req: Request,
-    assignment?: { conversationId: string; descriptionRevision: number },
+    assignment?: { conversationId: string; descriptionRevision: number; agentId: string },
+  ) => Promise<TodoAgentExecution>;
+  bindTodoWakeExecution: (
+    req: Request,
+    res: Response,
+    conversationId: string,
+    agentId: string,
   ) => Promise<TodoAgentExecution>;
 } {
   function service(req: Request) {
@@ -92,7 +98,7 @@ export function createWorkspaceHandlers(deps: WorkspaceHandlerDependencies): {
   }
   async function bindTodoExecution(
     req: Request,
-    assignment?: { conversationId: string; descriptionRevision: number },
+    assignment?: { conversationId: string; descriptionRevision: number; agentId: string },
   ): Promise<TodoAgentExecution> {
     const workspace = service(req);
     const config = workspaceConfigSchema.parse(deps.getConfig(req) ?? {});
@@ -126,6 +132,34 @@ export function createWorkspaceHandlers(deps: WorkspaceHandlerDependencies): {
       ...(assignment !== undefined && { assignment }),
       ...(leafSessionHash !== undefined && { leafSessionHash }),
     };
+  }
+  async function bindTodoWakeExecution(
+    req: Request,
+    res: Response,
+    conversationId: string,
+    agentId: string,
+  ): Promise<TodoAgentExecution> {
+    if (requestUser(req)?.provider !== 'leaf')
+      throw new WorkspaceError('TODO_SPECIAL_AGENT_REQUIRED', 403);
+    const specialAgentId = res.locals?.leafSpecialAgentId;
+    if (typeof specialAgentId !== 'string' || specialAgentId.trim() === '')
+      return bindTodoExecution(req);
+    if (
+      specialAgentId !== agentId ||
+      req.body?.conversationId !== conversationId ||
+      typeof agentId !== 'string' ||
+      agentId.trim() === ''
+    )
+      throw new WorkspaceError('TODO_SPECIAL_AGENT_REQUIRED', 403);
+    const workspace = service(req);
+    const window = await workspace.visible(conversationId);
+    if (window.agentId !== agentId) throw new WorkspaceError('WINDOW_AGENT_CHANGED');
+    if (!window.lastResponseMessageId) throw new WorkspaceError('WINDOW_NOT_STARTED');
+    return bindTodoExecution(req, {
+      conversationId,
+      descriptionRevision: window.descriptionRevision,
+      agentId,
+    });
   }
   const ensureMaster: RequestHandler = async (req, res) => {
     try {
@@ -176,6 +210,10 @@ export function createWorkspaceHandlers(deps: WorkspaceHandlerDependencies): {
   const installTools: RequestHandler = async (req, res, next) => {
     try {
       const config = workspaceConfigSchema.parse(deps.getConfig(req) ?? {});
+      if (config.enabled && requestUser(req)?.id) {
+        res.locals.leafTodoBindWakeExecution = (conversationId: string, agentId: string) =>
+          bindTodoWakeExecution(req, res, conversationId, agentId);
+      }
       if (
         !config.enabled ||
         !requestUser(req)?.id ||
@@ -244,5 +282,6 @@ export function createWorkspaceHandlers(deps: WorkspaceHandlerDependencies): {
     installTools,
     protectMaster,
     bindTodoExecution,
+    bindTodoWakeExecution,
   };
 }

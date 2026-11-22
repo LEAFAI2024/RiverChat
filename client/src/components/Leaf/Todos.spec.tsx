@@ -14,7 +14,6 @@ jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => (
 const create = jest.fn();
 jest.mock('~/data-provider/Workspace/hooks', () => ({
   useWorkspaceSettings: () => ({ data: { todoWakeEnabled: true } }),
-  useWorkspaceWindows: () => ({ data: { pages: [{ items: [] }] } }),
 }));
 const update = jest.fn();
 const mockHook = jest.fn();
@@ -86,6 +85,44 @@ it('saves an explicit Master wake with the instruction and scheduled time', asyn
       expect.objectContaining({
         title: 'Greeting',
         purpose: 'Say hello',
+        wake: { target: 'master' },
+      }),
+    ),
+  );
+});
+
+it('offers only Master as a manual Agent wake target', () => {
+  render(<Todos />);
+  fireEvent.click(screen.getByText('com_ui_todo_add'));
+  const wakeTarget = screen.getByLabelText('com_ui_todo_wake_target');
+  expect(within(wakeTarget).getAllByRole('option')).toHaveLength(2);
+  expect(within(wakeTarget).getByRole('option', { name: 'com_ui_workspace_master' })).toHaveValue(
+    'master',
+  );
+});
+
+it('offers a safe Master replacement for a legacy reminder without an Agent identity', async () => {
+  const legacy = {
+    ...item,
+    status: 'needs_attention',
+    wakeFailureCode: 'TODO_SPECIAL_AGENT_BINDING_REQUIRED',
+  };
+  mockHook.mockReturnValue({
+    query: { isSuccess: true, data: { pages: [{ items: [legacy] }] } },
+    create: { reset: jest.fn(), mutateAsync: create },
+    update: { reset: jest.fn(), mutateAsync: update, mutate: update },
+  });
+  render(<Todos />);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_todo_recreate_master' }));
+  expect(screen.getByLabelText('com_ui_todo_name')).toHaveValue(item.title);
+  expect(screen.getByLabelText('com_ui_todo_purpose')).toHaveValue(item.purpose);
+  expect(screen.getByLabelText('com_ui_todo_wake_target')).toHaveValue('master');
+  fireEvent.click(screen.getByText('com_ui_save'));
+  await waitFor(() =>
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: item.title,
+        purpose: item.purpose,
         wake: { target: 'master' },
       }),
     ),

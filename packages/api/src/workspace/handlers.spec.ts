@@ -1,6 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { workspaceMasterConversationId } from '@librechat/data-schemas';
+import type { Response } from 'express';
 import type { Request } from 'express';
 import type { WorkspaceHandlerDependencies } from './handlers';
 import { createWorkspaceHandlers } from './handlers';
@@ -77,6 +78,78 @@ describe('Workspace HTTP boundary', () => {
     await expect(handlers.bindTodoExecution(req)).rejects.toThrow('TODO_WAKE_DISABLED');
     deps.getConfig = () => ({ enabled: true, todoWake: { enabled: true } });
     await expect(handlers.bindTodoExecution(req)).rejects.toThrow('TODO_PRINCIPAL_UNVERIFIED');
+  });
+  it('binds a fixed Special Agent chat when selected and defaults every other chat to Master', async () => {
+    const { deps, handlers } = setup();
+    deps.getConfig = () => ({
+      enabled: true,
+      masterAgentId: 'agent_master',
+      todoWake: { enabled: true },
+    });
+    const special = {
+      conversationId: '9ca07e2b-c043-4217-b399-8aa91e717210',
+      title: 'Purchase Agent',
+      description: 'Help with purchasing reminders',
+      descriptionRevision: 2,
+      isMaster: false,
+      agentId: 'agent_purchase',
+      lastResponseMessageId: 'purchase-response',
+    };
+    deps.readableIds = async () => [masterId, special.conversationId];
+    jest.mocked(deps.store.getWorkspaceConversation).mockImplementation(async (_scope, id) => {
+      if (id === masterId)
+        return {
+          conversationId: masterId,
+          title: 'LEAF Assistant',
+          description: '',
+          descriptionRevision: 0,
+          isMaster: true,
+          agentId: 'agent_master',
+          lastResponseMessageId: 'master-response',
+        };
+      return id === special.conversationId ? special : null;
+    });
+    const createdAt = new Date('2026-10-01T00:00:00Z');
+    const req = {
+      body: { conversationId: special.conversationId },
+      user: {
+        id: scope.userId,
+        provider: 'leaf',
+        tenantId: scope.tenantId,
+        createdAt,
+      },
+      cookies: { leaf_bridge: 'verified-leaf-session' },
+    } as unknown as Request;
+    const specialResponse = {
+      locals: { leafSpecialAgentId: 'agent_purchase' },
+    } as unknown as Response;
+
+    await expect(
+      handlers.bindTodoWakeExecution(
+        req,
+        specialResponse,
+        special.conversationId,
+        'agent_purchase',
+      ),
+    ).resolves.toMatchObject({
+      assignment: {
+        conversationId: special.conversationId,
+        descriptionRevision: 2,
+        agentId: 'agent_purchase',
+      },
+    });
+
+    const regularResponse = { locals: { leafSpecialAgentId: null } } as unknown as Response;
+    await expect(
+      handlers.bindTodoWakeExecution(req, regularResponse, 'ordinary-chat', 'ordinary-agent'),
+    ).resolves.toMatchObject({ masterAgentId: 'agent_master' });
+    const binding = await handlers.bindTodoWakeExecution(
+      req,
+      regularResponse,
+      'ordinary-chat',
+      'ordinary-agent',
+    );
+    expect(binding.assignment).toBeUndefined();
   });
   it('reports valid empty query results as items, not a read failure', async () => {
     const { app, deps } = setup();

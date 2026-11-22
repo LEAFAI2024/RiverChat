@@ -21,10 +21,7 @@ import { WorkspaceError } from '../workspace/service';
 export interface TodoHandlerDependencies {
   getScope?: (req: Request) => { userId: string; tenantId?: string };
   runStorage?: <T>(operation: () => Promise<T>) => Promise<T>;
-  bindExecution?: (
-    req: Request,
-    assignment?: { conversationId: string; descriptionRevision: number },
-  ) => Promise<TodoAgentExecution>;
+  bindExecution?: (req: Request) => Promise<TodoAgentExecution>;
 }
 
 type AuthenticatedRequest = Request & { user?: { id?: string } };
@@ -146,6 +143,10 @@ export function createTodoHandlers(
       res.status(400).json({ error: 'INVALID_TODO' });
       return;
     }
+    if (parsed.data.wake?.target === 'window') {
+      res.status(403).json({ error: 'TODO_SPECIAL_AGENT_REQUIRED' });
+      return;
+    }
     const id = randomUUID();
     try {
       const wake = parsed.data.wake;
@@ -154,17 +155,7 @@ export function createTodoHandlers(
         return;
       }
       const execution =
-        wake !== undefined && deps.bindExecution !== undefined
-          ? await deps.bindExecution(
-              req,
-              wake.target === 'window'
-                ? {
-                    conversationId: wake.conversationId,
-                    descriptionRevision: wake.descriptionRevision,
-                  }
-                : undefined,
-            )
-          : undefined;
+        wake !== undefined && deps.bindExecution ? await deps.bindExecution(req) : undefined;
       const row = await storage(() =>
         methods.createTodo({
           id,
