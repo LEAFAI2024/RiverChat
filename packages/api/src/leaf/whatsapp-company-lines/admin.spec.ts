@@ -284,6 +284,7 @@ function setup() {
     enrollLine,
     getPolicy,
     setPolicy,
+    projectServices,
     accessStore,
     registryStore,
   };
@@ -482,7 +483,7 @@ test('administrator configures a FileX resource for one Project and keeps it dis
     .send({
       serverUrl: 'https://filex.example.com',
       realm: 'lian-shun',
-      rootPath: '/documents',
+      rootPath: 'Documents://764',
       displayName: 'Lian Shun Documents',
     });
 
@@ -497,7 +498,7 @@ test('administrator configures a FileX resource for one Project and keeps it dis
       groupId: '315',
       serverUrl: 'https://filex.example.com',
       realm: 'lian-shun',
-      rootPath: '/documents',
+      rootPath: 'Documents://764',
       displayName: 'Lian Shun Documents',
     },
   });
@@ -507,7 +508,7 @@ test('administrator configures a FileX resource for one Project and keeps it dis
     resource: {
       serverUrl: 'https://filex.example.com',
       realm: 'lian-shun',
-      rootPath: '/documents',
+      rootPath: 'Documents://764',
       displayName: 'Lian Shun Documents',
     },
     actorUserId,
