@@ -9,6 +9,7 @@ const db = require('~/models');
 /** Composition only; owner projection, authority and scheduling behavior live in TypeScript. */
 function startNotebookDailyLogScheduler(appConfig, authority) {
   return createNotebookDailyRuntime(appConfig?.notebook?.dailyLog, authority, {
+    processPendingDailyLogRevocations: db.processPendingDailyLogRevocations,
     listOwners: createNotebookDailyOwnerMethods(mongoose).listNotebookDailyOwners,
     getRole: db.getRoleByName,
     generate: (input) => generateDailyLog(input, createNotebookModels(mongoose)),

@@ -23,7 +23,7 @@ import type { Request, Response, RequestHandler } from 'express';
 import type { INotebook } from '@librechat/data-schemas';
 import type { Model, FilterQuery } from 'mongoose';
 import type { DailyLogModels } from './daily';
-import { DailyLogError, generateDailyLog, verifyDailyLogSources } from './daily';
+import { DailyLogError, filterDailyLogSources, generateDailyLog } from './daily';
 
 type AuthenticatedRequest = Request & { user?: { id?: string } };
 
@@ -96,7 +96,9 @@ export async function saveNotebookNote(
 }
 export function createNotebookHandlers(
   model: Model<INotebook> = notebookModel(),
-  sources?: Pick<DailyLogModels, 'Message' | 'Conversation'>,
+  sources?: Partial<
+    Pick<DailyLogModels, 'NotebookDailyLogRevocation' | 'Message' | 'Conversation'>
+  >,
 ): {
   list: RequestHandler;
   create: RequestHandler;
@@ -121,6 +123,11 @@ export function createNotebookHandlers(
     }
     return { user: new mongoose.Types.ObjectId(user), tenantId: tenantId ?? { $exists: false } };
   };
+  const dailyModels = (): DailyLogModels => ({
+    ...createNotebookModels(mongoose),
+    ...sources,
+    Notebook: model,
+  });
   const list: RequestHandler = async (req, res) => {
     const user = authorize(req);
     if (!user) {
@@ -186,20 +193,17 @@ export function createNotebookHandlers(
         .sort({ _id: -1 })
         .limit(51)
         .exec();
+      const pageRows = rows.slice(0, 50);
+      let visibleRows = pageRows;
       if (kind === 'daily_log') {
-        const sourceModels = sources ?? createNotebookModels(mongoose);
-        await verifyDailyLogSources(
-          rows.slice(0, 50),
-          {
-            Notebook: model,
-            Message: sourceModels.Message,
-            Conversation: sourceModels.Conversation,
-          },
+        visibleRows = await filterDailyLogSources(
+          pageRows,
+          dailyModels(),
           user,
           getNativeTenantId(),
         );
       }
-      const items = rows.slice(0, 50).map(serializeNotebook);
+      const items = visibleRows.map(serializeNotebook);
       res.json(
         notebookPageSchema.parse({
           items,
@@ -229,7 +233,9 @@ export function createNotebookHandlers(
     }
     try {
       const paths = await model
-        .aggregate<{ _id: string[] }>([
+        .aggregate<{
+          _id: string[];
+        }>([
           { $match: { ...ownerScope, kind: 'note', 'categoryPath.0': { $exists: true } } },
           { $group: { _id: '$categoryPath' } },
           { $sort: { _id: 1 } },
@@ -288,6 +294,14 @@ export function createNotebookHandlers(
         res.status(404).json({ error: 'NOTE_NOT_FOUND' });
         return;
       }
+      const sourceModels = row.kind === 'daily_log' ? dailyModels() : undefined;
+      if (
+        sourceModels &&
+        (await filterDailyLogSources([row], sourceModels, user, getNativeTenantId())).length === 0
+      ) {
+        res.status(404).json({ error: 'NOTE_NOT_FOUND' });
+        return;
+      }
       if (
         row.kind === 'daily_log' &&
         (input.data.archived === undefined ||
@@ -301,16 +315,25 @@ export function createNotebookHandlers(
         return;
       }
       const { revision: _revision, ...changes } = input.data;
-      row.history.push({
-        title: row.title,
-        content: row.content,
-        archived: row.archived,
-        ...(row.categoryPath !== undefined ? { categoryPath: [...row.categoryPath] } : {}),
-        revision: row.__v,
-        changedAt: new Date(),
-      });
+      if (row.kind === 'note') {
+        row.history.push({
+          title: row.title,
+          content: row.content,
+          archived: row.archived,
+          ...(row.categoryPath !== undefined ? { categoryPath: [...row.categoryPath] } : {}),
+          revision: row.__v,
+          changedAt: new Date(),
+        });
+      }
       row.set(changes);
       await row.save();
+      if (
+        sourceModels &&
+        (await filterDailyLogSources([row], sourceModels, user, getNativeTenantId())).length === 0
+      ) {
+        res.status(404).json({ error: 'NOTE_NOT_FOUND' });
+        return;
+      }
       res.json(serializeNotebook(row));
     } catch (error) {
       if (error instanceof mongoose.Error.VersionError) {
@@ -360,11 +383,8 @@ export function createNotebookHandlers(
       return;
     }
     try {
-      const sourceModels = sources ?? createNotebookModels(mongoose);
-      const result = await generateDailyLog(
-        { ownerId: user, ...input.data },
-        { Notebook: model, Message: sourceModels.Message, Conversation: sourceModels.Conversation },
-      );
+      const sourceModels = { ...createNotebookModels(mongoose), ...sources, Notebook: model };
+      const result = await generateDailyLog({ ownerId: user, ...input.data }, sourceModels);
       const response = notebookDailyResultSchema.parse(result);
       res.status(response.status === 'created' ? 201 : 200).json(response);
     } catch (error) {

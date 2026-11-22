@@ -17,7 +17,7 @@ import type { LeafFeatureAuthorizer } from '../leaf/features/permissions';
 import type { DailyLogModels } from './daily';
 import { notebookModel, saveNotebookNote, serializeNotebook } from './handlers';
 import { LeafFeatureError } from '../leaf/features/permissions';
-import { DailyLogError, verifyDailyLogSources } from './daily';
+import { DailyLogError, filterDailyLogSources } from './daily';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 export function createNotebookTools(
@@ -190,13 +190,18 @@ export function createNotebookTools(
               .limit(dailyLogSearchCandidates + 1)
               .exec();
             const scanned = rows.slice(0, dailyLogSearchCandidates);
-            const matched = scanned.filter(
+            const current = await filterDailyLogSources(
+              scanned,
+              dailyModels,
+              authenticatedUser,
+              currentTenantId,
+            );
+            const matched = current.filter(
               (row) =>
                 row.title.toLocaleLowerCase().includes(search) ||
                 row.content.toLocaleLowerCase().includes(search),
             );
             const selected = matched.slice(0, 10);
-            await verifyDailyLogSources(selected, dailyModels, authenticatedUser, currentTenantId);
             const hasMore = rows.length > dailyLogSearchCandidates || matched.length > 10;
             const continuation = matched.length > 10 ? selected[9] : scanned[scanned.length - 1];
             return JSON.stringify({
@@ -229,7 +234,7 @@ export function createNotebookTools(
       {
         name: 'leaf_search_daily_logs',
         description:
-          'Search a bounded page of the current user Daily Logs. Follow nextCursor to search older pages; an empty page may still have a nextCursor. Each result is source-verified and excerpted. An unavailable or changed source fails the search. Daily Logs do not certify Task, Work Order, WhatsApp or email coverage.',
+          'Search a bounded page of the current user Daily Logs. Follow nextCursor to search older pages; an empty page may still have a nextCursor. Each result is source-verified and excerpted; a log with an unavailable or changed source is excluded individually. A source database read failure fails the search. Daily Logs do not certify Task, Work Order, WhatsApp or email coverage.',
         schema: z
           .object({
             query: z.string().trim().min(1).max(256),

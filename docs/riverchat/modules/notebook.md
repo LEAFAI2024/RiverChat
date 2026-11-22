@@ -16,6 +16,18 @@ daily.ts選取本地日期內更新的未歸檔筆記，以及當日建立、目
 
 這是有來源的日誌快照，不是模型重新推定正式工作狀態。assistant文字標為未驗證主張，不因出現在Daily Log就升為真實業務事實。伺服器預設每天Asia/Singapore 00:05執行前一日快照，僅處理未過期、未處於刪除流程，且目前角色允許Notebook USE/READ/CREATE的帳號；`notebook.dailyLog`可配置時間、時區、批次與失敗重試。服務未重啟期間會先重試未完成日期；重啟後執行最新前一日，多日停機期間的歷史補跑游標尚未持久化。唯一日誌ID使重跑不會重複建立。多個 API 副本都會啟動排程，部署時應指定單一執行副本，避免重複讀取與工作；每日 ID 會確保已存日誌冪等。UI上的手動保存只作即時快照/補存，不是每日執行前提。
 
+## 撤回與混合版本部署
+
+Conversation 刪除、單則訊息刪除與部分寫入後的對話匯入回滾，會先寫 owner/tenant 範圍的 Daily Log 撤回標記，再清除衍生日誌與來源資料。單則訊息刪除會先用 owner、conversation、message 三欄確認來源存在；撤回或清除失敗時不刪除來源訊息。標記待清除時，新版讀取會隱藏該日誌；舊版讀取不檢查標記，仍可能回傳快照內容。
+
+部署含撤回寫入的版本前，先暫停 Conversation DELETE、DELETE /api/messages/:conversationId/:messageId 和 POST /api/convos/import，並排空所有不讀取撤回標記的 API 副本；確認舊副本不再服務後才恢復這些操作。已有撤回標記時不可回退到忽略標記的 Daily Log reader；若需回退，先停用 Daily Log 讀取，直到恢復相容版本。詳細發布門檻見 [Notebook API rollout gate](../../../packages/api/src/notebook/README.md)。
+
+2026-11-15 source-currentness follow-up: the data-schemas archive/restore update path now requires a caller-injected current-source verifier before writing and checks again before returning the Daily Log. A source already reported stale is not updated; if it becomes stale during the write, the row is removed. Successful chat-message text and content-part edits also remove cached Daily Logs for that exact owner/conversation/message and invalidate the Daily Log query.
+
+2026-11-15 read-fence follow-up: `currentDailyLogIds` now reads the owner/tenant revocation markers after reading the source messages and conversations. A marker written during source validation blocks that snapshot from being returned. If the final marker check completes before a concurrent revocation starts, the read is ordered before the revocation; content already returned to a caller cannot be retracted.
+
+This does not cancel a response already past that read fence. The legacy single-message `DELETE /api/messages/:conversationId/:messageId` route has no current client call site; it now revokes matching Daily Logs before deleting an existing message, and fails closed if revocation fails. Physical cleanup of history-only legacy references is not verified. Do not treat these batches as completion of P4-3.
+
 ## AI與權限
 
 save/search工具要求有效用戶ID及已保存conversation；執行時requireTenant、當前身份匹配與LEAF_NOTEBOOK CREATE/READ。沒有authorizer明確拒絕，不接受模型指定其他owner。保存筆記不會自動轉Task/To-Do、發送消息或變更權限。

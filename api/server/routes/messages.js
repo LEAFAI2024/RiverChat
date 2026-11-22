@@ -36,6 +36,7 @@ const {
   rejectToolCallPreviewWrites,
   withMessageToolCallPreviews,
   createMessageListHandler,
+  createMessageDeleteHandler,
   getAppConfigOptionsFromUser,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
@@ -806,20 +807,14 @@ router.delete(
   '/:conversationId/:messageId',
   validateMessageReq,
   authorizeStoredMessageMutation,
-  async (req, res) => {
-    try {
-      const { conversationId, messageId } = req.params;
-      const storageOwnerId = res.locals.leafMessageStorageOwnerId ?? req.user.id;
-      if (await rejectSubagentThreadWrite(req, res, conversationId)) {
-        return;
-      }
-      await db.deleteMessages({ messageId, conversationId, user: storageOwnerId });
-      res.status(204).send();
-    } catch (error) {
-      logger.error('Error deleting message:', error);
-      res.status(500).json({ error: 'Internal server error' });
-    }
-  },
+  createMessageDeleteHandler({
+    getMessages: db.getMessages,
+    deleteMessages: db.deleteMessages,
+    revokeDailyLogsForConversations: db.revokeDailyLogsForConversations,
+    getTenantId: resolveNativeRequestTenantId,
+    rejectSubagentThreadWrite,
+    logError: (label, metadata) => logger.error(label, metadata),
+  }),
 );
 
 module.exports = router;

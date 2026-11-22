@@ -1,11 +1,67 @@
 import mongoose from 'mongoose';
+import { createHash } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { NOTEBOOK_DAILY_SELECTION } from 'librechat-data-provider';
+import type { Model } from 'mongoose';
+import type { IConversation, IMessage } from '~/types';
 import { CONVERSATION_IMPORT_CLEANUP_CHUNK_SIZE, createConversationImportMethods } from './import';
+import { createNotebookDailyLogRevocationModel } from '~/models/notebookDailyLogRevocation';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
+import { createNotebookModel } from '~/models/notebook';
 import { createModels } from '~/models';
 import { createMethods } from './index';
 
 createModels(mongoose);
+const Conversation = mongoose.models.Conversation as Model<IConversation>;
+const Message = mongoose.models.Message as Model<IMessage>;
+const Notebook = createNotebookModel(mongoose);
+const DailyLogRevocation = createNotebookDailyLogRevocationModel(mongoose);
+const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+
+async function createDailyLogForMessage(input: {
+  user: string;
+  tenantId: string;
+  conversationId: string;
+  messageId: string;
+  sourceContent: string;
+  dailyLogContent: string;
+  timestamp: Date;
+}): Promise<void> {
+  const provenance = {
+    version: 1 as const,
+    producer: 'notebook:daily' as const,
+    day: input.timestamp.toISOString().slice(0, 10),
+    timezone: 'UTC',
+    capturedAt: input.timestamp.toISOString(),
+    contentSha256: hash(input.dailyLogContent),
+    selection: NOTEBOOK_DAILY_SELECTION,
+    sources: [
+      {
+        kind: 'message' as const,
+        conversationId: input.conversationId,
+        messageId: input.messageId,
+        role: 'user' as const,
+        createdAt: input.timestamp.toISOString(),
+        updatedAt: input.timestamp.toISOString(),
+        sha256: hash(input.sourceContent),
+      },
+    ],
+  };
+
+  await new Notebook({
+    id: `daily-log-${input.conversationId}`,
+    user: input.user,
+    tenantId: input.tenantId,
+    kind: 'daily_log',
+    title: 'Imported source Daily Log',
+    content: input.dailyLogContent,
+    source: { kind: 'activity', reference: JSON.stringify(provenance) },
+    archived: false,
+    history: [],
+    createdAt: input.timestamp,
+    updatedAt: input.timestamp,
+  }).save({ timestamps: false });
+}
 
 describe('conversation import cleanup methods', () => {
   let mongoServer: MongoMemoryServer;
@@ -13,6 +69,8 @@ describe('conversation import cleanup methods', () => {
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
     await mongoose.connect(mongoServer.getUri());
+    await Notebook.init();
+    await DailyLogRevocation.init();
   });
 
   beforeEach(async () => {
@@ -154,12 +212,215 @@ describe('conversation import cleanup methods', () => {
     expect(remaining.messages[0].tenantId).toBe('tenant-a');
   });
 
+  it('revokes Daily Logs before deleting imported messages or conversations', async () => {
+    const methods = createMethods(mongoose);
+    const user = new mongoose.Types.ObjectId().toString();
+    const tenantId = 'tenant-a';
+    const conversationId = 'imported-chat-with-daily-log';
+    const messageId = 'imported-message-with-daily-log';
+    const timestamp = new Date('2026-11-14T00:00:00.000Z');
+    const sourceContent = 'Imported message captured by a Daily Log';
+    const dailyLogContent = 'Daily Log copied imported conversation content';
+    const scope = { user, tenantId, conversationIds: [conversationId] };
+
+    await runAsSystem(async () => {
+      await Conversation.create({
+        user,
+        tenantId,
+        conversationId,
+        endpoint: 'openAI',
+        title: 'Imported conversation',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      await Message.create({
+        user,
+        tenantId,
+        conversationId,
+        messageId,
+        parentMessageId: '00000000-0000-0000-0000-000000000000',
+        text: sourceContent,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      await createDailyLogForMessage({
+        user,
+        tenantId,
+        conversationId,
+        messageId,
+        sourceContent,
+        dailyLogContent,
+        timestamp,
+      });
+    });
+
+    const revocationWrite = jest.spyOn(DailyLogRevocation, 'updateOne');
+    const dailyLogDelete = jest.spyOn(Notebook, 'deleteMany');
+    const messageDelete = jest.spyOn(Message, 'deleteMany');
+    const conversationDelete = jest.spyOn(Conversation, 'deleteMany');
+    try {
+      await tenantStorage.run({ tenantId, userId: user }, async () => {
+        await methods.deleteImportedMessages(scope);
+        await methods.deleteImportedConversations(scope);
+      });
+
+      expect(revocationWrite).toHaveBeenCalled();
+      expect(dailyLogDelete).toHaveBeenCalled();
+      expect(revocationWrite.mock.invocationCallOrder[0]).toBeLessThan(
+        dailyLogDelete.mock.invocationCallOrder[0],
+      );
+      expect(dailyLogDelete.mock.invocationCallOrder[0]).toBeLessThan(
+        messageDelete.mock.invocationCallOrder[0],
+      );
+      expect(messageDelete.mock.invocationCallOrder[0]).toBeLessThan(
+        conversationDelete.mock.invocationCallOrder[0],
+      );
+
+      const persisted = await runAsSystem(async () => ({
+        conversation: await Conversation.findOne({ user, tenantId, conversationId }).lean(),
+        message: await Message.findOne({ user, tenantId, conversationId, messageId }).lean(),
+        dailyLog: await Notebook.findOne({
+          user,
+          tenantId,
+          id: `daily-log-${conversationId}`,
+        }).lean(),
+        revocation: await DailyLogRevocation.findOne({
+          user,
+          tenantId,
+          conversationId,
+        }).lean(),
+      }));
+      expect(persisted.conversation).toBeNull();
+      expect(persisted.message).toBeNull();
+      expect(persisted.dailyLog).toBeNull();
+      expect(persisted.revocation).toMatchObject({ state: 'complete' });
+    } finally {
+      revocationWrite.mockRestore();
+      dailyLogDelete.mockRestore();
+      messageDelete.mockRestore();
+      conversationDelete.mockRestore();
+    }
+  });
+
+  it('revokes Daily Logs for orphaned imported messages without a Conversation row', async () => {
+    const methods = createMethods(mongoose);
+    const user = new mongoose.Types.ObjectId().toString();
+    const tenantId = 'tenant-a';
+    const conversationId = 'orphaned-imported-chat-with-daily-log';
+    const messageId = 'orphaned-imported-message-with-daily-log';
+    const timestamp = new Date('2026-11-14T00:00:00.000Z');
+    const sourceContent = 'Orphaned imported message captured by a Daily Log';
+    const dailyLogContent = 'Daily Log copied orphaned imported conversation content';
+    const scope = { user, tenantId, conversationIds: [conversationId] };
+
+    await runAsSystem(async () => {
+      await Message.create({
+        user,
+        tenantId,
+        conversationId,
+        messageId,
+        parentMessageId: '00000000-0000-0000-0000-000000000000',
+        text: sourceContent,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      await createDailyLogForMessage({
+        user,
+        tenantId,
+        conversationId,
+        messageId,
+        sourceContent,
+        dailyLogContent,
+        timestamp,
+      });
+    });
+
+    const revocationWrite = jest.spyOn(DailyLogRevocation, 'updateOne');
+    const dailyLogDelete = jest.spyOn(Notebook, 'deleteMany');
+    const messageDelete = jest.spyOn(Message, 'deleteMany');
+    try {
+      await tenantStorage.run({ tenantId, userId: user }, () =>
+        methods.deleteImportedMessages(scope),
+      );
+
+      expect(revocationWrite).toHaveBeenCalled();
+      expect(dailyLogDelete).toHaveBeenCalled();
+      expect(revocationWrite.mock.invocationCallOrder[0]).toBeLessThan(
+        messageDelete.mock.invocationCallOrder[0],
+      );
+      expect(dailyLogDelete.mock.invocationCallOrder[0]).toBeLessThan(
+        messageDelete.mock.invocationCallOrder[0],
+      );
+
+      const persisted = await runAsSystem(async () => ({
+        conversation: await Conversation.findOne({ user, tenantId, conversationId }).lean(),
+        message: await Message.findOne({ user, tenantId, conversationId, messageId }).lean(),
+        dailyLog: await Notebook.findOne({
+          user,
+          tenantId,
+          id: `daily-log-${conversationId}`,
+        }).lean(),
+        revocation: await DailyLogRevocation.findOne({ user, tenantId, conversationId }).lean(),
+      }));
+      expect(persisted.conversation).toBeNull();
+      expect(persisted.message).toBeNull();
+      expect(persisted.dailyLog).toBeNull();
+      expect(persisted.revocation).toMatchObject({ state: 'complete' });
+    } finally {
+      revocationWrite.mockRestore();
+      dailyLogDelete.mockRestore();
+      messageDelete.mockRestore();
+    }
+  });
+
+  it('fails closed before import cleanup when Daily Log revocation is unavailable', async () => {
+    const user = new mongoose.Types.ObjectId().toString();
+    const tenantId = 'tenant-a';
+    const conversationId = 'import-cleanup-revocation-unavailable';
+    const scope = { user, tenantId, conversationIds: [conversationId] };
+    await runAsSystem(async () => {
+      await Conversation.create({
+        user,
+        tenantId,
+        conversationId,
+        endpoint: 'openAI',
+        title: 'Retained while revocation is unavailable',
+      });
+      await Message.create({
+        user,
+        tenantId,
+        conversationId,
+        messageId: 'retained-message',
+        parentMessageId: '00000000-0000-0000-0000-000000000000',
+        text: 'Retained while revocation is unavailable',
+      });
+    });
+
+    const methods = createConversationImportMethods(mongoose);
+    await tenantStorage.run({ tenantId, userId: user }, async () => {
+      await expect(methods.deleteImportedMessages(scope)).rejects.toThrow(
+        'DAILY_LOG_REVOCATION_UNAVAILABLE',
+      );
+      await expect(methods.deleteImportedConversations(scope)).rejects.toThrow(
+        'DAILY_LOG_REVOCATION_UNAVAILABLE',
+      );
+    });
+
+    const persisted = await runAsSystem(async () => ({
+      conversation: await Conversation.findOne({ user, tenantId, conversationId }).lean(),
+      message: await Message.findOne({ user, tenantId, conversationId }).lean(),
+    }));
+    expect(persisted.conversation).not.toBeNull();
+    expect(persisted.message).not.toBeNull();
+  });
+
   it('chunks every cleanup query while retaining its exact owner and tenant scope', async () => {
     const deleteMessages = jest.fn().mockResolvedValue(undefined);
     const findProjects = jest.fn().mockResolvedValue([]);
     const findMasters = jest.fn().mockResolvedValue([]);
     const deleteConversations = jest.fn().mockResolvedValue(undefined);
     const cleanupMongoose = {
+      isObjectIdOrHexString: () => false,
       models: {
         Message: { deleteMany: deleteMessages },
         Conversation: {

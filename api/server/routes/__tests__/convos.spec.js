@@ -112,6 +112,7 @@ describe('Convos Routes', () => {
     deleteOwnedAgentCheckpoints,
     deleteAllSharedLinksWithCleanup,
     deleteConvoSharedLinksWithCleanup,
+    openCheckpointDeletion,
   } = require('@librechat/api');
   const subagentThreadStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
   const {
@@ -1869,6 +1870,42 @@ describe('Convos Routes', () => {
       expect(deleteConvoSharedLinksWithCleanup).toHaveBeenCalledWith(
         'test-user-123',
         mockConversationId,
+      );
+    });
+
+    it('returns checkpoint-only descendants with the deleted conversation IDs', async () => {
+      const conversationId = 'parent-conversation';
+      const checkpointOnlyChildId = 'checkpoint-only-child';
+      const checkpointIds = new Set([conversationId, checkpointOnlyChildId]);
+      const mockDbResponse = {
+        deletedCount: 1,
+        messages: { acknowledged: true, deletedCount: 1 },
+        conversationIds: [conversationId],
+      };
+      openCheckpointDeletion.mockResolvedValueOnce({
+        conversationIds: () => [...checkpointIds],
+        remember: async (conversationIds) => conversationIds.forEach((id) => checkpointIds.add(id)),
+        cleanup: jest.fn(),
+        acknowledge: jest.fn(),
+      });
+      deleteConvos.mockImplementationOnce(async (_userId, _filter, options) => {
+        await options.beforeDelete?.([conversationId]);
+        return mockDbResponse;
+      });
+      deleteToolCalls.mockResolvedValue({ deletedCount: 0 });
+      deleteConvoSharedLinksWithCleanup.mockResolvedValue({ deletedCount: 0 });
+
+      const response = await request(app).delete('/api/convos').send({ arg: { conversationId } });
+
+      expect(response.status).toBe(201);
+      expect(response.body).toMatchObject({
+        ...mockDbResponse,
+        conversationIds: [conversationId, checkpointOnlyChildId],
+      });
+      expect(deleteToolCalls).toHaveBeenCalledWith('test-user-123', checkpointOnlyChildId);
+      expect(deleteConvoSharedLinksWithCleanup).toHaveBeenCalledWith(
+        'test-user-123',
+        checkpointOnlyChildId,
       );
     });
 

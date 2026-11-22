@@ -1,10 +1,14 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type {
+  InfiniteData,
+  QueryClient,
   UseQueryOptions,
   UseMutationResult,
   QueryObserverResult,
 } from '@tanstack/react-query';
 import type { MCPReinitializeResponse } from '../types/mcpServers';
+import type { NotebookPage } from '../notebook';
+import { notebookDailyProvenanceSchema, verifyDailyLogContentHash } from '../notebook';
 import { Constants, initialModelsConfig } from '../config';
 import { defaultOrderQuery } from '../types/assistants';
 import * as permissions from '../accessPermissions';
@@ -17,6 +21,67 @@ import * as s from '../schemas';
 import * as t from '../types';
 
 export { hasPermissions } from '../accessPermissions';
+
+/** Remove and refetch cached Daily Logs after their chat source is deleted. */
+export const revokeDailyLogCache = async (
+  queryClient: QueryClient,
+  userId: string,
+  conversationId?: string | readonly string[],
+  messageId?: string,
+): Promise<void> => {
+  let conversationIds: Set<string> | undefined;
+  if (typeof conversationId === 'string') {
+    conversationIds = new Set([conversationId]);
+  } else if (conversationId != null) {
+    conversationIds = new Set(conversationId);
+  }
+  const queryPrefix = [QueryKeys.notebook, userId, 'daily_log'];
+  const queries = queryClient.getQueryCache().findAll(queryPrefix, { exact: false });
+  await Promise.all(queries.map(({ queryKey }) => queryClient.cancelQueries(queryKey)));
+
+  for (const query of queries) {
+    const cached = queryClient.getQueryData<InfiniteData<NotebookPage>>(query.queryKey);
+    if (!cached) continue;
+    const pages = await Promise.all(
+      cached.pages.map(async (page) => {
+        const verifiedItems = await Promise.all(
+          page.items.map(async (item) => {
+            if (item.kind !== 'daily_log') return { item, keep: true };
+            try {
+              if (
+                !item.source ||
+                item.source.kind !== 'activity' ||
+                typeof item.content !== 'string'
+              ) {
+                return { item, keep: false };
+              }
+              const parsed = notebookDailyProvenanceSchema.safeParse(
+                JSON.parse(item.source.reference) as unknown,
+              );
+              if (!parsed.success || item.source.reference !== JSON.stringify(parsed.data)) {
+                return { item, keep: false };
+              }
+              await verifyDailyLogContentHash(item.content, parsed.data.contentSha256);
+              const revoked = parsed.data.sources.some(
+                (source) =>
+                  source.kind === 'message' &&
+                  (!conversationIds || conversationIds.has(source.conversationId)) &&
+                  (!messageId || source.messageId === messageId),
+              );
+              return { item, keep: !revoked };
+            } catch {
+              return { item, keep: false };
+            }
+          }),
+        );
+        return { ...page, items: verifiedItems.filter(({ keep }) => keep).map(({ item }) => item) };
+      }),
+    );
+    queryClient.setQueryData<InfiniteData<NotebookPage>>(query.queryKey, { ...cached, pages });
+  }
+
+  void queryClient.invalidateQueries(queryPrefix);
+};
 
 export const useGetSharedMessages = (
   shareId: string,
@@ -79,7 +144,11 @@ export const useUpdateMessageMutation = (
 ): UseMutationResult<unknown, unknown, t.TUpdateMessageRequest, unknown> => {
   const queryClient = useQueryClient();
   return useMutation((payload: t.TUpdateMessageRequest) => dataService.updateMessage(payload), {
-    onSuccess: () => {
+    onSuccess: async (_data, payload) => {
+      const userId = queryClient.getQueryData<t.TUser>([QueryKeys.user])?.id;
+      if (userId) {
+        await revokeDailyLogCache(queryClient, userId, payload.conversationId, payload.messageId);
+      }
       queryClient.invalidateQueries([QueryKeys.messages, id]);
     },
   });
@@ -92,7 +161,11 @@ export const useUpdateMessageContentMutation = (
   return useMutation(
     (payload: t.TUpdateMessageContent) => dataService.updateMessageContent(payload),
     {
-      onSuccess: () => {
+      onSuccess: async (_data, payload) => {
+        const userId = queryClient.getQueryData<t.TUser>([QueryKeys.user])?.id;
+        if (userId) {
+          await revokeDailyLogCache(queryClient, userId, payload.conversationId, payload.messageId);
+        }
         queryClient.invalidateQueries([QueryKeys.messages, conversationId]);
       },
     },
@@ -119,7 +192,10 @@ export const useUpdateUserKeysMutation = (): UseMutationResult<
 export const useClearConversationsMutation = (): UseMutationResult<unknown> => {
   const queryClient = useQueryClient();
   return useMutation(() => dataService.clearAllConversations(), {
-    onSuccess: () => {
+    onMutate: () => ({ userId: queryClient.getQueryData<t.TUser>([QueryKeys.user])?.id }),
+    onSuccess: async (_data, _variables, context) => {
+      const userId = context?.userId;
+      if (userId) await revokeDailyLogCache(queryClient, userId);
       queryClient.invalidateQueries([QueryKeys.allConversations]);
       queryClient.invalidateQueries([QueryKeys.pinnedConversations]);
       queryClient.invalidateQueries([QueryKeys.conversationTags]);

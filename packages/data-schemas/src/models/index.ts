@@ -1,5 +1,6 @@
 import { createAgentQueuedTurnModel, createAgentQueuedTurnSequenceModel } from './queuedTurn';
 import { createMemoryCoreCaptureModel, createMemoryCoreOwnerModel } from './memorycore';
+import { createNotebookDailyLogRevocationModel } from './notebookDailyLogRevocation';
 import { createAgentTriggerLaneSequenceModel } from './triggerLaneSequence';
 import { createScheduleModel, createScheduleRunModel } from './schedule';
 import { getTenantIndexMigrationHint } from '~/migrations/tenantIndexes';
@@ -68,6 +69,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   MemoryCoreOwner: ReturnType<typeof createMemoryCoreOwnerModel>;
   MemoryCoreCapture: ReturnType<typeof createMemoryCoreCaptureModel>;
   Notebook: ReturnType<typeof createNotebookModel>;
+  NotebookDailyLogRevocation: ReturnType<typeof createNotebookDailyLogRevocationModel>;
   User: ReturnType<typeof createUserModel>;
   ToolApprovalGrant: ReturnType<typeof createToolApprovalGrantModel>;
   Token: ReturnType<typeof createTokenModel>;
@@ -189,6 +191,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     WorkHandoff: createWorkHandoffModel(mongoose),
     WorkHandoffDraft: createWorkHandoffDraftModel(mongoose),
     Notebook: createNotebookModel(mongoose),
+    NotebookDailyLogRevocation: createNotebookDailyLogRevocationModel(mongoose),
     RefreshTokenBridge: createRefreshTokenBridgeModel(mongoose),
     OpenIDRefreshFlight: createOpenIDRefreshFlightModel(mongoose),
     ResourceLock: createResourceLockModel(mongoose),

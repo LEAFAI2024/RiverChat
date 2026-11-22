@@ -143,6 +143,19 @@ export const notebookDailyProvenanceSchema = z
   .strict();
 export type NotebookDailyProvenance = z.infer<typeof notebookDailyProvenanceSchema>;
 
+export async function verifyDailyLogContentHash(
+  content: string,
+  expectedHash: string,
+): Promise<void> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) throw new Error('DAILY_LOG_HASH_UNAVAILABLE');
+  const bytes = await subtle.digest('SHA-256', new TextEncoder().encode(content));
+  const contentSha256 = Array.from(new Uint8Array(bytes), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+  if (contentSha256 !== expectedHash) throw new Error('DAILY_LOG_CONTENT_HASH_MISMATCH');
+}
+
 const notebookSourceSchema = z
   .object({
     kind: z.enum(['manual', 'chat', 'activity']),

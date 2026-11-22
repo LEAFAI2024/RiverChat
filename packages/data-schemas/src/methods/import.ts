@@ -1,5 +1,6 @@
 import type { FilterQuery, Model } from 'mongoose';
 import type { IConversation, IMessage } from '~/types';
+import type { NotebookMethods } from './notebook';
 import { normalizeWorkspaceUserId, workspaceMasterConversationId } from './workspace';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { refreshChatProjectStatsForUser } from './chatProject';
@@ -14,6 +15,10 @@ export interface ConversationImportMethods {
   deleteImportedMessages(scope: ConversationImportCleanupScope): Promise<void>;
   deleteImportedConversations(scope: ConversationImportCleanupScope): Promise<void>;
 }
+
+type ConversationImportMethodsDependencies = Partial<
+  Pick<NotebookMethods, 'revokeDailyLogsForConversations'>
+>;
 
 /** Keeps generated UUID arrays well below MongoDB's 16 MiB command limit. */
 export const CONVERSATION_IMPORT_CLEANUP_CHUNK_SIZE = 10_000;
@@ -43,11 +48,56 @@ function chunkConversationIds(conversationIds: readonly string[]): string[][] {
 
 export function createConversationImportMethods(
   mongoose: typeof import('mongoose'),
+  deps: ConversationImportMethodsDependencies = {},
 ): ConversationImportMethods {
+  async function revokeDailyLogSources(scope: ConversationImportCleanupScope): Promise<void> {
+    if (!mongoose.isObjectIdOrHexString(scope.user)) {
+      return;
+    }
+    const revokeDailyLogs = deps.revokeDailyLogsForConversations;
+    if (!revokeDailyLogs) {
+      throw new Error('DAILY_LOG_REVOCATION_UNAVAILABLE');
+    }
+
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const masterId = workspaceMasterConversationId({
+      userId: scope.user,
+      tenantId: scope.tenantId,
+    });
+    const masterIds = await runAsSystem(async () => {
+      const ids = new Set<string>();
+      for (const conversationIds of chunkConversationIds(scope.conversationIds)) {
+        const currentMasterIds: string[] = await Conversation.distinct('conversationId', {
+          ...createImportCleanupFilter<IConversation>(scope, conversationIds),
+          workspaceRole: 'master',
+        });
+        for (const conversationId of currentMasterIds) {
+          ids.add(conversationId);
+        }
+      }
+      return ids;
+    });
+    const conversations = [...new Set(scope.conversationIds)]
+      .filter((conversationId) => conversationId !== masterId && !masterIds.has(conversationId))
+      .map((conversationId) => ({
+        conversationId,
+        ...(scope.tenantId == null ? {} : { tenantId: scope.tenantId }),
+      }));
+    if (conversations.length === 0) {
+      return;
+    }
+
+    const result = await revokeDailyLogs(scope.user, conversations);
+    if (!result.ok) {
+      throw new Error(result.code);
+    }
+  }
+
   async function deleteImportedMessages(scope: ConversationImportCleanupScope): Promise<void> {
     if (scope.conversationIds.length === 0) {
       return;
     }
+    await revokeDailyLogSources(scope);
     const Message = mongoose.models.Message as Model<IMessage>;
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const masterId = workspaceMasterConversationId({
@@ -72,6 +122,7 @@ export function createConversationImportMethods(
     if (scope.conversationIds.length === 0) {
       return;
     }
+    await revokeDailyLogSources(scope);
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const masterId = workspaceMasterConversationId({
       userId: scope.user,

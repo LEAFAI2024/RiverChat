@@ -834,7 +834,7 @@ router.delete(
         );
       }
       await checkpointDeletion?.acknowledge();
-      res.status(201).json(dbResponse);
+      res.status(201).json({ ...dbResponse, conversationIds: deletedConversationIds });
     } catch (error) {
       logger.error('Error clearing conversations', error);
       res.status(500).send('Error clearing conversations');

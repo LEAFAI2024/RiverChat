@@ -151,14 +151,17 @@ test.each(['updateOne', 'updateMany', 'replaceOne'] as const)(
   async (operation) => {
     const bulk = jest.spyOn(Content, 'bulkWrite');
     const filter = { user: owner, name: 'unsafe-bulk', $and: [{ tenantId: null }] };
-    const tail =
-      operation === 'replaceOne'
-        ? {
-            replaceOne: { filter, replacement: { user: owner, name: 'unsafe-bulk' }, upsert: true },
-          }
-        : operation === 'updateOne'
-          ? { updateOne: { filter, update: { $set: { value: 99 } }, upsert: true } }
-          : { updateMany: { filter, update: { $set: { value: 99 } }, upsert: true } };
+    const tail = (() => {
+      if (operation === 'replaceOne') {
+        return {
+          replaceOne: { filter, replacement: { user: owner, name: 'unsafe-bulk' }, upsert: true },
+        };
+      }
+      if (operation === 'updateOne') {
+        return { updateOne: { filter, update: { $set: { value: 99 } }, upsert: true } };
+      }
+      return { updateMany: { filter, update: { $set: { value: 99 } }, upsert: true } };
+    })();
     try {
       await scoped(absent, async () => {
         await expect(
@@ -604,7 +607,11 @@ test('Notebook opt-in restores only owned exact-absent notes/daily logs and pres
       updatedAt: at,
       revision: 2,
     });
-    const logs = await notebooks.listNotebookRecords({ ...scope, kind: 'daily_log' });
+    const logs = await notebooks.listNotebookRecords({
+      ...scope,
+      kind: 'daily_log',
+      verifyDailyLogs: async (rows) => new Set(rows.map((row) => row.id)),
+    });
     expect(logs.records).toHaveLength(1);
     expect(logs.records[0]).toMatchObject({
       id: daily.id,

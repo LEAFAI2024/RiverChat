@@ -248,6 +248,29 @@ it('searches only verified owned Daily Logs and stops using a revoked source', a
     ),
   );
   expect(generated.status).toBe('created');
+  const currentNoteAt = new Date('2020-01-16T03:00:00Z');
+  await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
+    new models.Notebook({
+      id: 'daily-search-current-source',
+      user: owner,
+      tenantId: 'tenant-a',
+      kind: 'note',
+      title: 'Current daily source',
+      content: 'The lobby report remains pending.',
+      archived: false,
+      source: { kind: 'manual', reference: 'test:daily-search-current-source' },
+      createdAt: currentNoteAt,
+      updatedAt: currentNoteAt,
+    }).save({ timestamps: false }),
+  );
+  const current = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
+    generateDailyLog(
+      { ownerId: owner, day: '2020-01-16', timezone: 'UTC' },
+      models,
+      new Date('2020-01-17T00:00:00Z'),
+    ),
+  );
+  expect(current.status).toBe('created');
   await models.Notebook.updateOne(
     { id: generated.status === 'created' ? generated.item.id : '' },
     {
@@ -268,9 +291,12 @@ it('searches only verified owned Daily Logs and stops using a revoked source', a
     JSON.parse(await tools[2].invoke({ query: 'lobby report' })),
   );
   expect(found.success).toBe(true);
-  expect(found.items).toHaveLength(1);
+  expect(found.items).toHaveLength(2);
   expect(found.items[0].kind).toBe('daily_log');
-  expect(found.items[0].excerpt).toContain('lobby report');
+  expect(found.items[0].excerpt).toContain('lobby report remains pending');
+  expect(found.items.map((item: { id: string }) => item.id)).toContain(
+    current.status === 'created' ? current.item.id : '',
+  );
   expect(found.items[0].source).toBeUndefined();
   const projection = find.mock.results[0].value.projection();
   expect(projection).toMatchObject({
@@ -307,7 +333,11 @@ it('searches only verified owned Daily Logs and stops using a revoked source', a
   const revoked = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
     JSON.parse(await tools[2].invoke({ query: 'lobby report' })),
   );
-  expect(revoked).toEqual({ success: false, error: 'DAILY_LOG_SOURCE_REVOKED' });
+  expect(revoked).toMatchObject({
+    success: true,
+    items: [expect.objectContaining({ id: current.status === 'created' ? current.item.id : '' })],
+  });
+  expect(JSON.stringify(revoked)).not.toContain('lobby report needs a review');
 });
 
 it('does not search Daily Logs without injected source models or the captured owner scope', async () => {

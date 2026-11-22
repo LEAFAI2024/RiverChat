@@ -1,5 +1,6 @@
 import { useSetAtom } from 'jotai';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { revokeDailyLogCache } from 'librechat-data-provider/react-query';
 import { dataService, MutationKeys, QueryKeys, defaultOrderQuery } from 'librechat-data-provider';
 import {
   Constants,
@@ -1377,15 +1378,23 @@ export const useDeleteConversationMutation = (
       dataService.deleteConversation(payload) as Promise<t.TDeleteConversationResponse>,
     {
       onMutate: async () => {
+        const userId = queryClient.getQueryData<t.TUser>([QueryKeys.user])?.id;
         await queryClient.cancelQueries([QueryKeys.allConversations]);
         await queryClient.cancelQueries([QueryKeys.archivedConversations]);
         /** A pinned GET already in flight would otherwise resolve after the row is
          * stripped below and write the deleted conversation back into that cache. */
         await queryClient.cancelQueries([QueryKeys.pinnedConversations]);
         // could store old state if needed for rollback
+        return { userId };
       },
-      onError: options?.onError,
-      onSuccess: (data, vars, context) => {
+      onError: (error, vars) => options?.onError?.(error, vars, undefined),
+      onSuccess: async (data, vars, context) => {
+        const userId = context?.userId;
+        const deletedConversationIds =
+          data.conversationIds ?? (vars.conversationId ? [vars.conversationId] : undefined);
+        if (userId && deletedConversationIds?.length) {
+          await revokeDailyLogCache(queryClient, userId, deletedConversationIds);
+        }
         const deletedConversation = vars.conversationId
           ? queryClient.getQueryData<t.TConversation>([QueryKeys.conversation, vars.conversationId])
           : undefined;
@@ -1494,7 +1503,7 @@ export const useDeleteConversationMutation = (
           queryClient.invalidateQueries([QueryKeys.project, deletedProjectId]);
         }
 
-        options?.onSuccess?.(data, vars, context);
+        options?.onSuccess?.(data, vars, undefined);
       },
     },
   );

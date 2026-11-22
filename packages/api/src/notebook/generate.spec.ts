@@ -98,7 +98,13 @@ afterEach(async () => {
   await mongoose.connection.db!.admin().command({ configureFailPoint: 'failCommand', mode: 'off' });
 });
 
-async function note(id = 'fixture-note', user = owner, tenantId?: string) {
+async function note(
+  id = 'fixture-note',
+  user = owner,
+  tenantId?: string,
+  at = recordedAt,
+  content = 'Please collect the report; this does not record completion.',
+) {
   return new models.Notebook({
     id,
     user,
@@ -106,10 +112,10 @@ async function note(id = 'fixture-note', user = owner, tenantId?: string) {
     kind: 'note',
     archived: false,
     title: 'Recorded request',
-    content: 'Please collect the report; this does not record completion.',
+    content,
     source: { kind: 'manual', reference: 'notebook:manual-entry' },
-    createdAt: recordedAt,
-    updatedAt: recordedAt,
+    createdAt: at,
+    updatedAt: at,
   }).save({ timestamps: false });
 }
 
@@ -165,8 +171,8 @@ it('does not return journal source text after the source note is deleted', async
   const listed = await request(app)
     .get('/api/notebook?kind=daily_log')
     .set('x-fixture-owner', owner)
-    .expect(409);
-  expect(listed.body).toEqual({ error: 'DAILY_LOG_SOURCE_REVOKED' });
+    .expect(200);
+  expect(listed.body.items).toEqual([]);
   expect(JSON.stringify(listed.body)).not.toContain('Please collect the report');
   const replay = await request(app)
     .post(endpoint)
@@ -174,6 +180,43 @@ it('does not return journal source text after the source note is deleted', async
     .send(body)
     .expect(409);
   expect(replay.body).toEqual({ error: 'DAILY_LOG_SOURCE_REVOKED' });
+});
+
+it('omits one revoked Daily Log while returning other current logs from the same page', async () => {
+  await note(
+    'revoked-note',
+    owner,
+    undefined,
+    recordedAt,
+    'The lobby report has a revoked source.',
+  );
+  await note(
+    'current-note',
+    owner,
+    undefined,
+    new Date('2020-01-16T03:00:00Z'),
+    'The elevator report remains current.',
+  );
+  const stale = await request(app)
+    .post(endpoint)
+    .set('x-fixture-owner', owner)
+    .send(body)
+    .expect(201);
+  const current = await request(app)
+    .post(endpoint)
+    .set('x-fixture-owner', owner)
+    .send({ day: '2020-01-16', timezone: 'UTC' })
+    .expect(201);
+  await models.Notebook.deleteOne({ user: owner, id: 'revoked-note' });
+
+  const listed = await request(app)
+    .get('/api/notebook?kind=daily_log')
+    .set('x-fixture-owner', owner)
+    .expect(200);
+  expect(listed.body.items.map((item: { id: string }) => item.id)).toEqual([current.body.item.id]);
+  expect(JSON.stringify(listed.body)).toContain('elevator report remains current');
+  expect(JSON.stringify(listed.body)).not.toContain('lobby report has a revoked source');
+  expect(JSON.stringify(listed.body)).not.toContain(stale.body.item.id);
 });
 
 it('uses authenticated owner only, ignoring forged owner query/header values', async () => {

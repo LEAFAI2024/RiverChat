@@ -1,7 +1,11 @@
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { getTenantId, getUserId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { DailyLogInput } from './daily';
-import { captureNotebookDailyLogs, startNotebookDailyScheduler } from './scheduler';
+import {
+  captureNotebookDailyLogs,
+  startNotebookDailyRevocationWorker,
+  startNotebookDailyScheduler,
+} from './scheduler';
 import { __resetShutdownStateForTests } from '~/app/shutdown';
 
 const TENANT_A = 'tenant-a';
@@ -90,6 +94,21 @@ describe('Notebook automatic daily logs', () => {
       { id: OWNER_C, tenantId: undefined, userId: OWNER_C },
     ]);
     expect(generate).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries durable Daily Log revocations under system scope while generation is disabled', async () => {
+    jest.useFakeTimers();
+    const processPendingDailyLogRevocations = jest.fn().mockImplementation(async () => {
+      expect(getTenantId()).toBe(SYSTEM_TENANT_ID);
+      return { complete: false, processed: 1 };
+    });
+    const worker = startNotebookDailyRevocationWorker(processPendingDailyLogRevocations);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(processPendingDailyLogRevocations).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(processPendingDailyLogRevocations).toHaveBeenCalledTimes(2);
+    await worker.stop();
+    expect(jest.getTimerCount()).toBe(0);
   });
 
   it('runs the previous local day once after the configured time and retries incomplete runs', async () => {

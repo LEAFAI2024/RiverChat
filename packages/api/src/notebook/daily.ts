@@ -3,7 +3,12 @@ import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import { NOTEBOOK_DAILY_SELECTION } from 'librechat-data-provider';
 import { getNativeTenantId, getUserId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
-import type { INotebook, IMessage, IConversation } from '@librechat/data-schemas';
+import type {
+  IConversation,
+  IMessage,
+  INotebook,
+  INotebookDailyLogRevocation,
+} from '@librechat/data-schemas';
 import type { NotebookItem } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 
@@ -86,8 +91,15 @@ const provenanceSchema: z.ZodType<DailyLogProvenance> = z
 
 export interface DailyLogModels {
   Notebook: Model<INotebook>;
+  NotebookDailyLogRevocation: Model<INotebookDailyLogRevocation>;
   Message: Model<IMessage>;
   Conversation: Model<IConversation>;
+}
+export interface DailyLogSourceSnapshot {
+  id: string;
+  kind: INotebook['kind'];
+  content: string;
+  source: INotebook['source'];
 }
 export interface DailyLogInput {
   /** Trusted authenticated owner, never a model-selected or arbitrary request-body owner. */
@@ -113,7 +125,7 @@ export class DailyLogError extends Error {
 }
 
 export function verifyDailyLogRecord(
-  row: Pick<INotebook, 'kind' | 'source' | 'content'>,
+  row: Pick<DailyLogSourceSnapshot, 'kind' | 'source' | 'content'>,
 ): DailyLogProvenance {
   let provenance: DailyLogProvenance;
   try {
@@ -132,7 +144,147 @@ export function verifyDailyLogRecord(
   return provenance;
 }
 
-/** A saved snapshot is not authoritative after any of its source records changes or disappears. */
+/** Resolve source liveness for each record while keeping operational read failures fatal. */
+async function currentDailyLogIds(
+  rows: readonly DailyLogSourceSnapshot[],
+  models: DailyLogModels,
+  ownerId: string,
+  tenantId: string | undefined,
+  now: Date = new Date(),
+): Promise<ReadonlySet<string>> {
+  const invalid = new Set<string>();
+  const provenanceById = new Map<string, DailyLogProvenance>();
+  for (const row of rows) {
+    try {
+      provenanceById.set(row.id, verifyDailyLogRecord(row));
+    } catch {
+      invalid.add(row.id);
+    }
+  }
+  const sources = [...provenanceById.values()].flatMap((provenance) => provenance.sources);
+  if (!sources.length) return new Set(rows.map((row) => row.id).filter((id) => !invalid.has(id)));
+  const notes = sources.filter((source) => source.kind === 'note');
+  const messages = sources.filter((source) => source.kind === 'message');
+  const scope = { user: ownerId, tenantId: tenantId ?? { $exists: false } };
+  const unexpired = { $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }] };
+  let currentNotes: INotebook[] = [];
+  let currentMessages: IMessage[] = [];
+  let conversations: IConversation[] = [];
+  let revokedConversations: INotebookDailyLogRevocation[] = [];
+  try {
+    [currentNotes, currentMessages, conversations] = await Promise.all([
+      notes.length
+        ? models.Notebook.find({
+            ...scope,
+            kind: 'note',
+            archived: false,
+            id: { $in: [...new Set(notes.map((source) => source.id))] },
+          })
+            .select('id title content source createdAt updatedAt __v')
+            .exec()
+        : Promise.resolve([]),
+      messages.length
+        ? models.Message.find({
+            ...scope,
+            ...unexpired,
+            messageId: { $in: [...new Set(messages.map((source) => source.messageId))] },
+            isTemporary: { $ne: true },
+            unfinished: { $ne: true },
+            error: { $ne: true },
+            'subagentTask.status': { $nin: ['running', 'error', 'cancelled'] },
+          })
+            .select('messageId conversationId text isCreatedByUser createdAt updatedAt')
+            .exec()
+        : Promise.resolve([]),
+      messages.length
+        ? models.Conversation.find({
+            ...scope,
+            ...unexpired,
+            isTemporary: { $ne: true },
+            conversationId: { $in: [...new Set(messages.map((source) => source.conversationId))] },
+          })
+            .select('conversationId')
+            .exec()
+        : Promise.resolve([]),
+    ]);
+    // Check the revocation fence after source reads so a marker written while
+    // those reads are in flight cannot be missed by this snapshot.
+    if (messages.length > 0) {
+      revokedConversations = await models.NotebookDailyLogRevocation.find({
+        user: ownerId,
+        tenantId: tenantId ?? null,
+        conversationId: { $in: [...new Set(messages.map((source) => source.conversationId))] },
+      })
+        .select('conversationId')
+        .exec();
+    }
+  } catch (cause) {
+    throw new DailyLogError('DAILY_LOG_SOURCE_READ_FAILED', { cause });
+  }
+  const noteById = new Map(currentNotes.map((note) => [note.id, note]));
+  const messageById = new Map(
+    currentMessages.map((message) => [
+      JSON.stringify([message.conversationId, message.messageId]),
+      message,
+    ]),
+  );
+  const accessibleConversations = new Set(conversations.map((row) => row.conversationId));
+  const revokedConversationIds = new Set(revokedConversations.map((row) => row.conversationId));
+  for (const row of rows) {
+    const provenance = provenanceById.get(row.id);
+    if (!provenance) continue;
+    for (const source of provenance.sources) {
+      if (source.kind === 'note') {
+        const note = noteById.get(source.id);
+        if (
+          !note ||
+          note.__v !== source.revision ||
+          note.createdAt?.toISOString() !== source.createdAt ||
+          note.updatedAt?.toISOString() !== source.updatedAt ||
+          note.source.kind !== source.source.kind ||
+          note.source.reference !== source.source.reference ||
+          digest(JSON.stringify([note.title, note.content])) !== source.sha256
+        ) {
+          invalid.add(row.id);
+          break;
+        }
+        continue;
+      }
+      if (revokedConversationIds.has(source.conversationId)) {
+        invalid.add(row.id);
+        break;
+      }
+      const message = messageById.get(JSON.stringify([source.conversationId, source.messageId]));
+      if (
+        !accessibleConversations.has(source.conversationId) ||
+        !message ||
+        message.createdAt?.toISOString() !== source.createdAt ||
+        message.updatedAt?.toISOString() !== source.updatedAt ||
+        (message.isCreatedByUser ? 'user' : 'assistant') !== source.role ||
+        !message.text ||
+        digest(message.text) !== source.sha256
+      ) {
+        invalid.add(row.id);
+        break;
+      }
+    }
+  }
+  return new Set(rows.map((row) => row.id).filter((id) => !invalid.has(id)));
+}
+
+/** Omit individual stale or malformed snapshots; operational source read failures still throw. */
+export async function filterDailyLogSources<T extends DailyLogSourceSnapshot>(
+  rows: readonly T[],
+  models: DailyLogModels,
+  ownerId: string,
+  tenantId: string | undefined,
+  now: Date = new Date(),
+): Promise<T[]> {
+  const currentIds = await currentDailyLogIds(rows, models, ownerId, tenantId, now);
+  return rows.filter((row) => currentIds.has(row.id));
+}
+
+/** Generation replay remains strict: a single stale source invalidates the saved snapshot. */
 export async function verifyDailyLogSources(
   rows: readonly INotebook[],
   models: DailyLogModels,
@@ -140,80 +292,8 @@ export async function verifyDailyLogSources(
   tenantId: string | undefined,
   now: Date = new Date(),
 ): Promise<void> {
-  const sources = rows.flatMap((row) => verifyDailyLogRecord(row).sources);
-  if (!sources.length) return;
-  const notes = sources.filter((source) => source.kind === 'note');
-  const messages = sources.filter((source) => source.kind === 'message');
-  const scope = { user: ownerId, tenantId: tenantId ?? { $exists: false } };
-  const unexpired = { $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }] };
-  let currentNotes: INotebook[];
-  let currentMessages: IMessage[];
-  let conversations: IConversation[];
-  try {
-    [currentNotes, currentMessages, conversations] = await Promise.all([
-      models.Notebook.find({
-        ...scope,
-        kind: 'note',
-        archived: false,
-        id: { $in: notes.map((source) => source.id) },
-      })
-        .select('id title content source createdAt updatedAt __v')
-        .exec(),
-      models.Message.find({
-        ...scope,
-        ...unexpired,
-        messageId: { $in: messages.map((source) => source.messageId) },
-        isTemporary: { $ne: true },
-        unfinished: { $ne: true },
-        error: { $ne: true },
-        'subagentTask.status': { $nin: ['running', 'error', 'cancelled'] },
-      })
-        .select('messageId conversationId text isCreatedByUser createdAt updatedAt')
-        .exec(),
-      models.Conversation.find({
-        ...scope,
-        ...unexpired,
-        isTemporary: { $ne: true },
-        conversationId: { $in: messages.map((source) => source.conversationId) },
-      })
-        .select('conversationId')
-        .exec(),
-    ]);
-  } catch (cause) {
-    throw new DailyLogError('DAILY_LOG_SOURCE_READ_FAILED', { cause });
-  }
-  const noteById = new Map(currentNotes.map((note) => [note.id, note]));
-  const messageById = new Map(
-    currentMessages.map((message) => [`${message.conversationId}\0${message.messageId}`, message]),
-  );
-  const accessibleConversations = new Set(conversations.map((row) => row.conversationId));
-  for (const source of sources) {
-    if (source.kind === 'note') {
-      const note = noteById.get(source.id);
-      if (
-        !note ||
-        note.__v !== source.revision ||
-        note.createdAt?.toISOString() !== source.createdAt ||
-        note.updatedAt?.toISOString() !== source.updatedAt ||
-        note.source.kind !== source.source.kind ||
-        note.source.reference !== source.source.reference ||
-        digest(JSON.stringify([note.title, note.content])) !== source.sha256
-      )
-        throw new DailyLogError('DAILY_LOG_SOURCE_REVOKED');
-      continue;
-    }
-    const message = messageById.get(`${source.conversationId}\0${source.messageId}`);
-    if (
-      !accessibleConversations.has(source.conversationId) ||
-      !message ||
-      message.createdAt?.toISOString() !== source.createdAt ||
-      message.updatedAt?.toISOString() !== source.updatedAt ||
-      (message.isCreatedByUser ? 'user' : 'assistant') !== source.role ||
-      !message.text ||
-      digest(message.text) !== source.sha256
-    )
-      throw new DailyLogError('DAILY_LOG_SOURCE_REVOKED');
-  }
+  const currentIds = await currentDailyLogIds(rows, models, ownerId, tenantId, now);
+  if (currentIds.size !== rows.length) throw new DailyLogError('DAILY_LOG_SOURCE_REVOKED');
 }
 
 function localDay(date: Date, timezone: string): string {
@@ -264,7 +344,23 @@ async function persisted(
   const provenance = verifyDailyLogRecord(row);
   if (provenance.day !== input.day || provenance.timezone !== timezone)
     throw new DailyLogError('DAILY_LOG_ID_CONFLICT');
-  await verifyDailyLogSources([row], models, input.ownerId.toLowerCase(), tenantId, now);
+  try {
+    await verifyDailyLogSources([row], models, input.ownerId.toLowerCase(), tenantId, now);
+  } catch (cause) {
+    if (cause instanceof DailyLogError && cause.code === 'DAILY_LOG_SOURCE_REVOKED') {
+      try {
+        await models.Notebook.deleteOne({
+          user: input.ownerId.toLowerCase(),
+          tenantId: tenantId ?? { $exists: false },
+          id: row.id,
+          kind: 'daily_log',
+        }).exec();
+      } catch (purgeCause) {
+        throw new DailyLogError('DAILY_LOG_REVOCATION_PURGE_FAILED', { cause: purgeCause });
+      }
+    }
+    throw cause;
+  }
   return {
     status,
     provenance,

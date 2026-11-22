@@ -102,6 +102,7 @@ import {
   notebookItemResponseSchema,
   notebookPageSchema,
   notebookDailyProvenanceSchema,
+  verifyDailyLogContentHash,
 } from './notebook';
 import { todoInputSchema, todoEditSchema, todoItemResponseSchema, todoPageSchema } from './todo';
 import { calendarEventSchema, calendarInputSchema, calendarPageSchema } from './calendar';
@@ -2531,14 +2532,7 @@ export const getNotebook = async (
   for (const item of page.items) {
     if (item.kind !== 'daily_log') continue;
     const provenance = notebookDailyProvenanceSchema.parse(JSON.parse(item.source.reference));
-    const subtle = globalThis.crypto?.subtle;
-    if (!subtle) throw new Error('DAILY_LOG_HASH_UNAVAILABLE');
-    const bytes = await subtle.digest('SHA-256', new TextEncoder().encode(item.content));
-    const contentSha256 = Array.from(new Uint8Array(bytes), (byte) =>
-      byte.toString(16).padStart(2, '0'),
-    ).join('');
-    if (contentSha256 !== provenance.contentSha256)
-      throw new Error('DAILY_LOG_CONTENT_HASH_MISMATCH');
+    await verifyDailyLogContentHash(item.content, provenance.contentSha256);
   }
   return page;
 };
@@ -2582,14 +2576,7 @@ export const generateNotebookDaily = async (
     await request.post(`${endpoints.notebook()}/daily`, values),
   );
   if (result.status !== 'empty') {
-    const subtle = globalThis.crypto?.subtle;
-    if (!subtle) throw new Error('DAILY_LOG_HASH_UNAVAILABLE');
-    const bytes = await subtle.digest('SHA-256', new TextEncoder().encode(result.item.content));
-    const contentSha256 = Array.from(new Uint8Array(bytes), (byte) =>
-      byte.toString(16).padStart(2, '0'),
-    ).join('');
-    if (contentSha256 !== result.provenance.contentSha256)
-      throw new Error('DAILY_LOG_CONTENT_HASH_MISMATCH');
+    await verifyDailyLogContentHash(result.item.content, result.provenance.contentSha256);
   }
   const recorded = result.status === 'empty' ? result : result.provenance;
   if (recorded.day !== values.day || recorded.timezone !== timezone)

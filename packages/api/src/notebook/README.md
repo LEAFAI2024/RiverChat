@@ -55,6 +55,51 @@ the 50,000-character journal limit fails without a truncated successful entry.
 The existing unique `{user,id}` index is required; the endpoint does not create
 indexes. It uses the producer's deterministic daily ID for concurrent replay.
 
+## Source withdrawal on read
+
+Generation replay remains strict: a saved snapshot is not returned when a note
+source is deleted, archived, or changed, when a message source is deleted or
+changed, or when its conversation is unavailable or expired. Archiving a
+conversation alone is not currently a Daily Log withdrawal condition. Notebook API listing and
+`leaf_search_daily_logs` recheck sources for each candidate and omit only the stale
+or malformed log, so one revoked record does not block current records on the same
+page. Pagination advances from the raw scanned page; filtered rows do not stall the
+cursor. A source database read failure still fails the request/search.
+
+For message-backed logs, the final revocation-marker lookup runs after the source
+message and conversation reads. A marker written during those source reads therefore
+blocks the in-flight snapshot. A read whose final marker lookup finishes before a
+concurrent revocation begins is ordered before that revocation; once a response or
+tool result has been returned, revocation cannot retract content already delivered.
+
+Direct `listNotebookRecords({ kind: 'daily_log' })` calls in data-schemas must
+provide a source verifier; calls without one fail closed. Since Daily Logs are
+immutable, records with legacy history are omitted because that history has no
+per-entry source provenance. Conversation deletion, single-message deletion, and
+conversation-import rollback after a partial save write an owner- and tenant-scoped
+revocation marker before purging Daily Logs whose canonical provenance and content
+hash validate and identify the affected conversation, including their history.
+Unverifiable legacy rows remain stored and are omitted by the Daily Log source
+verifier; they are not treated as proof of a match for physical deletion.
+Single-message deletion first confirms the exact owner/conversation/message row,
+then purges before deleting that message. Import rollback revokes the imported
+conversations before deleting their messages or conversation rows. If revocation or
+purge fails, the corresponding source cleanup stops. The marker remains pending for
+the retry worker when a purge is incomplete, and marker-aware API reads hide the log
+while cleanup retries.
+
+Mixed-version rollout remains a release gate. Conversation DELETE routes,
+DELETE /api/messages/:conversationId/:messageId, and POST /api/convos/import can
+produce revocation markers; none has a runtime toggle
+for this gate. Pause or route away all three operations before starting the rollout. Drain
+every API replica that predates marker-aware Daily Log reads, verify none can serve
+requests, then reopen those operations. A legacy reader does not consult a pending
+marker and may still serve the copied log while its source remains present. Do not
+accept the P4-3 deployment while such readers are serving requests. After any
+revocation marker has been written, do not roll back to a release whose Daily Log
+readers ignore markers; keep marker-aware readers deployed or disable Daily Log reads
+until a compatible version is restored.
+
 Errors return `{error: CODE}`, never a database exception or fabricated result:
 
 | HTTP | Error codes                                                                                                                                                             |

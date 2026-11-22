@@ -86,6 +86,28 @@ function stripActorCheckpointFields(record: Record<string, unknown>): void {
   stripFields(record, ACTOR_CHECKPOINT_FIELDS);
 }
 
+function resolveDailyLogRecoveryScope(userId: string): { tenantId: string | null } | null {
+  if (getUserId() !== userId) return null;
+  const contextTenantId = getTenantId();
+  if (contextTenantId === SYSTEM_TENANT_ID) return null;
+  const nativeScope = getNativeDataScope();
+  if (nativeScope !== undefined) {
+    if (nativeScope.kind === 'absent') return { tenantId: null };
+    if (nativeScope.kind !== 'tenant') return null;
+    const tenantId = nativeScope.tenantId;
+    return tenantId.trim() !== '' && tenantId.trim() === tenantId ? { tenantId } : null;
+  }
+  if (
+    typeof contextTenantId === 'string' &&
+    contextTenantId.trim() !== '' &&
+    contextTenantId.trim() === contextTenantId
+  ) {
+    return { tenantId: contextTenantId };
+  }
+  if (contextTenantId === undefined) return { tenantId: null };
+  return null;
+}
+
 /** Written only by the lane methods, so no save, unset or import may reach them. */
 const LANE_PRIVATE_FIELDS = ['laneGit', 'laneGitSeq', 'codeAttachmentEpoch'] as const;
 
@@ -736,6 +758,12 @@ export interface ConversationMethodDeps
     user: string,
     conversationIds: string[],
   ) => Promise<void>;
+  revokeDailyLogsForConversations?: (
+    user: string,
+    conversations: Array<{ conversationId: string; tenantId?: string }>,
+  ) => Promise<
+    { ok: true; purged: number } | { ok: false; code: 'DAILY_LOG_REVOCATION_PURGE_FAILED' }
+  >;
 }
 
 export function createConversationMethods(
@@ -4226,6 +4254,8 @@ export function createConversationMethods(
         .select('conversationId tenantId chatProjectId tags')
         .lean<DeletionConversation[]>();
       const recoveryConversationIds: string[] = [];
+      let rootRecoveryTenantId: string | null = null;
+      let rootRecoveryTenantScopeResolved = false;
       if (!conversations.length && typeof filter.conversationId === 'string') {
         if (
           options?.purpose !== 'user_erasure' &&
@@ -4235,8 +4265,19 @@ export function createConversationMethods(
         }
         /** A prior attempt may have deleted the root before a descendant read failed.
          * Resume from immutable root lineage and retain the root id for message,
-         * checkpoint, and tool cleanup. The message probe distinguishes that partial
-         * commit from a conversation id that never existed. */
+         * checkpoint, and tool cleanup. Revocation uses the verified request or
+         * erasure tenant context because no Conversation row remains to scope it. */
+        if (mongoose.isObjectIdOrHexString(user)) {
+          if (!deps?.revokeDailyLogsForConversations) {
+            throw new Error('DAILY_LOG_REVOCATION_UNAVAILABLE');
+          }
+          const recoveryScope = resolveDailyLogRecoveryScope(user);
+          if (recoveryScope == null) {
+            throw new Error('DAILY_LOG_REVOCATION_SCOPE_UNAVAILABLE');
+          }
+          rootRecoveryTenantId = recoveryScope.tenantId;
+          rootRecoveryTenantScopeResolved = true;
+        }
         const [descendants, rootMessages] = await Promise.all([
           retryCascadeOperation(() =>
             Conversation.find({
@@ -4264,6 +4305,24 @@ export function createConversationMethods(
           };
         }
         throw new Error('Conversation not found or already deleted.');
+      }
+
+      if (recoveryConversationIds.length > 0 && mongoose.isObjectIdOrHexString(user)) {
+        if (!deps?.revokeDailyLogsForConversations) {
+          throw new Error('DAILY_LOG_REVOCATION_UNAVAILABLE');
+        }
+        if (!rootRecoveryTenantScopeResolved) {
+          throw new Error('DAILY_LOG_REVOCATION_SCOPE_UNAVAILABLE');
+        }
+        const rootRevocation = await deps.revokeDailyLogsForConversations(user, [
+          {
+            conversationId: recoveryConversationIds[0],
+            ...(rootRecoveryTenantId !== null && { tenantId: rootRecoveryTenantId }),
+          },
+        ]);
+        if (!rootRevocation.ok) {
+          throw new Error(rootRevocation.code);
+        }
       }
 
       /**
@@ -4319,6 +4378,15 @@ export function createConversationMethods(
           break;
         }
         const waveIds = wave.map((conversation) => conversation.conversationId);
+        if (mongoose.isObjectIdOrHexString(user)) {
+          if (!deps?.revokeDailyLogsForConversations) {
+            throw new Error('DAILY_LOG_REVOCATION_UNAVAILABLE');
+          }
+          const revocation = await deps.revokeDailyLogsForConversations(user, wave);
+          if (!revocation.ok) {
+            throw new Error(revocation.code);
+          }
+        }
         await deps?.deleteAgentQueuedTurns?.(
           user,
           wave.map((conversation) => ({

@@ -17,10 +17,13 @@ import type {
   IMessage,
   AppConfig,
 } from '../types';
-import { ConversationMethods, createConversationMethods } from './conversation';
+import type { ConversationMethods } from './conversation';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
+import { createConversationMethods } from './conversation';
 import { createChatProjectMethods } from './chatProject';
 import { createMemoryCoreMethods } from './memorycore';
+import { createNotebookMethods } from './notebook';
+import { createMessageMethods } from './message';
 import { createShareMethods } from './share';
 import { createModels } from '../models';
 
@@ -4349,6 +4352,531 @@ describe('Conversation Operations', () => {
   });
 
   describe('deleteConvos', () => {
+    it('records owner- and tenant-scoped Daily Log revocations before deleting a chat', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = uuidv4();
+      await Conversation.create({
+        conversationId,
+        user: userId,
+        tenantId: 'tenant-1',
+        endpoint: EModelEndpoint.agents,
+      });
+      const notebookMethods = createNotebookMethods(mongoose);
+      const scopedMethods = createConversationMethods(mongoose, {
+        getMessages,
+        deleteMessages,
+        revokeDailyLogsForConversations: notebookMethods.revokeDailyLogsForConversations,
+      });
+
+      const result = await scopedMethods.deleteConvos(userId, { conversationId });
+
+      expect(result.deletedCount).toBe(1);
+      await expect(
+        mongoose.models.NotebookDailyLogRevocation?.findOne({
+          user: userId,
+          tenantId: 'tenant-1',
+          conversationId,
+        }),
+      ).resolves.toMatchObject({ state: 'complete' });
+      expect(await Conversation.exists({ conversationId, user: userId })).toBeNull();
+    });
+
+    it('preserves a Mongo-owned conversation when the Daily Log revocation hook is missing', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = uuidv4();
+      await Conversation.create({
+        conversationId,
+        user: userId,
+        tenantId: 'tenant-1',
+        endpoint: EModelEndpoint.agents,
+      });
+      const orphanConversationId = uuidv4();
+      const conversationMessageId = uuidv4();
+      const orphanMessageId = uuidv4();
+      await mongoose.models.Message.create([
+        {
+          user: userId,
+          conversationId,
+          messageId: conversationMessageId,
+          isCreatedByUser: true,
+          text: 'synthetic conversation source',
+        },
+        {
+          user: userId,
+          conversationId: orphanConversationId,
+          messageId: orphanMessageId,
+          isCreatedByUser: true,
+          text: 'synthetic orphaned conversation source',
+        },
+      ]);
+      const deleteMessagesSpy = jest.fn(deleteMessages);
+      const getMessagesForRecovery = createMessageMethods(mongoose).getMessages;
+      const retireQueuedTurns = jest.fn();
+      const beforeDelete = jest.fn();
+      const scopedMethods = createConversationMethods(mongoose, {
+        getMessages: getMessagesForRecovery,
+        deleteMessages: deleteMessagesSpy,
+        deleteAgentQueuedTurns: retireQueuedTurns,
+      });
+
+      await expect(
+        scopedMethods.deleteConvos(userId, { conversationId }, { beforeDelete }),
+      ).rejects.toThrow('DAILY_LOG_REVOCATION_UNAVAILABLE');
+      await expect(
+        scopedMethods.deleteConvos(
+          userId,
+          { conversationId: orphanConversationId },
+          { beforeDelete },
+        ),
+      ).rejects.toThrow('DAILY_LOG_REVOCATION_UNAVAILABLE');
+
+      expect(await Conversation.exists({ conversationId, user: userId })).not.toBeNull();
+      expect(
+        await mongoose.models.Message.exists({
+          user: userId,
+          conversationId,
+          messageId: conversationMessageId,
+        }),
+      ).not.toBeNull();
+      expect(
+        await mongoose.models.Message.exists({
+          user: userId,
+          conversationId: orphanConversationId,
+          messageId: orphanMessageId,
+        }),
+      ).not.toBeNull();
+      expect(deleteMessagesSpy).not.toHaveBeenCalled();
+      expect(retireQueuedTurns).not.toHaveBeenCalled();
+      expect(beforeDelete).not.toHaveBeenCalled();
+    });
+
+    it('revokes a rootless source conversation using its verified tenant context before deleting descendants', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const rootConversationId = uuidv4();
+      const descendantConversationId = uuidv4();
+      const rootMessageId = uuidv4();
+      const messageMethods = createMessageMethods(mongoose);
+      const notebookMethods = createNotebookMethods(mongoose);
+      const revokeDailyLogsForConversations = jest.fn(
+        notebookMethods.revokeDailyLogsForConversations,
+      );
+      const beforeDelete = jest.fn();
+      const scopedMethods = createConversationMethods(mongoose, {
+        getMessages: messageMethods.getMessages,
+        deleteMessages: messageMethods.deleteMessages,
+        revokeDailyLogsForConversations,
+      });
+
+      const result = await tenantStorage.run(
+        {
+          tenantId: 'tenant-root',
+          userId,
+          nativeDataScope: { kind: 'tenant', tenantId: 'tenant-root' },
+        },
+        async () => {
+          await Conversation.create({
+            conversationId: descendantConversationId,
+            user: userId,
+            tenantId: 'tenant-root',
+            endpoint: EModelEndpoint.agents,
+            subagentThread: {
+              rootConversationId,
+              parentConversationId: rootConversationId,
+              parentMessageId: 'parent-message',
+              parentToolCallId: 'parent-tool',
+              subagentType: 'agent-child',
+              subagentKind: 'agent',
+              depth: 1,
+            },
+          });
+          await mongoose.models.Message.create({
+            user: userId,
+            conversationId: rootConversationId,
+            messageId: rootMessageId,
+            tenantId: 'tenant-root',
+            isCreatedByUser: true,
+            text: 'synthetic retained root source',
+          });
+          return scopedMethods.deleteConvos(
+            userId,
+            { conversationId: rootConversationId },
+            { beforeDelete },
+          );
+        },
+      );
+
+      expect(result.conversationIds).toEqual([rootConversationId, descendantConversationId]);
+      expect(revokeDailyLogsForConversations).toHaveBeenNthCalledWith(1, userId, [
+        { conversationId: rootConversationId, tenantId: 'tenant-root' },
+      ]);
+      expect(revokeDailyLogsForConversations).toHaveBeenNthCalledWith(
+        2,
+        userId,
+        expect.arrayContaining([
+          expect.objectContaining({
+            conversationId: descendantConversationId,
+            tenantId: 'tenant-root',
+          }),
+        ]),
+      );
+      expect(revokeDailyLogsForConversations.mock.invocationCallOrder[0]).toBeLessThan(
+        beforeDelete.mock.invocationCallOrder[0],
+      );
+      await expect(
+        mongoose.models.NotebookDailyLogRevocation?.findOne({
+          user: userId,
+          tenantId: 'tenant-root',
+          conversationId: rootConversationId,
+        }),
+      ).resolves.toMatchObject({ state: 'complete' });
+      expect(
+        await Conversation.exists({ user: userId, conversationId: descendantConversationId }),
+      ).toBeNull();
+      expect(
+        await mongoose.models.Message.exists({ user: userId, messageId: rootMessageId }),
+      ).toBeNull();
+    });
+
+    it('revokes a rootless legacy conversation in the persisted null tenant scope', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const rootConversationId = uuidv4();
+      const rootMessageId = uuidv4();
+      const messageMethods = createMessageMethods(mongoose);
+      const notebookMethods = createNotebookMethods(mongoose);
+      const scopedMethods = createConversationMethods(mongoose, {
+        getMessages: messageMethods.getMessages,
+        deleteMessages: messageMethods.deleteMessages,
+        revokeDailyLogsForConversations: notebookMethods.revokeDailyLogsForConversations,
+      });
+
+      const result = await tenantStorage.run(
+        { userId, nativeDataScope: { kind: 'absent' } },
+        async () => {
+          await mongoose.models.Message.create({
+            user: userId,
+            conversationId: rootConversationId,
+            messageId: rootMessageId,
+            isCreatedByUser: true,
+            text: 'synthetic legacy root source without tenant field',
+          });
+          return scopedMethods.deleteConvos(userId, {
+            conversationId: rootConversationId,
+          });
+        },
+      );
+
+      expect(result.messages.deletedCount).toBe(1);
+      await expect(
+        mongoose.models.NotebookDailyLogRevocation?.findOne({
+          user: userId,
+          tenantId: null,
+          conversationId: rootConversationId,
+        }),
+      ).resolves.toMatchObject({ state: 'complete' });
+      expect(
+        await mongoose.models.Message.exists({ user: userId, messageId: rootMessageId }),
+      ).toBeNull();
+    });
+
+    it('fails closed when rootless recovery runs under a cross-tenant system context', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const rootConversationId = uuidv4();
+      const descendantConversationId = uuidv4();
+      const rootMessageIds = [uuidv4(), uuidv4()];
+      await tenantStorage.run(
+        {
+          tenantId: 'tenant-a',
+          userId,
+          nativeDataScope: { kind: 'tenant', tenantId: 'tenant-a' },
+        },
+        async () => {
+          await Conversation.create({
+            conversationId: descendantConversationId,
+            user: userId,
+            tenantId: 'tenant-a',
+            endpoint: EModelEndpoint.agents,
+            subagentThread: {
+              rootConversationId,
+              parentConversationId: rootConversationId,
+              parentMessageId: 'parent-message',
+              parentToolCallId: 'parent-tool',
+              subagentType: 'agent-child',
+              subagentKind: 'agent',
+              depth: 1,
+            },
+          });
+          await mongoose.models.Message.create({
+            user: userId,
+            conversationId: rootConversationId,
+            messageId: rootMessageIds[0],
+            tenantId: 'tenant-a',
+            isCreatedByUser: true,
+            text: 'synthetic tenant a source',
+          });
+        },
+      );
+      await tenantStorage.run(
+        {
+          tenantId: 'tenant-b',
+          userId,
+          nativeDataScope: { kind: 'tenant', tenantId: 'tenant-b' },
+        },
+        async () => {
+          await mongoose.models.Message.create({
+            user: userId,
+            conversationId: rootConversationId,
+            messageId: rootMessageIds[1],
+            tenantId: 'tenant-b',
+            isCreatedByUser: true,
+            text: 'synthetic tenant b source',
+          });
+        },
+      );
+      const messageMethods = createMessageMethods(mongoose);
+      const deleteMessagesSpy = jest.fn(messageMethods.deleteMessages);
+      const revokeDailyLogsForConversations = jest.fn(async () => ({
+        ok: true as const,
+        purged: 0,
+      }));
+      const retireQueuedTurns = jest.fn();
+      const beforeDelete = jest.fn();
+      const scopedMethods = createConversationMethods(mongoose, {
+        getMessages: messageMethods.getMessages,
+        deleteMessages: deleteMessagesSpy,
+        deleteAgentQueuedTurns: retireQueuedTurns,
+        revokeDailyLogsForConversations,
+      });
+
+      await expect(
+        runAsSystem(() =>
+          scopedMethods.deleteConvos(
+            userId,
+            { conversationId: rootConversationId },
+            { beforeDelete },
+          ),
+        ),
+      ).rejects.toThrow('DAILY_LOG_REVOCATION_SCOPE_UNAVAILABLE');
+
+      expect(
+        await Conversation.exists({ user: userId, conversationId: descendantConversationId }),
+      ).not.toBeNull();
+      expect(
+        await mongoose.models.Message.countDocuments({
+          user: userId,
+          messageId: { $in: rootMessageIds },
+        }),
+      ).toBe(2);
+      expect(revokeDailyLogsForConversations).not.toHaveBeenCalled();
+      expect(deleteMessagesSpy).not.toHaveBeenCalled();
+      expect(retireQueuedTurns).not.toHaveBeenCalled();
+      expect(beforeDelete).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when rootless recovery owner differs from the authenticated context', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const contextUserId = new mongoose.Types.ObjectId().toString();
+      const rootConversationId = uuidv4();
+      const descendantConversationId = uuidv4();
+      const messageMethods = createMessageMethods(mongoose);
+      const revokeDailyLogsForConversations = jest.fn(async () => ({
+        ok: true as const,
+        purged: 0,
+      }));
+      const beforeDelete = jest.fn();
+      const scopedMethods = createConversationMethods(mongoose, {
+        getMessages: messageMethods.getMessages,
+        deleteMessages: messageMethods.deleteMessages,
+        revokeDailyLogsForConversations,
+      });
+
+      await tenantStorage.run(
+        {
+          tenantId: 'tenant-owner',
+          userId,
+          nativeDataScope: { kind: 'tenant', tenantId: 'tenant-owner' },
+        },
+        async () => {
+          await Conversation.create({
+            conversationId: descendantConversationId,
+            user: userId,
+            tenantId: 'tenant-owner',
+            endpoint: EModelEndpoint.agents,
+            subagentThread: {
+              rootConversationId,
+              parentConversationId: rootConversationId,
+              parentMessageId: 'parent-message',
+              parentToolCallId: 'parent-tool',
+              subagentType: 'agent-child',
+              subagentKind: 'agent',
+              depth: 1,
+            },
+          });
+        },
+      );
+
+      await expect(
+        tenantStorage.run(
+          {
+            tenantId: 'tenant-owner',
+            userId: contextUserId,
+            nativeDataScope: { kind: 'tenant', tenantId: 'tenant-owner' },
+          },
+          async () =>
+            scopedMethods.deleteConvos(
+              userId,
+              { conversationId: rootConversationId },
+              { beforeDelete },
+            ),
+        ),
+      ).rejects.toThrow('DAILY_LOG_REVOCATION_SCOPE_UNAVAILABLE');
+
+      expect(
+        await Conversation.exists({ user: userId, conversationId: descendantConversationId }),
+      ).not.toBeNull();
+      expect(revokeDailyLogsForConversations).not.toHaveBeenCalled();
+      expect(beforeDelete).not.toHaveBeenCalled();
+    });
+
+    it('uses verified tenant context to revoke a rootless conversation when its messages are gone', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const rootConversationId = uuidv4();
+      const descendantConversationId = uuidv4();
+      const messageMethods = createMessageMethods(mongoose);
+      const notebookMethods = createNotebookMethods(mongoose);
+      const revokeDailyLogsForConversations = jest.fn(
+        notebookMethods.revokeDailyLogsForConversations,
+      );
+      const scopedMethods = createConversationMethods(mongoose, {
+        getMessages: messageMethods.getMessages,
+        deleteMessages: messageMethods.deleteMessages,
+        revokeDailyLogsForConversations,
+      });
+
+      const result = await tenantStorage.run(
+        {
+          tenantId: 'tenant-child',
+          userId,
+          nativeDataScope: { kind: 'tenant', tenantId: 'tenant-child' },
+        },
+        async () => {
+          await Conversation.create({
+            conversationId: descendantConversationId,
+            user: userId,
+            tenantId: 'tenant-child',
+            endpoint: EModelEndpoint.agents,
+            subagentThread: {
+              rootConversationId,
+              parentConversationId: rootConversationId,
+              parentMessageId: 'parent-message',
+              parentToolCallId: 'parent-tool',
+              subagentType: 'agent-child',
+              subagentKind: 'agent',
+              depth: 1,
+            },
+          });
+          return scopedMethods.deleteConvos(userId, { conversationId: rootConversationId });
+        },
+      );
+
+      expect(result.conversationIds).toEqual([rootConversationId, descendantConversationId]);
+      expect(revokeDailyLogsForConversations).toHaveBeenNthCalledWith(1, userId, [
+        { conversationId: rootConversationId, tenantId: 'tenant-child' },
+      ]);
+      await expect(
+        mongoose.models.NotebookDailyLogRevocation?.findOne({
+          user: userId,
+          tenantId: 'tenant-child',
+          conversationId: rootConversationId,
+        }),
+      ).resolves.toMatchObject({ state: 'complete' });
+      expect(
+        await Conversation.exists({ user: userId, conversationId: descendantConversationId }),
+      ).toBeNull();
+    });
+
+    it('keeps allowEmpty rootless retries idempotent in an explicit tenant scope', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = uuidv4();
+      const messageMethods = createMessageMethods(mongoose);
+      const notebookMethods = createNotebookMethods(mongoose);
+      const scopedMethods = createConversationMethods(mongoose, {
+        getMessages: messageMethods.getMessages,
+        deleteMessages: messageMethods.deleteMessages,
+        revokeDailyLogsForConversations: notebookMethods.revokeDailyLogsForConversations,
+      });
+
+      const result = await tenantStorage.run(
+        {
+          tenantId: 'tenant-a',
+          userId,
+          nativeDataScope: { kind: 'tenant', tenantId: 'tenant-a' },
+        },
+        async () => scopedMethods.deleteConvos(userId, { conversationId }, { allowEmpty: true }),
+      );
+
+      expect(result.deletedCount).toBe(0);
+      expect(result.conversationIds).toEqual([conversationId]);
+      await expect(
+        mongoose.models.NotebookDailyLogRevocation?.findOne({
+          user: userId,
+          tenantId: 'tenant-a',
+          conversationId,
+        }),
+      ).resolves.toMatchObject({ state: 'complete' });
+    });
+    it('preserves the source conversation when durable Daily Log revocation cannot be written', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = uuidv4();
+      await Conversation.create({
+        conversationId,
+        user: userId,
+        tenantId: 'tenant-1',
+        endpoint: EModelEndpoint.agents,
+      });
+      const scopedMethods = createConversationMethods(mongoose, {
+        getMessages,
+        deleteMessages,
+        revokeDailyLogsForConversations: async () => {
+          throw new Error('revocation store unavailable');
+        },
+      });
+
+      await expect(scopedMethods.deleteConvos(userId, { conversationId })).rejects.toThrow(
+        'revocation store unavailable',
+      );
+      expect(await Conversation.exists({ conversationId, user: userId })).not.toBeNull();
+    });
+
+    it('does not delete a conversation when Daily Log purge remains pending', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = uuidv4();
+      await Conversation.create({
+        conversationId,
+        user: userId,
+        tenantId: 'tenant-1',
+        endpoint: EModelEndpoint.agents,
+      });
+      const retireQueuedTurns = jest.fn();
+      const beforeDelete = jest.fn();
+      const scopedMethods = createConversationMethods(mongoose, {
+        getMessages,
+        deleteMessages,
+        deleteAgentQueuedTurns: retireQueuedTurns,
+        revokeDailyLogsForConversations: async () => ({
+          ok: false,
+          code: 'DAILY_LOG_REVOCATION_PURGE_FAILED',
+        }),
+      });
+
+      await expect(
+        scopedMethods.deleteConvos(userId, { conversationId }, { beforeDelete }),
+      ).rejects.toThrow('DAILY_LOG_REVOCATION_PURGE_FAILED');
+      expect(await Conversation.exists({ conversationId, user: userId })).not.toBeNull();
+      expect(retireQueuedTurns).not.toHaveBeenCalled();
+      expect(beforeDelete).not.toHaveBeenCalled();
+      expect(deleteMessages).not.toHaveBeenCalled();
+    });
+
     it('retires queued-turn work before each conversation deletion wave', async () => {
       const conversationId = uuidv4();
       await Conversation.create({

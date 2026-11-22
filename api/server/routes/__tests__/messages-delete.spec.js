@@ -20,6 +20,8 @@ jest.mock('@librechat/agents', () => ({
 
 jest.mock('@librechat/api', () => ({
   createMessageListHandler: jest.fn(() => (_req, _res, next) => next()),
+  createMessageDeleteHandler: jest.requireActual('../../../../packages/api/src/messages/delete.ts')
+    .createMessageDeleteHandler,
   resolveNativeRequestTenantId: jest.fn(() => undefined),
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
@@ -71,6 +73,7 @@ jest.mock('~/models', () => ({
   getMessages: jest.fn(),
   updateMessage: jest.fn(),
   deleteMessages: jest.fn(),
+  revokeDailyLogsForConversations: jest.fn(),
   getConvosQueried: jest.fn(),
   searchMessages: jest.fn(),
   getMessagesByCursor: jest.fn(),
@@ -200,7 +203,13 @@ describe('deleteMessages – model-level IDOR prevention', () => {
 
 describe('DELETE /:conversationId/:messageId – route handler', () => {
   let app;
-  const { deleteMessages, getMessages, updateMessage } = require('~/models');
+  const {
+    deleteMessages,
+    getMessages,
+    revokeDailyLogsForConversations,
+    updateMessage,
+  } = require('~/models');
+  const { resolveNativeRequestTenantId } = require('@librechat/api');
   const { authorizeMessageMutation } = require('~/server/services/leaf');
 
   const authenticatedUserId = 'user-owner-123';
@@ -222,6 +231,10 @@ describe('DELETE /:conversationId/:messageId – route handler', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    getMessages.mockImplementation(async (filter) => [{ messageId: filter.messageId }]);
+    deleteMessages.mockResolvedValue({ deletedCount: 1 });
+    revokeDailyLogsForConversations.mockResolvedValue({ ok: true, purged: 0 });
+    resolveNativeRequestTenantId.mockReturnValue(undefined);
   });
 
   it('should pass user and conversationId in the deleteMessages filter', async () => {
@@ -235,6 +248,22 @@ describe('DELETE /:conversationId/:messageId – route handler', () => {
       conversationId: 'convo-1',
       user: authenticatedUserId,
     });
+    expect(getMessages).toHaveBeenCalledWith(
+      { messageId: 'msg-1', conversationId: 'convo-1', user: authenticatedUserId },
+      'messageId',
+    );
+    expect(revokeDailyLogsForConversations).toHaveBeenCalledWith(authenticatedUserId, [
+      { conversationId: 'convo-1' },
+    ]);
+  });
+
+  it('does not revoke or delete when the target message is absent', async () => {
+    getMessages.mockResolvedValueOnce([]);
+
+    await request(app).delete('/api/messages/convo-1/msg-1').expect(204);
+
+    expect(revokeDailyLogsForConversations).not.toHaveBeenCalled();
+    expect(deleteMessages).not.toHaveBeenCalled();
   });
 
   it('should return 204 on successful deletion', async () => {
@@ -259,6 +288,29 @@ describe('DELETE /:conversationId/:messageId – route handler', () => {
     expect(response.body).toEqual({ error: 'Internal server error' });
   });
 
+  it('does not delete the source message when Daily Log revocation fails', async () => {
+    revokeDailyLogsForConversations.mockResolvedValueOnce({
+      ok: false,
+      code: 'DAILY_LOG_REVOCATION_PURGE_FAILED',
+    });
+
+    const response = await request(app).delete('/api/messages/convo-1/msg-1');
+
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ error: 'Internal server error' });
+    expect(deleteMessages).not.toHaveBeenCalled();
+  });
+
+  it('binds revocation to the request tenant', async () => {
+    resolveNativeRequestTenantId.mockReturnValue('tenant-1');
+
+    await request(app).delete('/api/messages/convo-1/msg-1').expect(204);
+
+    expect(revokeDailyLogsForConversations).toHaveBeenCalledWith(authenticatedUserId, [
+      { conversationId: 'convo-1', tenantId: 'tenant-1' },
+    ]);
+  });
+
   it('uses the authorized native storage owner for a reassigned work-chat deletion', async () => {
     authorizeMessageMutation.mockImplementationOnce(async (_req, res, conversationId) => {
       expect(conversationId).toBe('convo-1');
@@ -274,6 +326,9 @@ describe('DELETE /:conversationId/:messageId – route handler', () => {
       conversationId: 'convo-1',
       user: 'original-owner-a',
     });
+    expect(revokeDailyLogsForConversations).toHaveBeenCalledWith('original-owner-a', [
+      { conversationId: 'convo-1' },
+    ]);
   });
 
   it('does not delete a reassigned work-chat message when actor authorization fails', async () => {

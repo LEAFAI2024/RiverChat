@@ -488,6 +488,8 @@ export function createMethods(
       }),
   });
 
+  const notebookMethods = createNotebookMethods(mongoose);
+
   const conversationMethods = createConversationMethods(mongoose, {
     getMessages: messageMethods.getMessages,
     deleteMessages: messageMethods.deleteMessages,
@@ -496,6 +498,7 @@ export function createMethods(
       agentTriggerDeliveryMethods.eraseAgentTriggerDeliveryConversationResults,
     prepareAgentTriggerConversationResultErasure:
       agentTriggerDeliveryMethods.prepareAgentTriggerConversationResultErasure,
+    revokeDailyLogsForConversations: notebookMethods.revokeDailyLogsForConversations,
     deleteAgentQueuedTurns: async (user, conversations) => {
       /** Queued-turn ownership is ObjectId-backed. Conversation methods also
        * support synthetic/non-ObjectId owners in embedded integrations and
@@ -714,7 +717,9 @@ export function createMethods(
     ...createPresetMethods(mongoose),
     /* Tier 2 */
     ...createConversationTagMethods(mongoose),
-    ...createConversationImportMethods(mongoose),
+    ...createConversationImportMethods(mongoose, {
+      revokeDailyLogsForConversations: notebookMethods.revokeDailyLogsForConversations,
+    }),
     ...messageMethods,
     ...conversationMethods,
     ...createChatProjectMethods(mongoose),
@@ -728,7 +733,7 @@ export function createMethods(
     ...createSkillLifecycleMethods(mongoose),
     ...agentTriggerDeliveryMethods,
     ...agentQueuedTurnMethods,
-    ...createNotebookMethods(mongoose),
+    ...notebookMethods,
     ...createTodoMethods(mongoose),
     ...createCalendarMethods(mongoose),
     ...createWorkHandoffMethods(mongoose),

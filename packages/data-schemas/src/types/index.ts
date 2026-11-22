@@ -62,3 +62,4 @@ export * from './web';
 export * from './mcp';
 export * from './mcpAuthority';
 export * from './notebook';
+export * from './notebookDailyLogRevocation';

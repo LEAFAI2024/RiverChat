@@ -18,6 +18,7 @@ export type { NotebookDailyOwner } from '@librechat/data-schemas';
 
 export interface NotebookDailySchedulerDependencies {
   resolveNativeDataScope?: LeafNativeNamespaceAuthority['resolve'];
+  processPendingDailyLogRevocations?: () => Promise<{ complete: boolean; processed: number }>;
   listOwners: (afterId: string | undefined, limit: number) => Promise<NotebookDailyOwner[]>;
   getRole: (
     roleName: string,
@@ -358,6 +359,59 @@ export function startNotebookDailyScheduler(params: {
   return scheduler;
 }
 
+/** Retries durable source-revocation cleanup even when Daily Log generation is disabled. */
+export function startNotebookDailyRevocationWorker(
+  processPending: () => Promise<{ complete: boolean; processed: number }>,
+): NotebookDailyScheduler {
+  let stopped = false;
+  let timer: NodeJS.Timeout | undefined;
+  let activeRun: Promise<void> | undefined;
+  let stopPromise: Promise<void> | undefined;
+
+  const tick = (): void => {
+    if (stopped) return;
+    const run = Promise.resolve()
+      .then(() => runAsSystem(processPending))
+      .then((result) => {
+        if (!result.complete) {
+          logger.warn('[notebook/daily] Revocation cleanup remains pending; it will retry.');
+        }
+      })
+      .catch((error) => {
+        logger.error(
+          '[notebook/daily] Revocation outbox processing failed:',
+          getSafeErrorMetadata(error),
+        );
+      })
+      .finally(() => {
+        if (activeRun === run) activeRun = undefined;
+        if (!stopped) {
+          timer = setTimeout(tick, POLL_INTERVAL_MS);
+          timer.unref?.();
+        }
+      });
+    activeRun = run;
+  };
+
+  tick();
+  const worker: NotebookDailyScheduler = {
+    stop: () => {
+      if (stopPromise) return stopPromise;
+      stopped = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      stopPromise = (async () => {
+        await activeRun;
+      })();
+      return stopPromise;
+    },
+  };
+  registerShutdownTask('Notebook daily log revocation worker', () => worker.stop());
+  return worker;
+}
+
 /** Shared run adapter for hosts that provide their own database-backed owner and model methods. */
 export function createNotebookDailyRunDay(
   config: TNotebookDailyLogScheduleConfig,
@@ -377,6 +431,7 @@ export function createNotebookDailyRunDay(
       snapshotsExisting: result.snapshotsExisting,
       emptyDays: result.emptyDays,
       failedOwners: result.failedOwners,
+      complete: result.complete,
     });
     return result.complete;
   };

@@ -1,12 +1,26 @@
 import { createElement } from 'react';
+import axios from 'axios';
 import { getDefaultStore } from 'jotai';
+import { createHash, webcrypto } from 'node:crypto';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { dataService, QueryKeys, UNSEEN_REPLY_WATERMARK } from 'librechat-data-provider';
+import {
+  dataService,
+  NOTEBOOK_DAILY_SELECTION,
+  QueryKeys,
+  UNSEEN_REPLY_WATERMARK,
+} from 'librechat-data-provider';
+import {
+  useClearConversationsMutation,
+  useUpdateMessageContentMutation,
+  useUpdateMessageMutation,
+} from 'librechat-data-provider/react-query';
 import type {
   ConversationListResponse,
   TConversationTag,
   TConversation,
+  NotebookItem,
+  NotebookDailyProvenance,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import {
@@ -73,6 +87,30 @@ const pinnedConvo = {
   pinned: true,
 } as TConversation;
 
+const createDailyLog = (id: string, sources: NotebookDailyProvenance['sources']): NotebookItem => ({
+  id,
+  revision: 0,
+  kind: 'daily_log',
+  title: id,
+  content: 'Summary',
+  source: {
+    kind: 'activity',
+    reference: JSON.stringify({
+      version: 1,
+      producer: 'notebook:daily',
+      day: '2026-11-12',
+      timezone: 'UTC',
+      capturedAt: '2026-11-13T00:00:00.000Z',
+      contentSha256: createHash('sha256').update('Summary').digest('hex'),
+      selection: NOTEBOOK_DAILY_SELECTION,
+      sources,
+    }),
+  },
+  archived: false,
+  createdAt: '2026-11-13T00:00:00.000Z',
+  updatedAt: '2026-11-13T00:00:00.000Z',
+});
+
 const listResponse = (conversations: TConversation[]): ConversationListResponse => ({
   conversations,
   nextCursor: null,
@@ -91,6 +129,11 @@ const readPinnedCache = (queryClient: QueryClient) =>
 beforeEach(() => {
   jest.clearAllMocks();
   getDefaultStore().set(chatFilterTagsAtom, []);
+  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
 });
 
 describe('usePinnedConversationsQuery', () => {
@@ -656,6 +699,86 @@ describe('pinned list cache synchronization', () => {
   });
 });
 
+describe('message edit Daily Log cache revocation', () => {
+  it('removes only logs for the edited message and owner across both edit endpoints', async () => {
+    const conversationId = 'edited-chat';
+    const messageSource = (sourceConversationId: string, messageId: string) => ({
+      kind: 'message' as const,
+      conversationId: sourceConversationId,
+      messageId,
+      role: 'user' as const,
+      createdAt: '2026-11-12T12:00:00.000Z',
+      updatedAt: '2026-11-12T12:00:00.000Z',
+      sha256: 'b'.repeat(64),
+    });
+    const queryClient = createQueryClient();
+    queryClient.setQueryData([QueryKeys.user], { id: 'user-1' });
+    const dailyKey = [QueryKeys.notebook, 'user-1', 'daily_log', '', undefined];
+    const otherOwnerKey = [QueryKeys.notebook, 'user-2', 'daily_log', '', undefined];
+    queryClient.setQueryData(dailyKey, {
+      pages: [
+        {
+          items: [
+            createDailyLog('edited-message-1', [messageSource(conversationId, 'message-1')]),
+            createDailyLog('edited-message-2', [messageSource(conversationId, 'message-2')]),
+            createDailyLog('same-id-other-chat', [messageSource('other-chat', 'message-1')]),
+          ],
+        },
+      ],
+      pageParams: [undefined],
+    });
+    queryClient.setQueryData(otherOwnerKey, {
+      pages: [
+        {
+          items: [createDailyLog('other-owner-log', [messageSource(conversationId, 'message-1')])],
+        },
+      ],
+      pageParams: [undefined],
+    });
+    jest.spyOn(axios, 'put').mockResolvedValue({ data: {} });
+
+    const messageMutation = renderHook(() => useUpdateMessageMutation(conversationId), {
+      wrapper: createWrapper(queryClient),
+    });
+    await act(async () => {
+      await messageMutation.result.current.mutateAsync({
+        conversationId,
+        messageId: 'message-1',
+        model: 'test-model',
+        text: 'updated user message',
+      });
+    });
+
+    expect(queryClient.getQueryData(dailyKey)).toMatchObject({
+      pages: [{ items: [{ id: 'edited-message-2' }, { id: 'same-id-other-chat' }] }],
+    });
+    expect(queryClient.getQueryData(otherOwnerKey)).toMatchObject({
+      pages: [{ items: [{ id: 'other-owner-log' }] }],
+    });
+
+    const contentMutation = renderHook(() => useUpdateMessageContentMutation(conversationId), {
+      wrapper: createWrapper(queryClient),
+    });
+    await act(async () => {
+      await contentMutation.result.current.mutateAsync({
+        conversationId,
+        messageId: 'message-2',
+        index: 0,
+        text: 'updated assistant content',
+      });
+    });
+
+    expect(queryClient.getQueryData(dailyKey)).toMatchObject({
+      pages: [{ items: [{ id: 'same-id-other-chat' }] }],
+    });
+    expect(queryClient.getQueryData(otherOwnerKey)).toMatchObject({
+      pages: [{ items: [{ id: 'other-owner-log' }] }],
+    });
+    expect(queryClient.getQueryState(dailyKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(otherOwnerKey)?.isInvalidated).toBe(false);
+  });
+});
+
 describe('delete mutation failure recovery', () => {
   it('reports a failed delete without removing cached chats and allows a successful retry', async () => {
     const error = new Error('Request failed with status code 500');
@@ -704,6 +827,132 @@ describe('delete mutation failure recovery', () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(queryClient.getQueryData(conversationKey)).toBeUndefined();
     expect(queryClient.getQueryData(pinnedKey)).toEqual(listResponse([]));
+  });
+
+  it('removes deleted-chat Daily Logs from the owner cache and refreshes that source list', async () => {
+    deleteConversation.mockResolvedValue({
+      acknowledged: true,
+      deletedCount: 1,
+      messages: { acknowledged: true, deletedCount: 1 },
+    });
+    const queryClient = createQueryClient();
+    queryClient.setQueryData([QueryKeys.user], { id: 'user-1' });
+    deleteConversation.mockImplementationOnce(async () => {
+      queryClient.setQueryData([QueryKeys.user], { id: 'user-2' });
+      return {
+        acknowledged: true,
+        deletedCount: 1,
+        messages: { acknowledged: true, deletedCount: 1 },
+        conversationIds: [pinnedConversationId, 'deleted-child-thread'],
+      };
+    });
+    const dailyLog = (id: string, conversationId: string): NotebookItem =>
+      createDailyLog(id, [
+        {
+          kind: 'message',
+          conversationId,
+          messageId: `message-${id}`,
+          role: 'assistant',
+          createdAt: '2026-11-12T12:00:00.000Z',
+          updatedAt: '2026-11-12T12:00:00.000Z',
+          sha256: 'b'.repeat(64),
+        },
+      ]);
+    const dailyKey = [QueryKeys.notebook, 'user-1', 'daily_log', '', undefined];
+    const otherOwnerKey = [QueryKeys.notebook, 'user-2', 'daily_log', '', undefined];
+    const noncanonicalLog = dailyLog('noncanonical', 'other-chat');
+    const wrongSourceKindLog = dailyLog('wrong-source', 'other-chat');
+    queryClient.setQueryData(dailyKey, {
+      pages: [
+        {
+          items: [
+            dailyLog('revoked', pinnedConversationId),
+            dailyLog('revoked-child', 'deleted-child-thread'),
+            dailyLog('retained', 'other-chat'),
+            { ...dailyLog('tampered', 'other-chat'), content: 'Deleted chat content' },
+            {
+              ...noncanonicalLog,
+              source: {
+                ...noncanonicalLog.source,
+                reference: ` ${noncanonicalLog.source.reference}`,
+              },
+            },
+            {
+              ...wrongSourceKindLog,
+              source: { ...wrongSourceKindLog.source, kind: 'manual' as const },
+            },
+          ],
+        },
+      ],
+      pageParams: [undefined],
+    });
+    queryClient.setQueryData(otherOwnerKey, {
+      pages: [{ items: [dailyLog('other-owner', pinnedConversationId)] }],
+      pageParams: [undefined],
+    });
+
+    const { result } = renderHook(() => useDeleteConversationMutation(), {
+      wrapper: createWrapper(queryClient),
+    });
+    await act(async () => {
+      result.current.mutate({ conversationId: pinnedConversationId });
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(queryClient.getQueryData(dailyKey)).toMatchObject({
+      pages: [{ items: [{ id: 'retained' }] }],
+    });
+    expect(queryClient.getQueryData(otherOwnerKey)).toMatchObject({
+      pages: [{ items: [{ id: 'other-owner' }] }],
+    });
+    expect(queryClient.getQueryState(dailyKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(otherOwnerKey)?.isInvalidated).toBe(false);
+  });
+
+  it('clears chat-sourced Daily Logs but keeps note-only summaries after clearing chats', async () => {
+    jest.spyOn(axios, 'delete').mockResolvedValue({ data: {} });
+    const queryClient = createQueryClient();
+    queryClient.setQueryData([QueryKeys.user], { id: 'user-1' });
+    const dailyKey = [QueryKeys.notebook, 'user-1', 'daily_log', '', undefined];
+    const chatLog = createDailyLog('chat-log', [
+      {
+        kind: 'message',
+        conversationId: 'deleted-chat',
+        messageId: 'message-chat-log',
+        role: 'assistant',
+        createdAt: '2026-11-12T12:00:00.000Z',
+        updatedAt: '2026-11-12T12:00:00.000Z',
+        sha256: 'b'.repeat(64),
+      },
+    ]);
+    const noteLog = createDailyLog('note-log', [
+      {
+        kind: 'note',
+        id: 'note-one',
+        revision: 1,
+        createdAt: '2026-11-12T11:00:00.000Z',
+        updatedAt: '2026-11-12T11:00:00.000Z',
+        source: { kind: 'manual', reference: 'manual-entry' },
+        sha256: 'c'.repeat(64),
+      },
+    ]);
+    queryClient.setQueryData(dailyKey, {
+      pages: [{ items: [chatLog, noteLog] }],
+      pageParams: [undefined],
+    });
+
+    const { result } = renderHook(() => useClearConversationsMutation(), {
+      wrapper: createWrapper(queryClient),
+    });
+    await act(async () => {
+      result.current.mutate(undefined);
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(queryClient.getQueryData(dailyKey)).toMatchObject({
+      pages: [{ items: [{ id: 'note-log' }] }],
+    });
+    expect(queryClient.getQueryState(dailyKey)?.isInvalidated).toBe(true);
   });
 });
 

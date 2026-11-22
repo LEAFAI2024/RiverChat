@@ -3,7 +3,12 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, tenantStorage, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { IMessage } from '@librechat/data-schemas';
 import type { DailyLogInput, DailyLogModels } from './daily';
-import { DailyLogError, generateDailyLog, DAILY_LOG_SOURCE_LIMIT } from './daily';
+import {
+  DAILY_LOG_SOURCE_LIMIT,
+  DailyLogError,
+  filterDailyLogSources,
+  generateDailyLog,
+} from './daily';
 
 let mongo: MongoMemoryServer;
 let models: DailyLogModels;
@@ -36,6 +41,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await Promise.all([
     models.Notebook.deleteMany({}),
+    models.NotebookDailyLogRevocation.deleteMany({}),
     models.Message.deleteMany({}),
     models.Conversation.deleteMany({}),
   ]);
@@ -124,6 +130,97 @@ it('persists actual quoted sources, hashes, note revision and explicit unverifie
   );
   expect(JSON.parse(result.item.source.reference)).toEqual(result.provenance);
   expect(await models.Notebook.countDocuments({ kind: 'daily_log', user: ownerId })).toBe(1);
+});
+
+it('rejects a saved snapshot and removes its stored copy after source revocation', async () => {
+  await conversation();
+  await message();
+  const result = await generate();
+  if (result.status === 'empty') throw new Error('EXPECTED_DAILY_LOG');
+  await models.NotebookDailyLogRevocation.create({
+    user: ownerId,
+    tenantId: null,
+    conversationId: 'owned-chat',
+    state: 'pending',
+  });
+  const saved = await models.Notebook.findOne({ user: ownerId, id: result.item.id }).exec();
+  if (!saved) throw new Error('EXPECTED_SAVED_DAILY_LOG');
+  await expect(filterDailyLogSources([saved], models, ownerId, undefined)).resolves.toEqual([]);
+
+  await expect(generate()).rejects.toMatchObject({ code: 'DAILY_LOG_SOURCE_REVOKED' });
+  await expect(models.Notebook.exists({ user: ownerId, id: result.item.id })).resolves.toBeNull();
+});
+
+it('checks the revocation fence after a concurrent source read completes', async () => {
+  await conversation();
+  await message();
+  const result = await generate();
+  if (result.status === 'empty') throw new Error('EXPECTED_DAILY_LOG');
+  const saved = await models.Notebook.findOne({ user: ownerId, id: result.item.id }).exec();
+  if (!saved) throw new Error('EXPECTED_SAVED_DAILY_LOG');
+
+  let releaseMessageRead!: () => void;
+  let markMessageReadStarted!: () => void;
+  let messageReadFinished = false;
+  const messageReadGate = new Promise<void>((resolve) => {
+    releaseMessageRead = resolve;
+  });
+  const messageReadStarted = new Promise<void>((resolve) => {
+    markMessageReadStarted = resolve;
+  });
+  const revocationReadOrder: boolean[] = [];
+  const originalMessageFind = models.Message.find.bind(models.Message);
+  const originalRevocationFind = models.NotebookDailyLogRevocation.find.bind(
+    models.NotebookDailyLogRevocation,
+  );
+  const messageFind = jest.spyOn(models.Message, 'find').mockImplementation((...args) => {
+    const query = originalMessageFind(...args);
+    const execute = query.exec.bind(query);
+    Object.defineProperty(query, 'exec', {
+      configurable: true,
+      value: async () => {
+        markMessageReadStarted();
+        await messageReadGate;
+        const rows = await execute();
+        messageReadFinished = true;
+        return rows;
+      },
+    });
+    return query;
+  });
+  const revocationFind = jest
+    .spyOn(models.NotebookDailyLogRevocation, 'find')
+    .mockImplementation((...args) => {
+      const query = originalRevocationFind(...args);
+      const execute = query.exec.bind(query);
+      Object.defineProperty(query, 'exec', {
+        configurable: true,
+        value: async () => {
+          revocationReadOrder.push(messageReadFinished);
+          return execute();
+        },
+      });
+      return query;
+    });
+
+  try {
+    const reading = filterDailyLogSources([saved], models, ownerId, undefined);
+    await messageReadStarted;
+    await models.NotebookDailyLogRevocation.create({
+      user: ownerId,
+      tenantId: null,
+      conversationId: 'owned-chat',
+      state: 'pending',
+    });
+    releaseMessageRead();
+
+    await expect(reading).resolves.toEqual([]);
+    expect(revocationReadOrder).toEqual([true]);
+  } finally {
+    releaseMessageRead();
+    messageFind.mockRestore();
+    revocationFind.mockRestore();
+  }
 });
 
 it('returns empty without fabricating or writing an entry', async () => {
