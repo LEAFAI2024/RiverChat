@@ -42,11 +42,63 @@ def norm_path(value):
     return str(value).replace("\\", "/").rstrip("/").lower()
 
 
-def assert_only_api_image_changed(before, after, candidate):
+def assert_only_api_image_changed(before, after, candidate, binary=None):
     expected = copy.deepcopy(before)
     expected["services"]["api"]["image"] = candidate
     expected["services"]["api"]["pull_policy"] = "never"
+    if binary:
+        expected["services"]["api"]["environment"]["LEAF_WHATSAPP_EXECUTABLE_SHA256"] = binary["newSha256"]
+        volumes = expected["services"]["api"].get("volumes", [])
+        matching = [v for v in volumes if v["target"] == binary["target"]]
+        require(len(matching) == 1, "WACLI_MOUNT_NOT_UNIQUE")
+        matching[0]["source"] = binary["newPath"]
     require(expected == after, "COMPOSE_CHANGED_OUTSIDE_API_IMAGE")
+
+
+def validate_wacli_manifest(raw, live):
+    require(isinstance(raw, dict) and set(raw) == {
+        "target", "oldPath", "oldSha256", "newPath", "newSha256"}, "WACLI_MANIFEST_INVALID")
+    require(raw["target"] == "/opt/wacli/wacli", "WACLI_TARGET_UNEXPECTED")
+    for key in ["oldSha256", "newSha256"]:
+        value = raw[key]
+        require(isinstance(value, str) and len(value) == 64 and
+                all(c in "0123456789abcdef" for c in value), "WACLI_DIGEST_INVALID")
+    require(raw["oldSha256"] != raw["newSha256"], "WACLI_BINARY_UNCHANGED")
+    require(isinstance(raw["newPath"], str) and Path(raw["newPath"]).is_absolute() and
+            isinstance(raw["oldPath"], str) and Path(raw["oldPath"]).is_absolute(), "WACLI_PATH_INVALID")
+    new_path = Path(raw["newPath"]).resolve()
+    require(new_path.is_relative_to(Path(r"D:\worktrees\XYZ\BB2").resolve()), "WACLI_OUTSIDE_OWNER_ROOT")
+    env = env_map(live["Config"]["Env"])
+    require(env.get("LEAF_WHATSAPP_EXECUTABLE_PATH") == raw["target"] and
+            env.get("LEAF_WHATSAPP_EXECUTABLE_SHA256") == raw["oldSha256"], "WACLI_LIVE_PIN_DRIFT")
+    mounts = [m for m in live["Mounts"] if m["Destination"] == raw["target"]]
+    require(len(mounts) == 1 and not mounts[0]["RW"] and
+            norm_path(mounts[0]["Source"]) == norm_path(raw["oldPath"]), "WACLI_LIVE_MOUNT_DRIFT")
+    try:
+        old_bytes = Path(raw["oldPath"]).read_bytes()
+        new_bytes = new_path.read_bytes()
+    except OSError:
+        raise ActivationError("WACLI_ARTIFACT_UNREADABLE") from None
+    require(new_bytes.startswith(b"\x7fELF"), "WACLI_NOT_ELF")
+    require(hashlib.sha256(old_bytes).hexdigest() == raw["oldSha256"], "WACLI_ROLLBACK_HASH_MISMATCH")
+    require(hashlib.sha256(new_bytes).hexdigest() == raw["newSha256"], "WACLI_CANDIDATE_HASH_MISMATCH")
+    return {**raw, "newPath": new_path.as_posix()}
+
+
+def make_api_overlay(name, image, baseline, binary=None):
+    require(name in {"candidate", "rollback"}, "OVERLAY_KIND_INVALID")
+    service = {"image": image, "pull_policy": "never"}
+    if binary:
+        volumes = [v for v in baseline["services"]["api"].get("volumes", [])
+                   if v["target"] == binary["target"]]
+        require(len(volumes) == 1, "WACLI_MOUNT_NOT_UNIQUE")
+        volume = copy.deepcopy(volumes[0])
+        if name == "candidate":
+            volume["source"] = binary["newPath"]
+        service["volumes"] = [volume]
+        service["environment"] = {"LEAF_WHATSAPP_EXECUTABLE_SHA256":
+                                  binary["newSha256"] if name == "candidate" else binary["oldSha256"]}
+    return {"services": {"api": service}}
 
 
 def assert_live_equivalent(config, live, image):
@@ -97,6 +149,7 @@ def main():
     parser.add_argument("--candidate-image", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--sdk-backup-manifest", required=True)
+    parser.add_argument("--wacli-manifest", help="Optional exact old/new binary mount and digest manifest")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--old-test-work-may-remain-unprocessed", action="store_true")
     args = parser.parse_args()
@@ -108,6 +161,12 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     live = inspect("riverchat-api-1")
     require(live["Image"] == args.expected_image and live["State"]["Running"], "LIVE_IDENTITY_CHANGED")
+    binary = None
+    if args.wacli_manifest:
+        binary_manifest = Path(args.wacli_manifest).resolve()
+        require(binary_manifest.is_relative_to(Path(r"D:\worktrees\XYZ\BB2").resolve()),
+                "WACLI_MANIFEST_OUTSIDE_OWNER_ROOT")
+        binary = validate_wacli_manifest(json.loads(binary_manifest.read_text(encoding="utf-8-sig")), live)
     labels = live["Config"]["Labels"]
     require(labels.get("com.docker.compose.project") == "riverchat" and
             labels.get("com.docker.compose.service") == "api", "LIVE_NOT_OWNED_API")
@@ -140,18 +199,21 @@ def main():
     overlays = {}
     for name, image in [("candidate", args.candidate_image), ("rollback", args.expected_image)]:
         path = output / (name + ".compose.json")
-        content = json.dumps({"services": {"api": {"image": image, "pull_policy": "never"}}}, indent=2) + "\n"
+        content = json.dumps(make_api_overlay(name, image, baseline, binary), indent=2) + "\n"
         if path.exists():
             require(path.read_text(encoding="utf8") == content, "OVERLAY_ALREADY_DIFFERENT")
         else:
             path.write_text(content, encoding="utf8")
         overlays[name] = path
     planned = json.loads(docker(command + ["-f", str(overlays["candidate"]), "config", "--format", "json"], child_env))
-    assert_only_api_image_changed(baseline, planned, args.candidate_image)
+    assert_only_api_image_changed(baseline, planned, args.candidate_image, binary)
     receipt = {"oldImage": args.expected_image, "candidateImage": args.candidate_image,
                "originalContainerId": live["Id"], "composeFileHashes": hashes,
                "preflight": "PASS: only API image/pull_policy changed; effective env/mounts/networks/process preserved",
                "sdkBackupHashesVerified": 3, "executed": False}
+    if binary:
+        receipt["wacli"] = binary
+        receipt["preflight"] = "PASS: only API image/pull_policy and verified wacli bind/hash pin changed; all other config preserved"
     receipt_path = output / "activation-receipt.json"
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf8")
     print(receipt["preflight"], flush=True)
@@ -167,6 +229,8 @@ def main():
             require(inspect("riverchat-api-1")["Id"] == live["Id"], "LIVE_CHANGED_BEFORE_MUTATION")
             require(all(hashlib.sha256(Path(p).read_bytes()).hexdigest() == h for p, h in hashes.items()),
                     "COMPOSE_SOURCE_CHANGED")
+            if binary:
+                validate_wacli_manifest(binary, live)
             receipt["executed"] = True
             receipt["oldTestWorkScope"] = "User authorized preserving old SDK data without requiring old test work completion; no replay"
             receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf8")
@@ -178,12 +242,23 @@ def main():
                 require({k: v for k, v in before.items() if k != "riverchat-api-1"} ==
                         {k: v for k, v in after.items() if k != "riverchat-api-1"}, "OTHER_CONTAINERS_CHANGED")
                 assert_live_equivalent(planned, inspect("riverchat-api-1"), candidate_image)
+                if binary:
+                    require(docker(["exec", "riverchat-api-1", "sha256sum", binary["target"]]).split()[0] ==
+                            binary["newSha256"], "WACLI_CONTAINER_HASH_MISMATCH")
                 receipt["result"] = "ACTIVE_HEALTHY_OTHER_CONTAINERS_UNCHANGED"
                 receipt["newContainerId"] = inspect("riverchat-api-1")["Id"]
             except Exception:
                 print("ACTIVATION_FAILED_RESTORING_PREVIOUS_API", flush=True)
                 docker(command + ["-f", str(overlays["rollback"]), "up", "-d", "--no-deps", "--no-build", "--pull", "never", "api"], child_env, 120)
-                receipt["result"] = "ROLLBACK_HEALTHY" if ready(args.expected_image) else "ROLLBACK_NOT_READY"
+                restored = ready(args.expected_image)
+                if restored and binary:
+                    try:
+                        assert_live_equivalent(baseline, inspect("riverchat-api-1"), original_image)
+                        require(docker(["exec", "riverchat-api-1", "sha256sum", binary["target"]]).split()[0] ==
+                                binary["oldSha256"], "WACLI_ROLLBACK_CONTAINER_HASH_MISMATCH")
+                    except ActivationError:
+                        restored = False
+                receipt["result"] = "ROLLBACK_HEALTHY" if restored else "ROLLBACK_NOT_VERIFIED"
                 receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf8")
                 raise ActivationError(receipt["result"])
             receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf8")
