@@ -122,7 +122,9 @@ export default function RiverChatAssistants() {
               variant="ghost"
               onClick={() => {
                 setSelectedAgentId(undefined);
-                window.requestAnimationFrame(() => agentRows.current.get(selectedAgent.id)?.focus());
+                window.requestAnimationFrame(() =>
+                  agentRows.current.get(selectedAgent.id)?.focus(),
+                );
               }}
             >
               <ArrowLeft aria-hidden="true" className="size-4" />

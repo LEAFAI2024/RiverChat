@@ -1,15 +1,15 @@
 import { useState } from 'react';
+import { Search } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Input } from '@librechat/client';
-import { Search } from 'lucide-react';
 import {
   companyContactDisplayName,
   useWhatsAppCompanyContacts,
   whatsappCompanyContactPath,
 } from '~/data-provider/Leaf/companyContacts';
+import { useWhatsAppAvatars } from '~/data-provider/Leaf/whatsappAvatars';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
-import { useWhatsAppAvatars } from '~/data-provider/Leaf/whatsappAvatars';
 import ContactAvatar from './ContactAvatar';
 
 export default function CompanyContacts({
@@ -95,7 +95,7 @@ export default function CompanyContacts({
                     <Button
                       variant="row-action"
                       size="row"
-                      className="w-full justify-start whitespace-normal text-left"
+                      className="w-full justify-start text-left whitespace-normal"
                       onClick={() => {
                         contacts.assertCurrent();
                         navigate(whatsappCompanyContactPath(accountId, contact.chatId));

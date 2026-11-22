@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
 import { Menu, Search, X } from 'lucide-react';
+import { Navigate, useNavigate } from 'react-router-dom';
 import {
   Alert,
   Button,
@@ -21,6 +21,7 @@ import {
   useWhatsAppContacts,
   whatsappContactPath,
 } from '~/data-provider/Leaf/contacts';
+import { useWhatsAppAvatars } from '~/data-provider/Leaf/whatsappAvatars';
 import { useWhatsAppAccounts } from '~/data-provider/Leaf/whatsapp';
 import { currentContext } from '~/data-provider/Leaf/context';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
@@ -30,11 +31,10 @@ import { formatDisplayDateTime } from '~/utils/date';
 import CompanyContacts from './CompanyContacts';
 import useLocalize from '~/hooks/useLocalize';
 import RiverChatAssistants from './RiverChat';
+import ContactAvatar from './ContactAvatar';
 import PersonalContacts from './Personal';
 import Community from './Community';
 import Detail from './Detail';
-import ContactAvatar from './ContactAvatar';
-import { useWhatsAppAvatars } from '~/data-provider/Leaf/whatsappAvatars';
 
 function ReadStatus({
   loading,
@@ -409,7 +409,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
         <h1 className="text-lg font-semibold">{localize('com_ui_contacts_title')}</h1>
         <nav
           aria-label={localize('com_ui_contacts_scope')}
-          className="flex min-w-0 flex-1 snap-x snap-proximity gap-2 overflow-x-auto whitespace-nowrap pb-1"
+          className="flex min-w-0 flex-1 snap-x snap-proximity gap-2 overflow-x-auto pb-1 whitespace-nowrap"
         >
           <Button
             variant="chip-toggle"
@@ -438,7 +438,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
         </nav>
       </div>
       <div className="border-border-light bg-surface-secondary flex min-h-12 flex-wrap items-center gap-2 rounded-md border p-2">
-        <span className="text-text-secondary shrink-0 px-1 text-xs font-semibold uppercase tracking-wide">
+        <span className="text-text-secondary shrink-0 px-1 text-xs font-semibold tracking-wide uppercase">
           {localize('com_ui_contacts_current_view')}
         </span>
         {sourcePicker ?? (
@@ -453,7 +453,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
   const personalSourcePicker = (
     <nav
       aria-label={localize('com_ui_contacts_personal_sources')}
-      className="flex min-w-0 snap-x snap-proximity gap-2 overflow-x-auto whitespace-nowrap pb-1"
+      className="flex min-w-0 snap-x snap-proximity gap-2 overflow-x-auto pb-1 whitespace-nowrap"
     >
       <Button
         variant="chip-toggle"
@@ -476,7 +476,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
   const riverChatSourcePicker = (
     <nav
       aria-label={localize('com_ui_contacts_riverchat_sources')}
-      className="flex min-w-0 snap-x snap-proximity gap-2 overflow-x-auto whitespace-nowrap pb-1"
+      className="flex min-w-0 snap-x snap-proximity gap-2 overflow-x-auto pb-1 whitespace-nowrap"
     >
       <Button
         variant="chip-toggle"

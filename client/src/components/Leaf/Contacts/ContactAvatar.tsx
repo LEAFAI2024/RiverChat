@@ -1,12 +1,6 @@
 import { UserRound } from 'lucide-react';
 
-export default function ContactAvatar({
-  src,
-  size = 'sm',
-}: {
-  src?: string;
-  size?: 'sm' | 'lg';
-}) {
+export default function ContactAvatar({ src, size = 'sm' }: { src?: string; size?: 'sm' | 'lg' }) {
   const dimensions = size === 'lg' ? 'size-12' : 'size-10';
   return (
     <span
