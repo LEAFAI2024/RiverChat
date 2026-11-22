@@ -93,7 +93,7 @@ describe('BrowserViewerPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
     expect(onEnd).not.toHaveBeenCalled();
     fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
-    await screen.findByText('com_ui_browser_viewer_end_error');
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_browser_viewer_end_error');
     expect(onEnd).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByTestId('browser-viewer-frame')).toBeInTheDocument();
@@ -158,7 +158,7 @@ describe('BrowserViewerPanel', () => {
       });
       expect(screen.queryByText('com_ui_browser_ended_title')).not.toBeInTheDocument();
       if (outcome === 'rejected') {
-        expect(screen.getByText('com_ui_browser_viewer_end_error')).toBeInTheDocument();
+        expect(screen.getByRole('alert')).toHaveTextContent('com_ui_browser_viewer_end_error');
         expect(onClose).not.toHaveBeenCalled();
       }
     },
@@ -379,7 +379,11 @@ describe('BrowserViewerPanel', () => {
     renderPanel(null, onStartBrowser);
 
     expect(await screen.findByTestId('browser-viewer-panel')).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByText('com_ui_browser_viewer_idle')).toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.getByRole('status', { name: 'com_ui_browser_viewer_idle' }),
+      ).toBeInTheDocument(),
+    );
     expect(onStartBrowser).not.toHaveBeenCalled();
   });
 
@@ -418,6 +422,28 @@ describe('BrowserViewerPanel', () => {
       undefined,
       true,
       onStartIntentConsumed,
+    );
+
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.load(frame);
+    await waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'leaf-browser-viewer:connect' }),
+        new URL(viewerUrl).origin,
+      ),
+    );
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:connected',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          },
+        }),
+      ),
     );
 
     await waitFor(() => expect(onStartIntentConsumed).toHaveBeenCalledTimes(1));

@@ -1,10 +1,26 @@
 import { atom } from 'jotai';
 import { Constants } from 'librechat-data-provider';
 
+// Keep the status union readable; the repository ESLint Prettier rule uses a wider print width.
+// prettier-ignore
+export type BrowserViewerIndicatorStatus =
+  | 'idle'
+  | 'loading'
+  | 'connecting'
+  | 'connected'
+  | 'working'
+  | 'ending'
+  | 'error'
+  | 'ended';
+
 export type BrowserViewerState = {
   conversationId: string;
   browserRunId?: string;
   hidden?: boolean;
+  /** The assistant generation whose Browser tool activity opened this panel. */
+  autoOpenedGenerationAt?: number;
+  /** Current panel health, mirrored here for the global Browser navigation icon. */
+  indicatorStatus?: BrowserViewerIndicatorStatus;
   /** One-shot permission to create a Browser session after an explicit viewer open. */
   startOnOpen?: boolean;
   initialNavigationFailed?: boolean;

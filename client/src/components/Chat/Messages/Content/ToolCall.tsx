@@ -1,5 +1,8 @@
 import React, { useMemo, useState, useEffect, useContext, useCallback } from 'react';
 import { Button } from '@librechat/client';
+import { useParams } from 'react-router-dom';
+import { useAtomValue, useSetAtom } from 'jotai';
+import { activeGenerationCreatedAtByConvoId } from '@librechat/chat/react';
 import {
   Constants,
   dataService,
@@ -16,6 +19,7 @@ import {
 } from './disclosure';
 import { useLocalize, useProgress, useExpandCollapse, useLazyCollapseBody } from '~/hooks';
 import { ToolIcon, getToolIconType, isError, hasRenderableOutput } from './ToolOutput';
+import { browserViewerStateAtom } from '~/components/Chat/browser/state';
 import { cn, getToolDisplayLabel, logger, openInNewTab } from '~/utils';
 import { isToolCallPreparing, useToolPreparation } from './preparation';
 import NotebookSavedLink from '~/components/Leaf/NotebookSavedLink';
@@ -31,6 +35,13 @@ import { hasToolParams } from './params';
 import { ToolAuthWarning } from './auth';
 import { firstErrorLine } from './live';
 import useRowHandoff from './handoff';
+
+const browserViewerOperations = new Set([
+  'browser_open',
+  'browser_act',
+  'browser_snapshot',
+  'browser_status',
+]);
 
 export default function ToolCall({
   initialProgress = 0.1,
@@ -226,6 +237,48 @@ export default function ToolCall({
     isSubmitting,
     hasError,
   });
+  const { conversationId } = useParams();
+  const generationCreatedAt = useAtomValue(
+    activeGenerationCreatedAtByConvoId(conversationId ?? ''),
+  );
+  const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
+  useEffect(() => {
+    if (
+      phase !== 'running' ||
+      !isSubmitting ||
+      !isMCPToolCall ||
+      !mcpServerName.toLowerCase().includes('browser') ||
+      !browserViewerOperations.has(function_name) ||
+      !Number.isFinite(generationCreatedAt) ||
+      generationCreatedAt == null
+    )
+      return;
+
+    const activeConversationId = conversationId ?? Constants.NEW_CONVO;
+    setBrowserViewerState((current) => {
+      if (
+        current?.conversationId === activeConversationId &&
+        current.autoOpenedGenerationAt === generationCreatedAt
+      )
+        return current;
+
+      return {
+        conversationId: activeConversationId,
+        autoOpenedGenerationAt: generationCreatedAt,
+        indicatorStatus: 'loading',
+        hidden: false,
+      };
+    });
+  }, [
+    phase,
+    isSubmitting,
+    isMCPToolCall,
+    mcpServerName,
+    function_name,
+    generationCreatedAt,
+    conversationId,
+    setBrowserViewerState,
+  ]);
   const showOAuth = Boolean(auth) && phase === 'running';
 
   const [expandedInfo, setShowInfo] = useToolExpansion(

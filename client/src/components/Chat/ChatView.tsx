@@ -26,17 +26,18 @@ import {
   useLocalize,
 } from '~/hooks';
 import {
+  browserViewerConversationAtom,
+  browserViewerStateAtom,
+  browserWorkspaceOpenAtom,
+  type BrowserViewerIndicatorStatus,
+} from './browser/state';
+import {
   ChatContext,
   AddedChatContext,
   ChatFormProvider,
   useFileMapContext,
   ComposerRestoreProvider,
 } from '~/Providers';
-import {
-  browserViewerConversationAtom,
-  browserViewerStateAtom,
-  browserWorkspaceOpenAtom,
-} from './browser/state';
 import { WorkSelectionProvider, useWorkSelection } from './Selection/context';
 import { masterConversationKey } from '~/data-provider/Leaf/masterBootstrap';
 import Footer, { useLandingFooter, useConfiguredFooter } from './Footer';
@@ -175,6 +176,15 @@ function ChatView({
       current?.startOnOpen ? { ...current, startOnOpen: false } : current,
     );
   }, [setBrowserViewerState]);
+  const reportBrowserStatus = useCallback(
+    (indicatorStatus: BrowserViewerIndicatorStatus) => {
+      const activeConversation = conversationId ?? Constants.NEW_CONVO;
+      setBrowserViewerState((current) =>
+        current?.conversationId === activeConversation ? { ...current, indicatorStatus } : current,
+      );
+    },
+    [conversationId, setBrowserViewerState],
+  );
   const endBrowserSession = useCallback(async () => {
     const activeConversation = conversationId ?? Constants.NEW_CONVO;
     const opening = pendingBrowserOpens.current.get(activeConversation);
@@ -572,21 +582,29 @@ function ChatView({
    * Human continuation is a separate future fork/promotion flow, never an
    * in-place mutation of this canonical child transcript. */
   const isSubagentThreadReadOnly = activeSubagentThread != null;
+  const activeBrowserConversationId = conversationId ?? Constants.NEW_CONVO;
+  let browserPanelCreatedAt = browserCreatedAt ?? null;
+  if (
+    browserViewerState?.conversationId === activeBrowserConversationId &&
+    browserViewerState.autoOpenedGenerationAt != null
+  ) {
+    browserPanelCreatedAt = browserViewerState.autoOpenedGenerationAt;
+  }
+  if (pendingBrowserOpens.current.has(activeBrowserConversationId)) {
+    browserPanelCreatedAt = null;
+  }
 
   const browserPanel = browserViewerOpen ? (
     <BrowserViewerPanel
       key="browser"
-      conversationId={conversationId ?? Constants.NEW_CONVO}
-      createdAt={
-        pendingBrowserOpens.current.has(conversationId ?? Constants.NEW_CONVO)
-          ? null
-          : (browserCreatedAt ?? null)
-      }
+      conversationId={activeBrowserConversationId}
+      createdAt={browserPanelCreatedAt}
       onClose={closeBrowserViewer}
       onEndSession={endBrowserSession}
       onStartBrowser={startBrowser}
       startOnOpen={browserViewerState?.startOnOpen === true}
       onStartIntentConsumed={consumeBrowserStartIntent}
+      onStatusChange={reportBrowserStatus}
       browserRunId={browserViewerState?.browserRunId}
       initialNavigationFailed={browserViewerState?.initialNavigationFailed}
       openFailed={browserViewerState?.openFailed}

@@ -1,9 +1,9 @@
-import { useLayoutEffect } from 'react';
+import { createElement, useLayoutEffect } from 'react';
 import { getDefaultStore } from 'jotai';
 import { Folder, NotebookPen } from 'lucide-react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
-import { cleanup, renderHook as renderTestHook, waitFor } from '@testing-library/react';
+import { cleanup, render, renderHook as renderTestHook, waitFor } from '@testing-library/react';
 import type { NavLink } from '~/common';
 import {
   browserViewerConversationAtom,
@@ -292,6 +292,33 @@ it('opens Browser beside the current River Chat without navigating away', async 
   result.current.find(({ id }) => id === 'browser-viewer')?.onClick?.();
 
   expect(mockNavigate).not.toHaveBeenCalled();
+});
+
+it.each([
+  { status: 'connected' as const, dotClass: 'bg-status-success-strong' },
+  { status: 'ended' as const, dotClass: 'bg-status-warning-strong' },
+  { status: 'error' as const, dotClass: 'bg-status-warning-strong' },
+])('shows the hidden Browser $status state in the sidebar icon', async ({ status, dotClass }) => {
+  jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
+    viewerUrl: 'http://127.0.0.1:8325/viewer',
+  });
+  mockPathname = '/c/conversation-1';
+  const browserStore = getDefaultStore();
+  browserStore.set(browserViewerStateAtom, {
+    conversationId: 'conversation-1',
+    hidden: true,
+    indicatorStatus: status,
+  });
+
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  await waitFor(() => expect(result.current.some(({ id }) => id === 'browser-viewer')).toBe(true));
+
+  const browserIcon = result.current.find(({ id }) => id === 'browser-viewer')?.icon;
+  if (!browserIcon) throw new Error('Browser sidebar link is unavailable');
+  const { container } = render(createElement(browserIcon));
+
+  expect(container.querySelector('.rounded-full')).toHaveClass(dotClass);
+  browserStore.set(browserViewerStateAtom, null);
 });
 
 it('opens a River Chat before showing Browser when clicked outside chat', async () => {

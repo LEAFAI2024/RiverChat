@@ -25,6 +25,7 @@ import {
   AlertDialogCancel,
   AlertDialogAction,
 } from '@librechat/client';
+import type { BrowserViewerIndicatorStatus } from './state';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import { useLocalize } from '~/hooks';
 
@@ -117,6 +118,7 @@ export function BrowserViewerPanel({
   onStartBrowser,
   startOnOpen = false,
   onStartIntentConsumed,
+  onStatusChange,
   openFailed = false,
   onReplyToAssistant,
 }: {
@@ -130,6 +132,7 @@ export function BrowserViewerPanel({
   onStartBrowser: (url: string, replaceEndedRun?: boolean) => boolean | Promise<boolean>;
   startOnOpen?: boolean;
   onStartIntentConsumed?: () => void;
+  onStatusChange?: (status: BrowserViewerIndicatorStatus) => void;
   openFailed?: boolean;
   onReplyToAssistant: (message: string) => boolean;
 }) {
@@ -150,6 +153,8 @@ export function BrowserViewerPanel({
   const [startInFlight, setStartInFlight] = useState(false);
   const [queuedUrl, setQueuedUrl] = useState<string>();
   const autoStarted = useRef(false);
+  const startOnOpenRef = useRef(startOnOpen);
+  startOnOpenRef.current = startOnOpen;
   const startRef = useRef(onStartBrowser);
   startRef.current = onStartBrowser;
   const startRequestedBrowser = useCallback(
@@ -161,10 +166,16 @@ export function BrowserViewerPanel({
       void Promise.resolve()
         .then(() => startRef.current('https://duckduckgo.com/', options.replaceFailedRun))
         .then((ok) => {
-          if (!ok) setStatus('error');
-          else if (options.reconnectAfterStart) setRetry((value) => value + 1);
+          if (!ok) {
+            setStatus('error');
+          } else {
+            autoStarted.current = true;
+            if (options.reconnectAfterStart) setRetry((value) => value + 1);
+          }
         })
-        .catch(() => setStatus('error'))
+        .catch(() => {
+          setStatus('error');
+        })
         .finally(() => {
           starting.current = false;
           setStartInFlight(false);
@@ -303,7 +314,8 @@ export function BrowserViewerPanel({
       setControlStatus('waiting');
       setStreamDisconnected(true);
       setStatus(nextStatus);
-      if (nextStatus === 'ended' && !closeRequested.current) setEndedNoticeOpen(true);
+      if (nextStatus === 'ended' && !closeRequested.current && !startOnOpenRef.current)
+        setEndedNoticeOpen(true);
     };
     const connect = () => {
       if (finished) return;
@@ -517,19 +529,104 @@ export function BrowserViewerPanel({
 
   const statusCopy = localize(statusCopyKeys[status]);
   const controlCopy = localize(controlCopyKeys[controlStatus]);
+  let indicatorStatus: BrowserViewerIndicatorStatus = status;
+  if (status === 'connected' && streamDisconnected) indicatorStatus = 'connecting';
+  if (status === 'connected' && controlStatus === 'working') indicatorStatus = 'working';
+  if (ending) indicatorStatus = 'ending';
+  if (endError) indicatorStatus = 'error';
+  let indicatorCopy = statusCopy;
+  if (indicatorStatus === 'working') {
+    indicatorCopy = localize(controlCopyKeys.working);
+  } else if (indicatorStatus === 'ending') {
+    indicatorCopy = localize('com_ui_browser_viewer_ending_session');
+  } else {
+    indicatorCopy = localize(statusCopyKeys[indicatorStatus]);
+  }
+  if (endError) indicatorCopy = localize('com_ui_browser_viewer_end_error');
+  let indicatorDotClass = 'bg-status-info motion-safe:animate-pulse';
+  if (indicatorStatus === 'connected') indicatorDotClass = 'bg-status-success';
+  if (indicatorStatus === 'working') indicatorDotClass = 'bg-status-info motion-safe:animate-pulse';
+  if (indicatorStatus === 'error' || indicatorStatus === 'ended') {
+    indicatorDotClass = 'bg-status-warning';
+  }
+  if (indicatorStatus === 'idle') indicatorDotClass = 'bg-text-secondary';
 
   useEffect(() => {
-    if (
-      autoStarted.current ||
-      !startOnOpen ||
-      (!browserRunId && createdAt != null) ||
-      (!browserRunId && status !== 'idle')
-    )
+    onStatusChange?.(indicatorStatus);
+  }, [indicatorStatus, onStatusChange]);
+
+  useEffect(() => {
+    if (!startOnOpen) {
+      autoStarted.current = false;
       return;
-    autoStarted.current = true;
-    onStartIntentConsumed?.();
-    if (!browserRunId) startRequestedBrowser();
-  }, [status, browserRunId, createdAt, startOnOpen, onStartIntentConsumed, startRequestedBrowser]);
+    }
+    if (autoStarted.current) return;
+    closeRequested.current = false;
+    setEndError(false);
+
+    if (!browserRunId) {
+      if (createdAt != null && status === 'connected') {
+        autoStarted.current = true;
+        onStartIntentConsumed?.();
+      } else if (createdAt == null && status === 'idle') {
+        autoStarted.current = true;
+        onStartIntentConsumed?.();
+        startRequestedBrowser();
+      } else if (status === 'ended') {
+        autoStarted.current = true;
+        onStartIntentConsumed?.();
+        setEndedNoticeOpen(false);
+        startRequestedBrowser({ replaceFailedRun: true });
+      } else if (createdAt == null && status === 'error') {
+        autoStarted.current = true;
+        onStartIntentConsumed?.();
+        startRequestedBrowser({ replaceFailedRun: true });
+      }
+      return;
+    }
+
+    if (status === 'ended') {
+      autoStarted.current = true;
+      onStartIntentConsumed?.();
+      setEndedNoticeOpen(false);
+      setEndError(false);
+      startRequestedBrowser({ replaceFailedRun: true });
+      return;
+    }
+
+    if (status === 'connected') {
+      if (openFailed) {
+        autoStarted.current = true;
+        onStartIntentConsumed?.();
+        startRequestedBrowser({ replaceFailedRun: true });
+      } else if (initialNavigationFailed) {
+        autoStarted.current = true;
+        onStartIntentConsumed?.();
+        startRequestedBrowser({ reconnectAfterStart: true });
+      } else {
+        autoStarted.current = true;
+        onStartIntentConsumed?.();
+      }
+      return;
+    }
+
+    if (status === 'error') {
+      autoStarted.current = true;
+      onStartIntentConsumed?.();
+      if (openFailed) startRequestedBrowser({ replaceFailedRun: true });
+      else if (initialNavigationFailed) startRequestedBrowser({ reconnectAfterStart: true });
+      else setRetry((value) => value + 1);
+    }
+  }, [
+    status,
+    browserRunId,
+    createdAt,
+    startOnOpen,
+    onStartIntentConsumed,
+    startRequestedBrowser,
+    openFailed,
+    initialNavigationFailed,
+  ]);
 
   useEffect(() => {
     if (!queuedUrl || startInFlight || !browserRunId) return;
@@ -702,18 +799,17 @@ export function BrowserViewerPanel({
           <h2 className="text-text-primary text-sm font-semibold">
             {localize('com_ui_browser_viewer_title')}
           </h2>
-          {status === 'connected' && (
+          <span
+            className="text-text-secondary inline-flex min-w-0 items-center gap-1.5 truncate text-xs"
+            role="status"
+            aria-label={indicatorCopy}
+          >
             <span
-              className="text-text-secondary inline-flex items-center gap-1.5 truncate text-xs"
-              role="status"
-              aria-label={streamDisconnected ? localize(statusCopyKeys.connecting) : statusCopy}
-            >
-              <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${streamDisconnected ? 'bg-file-code' : 'bg-file-sheet'}`}
-                aria-hidden="true"
-              />
-            </span>
-          )}
+              className={`h-2 w-2 shrink-0 rounded-full ${indicatorDotClass}`}
+              aria-hidden="true"
+            />
+            <span className="truncate">{indicatorCopy}</span>
+          </span>
         </div>
         {(
           [
@@ -999,6 +1095,19 @@ export function BrowserViewerPanel({
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>{localize('com_ui_cancel')}</AlertDialogCancel>
+              {endedNoticeOpen && (
+                <AlertDialogAction
+                  disabled={startInFlight}
+                  onClick={() => {
+                    setEndedNoticeOpen(false);
+                    closeRequested.current = false;
+                    setEndError(false);
+                    startRequestedBrowser({ replaceFailedRun: true });
+                  }}
+                >
+                  {localize('com_ui_browser_viewer_open')}
+                </AlertDialogAction>
+              )}
               {confirmEnd && (
                 <AlertDialogAction
                   disabled={ending}
@@ -1026,7 +1135,10 @@ export function BrowserViewerPanel({
           </AlertDialogContent>
         </AlertDialog>
         {endError && (
-          <p role="alert" className="text-status-error text-xs">
+          <p
+            role="alert"
+            className="text-status-error w-full text-left text-sm leading-5 font-medium"
+          >
             {localize('com_ui_browser_viewer_end_error')}
           </p>
         )}

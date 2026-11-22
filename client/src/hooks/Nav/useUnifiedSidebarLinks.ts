@@ -1,7 +1,7 @@
-import { useEffect, useMemo } from 'react';
+import { createElement, useEffect, useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
-import { useSetAtom, useStore } from 'jotai';
 import { useQuery } from '@tanstack/react-query';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { useUserKeyQuery } from 'librechat-data-provider/react-query';
@@ -27,8 +27,10 @@ import {
   MessagesSquare,
 } from 'lucide-react';
 import type { TEndpointsConfig } from 'librechat-data-provider';
+import type { LucideProps } from 'lucide-react';
 import type { NavLink } from '~/common';
 import {
+  type BrowserViewerIndicatorStatus,
   browserViewerConversationAtom,
   browserViewerOpenRevisionAtom,
   browserViewerStateAtom,
@@ -44,6 +46,37 @@ import store from '~/store';
 
 const defaultInterface = getConfigDefaults().interface;
 const hiddenSidebarIds = new Set(['skills', 'memories', 'bookmarks', 'mcp-builder']);
+
+function BrowserStatusIcon(props: LucideProps) {
+  const browserState = useAtomValue(browserViewerStateAtom);
+  let status: BrowserViewerIndicatorStatus = 'idle';
+  if (browserState) {
+    status = browserState.indicatorStatus ?? (browserState.startOnOpen ? 'loading' : 'idle');
+  }
+  let dotClass = 'bg-text-secondary';
+  if (status === 'connected') dotClass = 'bg-status-success-strong';
+  if (
+    status === 'working' ||
+    status === 'loading' ||
+    status === 'connecting' ||
+    status === 'ending'
+  ) {
+    dotClass = 'bg-status-info';
+  }
+  if (status === 'error' || status === 'ended') dotClass = 'bg-status-warning-strong';
+
+  return createElement(
+    'span',
+    {
+      className: `relative inline-flex ${props.className ?? ''}`,
+      'aria-hidden': 'true',
+    },
+    createElement(Globe, { className: 'h-full w-full' }),
+    createElement('span', {
+      className: `border-surface-primary absolute right-0 bottom-0 size-2 rounded-full border ring-1 ring-surface-primary ${dotClass}`,
+    }),
+  );
+}
 
 export default function useUnifiedSidebarLinks() {
   const navigate = useNavigate();
@@ -170,7 +203,7 @@ export default function useUnifiedSidebarLinks() {
       ? {
           title: 'com_ui_browser_viewer_title',
           label: '',
-          icon: Globe,
+          icon: BrowserStatusIcon,
           id: 'browser-viewer',
           onClick: () => {
             const match = location.pathname.match(/^\/c\/([^/]+)/);
