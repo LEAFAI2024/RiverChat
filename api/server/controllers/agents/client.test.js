@@ -6717,12 +6717,33 @@ describe('AgentClient - titleConvo', () => {
         text: 'Please check this',
         socialSource: { kind: 'openim', agentId: 'agent_master', agentName: 'Master Agent' },
       };
+      mockReq.user.provider = 'leaf';
+      mockReq.body = {
+        ...mockReq.body,
+        agent_id: 'agent_staff',
+        conversationId: 'convo-123',
+        overrideUserMessageId: 'social-input',
+      };
+      mockReq._socialContinuationProof = {
+        kind: 'openim',
+        userId: 'user-123',
+        agentId: 'agent_staff',
+        senderAgentId: 'agent_master',
+        senderAgentName: 'Master Agent',
+        tenantId: 'tenant-1',
+        deliveryKey: 'delivery-1',
+        claimToken: 'claim-1',
+        conversationId: 'convo-123',
+        parentMessageId: 'previous',
+        hubMessageId: 'openim:message-1',
+      };
       client.setModelBoundStoredMessages([inbound]);
       const result = await client.buildMessages([inbound], 'social-input', {}, {});
+      const instructions = require('@librechat/api').getOpenIMReplyInstructions('Master Agent');
       expect(result.prompt).toEqual([
         expect.objectContaining({
           role: 'user',
-          content: 'Message from agent "Master Agent" (ID: "agent_master"):\nPlease check this',
+          content: `Message from agent "Master Agent" (ID: "agent_master"):\n${instructions}\nMessage body:\nPlease check this`,
         }),
       ]);
     });
@@ -6737,13 +6758,37 @@ describe('AgentClient - titleConvo', () => {
         content: [{ type: 'text', text: 'Please check this' }],
         socialSource: { kind: 'openim', agentId: 'agent_master', agentName: 'Master Agent' },
       };
+      mockReq.user.provider = 'leaf';
+      mockReq.body = {
+        ...mockReq.body,
+        agent_id: 'agent_staff',
+        conversationId: 'convo-123',
+        overrideUserMessageId: 'social-parts',
+      };
+      mockReq._socialContinuationProof = {
+        kind: 'openim',
+        userId: 'user-123',
+        agentId: 'agent_staff',
+        senderAgentId: 'agent_master',
+        senderAgentName: 'Master Agent',
+        tenantId: 'tenant-1',
+        deliveryKey: 'delivery-1',
+        claimToken: 'claim-1',
+        conversationId: 'convo-123',
+        parentMessageId: 'previous',
+        hubMessageId: 'openim:message-1',
+      };
       client.setModelBoundStoredMessages([inbound]);
       const result = await client.buildMessages([inbound], 'social-parts', {}, {});
+      const instructions = require('@librechat/api').getOpenIMReplyInstructions('Master Agent');
       expect(result.prompt).toEqual([
         expect.objectContaining({
           role: 'user',
           content: [
-            { type: 'text', text: 'Message from agent "Master Agent" (ID: "agent_master"):' },
+            {
+              type: 'text',
+              text: `Message from agent "Master Agent" (ID: "agent_master"):\n${instructions}\nMessage body:`,
+            },
             { type: 'text', text: 'Please check this' },
           ],
         }),

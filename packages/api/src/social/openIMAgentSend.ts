@@ -13,9 +13,10 @@ export function resolveOpenIMAgentSenderId(input: {
   provider: string | undefined;
   isMasterConversation: boolean;
   masterAgentId: unknown;
+  specialAgentId?: unknown;
 }): string | undefined {
-  if (input.provider !== 'leaf' || !input.isMasterConversation) return undefined;
-  const value = input.masterAgentId;
+  if (input.provider !== 'leaf') return undefined;
+  const value = input.isMasterConversation ? input.masterAgentId : input.specialAgentId;
   return typeof value === 'string' &&
     value.trim() === value &&
     value.length > 0 &&

@@ -1,4 +1,42 @@
-import { createOpenIMAgentChatSendPort } from './openIMAgentSend';
+import { createOpenIMAgentChatSendPort, resolveOpenIMAgentSenderId } from './openIMAgentSend';
+
+describe('resolveOpenIMAgentSenderId', () => {
+  it('uses the server-bound Master or Special Agent identity', () => {
+    expect(
+      resolveOpenIMAgentSenderId({
+        provider: 'leaf',
+        isMasterConversation: true,
+        masterAgentId: 'agent_master',
+        specialAgentId: 'agent_staff',
+      }),
+    ).toBe('agent_master');
+    expect(
+      resolveOpenIMAgentSenderId({
+        provider: 'leaf',
+        isMasterConversation: false,
+        masterAgentId: 'agent_master',
+        specialAgentId: 'agent_staff',
+      }),
+    ).toBe('agent_staff');
+  });
+
+  it('rejects an unbound or non-LEAF identity', () => {
+    expect(
+      resolveOpenIMAgentSenderId({
+        provider: 'leaf',
+        isMasterConversation: false,
+        masterAgentId: 'agent_master',
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveOpenIMAgentSenderId({
+        provider: 'openai',
+        isMasterConversation: true,
+        masterAgentId: 'agent_master',
+      }),
+    ).toBeUndefined();
+  });
+});
 
 describe('createOpenIMAgentChatSendPort', () => {
   it('resolves one exact saved Agent and checks both Agents before direct send', async () => {

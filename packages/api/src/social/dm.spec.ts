@@ -23,6 +23,7 @@ function setup() {
   const authorize = jest.fn().mockResolvedValue(true);
   const getAgentTenantId = jest.fn().mockResolvedValue('tenant-1');
   const agents = [
+    { id: 'agent_master', name: 'Master Agent', tenantId: 'tenant-1' },
     { id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' },
     { id: 'agent_staff_colon', name: 'Staff Agent:', tenantId: 'tenant-1' },
     { id: 'agent_staff_colon_hello', name: 'Staff Agent: Hello', tenantId: 'tenant-1' },
@@ -59,8 +60,9 @@ function setup() {
     Object.assign(req, { user: { id: 'user-1', provider: 'leaf' } });
     if (req.headers['x-test-social'] === '1') Object.assign(req, { _isSocialAgentTrigger: true });
     Object.assign(res.locals, {
-      leafMasterConversation: true,
+      leafMasterConversation: req.headers['x-test-special'] !== '1',
       leafMasterAgentId: 'agent_master',
+      leafSpecialAgentId: req.headers['x-test-special'] === '1' ? 'agent_staff' : null,
       leafMasterTenantId: 'tenant-1',
     });
     next();
@@ -533,6 +535,24 @@ it('passes normal chat to the existing model path', async () => {
   ).toBe(204);
   expect(s.initializeModel).toHaveBeenCalledTimes(1);
   expect(s.send).not.toHaveBeenCalled();
+});
+it('sends from the saved Special Agent chat back to the saved Master Agent', async () => {
+  const s = setup();
+  const response = await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .send({ ...body, text: '#DM @Master Agent: RC-DM-B2A-R1' });
+  expect(response.status).toBe(200);
+  expect(s.send).toHaveBeenCalledTimes(1);
+  expect(s.send).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      senderAgentId: 'agent_staff',
+      recipientAgentId: 'agent_master',
+      text: 'RC-DM-B2A-R1',
+    }),
+  );
+  expect(s.initializeModel).not.toHaveBeenCalled();
 });
 it('treats an incoming Agent message starting with #DM as content, without sending it', async () => {
   const s = setup();

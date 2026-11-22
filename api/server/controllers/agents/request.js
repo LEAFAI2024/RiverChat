@@ -73,6 +73,7 @@ const {
   resolveDisconnectSnapshotMode,
   markAbortedCompactionContent,
   captureCompletedTencentTurn,
+  dispatchOpenIMReplyDirective,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
@@ -3288,6 +3289,22 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
          * save resolved falsy. Re-save the terminal row idempotently and require
          * the returned durable row before publishing the normal FINAL. */
         const responseIsUnfinished = terminalWasAborted || preemptIncomplete || stepLimitReached;
+        if (!responseIsUnfinished) {
+          await dispatchOpenIMReplyDirective({
+            proof: req._socialContinuationProof,
+            request: {
+              userId: req.user?.id,
+              provider: req.user?.provider,
+              tenantId: res.locals.leafMasterTenantId,
+              agentId: req.body.agent_id,
+              conversationId: req.body.conversationId,
+            },
+            responseText: response?.text,
+            responseMessageId: response?.messageId,
+            send: (message) =>
+              require('~/server/services/socialAgents').sendOpenIMChatMessage(req, message),
+          });
+        }
         const savedResponseMessage = await saveMessage(
           reqCtx,
           {

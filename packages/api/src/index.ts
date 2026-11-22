@@ -33,6 +33,7 @@ export {
   createOpenIMAgentChatSendPort,
   resolveOpenIMAgentSenderId,
 } from './social/openIMAgentSend';
+export { dispatchOpenIMReplyDirective, getOpenIMReplyInstructions } from './social/openIMReply';
 export { createOpenIMClient } from './social/openim';
 export {
   createAgentTriggerEnvelope,

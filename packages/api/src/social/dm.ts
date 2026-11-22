@@ -331,6 +331,7 @@ export function createDirectMessageHandler(deps: {
       provider: req.user?.provider,
       isMasterConversation: res.locals.leafMasterConversation === true,
       masterAgentId: res.locals.leafMasterAgentId,
+      specialAgentId: res.locals.leafSpecialAgentId,
     });
     const { conversationId, messageId, parentMessageId } = req.body;
     if (
