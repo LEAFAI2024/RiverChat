@@ -10,6 +10,10 @@ Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: tr
 
 const dataUrl = 'data:image/png;base64,AAAA';
 const avatar = (chatId: string) => ({ chatId, dataUrl });
+const requestBody = (payload: unknown) => {
+  const body = typeof payload === 'string' ? JSON.parse(payload) : payload;
+  return body as { chatIds: string[] };
+};
 const deferred = <T,>() => {
   let complete!: (value: T) => void;
   const promise = new Promise<T>((resolve) => {
@@ -39,7 +43,7 @@ afterEach(() => {
 test('retains successful avatar batches when another batch fails', async () => {
   const ids = Array.from({ length: 51 }, (_, index) => `${60000000000 + index}@s.whatsapp.net`);
   const post = jest.spyOn(axios, 'post').mockImplementation(async (_url, payload) => {
-    const batch = (payload as { chatIds: string[] }).chatIds;
+    const batch = requestBody(payload).chatIds;
     if (batch.length === 1) throw new Error('SECOND_AVATAR_BATCH_FAILED');
     return { data: { items: batch.map(avatar) } };
   });
@@ -61,7 +65,7 @@ test('does not publish a late avatar response after the active owner changes', a
   const idA = '60111111111@s.whatsapp.net';
   const idB = '60222222222@s.whatsapp.net';
   const post = jest.spyOn(axios, 'post').mockImplementation(async (_url, payload) => {
-    const ids = (payload as { chatIds: string[] }).chatIds;
+    const ids = requestBody(payload).chatIds;
     if (ids[0] === idA) return first.promise;
     return { data: { items: ids.map(avatar) } };
   });

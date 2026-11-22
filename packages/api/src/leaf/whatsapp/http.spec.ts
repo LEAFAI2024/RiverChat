@@ -188,7 +188,7 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
   });
 
   test('avatar batches preserve captured chats and exact account contacts while isolating unknown JIDs', async () => {
-    await auth(request(app).get('/accounts')).expect(200);
+    await auth(request(app).get('/whatsapp/accounts')).expect(200);
     const capturedChatId = '60111111111@s.whatsapp.net';
     await pool.query(
       `INSERT INTO leaf_whatsapp.chats (tenant_id,river_user_id,account_id,chat_id)
@@ -326,6 +326,7 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
       reconciled: 0,
       sourceCursor: 121,
       source: 'local_wacli_store',
+      callSourceError: 'WHATSAPP_CALL_SOURCE_UNAVAILABLE',
     });
     await auth(request(app).post(route('/sync')))
       .send({})
@@ -512,6 +513,7 @@ integration('personal WhatsApp HTTP ownership and capture integration', () => {
         reconciled: 0,
         sourceCursor: 501,
         source: 'local_wacli_store',
+        callSourceError: 'WHATSAPP_CALL_SOURCE_UNAVAILABLE',
       });
       const persisted = await single.query(
         'SELECT count(*) AS count FROM leaf_whatsapp.messages WHERE tenant_id=$1 AND account_id=$2 AND NOT removed',

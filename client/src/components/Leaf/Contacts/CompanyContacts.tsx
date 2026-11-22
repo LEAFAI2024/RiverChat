@@ -30,12 +30,6 @@ export default function CompanyContacts({
       value?.toLocaleLowerCase().includes(normalizedSearch),
     ),
   );
-  const avatars = useWhatsAppAvatars(
-    userId,
-    accountId,
-    visible?.map((contact) => contact.contactId) ?? [],
-    Boolean(accountId && contacts.active),
-  );
   const loading = contacts.isSearchPending || contacts.isLoading;
 
   return (
@@ -101,7 +95,7 @@ export default function CompanyContacts({
                         navigate(whatsappCompanyContactPath(accountId, contact.chatId));
                       }}
                     >
-                      <ContactAvatar src={avatars.data?.get(contact.contactId)} />
+                      <ContactAvatar />
                       <span className="min-w-0 break-words">
                         <span className="block">{companyContactDisplayName(contact)}</span>
                         <span className="text-text-secondary block text-sm font-normal">

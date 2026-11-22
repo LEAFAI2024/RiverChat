@@ -351,7 +351,8 @@ beforeEach(() => {
   mockPersonalContactPhoto.refetch.mockReset();
   jest.spyOn(axios, 'post').mockImplementation(async (url, payload) => {
     if (String(url).includes('/avatars')) {
-      const ids = (payload as { chatIds?: string[] } | undefined)?.chatIds ?? [];
+      const body = typeof payload === 'string' ? JSON.parse(payload) : payload;
+      const ids = (body as { chatIds?: string[] } | undefined)?.chatIds ?? [];
       return {
         data: {
           items: ids.map((chatId) => ({ chatId, dataUrl: 'data:image/png;base64,AAAA' })),

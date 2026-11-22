@@ -36,7 +36,7 @@ import {
   readWhatsAppContacts,
 } from './contacts';
 import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
-import { parseWhatsAppBindings, ownedWhatsAppBinding } from './bindings';
+import { canonicalWhatsAppSource, parseWhatsAppBindings, ownedWhatsAppBinding } from './bindings';
 import { FoundationError } from '../foundation/types';
 import { preferenceInputSchema } from './preferences';
 import { captureWhatsAppSource } from './capture';
@@ -754,7 +754,7 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
         throw new FoundationError('WHATSAPP_AVATAR_INPUT_INVALID');
       const captured = await store.capturedChatIds(owner, binding.accountId, input.data.chatIds);
       const contactCandidates = input.data.chatIds.filter((id) => !captured.has(id));
-      const contacts = readWhatsAppContactIds(binding.storePath, contactCandidates);
+      const contacts = readWhatsAppContactIds(canonicalWhatsAppSource(binding), contactCandidates);
       const allowed = new Set([...captured, ...contacts]);
       const readableIds = input.data.chatIds.filter((id) => allowed.has(id));
       const readable = readableIds.length

@@ -173,10 +173,12 @@ function mount(usePage = false) {
   if (usePage) fireEvent.click(screen.getByRole('button', { name: 'WhatsApp' }));
   return { client, ...view, changeContact: (value: WhatsAppContact) => view.rerender(tree(value)) };
 }
-function serve(data = page) {
+function serve(data = page, failFirstResolve = false) {
+  let failResolve = failFirstResolve;
   const post = jest.spyOn(axios, 'post').mockImplementation(async (url, payload) => {
     if (String(url).includes('/avatars')) {
-      const ids = (payload as { chatIds?: string[] } | undefined)?.chatIds ?? [];
+      const body = typeof payload === 'string' ? JSON.parse(payload) : payload;
+      const ids = (body as { chatIds?: string[] } | undefined)?.chatIds ?? [];
       return {
         data: {
           items: ids.map((chatId) => ({
@@ -186,7 +188,13 @@ function serve(data = page) {
         },
       };
     }
-    if (String(url).endsWith('/resolve')) return { data: link };
+    if (String(url).endsWith('/resolve')) {
+      if (failResolve) {
+        failResolve = false;
+        throw new Error('RESOLVE_FAILED');
+      }
+      return { data: link };
+    }
     throw new Error(`UNEXPECTED_POST:${url}`);
   });
   const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
@@ -352,9 +360,8 @@ test('contact source ID and raw names remain traceable only after expanding Sour
 test.each(['resolve', 'history'])(
   '%s failure shows error and explicit Retry, never confirmed empty',
   async (stage) => {
-    const { post, get } = serve({ items: [], nextCursor: null });
-    if (stage === 'resolve') post.mockRejectedValueOnce(new Error('RESOLVE_FAILED'));
-    else get.mockRejectedValueOnce(new Error('HISTORY_FAILED'));
+    const { post, get } = serve({ items: [], nextCursor: null }, stage === 'resolve');
+    if (stage === 'history') get.mockRejectedValueOnce(new Error('HISTORY_FAILED'));
     mount();
     const alert = await screen.findByRole('alert');
     expect(alert).toBeVisible();
