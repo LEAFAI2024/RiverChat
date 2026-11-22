@@ -2527,7 +2527,9 @@ export async function initializeAgent(
                 conversationId,
                 response: res,
                 assessContent: createPrivateEmailRiskAssessor({
-                  invoke: (messages, signal) =>
+                  // Keep attribution server-side for the usage adapter; never copy it into
+                  // messages sent to the provider.
+                  invoke: (messages, signal, _attributionContext) =>
                     initializeModel({
                       provider: agent.provider,
                       clientOptions: privateEmailRiskModelOptions(options.llmConfig),

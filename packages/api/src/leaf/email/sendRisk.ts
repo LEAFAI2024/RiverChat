@@ -13,9 +13,21 @@ export type PrivateEmailRiskContent = Pick<
     Pick<PrivateEmailSendContent['attachments'][number], 'filename' | 'contentType' | 'size'>
   >;
 };
+/** Server-resolved identity for the exact send tool call that owns this CRS subcall. */
+export type PrivateEmailCrsInvocationContext = Readonly<{
+  moduleCode: 'email';
+  actionCode: 'crs_assess';
+  capabilityId: 'rc.email.message.send';
+  userId: string;
+  tenantId: string;
+  assistantMessageId: string;
+  runEpoch: number;
+  toolCallId: string;
+}>;
 type RiskAssessment = { factors: CrsFactors };
 type RiskAssessor = <T extends PrivateEmailRiskContent>(
   content: T,
+  context: PrivateEmailCrsInvocationContext,
   signal?: AbortSignal,
 ) => Promise<RiskAssessment>;
 
@@ -35,10 +47,15 @@ const classifierMessageSchema = z.object({
 
 /** Server-controlled classification call; model assessments are advisory to the authoritative CRS policy. */
 export function createPrivateEmailRiskAssessor(deps: {
-  invoke: (messages: BaseMessage[], signal?: AbortSignal) => Promise<unknown>;
+  invoke: (
+    messages: BaseMessage[],
+    signal: AbortSignal | undefined,
+    context: PrivateEmailCrsInvocationContext,
+  ) => Promise<unknown>;
 }): RiskAssessor {
   return async <T extends PrivateEmailRiskContent>(
     content: T,
+    context: PrivateEmailCrsInvocationContext,
     signal?: AbortSignal,
   ): Promise<RiskAssessment> => {
     const response = await deps.invoke(
@@ -70,6 +87,7 @@ export function createPrivateEmailRiskAssessor(deps: {
         ),
       ],
       signal,
+      context,
     );
     const message = classifierMessageSchema.safeParse(response);
     if (!message.success) throw new Error('EMAIL_SEND_RISK_RESPONSE_INVALID');

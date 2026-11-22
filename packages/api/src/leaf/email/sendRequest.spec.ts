@@ -3,6 +3,8 @@ import type { createPrivateEmailSendService } from './sendService';
 import type { PrivateEmailSendAssistantPort } from './sendMcp';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { PrivateEmailSendContext } from './hostTypes';
+import type { PrivateEmailSendAssessmentResolver } from './sendService';
+import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import {
   mergeActionApprovalHooks,
   privateEmailSendActionToolName,
@@ -76,6 +78,7 @@ function setup(
     maxResponseBytes: 4096,
   };
   const send = jest.fn().mockResolvedValue({ ok: true, status: 'sent' });
+  let resolveAssessment: PrivateEmailSendAssessmentResolver | undefined;
   const prepareReviewPlan = jest.fn().mockResolvedValue({
     ...assessment,
     digest: expectation.approvalDigest,
@@ -87,7 +90,16 @@ function setup(
       policyDigest: expectation.policyDigest,
     },
   });
-  const createSend = jest.fn(() => Object.assign(send, { prepareReviewPlan })) as unknown as (
+  const createSend = jest.fn(
+    (
+      _assessContent: PrivateEmailSendContext['assessContent'],
+      _authorize: () => Promise<void>,
+      resolver: PrivateEmailSendAssessmentResolver,
+    ) => {
+      resolveAssessment = resolver;
+      return Object.assign(send, { prepareReviewPlan });
+    },
+  ) as unknown as (
     assessContent: PrivateEmailSendContext['assessContent'],
   ) => ReturnType<typeof createPrivateEmailSendService>;
   const store = {
@@ -127,9 +139,90 @@ function setup(
     store,
     response,
     context,
+    get resolveAssessment() {
+      return resolveAssessment;
+    },
   };
 }
 
+const crsAssessment = {
+  decision: 'auto_execute' as const,
+  report: { reasonCode: 'CRS_SCORE_WITHIN_THRESHOLD', score: 3, threshold: 16 },
+  policyVersion: 1,
+  policyGroupId: 'group-1',
+  policyDigest: 'b'.repeat(64),
+};
+const invocation = {
+  toolCall: { id: 'email-call-1' },
+  configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: 'server-owned-scope' },
+};
+const resolverInput = (assess: jest.Mock, signal?: AbortSignal) => ({
+  content,
+  digest: 'a'.repeat(64),
+  assessmentDigest: 'c'.repeat(64),
+  toolInput,
+  argumentsDigest: 'd'.repeat(64),
+  invocation,
+  signal,
+  assess,
+});
+
+test('propagates server-resolved CRS attribution context to exactly one classifier call', async () => {
+  const { response, resolveAssessment, store } = setup();
+  mergeActionApprovalHooks(response, [], generation);
+  const assess = jest.fn().mockResolvedValue(crsAssessment);
+  const signal = new AbortController().signal;
+  await expect(resolveAssessment!(resolverInput(assess, signal))).resolves.toEqual(crsAssessment);
+  expect(assess).toHaveBeenCalledTimes(1);
+  expect(assess).toHaveBeenCalledWith(
+    Object.freeze({
+      moduleCode: 'email',
+      actionCode: 'crs_assess',
+      capabilityId: 'rc.email.message.send',
+      userId: actor.userId,
+      tenantId: actor.tenantId,
+      assistantMessageId: generation.assistantMessageId,
+      runEpoch: generation.runEpoch,
+      toolCallId: 'email-call-1',
+    }),
+    signal,
+  );
+  expect(store.completeCrsAssessment).toHaveBeenCalledTimes(1);
+});
+
+test('propagates attribution and persists failed state when CRS invocation fails', async () => {
+  const { response, resolveAssessment, store } = setup();
+  mergeActionApprovalHooks(response, [], generation);
+  const failure = new Error('classifier unavailable');
+  const assess = jest.fn().mockRejectedValue(failure);
+  await expect(resolveAssessment!(resolverInput(assess))).rejects.toBe(failure);
+  expect(assess).toHaveBeenCalledWith(
+    expect.objectContaining({ toolCallId: 'email-call-1' }),
+    undefined,
+  );
+  expect(store.failCrsAssessment).toHaveBeenCalledTimes(1);
+  expect(store.completeCrsAssessment).not.toHaveBeenCalled();
+});
+
+test('re-entry reuses the stored CRS result without invoking the classifier again', async () => {
+  const { response, resolveAssessment, store } = setup();
+  mergeActionApprovalHooks(response, [], generation);
+  const assess = jest.fn().mockResolvedValue(crsAssessment);
+  await resolveAssessment!(resolverInput(assess));
+  store.readReview.mockResolvedValueOnce({
+    approvalDigest: 'a'.repeat(64),
+    argumentsDigest: 'd'.repeat(64),
+    projectId: content.projectId,
+    conversationId: content.conversationId,
+    mailboxId: content.mailboxId,
+    crsAssessment: { decision: crsAssessment.decision, report: crsAssessment.report },
+    policyVersion: crsAssessment.policyVersion,
+    policyGroupId: crsAssessment.policyGroupId,
+    policyDigest: crsAssessment.policyDigest,
+  });
+  await expect(resolveAssessment!(resolverInput(assess))).resolves.toEqual(crsAssessment);
+  expect(assess).toHaveBeenCalledTimes(1);
+});
 test('authorizes and sends only for the current private owner and exact chat context', async () => {
   const { port, readPort, send, createSend, context } = setup();
   await expect(port.authorize()).resolves.toBeUndefined();

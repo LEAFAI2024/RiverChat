@@ -4,6 +4,7 @@ import type { PrivateEmailAssistantPort } from './assistantTools';
 import type { PrivateEmailSendAssistantPort } from './sendMcp';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { CrsFactors } from '../../actionGovernance/crs';
+import type { PrivateEmailCrsInvocationContext } from './sendRisk';
 
 type DraftRequestDeps = Parameters<typeof createPrivateEmailDraftRequestPort>[0];
 
@@ -12,7 +13,11 @@ export type PrivateEmailSendContext = {
   conversationId: string;
   /** Host-owned response identity used by the native approval registry. */
   response: object;
-  assessContent: (content: PrivateEmailSendContent) => Promise<{
+  assessContent: (
+    content: PrivateEmailSendContent,
+    context: PrivateEmailCrsInvocationContext,
+    signal?: AbortSignal,
+  ) => Promise<{
     factors?: CrsFactors;
   }>;
 };

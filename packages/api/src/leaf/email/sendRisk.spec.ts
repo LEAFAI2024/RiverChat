@@ -33,15 +33,26 @@ const assessment = {
     legalReputation: 0,
   },
 };
+const invocationContext = Object.freeze({
+  moduleCode: 'email' as const,
+  actionCode: 'crs_assess' as const,
+  capabilityId: 'rc.email.message.send' as const,
+  userId: 'user-1',
+  tenantId: 'tenant-1',
+  assistantMessageId: 'assistant-message-1',
+  runEpoch: 1000,
+  toolCallId: 'email-call-1',
+});
 
 it('passes content as untrusted data without credentials or internal identity to the classifier', async () => {
   const invoke = jest.fn().mockResolvedValue({ content: JSON.stringify(assessment) });
   const signal = new AbortController().signal;
-  await expect(createPrivateEmailRiskAssessor({ invoke })(content, signal)).resolves.toEqual(
-    assessment,
-  );
-  const [messages, actualSignal] = invoke.mock.calls[0];
+  await expect(
+    createPrivateEmailRiskAssessor({ invoke })(content, invocationContext, signal),
+  ).resolves.toEqual(assessment);
+  const [messages, actualSignal, actualContext] = invoke.mock.calls[0];
   expect(actualSignal).toBe(signal);
+  expect(actualContext).toBe(invocationContext);
   expect(messages[0].content).toContain('untrusted data');
   expect(JSON.parse(messages[1].content)).toEqual({
     action: 'send',
@@ -68,9 +79,9 @@ it.each([
   'rejects malformed classifier output without inventing a low-risk result: %j',
   async (response) => {
     const invoke = jest.fn().mockResolvedValue(response);
-    await expect(createPrivateEmailRiskAssessor({ invoke })(content)).rejects.toThrow(
-      'EMAIL_SEND_RISK_RESPONSE_INVALID',
-    );
+    await expect(
+      createPrivateEmailRiskAssessor({ invoke })(content, invocationContext),
+    ).rejects.toThrow('EMAIL_SEND_RISK_RESPONSE_INVALID');
   },
 );
 
@@ -78,13 +89,17 @@ it('accepts classifier text blocks containing a valid assessment', async () => {
   const invoke = jest
     .fn()
     .mockResolvedValue({ content: [{ type: 'text', text: JSON.stringify(assessment) }] });
-  await expect(createPrivateEmailRiskAssessor({ invoke })(content)).resolves.toEqual(assessment);
+  await expect(
+    createPrivateEmailRiskAssessor({ invoke })(content, invocationContext),
+  ).resolves.toEqual(assessment);
 });
 
 it('propagates classifier outage and cancellation instead of authorizing a send', async () => {
   const failure = new Error('provider unavailable');
   const invoke = jest.fn().mockRejectedValue(failure);
-  await expect(createPrivateEmailRiskAssessor({ invoke })(content)).rejects.toBe(failure);
+  await expect(createPrivateEmailRiskAssessor({ invoke })(content, invocationContext)).rejects.toBe(
+    failure,
+  );
 });
 
 it.each(['Quotation for maintenance', '維修報價單', '维修报价单', 'Sebutharga: sebut harga'])(
@@ -92,7 +107,7 @@ it.each(['Quotation for maintenance', '維修報價單', '维修报价单', 'Seb
   async (subject) => {
     const invoke = jest.fn().mockResolvedValue({ content: JSON.stringify(assessment) });
     await expect(
-      createPrivateEmailRiskAssessor({ invoke })({ ...content, subject }),
+      createPrivateEmailRiskAssessor({ invoke })({ ...content, subject }, invocationContext),
     ).resolves.toEqual(assessment);
   },
 );
@@ -100,18 +115,21 @@ it.each(['Quotation for maintenance', '維修報價單', '维修报价单', 'Seb
 it('does not add a separate hold for attachment metadata', async () => {
   const invoke = jest.fn().mockResolvedValue({ content: JSON.stringify(assessment) });
   await expect(
-    createPrivateEmailRiskAssessor({ invoke })({
-      ...content,
-      attachments: [
-        {
-          fileId: 'file',
-          version: 'v1',
-          filename: 'offer.pdf',
-          contentType: 'application/pdf',
-          sha256: 'a'.repeat(64),
-          size: 100,
-        },
-      ],
-    }),
+    createPrivateEmailRiskAssessor({ invoke })(
+      {
+        ...content,
+        attachments: [
+          {
+            fileId: 'file',
+            version: 'v1',
+            filename: 'offer.pdf',
+            contentType: 'application/pdf',
+            sha256: 'a'.repeat(64),
+            size: 100,
+          },
+        ],
+      },
+      invocationContext,
+    ),
   ).resolves.toEqual(assessment);
 });

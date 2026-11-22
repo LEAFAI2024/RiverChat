@@ -9,6 +9,7 @@ import type {
 } from './sendInstruction';
 import type { PrivateEmailCrsAssessment as Assessment } from './sendCrs';
 import type { PrivateEmailSendContent } from './sendApproval';
+import type { PrivateEmailCrsInvocationContext } from './sendRisk';
 import type { RoundcubeSendOutcome } from './sendTransport';
 import type { PrivateEmailCrsReport } from './report';
 import {
@@ -59,7 +60,11 @@ type Dependencies = {
   /** Produces the exact MIME and preview from the same authorized server-owned content. */
   prepareMime: (content: PrivateEmailSendContent, operationId: string) => Promise<Buffer>;
   /** Uses the current Project CRS policy and a server-owned assessment. */
-  assess: (content: PrivateEmailSendContent) => Promise<Assessment>;
+  assess: (
+    content: PrivateEmailSendContent,
+    context: PrivateEmailCrsInvocationContext,
+    signal?: AbortSignal,
+  ) => Promise<Assessment>;
   resolveAssessment?: (input: {
     content: PrivateEmailSendContent;
     digest: string;
@@ -68,7 +73,10 @@ type Dependencies = {
     argumentsDigest?: string;
     invocation: unknown;
     signal?: AbortSignal;
-    assess: () => Promise<Assessment>;
+    assess: (
+      context: PrivateEmailCrsInvocationContext,
+      signal?: AbortSignal,
+    ) => Promise<Assessment>;
   }) => Promise<Assessment>;
   /** Checks persisted human approval for the exact MIME and envelope digest. */
   hasApproval: (
@@ -209,7 +217,8 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     signal?: AbortSignal,
     argumentsDigest?: string,
   ): Promise<AssessedPlan> => {
-    const score = () => deps.assess(plan.content);
+    const score = (context: PrivateEmailCrsInvocationContext, assessmentSignal?: AbortSignal) =>
+      deps.assess(plan.content, context, assessmentSignal);
     const assessmentDigest = digestPrivateEmailCrsProposal(plan.content);
     const assessment = await (
       deps.resolveAssessment

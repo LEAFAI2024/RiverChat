@@ -8,6 +8,7 @@ import type { PrivateEmailAssistantPort } from './assistantTools';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { PrivateEmailSendContext } from './hostTypes';
 import type { PrivateEmailCrsAssessment } from './sendCrs';
+import type { PrivateEmailCrsInvocationContext } from './sendRisk';
 import type { PrivateEmailActor } from './private';
 import {
   digestActionApprovalArguments,
@@ -85,6 +86,16 @@ export function createPrivateEmailSendRequestPort(deps: {
       generationCreatedAt: generation.runEpoch,
       toolCallId: snapshot.toolCall.id,
     };
+    const crsInvocationContext: PrivateEmailCrsInvocationContext = Object.freeze({
+      moduleCode: 'email',
+      actionCode: 'crs_assess',
+      capabilityId: 'rc.email.message.send',
+      userId: content.userId,
+      tenantId: content.tenantId,
+      assistantMessageId: generation.assistantMessageId,
+      runEpoch: generation.runEpoch,
+      toolCallId: snapshot.toolCall.id,
+    });
     const reviewProposal = {
       approvalDigest: digest,
       argumentsDigest: argumentsDigest ?? digestActionApprovalArguments(toolInput),
@@ -171,7 +182,9 @@ export function createPrivateEmailSendRequestPort(deps: {
     }
     let assessment: PrivateEmailCrsAssessment;
     try {
-      assessment = privateEmailCrsAssessmentSchema.parse(await assess());
+      assessment = privateEmailCrsAssessmentSchema.parse(
+        await assess(crsInvocationContext, signal),
+      );
       await deps.store.completeCrsAssessment(reviewIdentity, proposal, assessment);
     } catch (error) {
       await deps.store.failCrsAssessment(reviewIdentity, proposal);
