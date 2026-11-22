@@ -80,6 +80,8 @@ function SourceCostChart({
     estimatedCostUsd: number | null;
     partialEstimatedCostUsd: number;
     modelCalls: number;
+    transactionRows: number;
+    unpricedRows: number;
   }>;
   localize: ReturnType<typeof useLocalize>;
 }) {
@@ -89,7 +91,7 @@ function SourceCostChart({
       label: `${row.moduleCode} · ${row.actionCode}`,
       knownCost: row.estimatedCostUsd ?? row.partialEstimatedCostUsd,
     }))
-    .filter((row) => row.knownCost > 0 || row.modelCalls > 0)
+    .filter((row) => row.transactionRows > 0 || row.modelCalls > 0)
     .sort((a, b) => b.knownCost - a.knownCost)
     .slice(0, 10);
   const maxCost = Math.max(0, ...chartRows.map((row) => row.knownCost));
@@ -132,6 +134,8 @@ function SourceCostChart({
                   : formatUsd(row.estimatedCostUsd, localize('com_ui_usage_unknown'))}
                 <span className="text-text-secondary ml-2 text-xs">
                   {localize('com_ui_usage_model_calls')}: {row.modelCalls}
+                  {row.unpricedRows > 0 &&
+                    ` · ${localize('com_ui_usage_unpriced_rows')}: ${row.unpricedRows}`}
                 </span>
               </span>
             </li>
@@ -508,12 +512,9 @@ export default function AdminUsage() {
   function onReportTabKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    const nextTab =
-      event.key === 'Home' || (event.key === 'ArrowLeft' && activeTab === 'browser')
-        ? 'overview'
-        : event.key === 'End' || (event.key === 'ArrowRight' && activeTab === 'overview')
-          ? 'browser'
-          : activeTab;
+    let nextTab: 'overview' | 'browser' = activeTab === 'overview' ? 'browser' : 'overview';
+    if (event.key === 'Home') nextTab = 'overview';
+    if (event.key === 'End') nextTab = 'browser';
     setActiveTab(nextTab);
     (nextTab === 'overview' ? overviewTabRef : browserTabRef).current?.focus();
   }
@@ -1023,7 +1024,9 @@ export default function AdminUsage() {
                           <td className="px-3 py-2 text-right">{source.modelCalls}</td>
                           <td className="px-3 py-2 text-right whitespace-nowrap">
                             {formatUsd(
-                              source.estimatedCostUsd != null && source.modelCalls > 0
+                              source.estimatedCostUsd != null &&
+                                source.modelCalls > 0 &&
+                                source.transactionRowsWithoutCallId === 0
                                 ? source.estimatedCostUsd / source.modelCalls
                                 : null,
                               localize('com_ui_usage_unknown'),

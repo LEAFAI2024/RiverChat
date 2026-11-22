@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type {
   AdminUsageDay,
   AdminUsageSnapshot,
@@ -7,23 +7,20 @@ import type {
   AdminUsageModelCall,
   AdminUsageModelCallJob,
 } from 'librechat-data-provider';
-import type { AdminBrowserPayloadUsageSnapshot } from '~/data-provider/Admin';
 import type { ButtonHTMLAttributes, InputHTMLAttributes, LabelHTMLAttributes } from 'react';
+import type { AdminBrowserPayloadUsageSnapshot } from '~/data-provider/Admin';
+import { validateAdminUsageSnapshot } from '../../../data-provider/Admin/usage';
 import AdminUsage from '../Usage';
 
 const mockUseAdminUsage = jest.fn();
 const mockUseAdminUsageProjects = jest.fn();
 const mockUseAdminBrowserPayloadUsage = jest.fn();
 
-jest.mock(
-  '~/data-provider/Admin',
-  () => ({
-    useAdminUsage: (...args: unknown[]) => mockUseAdminUsage(...args),
-    useAdminUsageProjects: (...args: unknown[]) => mockUseAdminUsageProjects(...args),
-    useAdminBrowserPayloadUsage: (...args: unknown[]) => mockUseAdminBrowserPayloadUsage(...args),
-  }),
-  { virtual: true },
-);
+jest.mock('~/data-provider/Admin', () => ({
+  useAdminUsage: (...args: unknown[]) => mockUseAdminUsage(...args),
+  useAdminUsageProjects: (...args: unknown[]) => mockUseAdminUsageProjects(...args),
+  useAdminBrowserPayloadUsage: (...args: unknown[]) => mockUseAdminBrowserPayloadUsage(...args),
+}));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, variables?: Record<string, string | number>) =>
     variables?.[0] == null ? key : `${key}:${variables[0]}`,
@@ -379,6 +376,53 @@ describe('AdminUsage', () => {
     expect(mockUseAdminUsage.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 
+  it('does not divide priced legacy cost by only the identified model calls', () => {
+    const snapshot = createSnapshot();
+    snapshot.breakdowns.sourceBreakdowns[0].transactionRowsWithoutCallId = 1;
+    snapshot.breakdowns.sourceBreakdowns[0].estimatedCostUsd = 0.03;
+    snapshot.breakdowns.sourceBreakdowns[0].partialEstimatedCostUsd = 0.03;
+    mockResult({ data: snapshot });
+    render(<AdminUsage />);
+    const table = screen.getByRole('region', { name: 'com_ui_usage_source_costs_table' });
+    const row = within(table).getByRole('row', { name: /agent.general agent.respond/ });
+    expect(within(row).getByText('com_ui_usage_unknown')).toBeInTheDocument();
+  });
+
+  it('keeps unpriced source transactions visible even without model-call IDs', () => {
+    const snapshot = createSnapshot();
+    Object.assign(snapshot.breakdowns.sourceBreakdowns[0], {
+      estimatedCostUsd: null,
+      partialEstimatedCostUsd: 0,
+      modelCalls: 0,
+      unpricedRows: 2,
+      transactionRowsWithoutCallId: 2,
+      unpricedRowsWithoutCallId: 2,
+    });
+    mockResult({ data: snapshot });
+    render(<AdminUsage />);
+    const chart = screen.getByRole('region', { name: 'com_ui_usage_source_chart_title' });
+    expect(within(chart).getByText('agent.general · agent.respond')).toBeInTheDocument();
+    expect(within(chart).queryByText('com_ui_usage_no_recorded_usage')).not.toBeInTheDocument();
+    expect(within(chart).getByText(/com_ui_usage_unpriced_rows: 2/)).toBeInTheDocument();
+  });
+
+  it('cycles report tabs with arrow keys and supports Home and End', () => {
+    mockResult({ data: createSnapshot() });
+    render(<AdminUsage />);
+    const overview = screen.getByRole('tab', { name: 'com_ui_usage_title' });
+    const browser = screen.getByRole('tab', { name: 'com_ui_browser_payload_title' });
+    overview.focus();
+    fireEvent.keyDown(overview, { key: 'ArrowLeft' });
+    expect(browser).toHaveFocus();
+    expect(browser).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(browser, { key: 'ArrowRight' });
+    expect(overview).toHaveFocus();
+    fireEvent.keyDown(overview, { key: 'End' });
+    expect(browser).toHaveFocus();
+    fireEvent.keyDown(browser, { key: 'Home' });
+    expect(overview).toHaveFocus();
+  });
+
   it('shows project names and leaves unknown daily cost dates as chart gaps', () => {
     const snapshot = createSnapshot();
     const today = new Date();
@@ -449,6 +493,10 @@ describe('AdminUsage', () => {
     expect(
       screen.getAllByText(/com_ui_usage_unknown \(com_ui_usage_partial:/).length,
     ).toBeGreaterThan(0);
+    expect(validateAdminUsageSnapshot(snapshot)).toMatchObject({
+      estimatedCostUsd: null,
+      partialEstimatedCostUsd: 0.025,
+    });
   });
 
   it('opens conflicting-job details with explicit identity and conflict filters', () => {
