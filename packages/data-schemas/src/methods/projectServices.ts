@@ -51,6 +51,36 @@ export class ProjectServicesError extends Error {
   }
 }
 
+function isSafeFilexRootPath(path: string): boolean {
+  if (
+    path.length > 1024 ||
+    path.startsWith('/') ||
+    path.startsWith('//') ||
+    path.includes('//') ||
+    path.includes('\\') ||
+    /[\u0000-\u001f\u007f]/.test(path)
+  )
+    return false;
+  try {
+    return path.split('/').every((segment) => {
+      let decoded = segment;
+      for (let depth = 0; depth < 5; depth++) {
+        if (decoded === '.' || decoded === '..' || /[\\/]/.test(decoded)) return false;
+        if (/[\u0000-\u001f\u007f]/.test(decoded)) return false;
+        if (!/%[\da-f]{2}/i.test(decoded)) return true;
+        const next = decoded.replace(/(?:%[\da-f]{2})+/gi, (encoded) =>
+          decodeURIComponent(encoded),
+        );
+        if (next === decoded) return true;
+        decoded = next;
+      }
+      return false;
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** Stores project service switches independently from user roles and FileX identities. */
 export class ProjectServicesStore {
   constructor(private readonly pool: ProjectServicePool) {}
@@ -226,10 +256,14 @@ export class ProjectServicesStore {
     groupId: string;
     resource: ProjectFilexResourceInput;
     actorUserId: string;
+    validateEffectiveResources?: (resources: ProjectFilexResource[]) => void | Promise<void>;
   }): Promise<ProjectFilexSetting> {
     this.assertIdentifier(input.tenantId);
     this.assertIdentifier(input.groupId);
     this.assertIdentifier(input.actorUserId);
+    const validateEffectiveResources = input.validateEffectiveResources;
+    if (typeof validateEffectiveResources !== 'function')
+      throw new ProjectServicesError('PROJECT_SERVICE_RESOURCE_INVALID');
     const { serverUrl, realm, rootPath, displayName } = input.resource;
     if (
       !/^[1-9]\d{0,15}$/.test(input.groupId) ||
@@ -264,19 +298,7 @@ export class ProjectServicesStore {
       !/^[^:/\\]+$/.test(storage) ||
       root === undefined ||
       extra !== undefined ||
-      root.length > 1024 ||
-      root.startsWith('/') ||
-      root.includes('//') ||
-      root.includes('\\') ||
-      /[\u0000-\u001f\u007f]/.test(root) ||
-      root.split('/').some((part) => {
-        try {
-          const decoded = decodeURIComponent(part);
-          return decoded === '.' || decoded === '..' || /[\\/\u0000-\u001f\u007f]/.test(decoded);
-        } catch {
-          return true;
-        }
-      })
+      !isSafeFilexRootPath(root)
     )
       throw new ProjectServicesError('PROJECT_SERVICE_RESOURCE_INVALID');
 
@@ -284,8 +306,8 @@ export class ProjectServicesStore {
     try {
       await client.query('BEGIN');
       await client.query(
-        `SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2, 0))`,
-        [input.tenantId, input.groupId],
+        `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+        [JSON.stringify(['leaf.project-services.filex-resource', input.tenantId])],
       );
       const project = await client.query<{ present: boolean }>(
         `SELECT EXISTS (
@@ -298,12 +320,16 @@ export class ProjectServicesStore {
       if (project.rows[0]?.present !== true)
         throw new ProjectServicesError('PROJECT_SERVICE_PROJECT_NOT_FOUND');
 
-      const current = await client.query<{ service_config: ProjectFilexResource | null }>(
-        `SELECT service_config FROM leaf_foundation.project_services
-         WHERE tenant_id=$1 AND group_id=$2 AND service_key='filex' FOR UPDATE`,
-        [input.tenantId, input.groupId],
+      const current = await client.query<{
+        group_id: string;
+        service_config: ProjectFilexResource | null;
+      }>(
+        `SELECT group_id,service_config FROM leaf_foundation.project_services
+         WHERE tenant_id=$1 AND service_key='filex' FOR UPDATE`,
+        [input.tenantId],
       );
-      const previous = current.rows[0]?.service_config ?? null;
+      const previous =
+        current.rows.find((row) => row.group_id === input.groupId)?.service_config ?? null;
       const revision = previous ? previous.revision + 1 : 1;
       if (!Number.isSafeInteger(revision) || revision < 1)
         throw new ProjectServicesError('PROJECT_SERVICE_RECORD_INVALID');
@@ -317,6 +343,15 @@ export class ProjectServicesStore {
         rootPath,
         displayName,
       };
+      await validateEffectiveResources([
+        ...current.rows
+          .flatMap((row) =>
+            row.group_id !== input.groupId && row.service_config !== null
+              ? [row.service_config]
+              : [],
+          ),
+        resource,
+      ]);
       const result = await client.query<{
         enabled: boolean;
         updated_by_user_id: string;

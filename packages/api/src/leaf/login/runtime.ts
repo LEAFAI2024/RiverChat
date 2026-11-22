@@ -185,6 +185,7 @@ import { createWorkHandoffServiceResolver } from '../handoff/runtime';
 import { LeafWorkCategoryCatalog } from '../work-categories/catalog';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
+import { validateEffectiveFilexResources } from './filexResources';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { LeafLoginBridge, leafSessionTtlFromEnv } from './bridge';
 import { HttpLeafLoginAuthorityClient } from './authority-client';
@@ -1621,7 +1622,16 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           }
           return projectServices.setFilexEnabled(input);
         },
-        setFilexResource: (input) => projectServices.setFilexResource(input),
+        setFilexResource: async (input) => {
+          const filex = configSchema.shape.filex.parse(
+            (await options.getFilexRuntimeConfig?.())?.config?.filex,
+          );
+          return projectServices.setFilexResource({
+            ...input,
+            validateEffectiveResources: (managedResources) =>
+              validateEffectiveFilexResources(filex, input.tenantId, managedResources),
+          });
+        },
       },
       accessStore: new WhatsAppAccessStore(pool),
       listEnrollments: (tenantId) => whatsapp.listEnrollments(tenantId),
