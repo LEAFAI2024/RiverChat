@@ -395,8 +395,6 @@ function ContactsWorkspace({ userId }: { userId: string }) {
   const [scope, setScope] = useState<'personal' | 'riverchat' | 'community'>('personal');
   const [personalSource, setPersonalSource] = useState<'saved' | 'whatsapp'>('saved');
   const [riverChatSource, setRiverChatSource] = useState<'assistants' | 'whatsapp'>('assistants');
-  const selectedNavigationClass =
-    "relative after:absolute after:inset-x-3 after:bottom-0 after:content-[''] after:border-b-2 after:border-status-info bg-status-info-subtle text-status-info";
   const renderHeader = (accountPicker?: ReactNode, sourcePicker?: ReactNode) => (
     <header className="border-border-light flex shrink-0 flex-col gap-3 border-b p-3">
       <div className="flex min-w-0 items-center gap-3">
@@ -414,24 +412,24 @@ function ContactsWorkspace({ userId }: { userId: string }) {
           className="flex min-w-0 flex-1 snap-x snap-proximity gap-2 overflow-x-auto whitespace-nowrap pb-1"
         >
           <Button
-            variant={scope === 'personal' ? 'secondary' : 'outline'}
-            className={`${scope === 'personal' ? selectedNavigationClass : ''} shrink-0 snap-start`}
+            variant="chip-toggle"
+            className="shrink-0 snap-start"
             aria-pressed={scope === 'personal'}
             onClick={() => setScope('personal')}
           >
             {localize('com_ui_contacts_personal')}
           </Button>
           <Button
-            variant={scope === 'riverchat' ? 'secondary' : 'outline'}
-            className={`${scope === 'riverchat' ? selectedNavigationClass : ''} shrink-0 snap-start`}
+            variant="chip-toggle"
+            className="shrink-0 snap-start"
             aria-pressed={scope === 'riverchat'}
             onClick={() => setScope('riverchat')}
           >
             {localize('com_ui_contacts_riverchat')}
           </Button>
           <Button
-            variant={scope === 'community' ? 'secondary' : 'outline'}
-            className={`${scope === 'community' ? selectedNavigationClass : ''} shrink-0 snap-start`}
+            variant="chip-toggle"
+            className="shrink-0 snap-start"
             aria-pressed={scope === 'community'}
             onClick={() => setScope('community')}
           >
@@ -458,16 +456,16 @@ function ContactsWorkspace({ userId }: { userId: string }) {
       className="flex min-w-0 snap-x snap-proximity gap-2 overflow-x-auto whitespace-nowrap pb-1"
     >
       <Button
-        variant={personalSource === 'saved' ? 'secondary' : 'outline'}
-        className={`${personalSource === 'saved' ? selectedNavigationClass : ''} shrink-0 snap-start`}
+        variant="chip-toggle"
+        className="shrink-0 snap-start"
         aria-pressed={personalSource === 'saved'}
         onClick={() => setPersonalSource('saved')}
       >
         {localize('com_ui_contacts_personal_saved')}
       </Button>
       <Button
-        variant={personalSource === 'whatsapp' ? 'secondary' : 'outline'}
-        className={`${personalSource === 'whatsapp' ? selectedNavigationClass : ''} shrink-0 snap-start`}
+        variant="chip-toggle"
+        className="shrink-0 snap-start"
         aria-pressed={personalSource === 'whatsapp'}
         onClick={() => setPersonalSource('whatsapp')}
       >
@@ -481,16 +479,16 @@ function ContactsWorkspace({ userId }: { userId: string }) {
       className="flex min-w-0 snap-x snap-proximity gap-2 overflow-x-auto whitespace-nowrap pb-1"
     >
       <Button
-        variant={riverChatSource === 'assistants' ? 'secondary' : 'outline'}
-        className={`${riverChatSource === 'assistants' ? selectedNavigationClass : ''} shrink-0 snap-start`}
+        variant="chip-toggle"
+        className="shrink-0 snap-start"
         aria-pressed={riverChatSource === 'assistants'}
         onClick={() => setRiverChatSource('assistants')}
       >
         {localize('com_ui_contacts_riverchat_assistants')}
       </Button>
       <Button
-        variant={riverChatSource === 'whatsapp' ? 'secondary' : 'outline'}
-        className={`${riverChatSource === 'whatsapp' ? selectedNavigationClass : ''} shrink-0 snap-start`}
+        variant="chip-toggle"
+        className="shrink-0 snap-start"
         aria-pressed={riverChatSource === 'whatsapp'}
         onClick={() => setRiverChatSource('whatsapp')}
       >

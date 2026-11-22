@@ -13,7 +13,11 @@ const avatarSchema: z.ZodType<WhatsAppAvatar> = z
       .regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/)
       .optional(),
     errorCode: z
-      .enum(['WHATSAPP_AVATAR_JID_UNSUPPORTED', 'WHATSAPP_AVATAR_PROFILE_PICTURE_MISSING'])
+      .enum([
+        'WHATSAPP_AVATAR_JID_UNSUPPORTED',
+        'WHATSAPP_AVATAR_PROFILE_PICTURE_MISSING',
+        'WHATSAPP_AVATAR_CONTACT_UNAVAILABLE',
+      ])
       .optional(),
   })
   .strict();
@@ -111,9 +115,11 @@ export function useWhatsAppAvatars(
     };
   }, [scope.queryClient, userId, scope.session.generation, accountId, readable]);
   return {
-    data: readable && !error ? data : undefined,
-    unsupported: readable && !error ? unsupported : undefined,
-    noProfilePicture: readable && !error ? noProfilePicture : undefined,
+    // A failed batch must not discard already-authorized avatar results from
+    // other batches. The server still enforces account ownership per request.
+    data: readable ? data : undefined,
+    unsupported: readable ? unsupported : undefined,
+    noProfilePicture: readable ? noProfilePicture : undefined,
     error: readable ? error : null,
     isLoading: readable && queries.some((query) => query.isLoading),
     refetch: () => Promise.all(queries.map((query) => query.refetch())),

@@ -159,6 +159,28 @@ export function readWhatsAppContactNames(
   return result;
 }
 
+/** Returns only JIDs present in this account's own local contacts table. */
+export function readWhatsAppContactIds(path: string, ids: readonly string[]): Set<string> {
+  const requested = [...new Set(ids.filter((id) => whatsappContactId.safeParse(id).success))];
+  if (requested.length === 0) return new Set();
+  return withWhatsAppContactsSource(path, (database) => {
+    requireColumns(database, 'contacts', ['jid']);
+    const found = new Set<string>();
+    for (let offset = 0; offset < requested.length; offset += pageSize) {
+      const batch = requested.slice(offset, offset + pageSize);
+      const rows = database
+        .prepare(`SELECT jid FROM contacts WHERE jid IN (${batch.map(() => '?').join(',')})`)
+        .all(...batch);
+      for (const row of rows) {
+        if (typeof row.jid !== 'string' || !whatsappContactId.safeParse(row.jid).success)
+          throw new FoundationError('WHATSAPP_CONTACT_SOURCE_INVALID');
+        found.add(row.jid);
+      }
+    }
+    return found;
+  });
+}
+
 export function withWhatsAppContactsSource<T>(
   path: string,
   read: (database: DatabaseSync) => T,

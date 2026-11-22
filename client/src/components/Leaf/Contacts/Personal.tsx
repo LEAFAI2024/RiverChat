@@ -281,6 +281,7 @@ export default function PersonalContacts({ userId }: { userId: string }) {
   const [editor, setEditor] = useState<'new' | PersonalContact | null>(null);
   const [actionError, setActionError] = useState(false);
   const detailHeading = useRef<HTMLHeadingElement>(null);
+  const contactRows = useRef(new Map<string, HTMLButtonElement>());
   const contacts = usePersonalContacts(userId, search);
   const create = useCreatePersonalContact(userId);
   const duplicateCheck = useCheckPersonalContactDuplicates(userId);
@@ -291,9 +292,6 @@ export default function PersonalContacts({ userId }: { userId: string }) {
     [contacts.items, source],
   );
   const selected = items.find((item) => item.id === selectedId);
-  useEffect(() => {
-    if (selected) detailHeading.current?.focus();
-  }, [selected?.id]);
   const saving =
     create.isLoading || update.isLoading || remove.isLoading || duplicateCheck.isLoading;
   const save = async (profile: Profile): Promise<boolean> => {
@@ -426,6 +424,10 @@ export default function PersonalContacts({ userId }: { userId: string }) {
             {items.map((contact) => (
               <li key={contact.id}>
                 <Button
+                  ref={(node) => {
+                    if (node) contactRows.current.set(contact.id, node);
+                    else contactRows.current.delete(contact.id);
+                  }}
                   variant={selectedId === contact.id ? 'secondary' : 'row-action'}
                   size="row"
                   className="w-full justify-start text-left whitespace-normal"
@@ -433,6 +435,7 @@ export default function PersonalContacts({ userId }: { userId: string }) {
                   onClick={() => {
                     contacts.assertCurrent();
                     setSelectedId(contact.id);
+                    window.requestAnimationFrame(() => detailHeading.current?.focus());
                   }}
                 >
                   <UserRound aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
@@ -477,7 +480,13 @@ export default function PersonalContacts({ userId }: { userId: string }) {
         >
           {selected ? (
             <>
-              <Button variant="ghost" onClick={() => setSelectedId('')}>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  setSelectedId('');
+                  window.requestAnimationFrame(() => contactRows.current.get(selected.id)?.focus());
+                }}
+              >
                 {localize('com_ui_contacts_back')}
               </Button>
               <div className="flex flex-wrap items-start justify-between gap-3">

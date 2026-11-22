@@ -30,7 +30,11 @@ import {
   type WhatsAppSourceBatchValidationIssue,
 } from './store';
 import { normalizeWhatsAppChatSearch, normalizeWhatsAppMessageQuery, WhatsAppStore } from './store';
-import { normalizeWhatsAppContactQuery, readWhatsAppContacts } from './contacts';
+import {
+  normalizeWhatsAppContactQuery,
+  readWhatsAppContactIds,
+  readWhatsAppContacts,
+} from './contacts';
 import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
 import { parseWhatsAppBindings, ownedWhatsAppBinding } from './bindings';
 import { FoundationError } from '../foundation/types';
@@ -748,8 +752,24 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
       const { owner, binding } = await account(req);
       if (input.data.chatIds.some((id) => id !== id.trim() || id.includes('\0')))
         throw new FoundationError('WHATSAPP_AVATAR_INPUT_INVALID');
-      await store.assertCapturedChats(owner, binding.accountId, input.data.chatIds);
-      return { items: await readWhatsAppAvatars(options.avatars, binding, input.data.chatIds) };
+      const captured = await store.capturedChatIds(owner, binding.accountId, input.data.chatIds);
+      const contactCandidates = input.data.chatIds.filter((id) => !captured.has(id));
+      const contacts = readWhatsAppContactIds(binding.storePath, contactCandidates);
+      const allowed = new Set([...captured, ...contacts]);
+      const readableIds = input.data.chatIds.filter((id) => allowed.has(id));
+      const readable = readableIds.length
+        ? await readWhatsAppAvatars(options.avatars, binding, readableIds)
+        : [];
+      const byId = new Map(readable.map((item) => [item.chatId, item]));
+      return {
+        items: input.data.chatIds.map(
+          (chatId) =>
+            byId.get(chatId) ?? {
+              chatId,
+              errorCode: 'WHATSAPP_AVATAR_CONTACT_UNAVAILABLE' as const,
+            },
+        ),
+      };
     }),
   );
   router.post(

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Input } from '@librechat/client';
 import { PermissionBits } from 'librechat-data-provider';
@@ -13,6 +13,7 @@ export default function RiverChatAssistants() {
   const [search, setSearch] = useState('');
   const [selectedAgentId, setSelectedAgentId] = useState<string>();
   const selectedHeading = useRef<HTMLHeadingElement>(null);
+  const agentRows = useRef(new Map<string, HTMLButtonElement>());
   const query = useListAgentsQuery({ requiredPermission: PermissionBits.VIEW });
   const selectedAgent = query.data?.data.find((agent) => agent.id === selectedAgentId);
   const items = useMemo(() => {
@@ -25,7 +26,6 @@ export default function RiverChatAssistants() {
       ) ?? []
     );
   }, [query.data, search]);
-  useEffect(() => selectedHeading.current?.focus(), [selectedAgent?.id]);
   const openAssistant = (agentId: string) =>
     navigate(`/c/new?agent_id=${encodeURIComponent(agentId)}`);
   return (
@@ -77,11 +77,18 @@ export default function RiverChatAssistants() {
             {items.map((agent) => (
               <li key={agent.id}>
                 <Button
+                  ref={(node) => {
+                    if (node) agentRows.current.set(agent.id, node);
+                    else agentRows.current.delete(agent.id);
+                  }}
                   variant={agent.id === selectedAgent?.id ? 'secondary' : 'row-action'}
                   size="row"
                   className="w-full justify-start text-left whitespace-normal"
                   aria-pressed={agent.id === selectedAgent?.id}
-                  onClick={() => setSelectedAgentId(agent.id)}
+                  onClick={() => {
+                    setSelectedAgentId(agent.id);
+                    window.requestAnimationFrame(() => selectedHeading.current?.focus());
+                  }}
                 >
                   {getAgentAvatarUrl(agent) ? (
                     renderAgentAvatar(agent, { size: 'xs', showBorder: false })
@@ -111,7 +118,13 @@ export default function RiverChatAssistants() {
             aria-labelledby="contacts-assistant-detail-title"
             className="border-border-light min-w-0 space-y-5 border-t p-4 sm:p-6"
           >
-            <Button variant="ghost" onClick={() => setSelectedAgentId(undefined)}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setSelectedAgentId(undefined);
+                window.requestAnimationFrame(() => agentRows.current.get(selectedAgent.id)?.focus());
+              }}
+            >
               <ArrowLeft aria-hidden="true" className="size-4" />
               {localize('com_ui_contacts_assistant_back')}
             </Button>

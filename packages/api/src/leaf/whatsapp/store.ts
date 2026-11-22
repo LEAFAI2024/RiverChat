@@ -568,6 +568,15 @@ export class WhatsAppStore {
     id: string,
     chatIds: readonly string[],
   ): Promise<void> {
+    const found = await this.capturedChatIds(owner, id, chatIds);
+    if (found.size !== chatIds.length) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+  }
+
+  async capturedChatIds(
+    owner: WhatsAppOwner,
+    id: string,
+    chatIds: readonly string[],
+  ): Promise<Set<string>> {
     const values = [
       ...scopeValues(owner, id),
       chatIds.map((chatId) => validate(idSchema, chatId, 'WHATSAPP_INVALID_CHAT_ID')),
@@ -578,7 +587,7 @@ export class WhatsAppStore {
          AND c.chat_id=ANY($4::text[])`,
       values,
     );
-    if (result.rows.length !== chatIds.length) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+    return new Set(result.rows.map((row) => row.chat_id));
   }
 
   private async transaction<T>(
