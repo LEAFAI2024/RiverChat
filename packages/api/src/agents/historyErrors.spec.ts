@@ -1,5 +1,5 @@
-import { selectModelHistory } from './historyErrors';
 import { formatAgentMessages, formatMessage } from '@librechat/agents';
+import { selectModelHistory } from './historyErrors';
 
 it('omits failed assistant responses only after preserving conversation ordering', () => {
   const messages = [
@@ -19,6 +19,23 @@ it('omits failed assistant responses only after preserving conversation ordering
 it('retains user messages even if they have an error flag', () => {
   const messages = [{ id: 'user', isCreatedByUser: true, error: true }];
   expect(selectModelHistory(messages)).toEqual(messages);
+});
+
+it('keeps OpenIM send status rows out of future model input', () => {
+  const messages = [
+    { messageId: 'user-1', isCreatedByUser: true, text: 'Send the message' },
+    {
+      messageId: 'dm:status',
+      isCreatedByUser: false,
+      text: 'OpenIM accepted the message for sending.',
+      socialDelivery: { kind: 'openim', state: 'accepted' },
+    },
+    { messageId: 'assistant-1', isCreatedByUser: false, text: 'Next answer' },
+  ];
+  expect(selectModelHistory(messages).map((message) => message.messageId)).toEqual([
+    'user-1',
+    'assistant-1',
+  ]);
 });
 
 it('keeps failed assistant error text out of the SDK model input', () => {

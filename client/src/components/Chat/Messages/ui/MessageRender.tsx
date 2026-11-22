@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, memo, useRef } from 'react';
 import { useRecoilValue } from 'recoil';
 import { Button } from '@librechat/client';
+import { AlertCircle, CheckCircle2, Clock3, XCircle } from 'lucide-react';
 import type { TMessage } from 'librechat-data-provider';
 import type { TMessageProps, TMessageIcon, TMessageChatContext } from '~/common';
 import {
@@ -9,8 +10,10 @@ import {
   getMessageAriaLabel,
   areMessageFieldsEqual,
   getHeaderPrefixForScreenReader,
+  getOpenIMDeliveryState,
 } from '~/utils';
 import { revealOnRowHoverClasses, messageFooterClasses } from '~/components/Chat/Messages/styles';
+import MessageRow, { getMessageRowWidthClass } from '~/components/Chat/Messages/ui/MessageRow';
 import PreviewReferenceLoader from '~/components/Chat/Selection/PreviewReferenceLoader';
 import { parseWakeupMessage } from '~/components/Chat/Messages/Content/Parts/wakeup';
 import Elapsed, { shouldShowElapsed } from '~/components/Chat/Messages/Elapsed';
@@ -20,7 +23,6 @@ import { useLocalize, useMessageActions, useContentMetadata } from '~/hooks';
 import SiblingSwitch from '~/components/Chat/Messages/SiblingSwitch';
 import { PrivateText } from '~/components/Chat/Messages/PrivateText';
 import HoverButtons from '~/components/Chat/Messages/HoverButtons';
-import MessageRow from '~/components/Chat/Messages/ui/MessageRow';
 import MessageIcon from '~/components/Chat/Messages/MessageIcon';
 import Wakeup from '~/components/Chat/Messages/Content/Wakeup';
 import { useWorkSelection } from '../../Selection/context';
@@ -158,6 +160,39 @@ const MessageRender = memo(function MessageRender({
     }),
     [messageId, conversation?.conversationId, isSubmitting, isLatestMessage],
   );
+
+  const deliveryState = getOpenIMDeliveryState(msg);
+  if (deliveryState != null && msg) {
+    const labels = {
+      pending: 'com_ui_openim_dm_sending',
+      accepted: 'com_ui_openim_dm_sent',
+      failed: 'com_ui_openim_dm_not_sent',
+      unknown: 'com_ui_openim_dm_unconfirmed',
+    } as const;
+    const StatusIcon = {
+      pending: Clock3,
+      accepted: CheckCircle2,
+      failed: XCircle,
+      unknown: AlertCircle,
+    }[deliveryState];
+
+    return (
+      <div
+        id={msg.messageId}
+        role="status"
+        aria-live="polite"
+        className={cn(
+          'message-render text-text-secondary mx-auto flex min-w-0 justify-end text-xs',
+          getMessageRowWidthClass(),
+        )}
+      >
+        <span className="flex items-center gap-1.5 pr-1">
+          <StatusIcon className="size-3.5 shrink-0" aria-hidden="true" />
+          {localize(labels[deliveryState])}
+        </span>
+      </div>
+    );
+  }
 
   if (!msg) {
     return null;

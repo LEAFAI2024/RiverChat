@@ -120,6 +120,7 @@ function renderMessage(
   dispatch?: TMessage,
   isCreatedByUser = true,
   socialSource?: TMessage['socialSource'],
+  messageOverrides?: Partial<TMessage>,
 ) {
   const queryClient = new QueryClient();
   queryClient.setQueryData(
@@ -143,6 +144,7 @@ function renderMessage(
     isUserSubmitted: submitted,
     socialSource,
     text,
+    ...messageOverrides,
   } as unknown as TMessage;
   const row = <MessageRender message={message} chatContext={chatContext} currentEditId={null} />;
   const sharedReply: TMessage = {
@@ -178,6 +180,43 @@ function renderMessage(
 }
 
 describe('MessageRender wake-up rows', () => {
+  it.each([
+    ['pending', 'com_ui_openim_dm_sending'],
+    ['accepted', 'com_ui_openim_dm_sent'],
+    ['failed', 'com_ui_openim_dm_not_sent'],
+    ['unknown', 'com_ui_openim_dm_unconfirmed'],
+  ] as const)('renders OpenIM %s as a compact inline status', (state, label) => {
+    renderMessage('OpenIM status', 'agent_lia', false, false, undefined, false, undefined, {
+      messageId: `dm:${'a'.repeat(64)}`,
+      parentMessageId: 'wake',
+      sender: 'OpenIM',
+      socialDelivery: {
+        kind: 'openim',
+        state,
+        parentMessageId: 'wake',
+        senderAgentId: 'agent_master_private',
+        recipientAgentId: 'agent_staff_private',
+      },
+    });
+
+    expect(screen.getByRole('status')).toHaveTextContent(label);
+    expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('message-content')).not.toBeInTheDocument();
+    expect(screen.queryByText(/agent_(master|staff)_private/)).not.toBeInTheDocument();
+  });
+
+  it('does not fold an ordinary OpenIM-authored message into a status row', () => {
+    renderMessage('ordinary content', 'agent_lia', false, false, undefined, false, undefined, {
+      messageId: `dm:${'b'.repeat(64)}`,
+      parentMessageId: 'wake',
+      sender: 'OpenIM',
+    });
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Lia$/ })).toBeInTheDocument();
+    expect(screen.getByTestId('message-content')).toBeInTheDocument();
+  });
+
   it('shows the originating agent name without exposing its ID', () => {
     renderMessage('hello', 'agent_lia', false, false, undefined, true, {
       kind: 'openim',

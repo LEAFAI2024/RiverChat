@@ -14,6 +14,16 @@ export type SubagentTaskControlAction =
   | 'cancel'
   | 'cancel_message';
 
+export type SocialDeliveryState = 'pending' | 'accepted' | 'failed' | 'unknown';
+
+export type SocialDelivery = {
+  kind: 'openim';
+  state: SocialDeliveryState;
+  parentMessageId: string;
+  senderAgentId: string;
+  recipientAgentId: string;
+};
+
 export type SubagentTaskControlReceiptStatus =
   | 'reserved'
   | 'accepted'
@@ -59,6 +69,7 @@ export interface IMessage extends Document {
   summaryTokenCount?: number;
   sender?: string;
   socialSource?: { kind: 'openim'; agentId: string; agentName: string };
+  socialDelivery?: SocialDelivery;
   text?: string;
   summary?: string;
   /** Authenticated ciphertext, available only through the owner-view read. */

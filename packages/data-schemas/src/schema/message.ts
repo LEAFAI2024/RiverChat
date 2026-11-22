@@ -64,6 +64,23 @@ const messageSchema: Schema<IMessage> = new Schema(
       default: undefined,
       immutable: true,
     },
+    socialDelivery: {
+      type: new Schema(
+        {
+          kind: { type: String, enum: ['openim'], required: true },
+          state: {
+            type: String,
+            enum: ['pending', 'accepted', 'failed', 'unknown'],
+            required: true,
+          },
+          parentMessageId: { type: String, required: true },
+          senderAgentId: { type: String, required: true },
+          recipientAgentId: { type: String, required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     text: {
       type: String,
       meiliIndex: true,

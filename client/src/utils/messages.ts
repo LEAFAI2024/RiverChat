@@ -680,6 +680,11 @@ export function areMessageFieldsEqual(
     prevMsg.socialSource?.kind === nextMsg.socialSource?.kind &&
     prevMsg.socialSource?.agentId === nextMsg.socialSource?.agentId &&
     prevMsg.socialSource?.agentName === nextMsg.socialSource?.agentName &&
+    prevMsg.socialDelivery?.kind === nextMsg.socialDelivery?.kind &&
+    prevMsg.socialDelivery?.state === nextMsg.socialDelivery?.state &&
+    prevMsg.socialDelivery?.parentMessageId === nextMsg.socialDelivery?.parentMessageId &&
+    prevMsg.socialDelivery?.senderAgentId === nextMsg.socialDelivery?.senderAgentId &&
+    prevMsg.socialDelivery?.recipientAgentId === nextMsg.socialDelivery?.recipientAgentId &&
     (prevMsg.children?.length ?? 0) === (nextMsg.children?.length ?? 0) &&
     prevMsg.content === nextMsg.content &&
     prevMsg.model === nextMsg.model &&
@@ -692,6 +697,42 @@ export function areMessageFieldsEqual(
     (prevMsg.alwaysAppliedSkills?.length ?? 0) === (nextMsg.alwaysAppliedSkills?.length ?? 0) &&
     (prevMsg.quotes?.length ?? 0) === (nextMsg.quotes?.length ?? 0)
   );
+}
+
+/** Returns a delivery state only for the server-owned OpenIM status row shape. */
+export function getOpenIMDeliveryState(
+  message?: Pick<
+    TMessage,
+    'messageId' | 'parentMessageId' | 'sender' | 'isCreatedByUser' | 'text' | 'socialDelivery'
+  > | null,
+): NonNullable<TMessage['socialDelivery']>['state'] | undefined {
+  if (
+    !message ||
+    message.isCreatedByUser ||
+    message.sender !== 'OpenIM' ||
+    typeof message.parentMessageId !== 'string' ||
+    !/^dm:[a-f0-9]{64}$/.test(message.messageId)
+  ) {
+    return undefined;
+  }
+
+  const delivery = message.socialDelivery;
+  if (
+    delivery?.kind === 'openim' &&
+    delivery.parentMessageId === message.parentMessageId &&
+    ['pending', 'accepted', 'failed', 'unknown'].includes(delivery.state)
+  ) {
+    return delivery.state;
+  }
+
+  if (
+    delivery == null &&
+    message.text === 'OpenIM accepted this message. Recipient receipt is not yet confirmed.'
+  ) {
+    return 'accepted';
+  }
+
+  return undefined;
 }
 
 type TailRelationProps = {

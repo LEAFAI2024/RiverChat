@@ -941,6 +941,15 @@ export const tMessageSchema = z.object({
   socialSource: z
     .object({ kind: z.literal('openim'), agentId: z.string().min(1), agentName: z.string().min(1) })
     .optional(),
+  socialDelivery: z
+    .object({
+      kind: z.literal('openim'),
+      state: z.enum(['pending', 'accepted', 'failed', 'unknown']),
+      parentMessageId: z.string().min(1),
+      senderAgentId: z.string().min(1),
+      recipientAgentId: z.string().min(1),
+    })
+    .optional(),
   text: z.string(),
   /** @deprecated */
   generation: z.string().nullable().optional(),

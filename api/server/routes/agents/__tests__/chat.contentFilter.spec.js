@@ -1,5 +1,8 @@
 const mockGetFiles = jest.fn();
 const mockCreateMessageFilterPii = jest.fn(() => (_req, _res, next) => next());
+const mockDirectMessageHandler = (_req, _res, next) => next();
+const mockModerateText = (_req, _res, next) => next();
+const mockBuildEndpointOption = (_req, _res, next) => next();
 const mockGetSafeErrorMetadata = jest.fn((error) => ({
   type: error instanceof Error ? 'Error' : 'UnknownError',
   ...(Number.isInteger(error?.response?.status) && { status: error.response.status }),
@@ -14,6 +17,8 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   createMessageFilterPii: mockCreateMessageFilterPii,
+  createDirectMessageHandler: jest.fn(() => mockDirectMessageHandler),
+  getConfiguredSocialTenantId: jest.fn(() => 'tenant-1'),
   generateCheckAccess: jest.fn(() => (_req, _res, next) => next()),
   skipAgentCheck: jest.fn(),
   applyResumeRequest: jest.fn(),
@@ -24,13 +29,22 @@ jest.mock('@librechat/api', () => ({
 }));
 
 jest.mock('~/server/middleware', () => ({
-  moderateText: (_req, _res, next) => next(),
+  moderateText: mockModerateText,
   validateConvoAccess: (_req, _res, next) => next(),
-  buildEndpointOption: (_req, _res, next) => next(),
+  buildEndpointOption: mockBuildEndpointOption,
   canAccessAgentFromBody: jest.fn(() => (_req, _res, next) => next()),
 }));
 
 jest.mock('~/server/middleware/validate/subagentThreadTurn', () => (_req, _res, next) => next());
+
+jest.mock('~/server/controllers/workspace', () => ({
+  installTools: (_req, _res, next) => next(),
+}));
+
+jest.mock('~/server/services/socialAgents', () => ({
+  sendOpenIMChatMessage: jest.fn(),
+  sendHubMessageFromSavedAgent: jest.fn(),
+}));
 
 jest.mock('~/server/services/Endpoints/agents', () => ({
   initializeClient: jest.fn(),
@@ -51,6 +65,19 @@ describe('agents chat content filtering', () => {
     expect(mockCreateMessageFilterPii.mock.calls[0][0]).toMatchObject({
       getFiles: mockGetFiles,
     });
+  });
+
+  it('keeps OpenIM DM ahead of external moderation and normal model setup', () => {
+    const router = require('../chat');
+    const handlers = router.stack.map((layer) => layer.handle);
+
+    expect(handlers.indexOf(mockDirectMessageHandler)).toBeGreaterThanOrEqual(0);
+    expect(handlers.indexOf(mockDirectMessageHandler)).toBeLessThan(
+      handlers.indexOf(mockModerateText),
+    );
+    expect(handlers.indexOf(mockModerateText)).toBeLessThan(
+      handlers.indexOf(mockBuildEndpointOption),
+    );
   });
 
   it('logs only bounded metadata when resume context restoration fails', async () => {

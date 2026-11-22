@@ -35,8 +35,8 @@ const {
   getRoleByName,
   getAgents,
   getMessages,
-  saveMessage,
   saveDirectMessageInput,
+  saveDirectMessageDeliveryStatus,
 } = require('~/models');
 const socialAgents = require('~/server/services/socialAgents');
 
@@ -113,7 +113,6 @@ router.use(
     getFiles,
   }),
 );
-router.use(moderateText);
 router.use(checkAgentAccess);
 router.use(checkAgentResourceAccess);
 router.use(validateConvoAccess);
@@ -142,8 +141,7 @@ router.use(
       ),
     send: socialAgents.sendOpenIMChatMessage,
     getMessages,
-    saveMessage,
-    reserveStatus: (context, message) => saveMessage(context, message, { insertOnly: true }),
+    saveStatus: (context, message) => saveDirectMessageDeliveryStatus(context, message),
     saveUserMessage: (req, message) =>
       savePrivateTextMessage(saveDirectMessageInput, req, { userId: req.user.id }, message, {
         insertOnly: true,
@@ -152,6 +150,9 @@ router.use(
       GenerationJobManager.claimGeneration(userId, key, key, conversationId, 2),
   }),
 );
+// #DM is a terminal transport command. Keep moderation on normal model turns,
+// but don't call an external moderation model before the one-way OpenIM send.
+router.use(moderateText);
 router.use(buildEndpointOption);
 if (process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true') {
   router.use((req, res, next) => {

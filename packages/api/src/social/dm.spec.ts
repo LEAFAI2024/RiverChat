@@ -7,8 +7,21 @@ const conversationId = 'cf121d42-0cf4-44c5-a1b7-96a752325cc2';
 function setup() {
   const send = jest.fn().mockResolvedValue({ serverMsgID: 'server-1', clientMsgID: 'client-1' });
   const getMessages = jest.fn().mockResolvedValue([]);
-  const saveMessage = jest.fn().mockImplementation(async (_ctx, message) => message);
+  const saveUserMessage = jest.fn().mockImplementation(async (_req, message) => message);
+  const statuses: Array<{ messageId?: string; socialDelivery?: { state?: string } }> = [];
+  const saveStatus = jest.fn().mockImplementation(async (_ctx, message) => {
+    const index = statuses.findIndex((status) => status.messageId === message.messageId);
+    if (index < 0) {
+      if (message.socialDelivery?.state !== 'pending') return undefined;
+      statuses.push(message);
+      return message;
+    }
+    if (statuses[index].socialDelivery?.state !== 'pending') return undefined;
+    statuses[index] = message;
+    return message;
+  });
   const authorize = jest.fn().mockResolvedValue(true);
+  const getAgentTenantId = jest.fn().mockResolvedValue('tenant-1');
   const claim = jest.fn().mockResolvedValue({ claimed: true });
   const initializeModel = jest.fn((_req, res) => res.sendStatus(204));
   const app = express();
@@ -30,18 +43,28 @@ function setup() {
       findAgentsByName: async () => [
         { id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' },
       ],
-      getAgentTenantId: async () => 'tenant-1',
+      getAgentTenantId,
       authorize,
       send,
       claim,
       getMessages,
-      saveMessage,
-      reserveStatus: (context, message) => saveMessage(context, message),
-      saveUserMessage: (req, message) => saveMessage({ userId: req.user?.id }, message),
+      saveStatus,
+      saveUserMessage,
     }),
   );
   app.post('/', initializeModel);
-  return { app, send, getMessages, saveMessage, authorize, claim, initializeModel };
+  return {
+    app,
+    send,
+    getMessages,
+    saveUserMessage,
+    saveStatus,
+    statuses,
+    authorize,
+    getAgentTenantId,
+    claim,
+    initializeModel,
+  };
 }
 const body = {
   generationProtocolVersion: 2,
@@ -68,7 +91,11 @@ it('sends literal body once, persists status, never initializes a model', async 
       text: 'Hello',
     }),
   );
-  expect(s.saveMessage).toHaveBeenCalledTimes(3);
+  expect(s.saveUserMessage).toHaveBeenCalledTimes(1);
+  expect(s.saveStatus).toHaveBeenCalledTimes(2);
+  expect(s.statuses.map((status) => (status.socialDelivery as { state: string }).state)).toEqual([
+    'accepted',
+  ]);
   expect(s.initializeModel).not.toHaveBeenCalled();
 });
 it('passes normal chat to the existing model path', async () => {
@@ -109,7 +136,8 @@ it('rejects denied permissions before persistence/send', async () => {
   s.authorize.mockResolvedValue(false);
   expect((await request(s.app).post('/').send(body)).status).toBe(403);
   expect(s.send).not.toHaveBeenCalled();
-  expect(s.saveMessage).not.toHaveBeenCalled();
+  expect(s.saveUserMessage).not.toHaveBeenCalled();
+  expect(s.saveStatus).not.toHaveBeenCalled();
 });
 it('never resends an accepted request', async () => {
   const s = setup();
@@ -118,9 +146,17 @@ it('never resends an accepted request', async () => {
       text: 'OpenIM accepted this message. Recipient receipt is not yet confirmed.',
       sender: 'OpenIM',
       isCreatedByUser: false,
+      parentMessageId: body.messageId,
       clientId: createHash('sha256')
         .update(JSON.stringify(['agent_master', 'agent_staff', body.text]))
         .digest('hex'),
+      socialDelivery: {
+        kind: 'openim',
+        state: 'accepted',
+        parentMessageId: body.messageId,
+        senderAgentId: 'agent_master',
+        recipientAgentId: 'agent_staff',
+      },
     },
   ]);
   expect((await request(s.app).post('/').send(body)).status).toBe(200);
@@ -129,16 +165,31 @@ it('never resends an accepted request', async () => {
 });
 it('does not resend a pending/ambiguous attempt', async () => {
   const s = setup();
-  s.getMessages
-    .mockResolvedValueOnce([{ text: body.text }])
-    .mockResolvedValueOnce([{ text: 'pending' }]);
+  s.getMessages.mockResolvedValueOnce([{ text: body.text }]).mockResolvedValueOnce([
+    {
+      text: 'OpenIM send status is unconfirmed.',
+      sender: 'OpenIM',
+      isCreatedByUser: false,
+      parentMessageId: body.messageId,
+      clientId: createHash('sha256')
+        .update(JSON.stringify(['agent_master', 'agent_staff', body.text]))
+        .digest('hex'),
+      socialDelivery: {
+        kind: 'openim',
+        state: 'unknown',
+        parentMessageId: body.messageId,
+        senderAgentId: 'agent_master',
+        recipientAgentId: 'agent_staff',
+      },
+    },
+  ]);
   expect((await request(s.app).post('/').send(body)).status).toBe(409);
   expect(s.send).not.toHaveBeenCalled();
   expect(s.initializeModel).not.toHaveBeenCalled();
 });
 it('does not send if persistence fails', async () => {
   const s = setup();
-  s.saveMessage.mockResolvedValue(undefined);
+  s.saveUserMessage.mockResolvedValue(undefined);
   expect((await request(s.app).post('/').send(body)).status).toBe(503);
   expect(s.send).not.toHaveBeenCalled();
   expect(s.initializeModel).not.toHaveBeenCalled();
@@ -149,7 +200,19 @@ it('reports network ambiguity without falling into generation', async () => {
   const result = await request(s.app).post('/').send(body);
   expect(result.status).toBe(503);
   expect(JSON.stringify(result.body)).not.toContain('secret');
+  expect(s.statuses.map((status) => (status.socialDelivery as { state: string }).state)).toEqual([
+    'unknown',
+  ]);
   expect(s.initializeModel).not.toHaveBeenCalled();
+});
+
+it('does not persist or send when the recipient belongs to another tenant', async () => {
+  const s = setup();
+  s.getAgentTenantId.mockResolvedValue('other-tenant');
+  expect((await request(s.app).post('/').send(body)).status).toBe(403);
+  expect(s.send).not.toHaveBeenCalled();
+  expect(s.saveUserMessage).not.toHaveBeenCalled();
+  expect(s.saveStatus).not.toHaveBeenCalled();
 });
 it('does not treat quoted/embedded #DM as a command', () => {
   expect(parseDirectMessage('please explain #DM')).toEqual({ kind: 'chat' });
@@ -160,7 +223,8 @@ it('rejects a conflicting user message instead of overwriting it', async () => {
   s.getMessages.mockResolvedValueOnce([{ text: 'original' }]);
   expect((await request(s.app).post('/').send(body)).status).toBe(409);
   expect(s.send).not.toHaveBeenCalled();
-  expect(s.saveMessage).not.toHaveBeenCalled();
+  expect(s.saveUserMessage).not.toHaveBeenCalled();
+  expect(s.saveStatus).not.toHaveBeenCalled();
 });
 it('rejects old clients before sending', async () => {
   const s = setup();

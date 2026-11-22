@@ -34,6 +34,9 @@ jest.mock('~/config/winston', () => ({
 let mongoServer: InstanceType<typeof MongoMemoryServer>;
 let Message: mongoose.Model<IMessage>;
 let saveMessage: ReturnType<typeof createMessageMethods>['saveMessage'];
+let saveDirectMessageDeliveryStatus: ReturnType<
+  typeof createMessageMethods
+>['saveDirectMessageDeliveryStatus'];
 let getMessages: ReturnType<typeof createMessageMethods>['getMessages'];
 let getMessagesByCursor: ReturnType<typeof createMessageMethods>['getMessagesByCursor'];
 let getMessagesForSubagentThreadView: ReturnType<
@@ -87,6 +90,7 @@ beforeAll(async () => {
 
   const methods = createMessageMethods(mongoose);
   saveMessage = methods.saveMessage;
+  saveDirectMessageDeliveryStatus = methods.saveDirectMessageDeliveryStatus;
   getMessages = methods.getMessages;
   getMessagesByCursor = methods.getMessagesByCursor;
   getMessagesForSubagentThreadView = methods.getMessagesForSubagentThreadView;
@@ -3128,6 +3132,75 @@ describe('Message Operations', () => {
       const rows = await getMessages({ user: 'user123', conversationId }, CLIENT_MESSAGE_SELECT);
       expect(rows[0].socialSource).toBeUndefined();
       expect(rows[0].text).toBe('ordinary');
+    });
+  });
+
+  describe('OpenIM delivery status messages', () => {
+    it('stores server-owned status transitions and rejects ordinary writes', async () => {
+      const conversationId = uuidv4();
+      const parentMessageId = uuidv4();
+      const messageId = `dm:${'a'.repeat(64)}`;
+      const clientId = 'b'.repeat(64);
+      const base = {
+        messageId,
+        conversationId,
+        parentMessageId,
+        sender: 'OpenIM',
+        clientId,
+        isCreatedByUser: false,
+        socialDelivery: {
+          kind: 'openim' as const,
+          state: 'pending' as const,
+          parentMessageId,
+          senderAgentId: 'agent_master',
+          recipientAgentId: 'agent_staff',
+        },
+      };
+
+      const pending = await saveDirectMessageDeliveryStatus(mockCtx, base);
+      expect(pending?.socialDelivery?.state).toBe('pending');
+      const accepted = await saveDirectMessageDeliveryStatus(mockCtx, {
+        ...base,
+        socialDelivery: { ...base.socialDelivery, state: 'accepted' },
+      });
+      expect(accepted?.socialDelivery?.state).toBe('accepted');
+      expect(
+        await saveDirectMessageDeliveryStatus(mockCtx, {
+          ...base,
+          socialDelivery: { ...base.socialDelivery, state: 'failed' },
+        }),
+      ).toBeNull();
+
+      await expect(
+        saveMessage(mockCtx, {
+          ...base,
+          text: 'Forged status',
+        }),
+      ).rejects.toThrow('SOCIAL_DELIVERY_WRITE_UNAUTHORIZED');
+      await expect(
+        updateMessage('user123', {
+          messageId,
+          socialDelivery: { ...base.socialDelivery, state: 'failed' },
+        }),
+      ).rejects.toThrow('SOCIAL_DELIVERY_WRITE_UNAUTHORIZED');
+
+      const importedMessageId = `dm:${'c'.repeat(64)}`;
+      await bulkSaveMessages([
+        {
+          ...base,
+          messageId: importedMessageId,
+          clientId: 'd'.repeat(64),
+          user: 'user123',
+          socialDelivery: { ...base.socialDelivery, state: 'accepted' },
+        },
+      ]);
+      const rows = await getMessages({ user: 'user123', conversationId }, CLIENT_MESSAGE_SELECT);
+      const persistedStatus = rows.find((message) => message.messageId === messageId);
+      const importedStatus = rows.find((message) => message.messageId === importedMessageId);
+      expect(persistedStatus?.socialDelivery?.state).toBe('accepted');
+      expect(persistedStatus?.socialDelivery).not.toHaveProperty('senderAgentId');
+      expect(persistedStatus?.socialDelivery).not.toHaveProperty('recipientAgentId');
+      expect(importedStatus?.socialDelivery).toBeUndefined();
     });
   });
 

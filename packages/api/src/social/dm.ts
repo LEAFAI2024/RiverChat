@@ -24,6 +24,13 @@ type Message = {
   isCreatedByUser: boolean;
   error?: boolean;
   clientId?: string;
+  socialDelivery?: {
+    kind: 'openim';
+    state: 'pending' | 'accepted' | 'failed' | 'unknown';
+    parentMessageId: string;
+    senderAgentId: string;
+    recipientAgentId: string;
+  };
 };
 
 /** A command header occupies its own line; names may contain spaces. */
@@ -60,19 +67,20 @@ export function createDirectMessageHandler(deps: {
       text?: string;
       sender?: string;
       isCreatedByUser?: boolean;
+      parentMessageId?: string | null;
       clientId?: string;
       conversationId?: string;
+      socialDelivery?: Message['socialDelivery'];
     }>
   >;
   saveUserMessage: (
     req: DirectMessageRequest,
     message: Message,
   ) => Promise<{ messageId?: string; text?: string; conversationId?: string } | undefined>;
-  reserveStatus: (context: { userId: string }, message: Message) => Promise<Message | undefined>;
-  saveMessage: (
+  saveStatus: (
     context: { userId: string },
     message: Message,
-  ) => Promise<{ messageId?: string } | undefined>;
+  ) => Promise<Message | null | undefined>;
   claim: (userId: string, key: string, conversationId: string) => Promise<{ claimed: boolean }>;
 }) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -141,23 +149,28 @@ export function createDirectMessageHandler(deps: {
       .digest('hex');
     const statusId = `dm:${digest}`;
     const accepted = 'OpenIM accepted this message. Recipient receipt is not yet confirmed.';
+    let reservedStatus: Message | undefined;
+    let remoteAttemptStarted = false;
     try {
       const candidates = await deps.findAgentsByName(command.recipientAgentName);
       const matches = candidates.filter(
         (agent) =>
           agent.name === command.recipientAgentName && agent.id && agent.tenantId === deps.tenantId,
       );
+      if (matches.length !== 1 || !matches[0].id) {
+        reject(403, 'SOCIAL_AGENT_DM_UNAUTHORIZED');
+        return;
+      }
+      const recipientAgentId = matches[0].id;
       if (
-        matches.length !== 1 ||
-        !matches[0].id ||
         !(await deps.authorize(req, senderAgentId, 'edit')) ||
-        !(await deps.authorize(req, matches[0].id, 'view'))
+        !(await deps.authorize(req, recipientAgentId, 'view'))
       ) {
         reject(403, 'SOCIAL_AGENT_DM_UNAUTHORIZED');
         return;
       }
       const binding = createHash('sha256')
-        .update(JSON.stringify([senderAgentId, matches[0].id, req.body.text]))
+        .update(JSON.stringify([senderAgentId, recipientAgentId, req.body.text]))
         .digest('hex');
       const original = await deps.getMessages({ user: userId, conversationId, messageId });
       const previous = await deps.getMessages({
@@ -170,12 +183,28 @@ export function createDirectMessageHandler(deps: {
           reject(409, 'DM_REQUEST_CONFLICT');
           return;
         }
-        if (
-          previous[0].text !== accepted ||
-          previous[0].sender !== 'OpenIM' ||
-          previous[0].isCreatedByUser !== false ||
-          previous[0].clientId !== binding
-        ) {
+        const status = previous[0];
+        const boundStatus =
+          status.socialDelivery?.kind === 'openim' &&
+          status.socialDelivery.parentMessageId === messageId &&
+          status.socialDelivery.senderAgentId === senderAgentId &&
+          status.socialDelivery.recipientAgentId === recipientAgentId &&
+          status.sender === 'OpenIM' &&
+          status.isCreatedByUser === false &&
+          status.parentMessageId === messageId &&
+          status.clientId === binding;
+        const acceptedLegacyStatus =
+          status.socialDelivery == null &&
+          status.text === accepted &&
+          status.sender === 'OpenIM' &&
+          status.isCreatedByUser === false &&
+          status.parentMessageId === messageId &&
+          status.clientId === binding;
+        if (!boundStatus && !acceptedLegacyStatus) {
+          reject(409, 'DM_OUTCOME_UNCONFIRMED');
+          return;
+        }
+        if (boundStatus && status.socialDelivery?.state !== 'accepted') {
           reject(409, 'DM_OUTCOME_UNCONFIRMED');
           return;
         }
@@ -211,15 +240,23 @@ export function createDirectMessageHandler(deps: {
             sender: 'User',
             isCreatedByUser: true,
           });
-          const pending = await deps.reserveStatus(context, {
+          const pendingStatus: Message = {
             messageId: statusId,
             conversationId,
             parentMessageId: messageId,
-            text: 'OpenIM message delivery outcome is not yet confirmed.',
+            text: 'OpenIM send is pending.',
             sender: 'OpenIM',
             clientId: binding,
             isCreatedByUser: false,
-          });
+            socialDelivery: {
+              kind: 'openim',
+              state: 'pending',
+              parentMessageId: messageId,
+              senderAgentId,
+              recipientAgentId,
+            },
+          };
+          const pending = await deps.saveStatus(context, pendingStatus);
           if (
             !userMessage?.messageId ||
             userMessage.text !== req.body.text ||
@@ -228,32 +265,61 @@ export function createDirectMessageHandler(deps: {
             pending.conversationId !== conversationId ||
             pending.sender !== 'OpenIM' ||
             pending.isCreatedByUser !== false ||
-            pending.clientId !== binding
+            pending.parentMessageId !== messageId ||
+            pending.clientId !== binding ||
+            pending.socialDelivery?.state !== 'pending' ||
+            pending.socialDelivery.parentMessageId !== messageId ||
+            pending.socialDelivery.senderAgentId !== senderAgentId ||
+            pending.socialDelivery.recipientAgentId !== recipientAgentId
           )
             throw new Error('DM_PERSIST_FAILED');
+          reservedStatus = pendingStatus;
+          remoteAttemptStarted = true;
           return deps.send(req, message);
         },
       });
-      await port({ senderAgentId, recipientAgentId: matches[0].id, text: command.text });
-      const saved = await deps.saveMessage(
+      await port({ senderAgentId, recipientAgentId, text: command.text });
+      if (!reservedStatus?.socialDelivery) throw new Error('DM_PERSIST_FAILED');
+      const saved = await deps.saveStatus(
         { userId },
         {
-          messageId: statusId,
-          conversationId,
-          parentMessageId: messageId,
+          ...reservedStatus,
           text: accepted,
-          sender: 'OpenIM',
-          clientId: binding,
-          isCreatedByUser: false,
+          socialDelivery: { ...reservedStatus.socialDelivery, state: 'accepted' },
         },
       );
-      if (!saved?.messageId) throw new Error('DM_PERSIST_FAILED');
+      if (saved?.socialDelivery?.state !== 'accepted') throw new Error('DM_PERSIST_FAILED');
       res.set('x-librechat-generation-protocol', '2');
       res.json({ status: 'settled', conversationId, generationProtocolVersion: 2 });
     } catch (error) {
+      if (reservedStatus?.socialDelivery) {
+        const state = remoteAttemptStarted ? 'unknown' : 'failed';
+        try {
+          await deps.saveStatus(
+            { userId },
+            {
+              ...reservedStatus,
+              text:
+                state === 'unknown'
+                  ? 'OpenIM send status is unconfirmed.'
+                  : 'OpenIM did not send the message.',
+              socialDelivery: { ...reservedStatus.socialDelivery, state },
+            },
+          );
+        } catch {
+          reject(503, 'DM_OUTCOME_UNCONFIRMED');
+          return;
+        }
+      }
       reject(
-        error instanceof Error && error.message === 'SOCIAL_AGENT_DM_UNAUTHORIZED' ? 403 : 503,
-        error instanceof Error && error.message === 'SOCIAL_AGENT_DM_UNAUTHORIZED'
+        !remoteAttemptStarted &&
+          error instanceof Error &&
+          error.message === 'SOCIAL_AGENT_DM_UNAUTHORIZED'
+          ? 403
+          : 503,
+        !remoteAttemptStarted &&
+          error instanceof Error &&
+          error.message === 'SOCIAL_AGENT_DM_UNAUTHORIZED'
           ? 'SOCIAL_AGENT_DM_UNAUTHORIZED'
           : 'DM_OUTCOME_UNCONFIRMED',
       );

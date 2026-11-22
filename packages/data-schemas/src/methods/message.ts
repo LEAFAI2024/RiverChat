@@ -569,6 +569,8 @@ export const CLIENT_MESSAGE_SELECT: string = [
   '-privateText',
   '-privateTextTokens',
   '-contextMeta',
+  '-socialDelivery.senderAgentId',
+  '-socialDelivery.recipientAgentId',
   '-langfuseSampled',
   '-langfuseDestinationIds',
   '-langfuseRunId',
@@ -808,6 +810,29 @@ export interface MessageMethods {
     params: Parameters<MessageMethods['saveMessage']>[1],
     metadata?: Parameters<MessageMethods['saveMessage']>[2],
   ): Promise<IMessage | null | undefined>;
+  saveDirectMessageDeliveryStatus(
+    ctx: { userId: string },
+    params: Pick<
+      IMessage,
+      | 'messageId'
+      | 'conversationId'
+      | 'parentMessageId'
+      | 'sender'
+      | 'clientId'
+      | 'isCreatedByUser'
+      | 'socialDelivery'
+    >,
+  ): Promise<Pick<
+    IMessage,
+    | 'messageId'
+    | 'conversationId'
+    | 'parentMessageId'
+    | 'sender'
+    | 'clientId'
+    | 'isCreatedByUser'
+    | 'socialDelivery'
+    | 'text'
+  > | null>;
   saveVoiceInputMessage(
     ctx: Parameters<MessageMethods['saveMessage']>[0],
     params: Parameters<MessageMethods['saveMessage']>[1],
@@ -1137,6 +1162,13 @@ export function createMessageMethods(
       onWrite?: (inserted: boolean, id: unknown) => void;
     },
   ): Promise<IMessage | null> {
+    if (
+      Object.keys(input).some(
+        (key) => key === 'socialDelivery' || key.startsWith('socialDelivery.'),
+      )
+    ) {
+      throw new Error('SOCIAL_DELIVERY_WRITE_UNAUTHORIZED');
+    }
     const Message = mongoose.models.Message as Model<IMessage>;
     const update = sanitizeMessageUpdate(input);
     const protectSocialSource = changesSocialSourceContent(input);
@@ -1208,6 +1240,9 @@ export function createMessageMethods(
   ) {
     if (!userId) {
       throw new Error('User not authenticated');
+    }
+    if (params.socialDelivery != null) {
+      throw new Error('SOCIAL_DELIVERY_WRITE_UNAUTHORIZED');
     }
 
     const conversationId = params.conversationId as string | undefined;
@@ -1482,6 +1517,110 @@ export function createMessageMethods(
     return saveMessage(ctx, params, { ...metadata, insertOnly: true }, directMessageInputInsert);
   }
 
+  /** Persists the server-owned one-way OpenIM send outcome on its status row. */
+  async function saveDirectMessageDeliveryStatus(
+    ctx: { userId: string },
+    params: Pick<
+      IMessage,
+      | 'messageId'
+      | 'conversationId'
+      | 'parentMessageId'
+      | 'sender'
+      | 'clientId'
+      | 'isCreatedByUser'
+      | 'socialDelivery'
+    >,
+  ) {
+    const delivery = params.socialDelivery;
+    const userId = normalizeWorkspaceUserId(ctx.userId);
+    if (
+      !userId ||
+      typeof params.messageId !== 'string' ||
+      !/^dm:[a-f0-9]{64}$/.test(params.messageId) ||
+      typeof params.conversationId !== 'string' ||
+      !UUID_REGEX.test(params.conversationId) ||
+      typeof params.parentMessageId !== 'string' ||
+      !UUID_REGEX.test(params.parentMessageId) ||
+      params.sender !== 'OpenIM' ||
+      params.isCreatedByUser !== false ||
+      typeof params.clientId !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(params.clientId) ||
+      delivery?.kind !== 'openim' ||
+      delivery.parentMessageId !== params.parentMessageId ||
+      typeof delivery.senderAgentId !== 'string' ||
+      typeof delivery.recipientAgentId !== 'string' ||
+      !delivery.senderAgentId.trim() ||
+      !delivery.recipientAgentId.trim() ||
+      delivery.senderAgentId === delivery.recipientAgentId
+    ) {
+      throw new Error('SOCIAL_DELIVERY_STATUS_INVALID');
+    }
+
+    const state = delivery.state;
+    const textByState = {
+      pending: 'OpenIM send is pending.',
+      accepted: 'OpenIM accepted the message for sending.',
+      failed: 'OpenIM did not send the message.',
+      unknown: 'OpenIM send status is unconfirmed.',
+    } as const;
+    const text = textByState[state];
+    if (!text) throw new Error('SOCIAL_DELIVERY_STATUS_INVALID');
+
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const identity = {
+      messageId: params.messageId,
+      user: userId,
+      conversationId: params.conversationId,
+      parentMessageId: params.parentMessageId,
+      sender: 'OpenIM',
+      clientId: params.clientId,
+      isCreatedByUser: false,
+      'socialDelivery.kind': 'openim',
+      'socialDelivery.parentMessageId': delivery.parentMessageId,
+      'socialDelivery.senderAgentId': delivery.senderAgentId,
+      'socialDelivery.recipientAgentId': delivery.recipientAgentId,
+    };
+    const now = new Date();
+    const stored =
+      state === 'pending'
+        ? await Message.findOneAndUpdate(
+            { ...identity, 'socialDelivery.state': 'pending' },
+            {
+              $setOnInsert: {
+                ...params,
+                text,
+                user: userId,
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+            { upsert: true, new: true, timestamps: false },
+          ).lean()
+        : await Message.findOneAndUpdate(
+            { ...identity, 'socialDelivery.state': { $in: ['pending', state] } },
+            {
+              $set: {
+                'socialDelivery.state': state,
+                text,
+                updatedAt: now,
+              },
+              $inc: { __v: 1 },
+            },
+            { new: true, timestamps: false },
+          ).lean();
+    if (!stored) return null;
+    return {
+      messageId: stored.messageId,
+      conversationId: stored.conversationId,
+      parentMessageId: stored.parentMessageId,
+      sender: stored.sender,
+      clientId: stored.clientId,
+      isCreatedByUser: stored.isCreatedByUser,
+      socialDelivery: stored.socialDelivery,
+      text: stored.text,
+    };
+  }
+
   /** Trusted voice ingress preserves encrypted source rows without overwriting an existing item. */
   async function saveVoiceInputMessage(
     ctx: Parameters<MessageMethods['saveMessage']>[0],
@@ -1511,7 +1650,12 @@ export function createMessageMethods(
       const bulkOps = messages.map((message) => {
         const normalizedMessage = sanitizeMessageUpdate(message);
         for (const key of Object.keys(normalizedMessage)) {
-          if (key === 'socialSource' || key.startsWith('socialSource.'))
+          if (
+            key === 'socialSource' ||
+            key.startsWith('socialSource.') ||
+            key === 'socialDelivery' ||
+            key.startsWith('socialDelivery.')
+          )
             delete normalizedMessage[key];
         }
         delete normalizedMessage.privateText;
@@ -1604,6 +1748,7 @@ export function createMessageMethods(
                   ...op.updateOne.filter,
                   ...NO_BOUND_APPS,
                   socialSource: { $exists: false },
+                  socialDelivery: { $exists: false },
                 },
               },
             })),
@@ -2659,6 +2804,13 @@ export function createMessageMethods(
   ) {
     try {
       const { messageId, conversationId, ...update } = message;
+      if (
+        Object.keys(update).some(
+          (key) => key === 'socialDelivery' || key.startsWith('socialDelivery.'),
+        )
+      ) {
+        throw new Error('SOCIAL_DELIVERY_WRITE_UNAUTHORIZED');
+      }
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
@@ -4520,6 +4672,7 @@ export function createMessageMethods(
     saveMessage,
     saveVoiceInputMessage,
     saveDirectMessageInput,
+    saveDirectMessageDeliveryStatus,
     bulkSaveMessages,
     updateToolCallResult,
     claimBackgroundToolResults,
