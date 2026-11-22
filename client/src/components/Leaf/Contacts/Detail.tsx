@@ -9,6 +9,7 @@ import { contactHumanName, contactPhoneLabel } from '~/data-provider/Leaf/contac
 import { useContactReferences } from '~/data-provider/Leaf/contactReferences';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
+import ContactAvatar from './ContactAvatar';
 
 export const nameLabels = {
   alias: 'com_ui_contacts_name_alias',
@@ -23,12 +24,14 @@ export default function Detail({
   contact,
   userId,
   title,
+  avatarUrl,
   back,
   openChat,
 }: {
   contact: WhatsAppContact;
   userId: string;
   title: string;
+  avatarUrl?: string;
   back: () => void;
   openChat: () => void;
 }) {
@@ -44,14 +47,17 @@ export default function Detail({
         <ArrowLeft aria-hidden="true" className="size-4" />
         {localize('com_ui_contacts_back')}
       </Button>
-      <h2
-        id="contacts-detail-title"
-        ref={heading}
-        tabIndex={-1}
-        className="text-xl font-semibold break-words"
-      >
-        {title}
-      </h2>
+      <div className="flex items-center gap-3">
+        <ContactAvatar src={avatarUrl} size="lg" />
+        <h2
+          id="contacts-detail-title"
+          ref={heading}
+          tabIndex={-1}
+          className="text-xl font-semibold break-words"
+        >
+          {title}
+        </h2>
+      </div>
       <Button onClick={openChat}>
         <MessageCircle aria-hidden="true" className="size-4" />
         {localize('com_ui_contacts_open_whatsapp')}

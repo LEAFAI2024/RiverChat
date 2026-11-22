@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Input } from '@librechat/client';
-import { MessageCircle, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import {
   companyContactDisplayName,
   useWhatsAppCompanyContacts,
@@ -9,6 +9,8 @@ import {
 } from '~/data-provider/Leaf/companyContacts';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
+import { useWhatsAppAvatars } from '~/data-provider/Leaf/whatsappAvatars';
+import ContactAvatar from './ContactAvatar';
 
 export default function CompanyContacts({
   userId,
@@ -27,6 +29,12 @@ export default function CompanyContacts({
     [contact.observedName, contact.contactId].some((value) =>
       value?.toLocaleLowerCase().includes(normalizedSearch),
     ),
+  );
+  const avatars = useWhatsAppAvatars(
+    userId,
+    accountId,
+    visible?.map((contact) => contact.contactId) ?? [],
+    Boolean(accountId && contacts.active),
   );
   const loading = contacts.isSearchPending || contacts.isLoading;
 
@@ -93,7 +101,7 @@ export default function CompanyContacts({
                         navigate(whatsappCompanyContactPath(accountId, contact.chatId));
                       }}
                     >
-                      <MessageCircle aria-hidden="true" className="size-4 shrink-0" />
+                      <ContactAvatar src={avatars.data?.get(contact.contactId)} />
                       <span className="min-w-0 break-words">
                         <span className="block">{companyContactDisplayName(contact)}</span>
                         <span className="text-text-secondary block text-sm font-normal">

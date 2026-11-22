@@ -40,11 +40,11 @@ export default function RiverChatAssistants() {
           onChange={(event) => setSearch(event.target.value)}
         />
       </div>
-      <div className="flex min-h-0 flex-1">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         <section
           aria-label={localize('com_ui_contacts_riverchat_assistants')}
           aria-busy={query.isFetching}
-          className={`min-h-0 overflow-y-auto p-2 ${selectedAgent ? 'sm:border-border-light hidden w-full shrink-0 sm:block sm:w-80 sm:border-r' : 'w-full flex-1'}`}
+          className="border-border-light min-w-0 border-b p-2"
         >
           {query.isLoading && (
             <p role="status" className="text-text-secondary p-4 text-sm">
@@ -77,7 +77,7 @@ export default function RiverChatAssistants() {
             {items.map((agent) => (
               <li key={agent.id}>
                 <Button
-                  variant="row-action"
+                  variant={agent.id === selectedAgent?.id ? 'secondary' : 'row-action'}
                   size="row"
                   className="w-full justify-start text-left whitespace-normal"
                   aria-pressed={agent.id === selectedAgent?.id}
@@ -109,7 +109,7 @@ export default function RiverChatAssistants() {
         {selectedAgent && (
           <section
             aria-labelledby="contacts-assistant-detail-title"
-            className="min-h-0 min-w-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6"
+            className="border-border-light min-w-0 space-y-5 border-t p-4 sm:p-6"
           >
             <Button variant="ghost" onClick={() => setSelectedAgentId(undefined)}>
               <ArrowLeft aria-hidden="true" className="size-4" />

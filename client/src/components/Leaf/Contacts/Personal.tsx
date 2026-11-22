@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Search, UserRound, X } from 'lucide-react';
 import {
   Alert,
@@ -280,6 +280,7 @@ export default function PersonalContacts({ userId }: { userId: string }) {
   const [selectedId, setSelectedId] = useState('');
   const [editor, setEditor] = useState<'new' | PersonalContact | null>(null);
   const [actionError, setActionError] = useState(false);
+  const detailHeading = useRef<HTMLHeadingElement>(null);
   const contacts = usePersonalContacts(userId, search);
   const create = useCreatePersonalContact(userId);
   const duplicateCheck = useCheckPersonalContactDuplicates(userId);
@@ -290,6 +291,9 @@ export default function PersonalContacts({ userId }: { userId: string }) {
     [contacts.items, source],
   );
   const selected = items.find((item) => item.id === selectedId);
+  useEffect(() => {
+    if (selected) detailHeading.current?.focus();
+  }, [selected?.id]);
   const saving =
     create.isLoading || update.isLoading || remove.isLoading || duplicateCheck.isLoading;
   const save = async (profile: Profile): Promise<boolean> => {
@@ -353,7 +357,13 @@ export default function PersonalContacts({ userId }: { userId: string }) {
           <Label htmlFor="personal-contact-source" className="sr-only">
             {localize('com_ui_contacts_source')}
           </Label>
-          <Select value={source} onValueChange={(value) => setSource(value as typeof source)}>
+          <Select
+            value={source}
+            onValueChange={(value) => {
+              setSource(value as typeof source);
+              setSelectedId('');
+            }}
+          >
             <SelectTrigger id="personal-contact-source" className="min-w-36">
               <SelectValue />
             </SelectTrigger>
@@ -370,10 +380,10 @@ export default function PersonalContacts({ userId }: { userId: string }) {
           </Button>
         </div>
       </div>
-      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)]">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         <section
           aria-label={localize('com_ui_contacts_personal_list')}
-          className="min-h-0 min-w-0 overflow-y-auto md:border-r"
+          className="border-border-light min-w-0 border-b"
         >
           {actionError && (
             <Alert variant="error" className="m-4">
@@ -463,13 +473,18 @@ export default function PersonalContacts({ userId }: { userId: string }) {
         </section>
         <section
           aria-label={localize('com_ui_contacts_personal_details')}
-          className="min-h-0 min-w-0 overflow-y-auto p-4 sm:p-6"
+          className="min-w-0 space-y-4 p-4 sm:p-6"
         >
           {selected ? (
             <>
+              <Button variant="ghost" onClick={() => setSelectedId('')}>
+                {localize('com_ui_contacts_back')}
+              </Button>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-semibold">{selected.displayName}</h2>
+                  <h2 ref={detailHeading} tabIndex={-1} className="text-lg font-semibold">
+                    {selected.displayName}
+                  </h2>
                   <p className="text-text-secondary text-sm">
                     {localize('com_ui_contacts_personal_created_at')}{' '}
                     <time dateTime={selected.createdAt}>

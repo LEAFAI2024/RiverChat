@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { Menu, Search, UserRound, X } from 'lucide-react';
+import { Menu, Search, X } from 'lucide-react';
 import {
   Alert,
   Button,
@@ -33,6 +33,8 @@ import RiverChatAssistants from './RiverChat';
 import PersonalContacts from './Personal';
 import Community from './Community';
 import Detail from './Detail';
+import ContactAvatar from './ContactAvatar';
+import { useWhatsAppAvatars } from '~/data-provider/Leaf/whatsappAvatars';
 
 function ReadStatus({
   loading,
@@ -74,6 +76,12 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
   const selectedId = view.accountId === accountId ? view.selectedId : '';
   const contacts = useWhatsAppContacts(userId, accountId, search, !!accountId);
   const items = contacts.data?.pages.flatMap((page) => page.items);
+  const avatars = useWhatsAppAvatars(
+    userId,
+    accountId,
+    items?.map((contact) => contact.id) ?? [],
+    Boolean(accountId && contacts.active),
+  );
   const selected = items?.find((contact) => contact.id === selectedId);
   const title = (contact: WhatsAppContact) =>
     contactHumanName(contact).displayName ??
@@ -84,10 +92,10 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
     (search.trim().length > 0 && contacts.isFetching && !contacts.isFetchingNextPage);
   const loading = !searching && contacts.isLoading;
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)]">
+    <div className="min-h-0 flex-1 overflow-y-auto">
       <section
         aria-label={localize('com_ui_contacts_list')}
-        className={`${selected ? 'hidden md:flex' : 'flex'} md:border-border-light min-h-0 min-w-0 flex-col md:border-r`}
+        className="border-border-light min-w-0 border-b"
       >
         <div className="m-3 flex min-w-0 shrink-0 items-center gap-2">
           <Search aria-hidden="true" className="text-text-secondary size-4 shrink-0" />
@@ -154,7 +162,7 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
                     setView({ ...view, selectedId: contact.id });
                   }}
                 >
-                  <UserRound aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
+                  <ContactAvatar src={avatars.data?.get(contact.id)} />
                   <span className="min-w-0 flex-1">
                     <span className="block break-words">{title(contact)}</span>
                     {contact.displayName && contactPhoneLabel(contact) && (
@@ -193,15 +201,13 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
           )}
         </div>
       </section>
-      <div
-        id="contacts-detail"
-        className={`${selected ? 'block' : 'hidden md:block'} min-h-0 min-w-0 overflow-y-auto`}
-      >
+      <div id="contacts-detail" className="min-w-0">
         {selected ? (
           <Detail
             userId={userId}
             contact={selected}
             title={title(selected)}
+            avatarUrl={avatars.data?.get(selected.id)}
             back={() => {
               setView({ ...view, selectedId: '' });
               window.requestAnimationFrame(() => rows.current.get(selected.id)?.focus());
@@ -389,12 +395,11 @@ function ContactsWorkspace({ userId }: { userId: string }) {
   const [scope, setScope] = useState<'personal' | 'riverchat' | 'community'>('personal');
   const [personalSource, setPersonalSource] = useState<'saved' | 'whatsapp'>('saved');
   const [riverChatSource, setRiverChatSource] = useState<'assistants' | 'whatsapp'>('assistants');
+  const selectedNavigationClass =
+    "relative after:absolute after:inset-x-3 after:bottom-0 after:content-[''] after:border-b-2 after:border-status-info bg-status-info-subtle text-status-info";
   const renderHeader = (accountPicker?: ReactNode, sourcePicker?: ReactNode) => (
-    <header className="border-border-light flex shrink-0 flex-wrap items-center gap-2 border-b p-3">
-      <nav
-        aria-label={localize('com_ui_contacts_scope')}
-        className="flex min-w-0 flex-wrap items-center gap-2"
-      >
+    <header className="border-border-light flex shrink-0 flex-col gap-3 border-b p-3">
+      <div className="flex min-w-0 items-center gap-3">
         <Button
           variant="header-action"
           size="icon-sm"
@@ -404,39 +409,57 @@ function ContactsWorkspace({ userId }: { userId: string }) {
           <Menu aria-hidden="true" className="size-4" />
         </Button>
         <h1 className="text-lg font-semibold">{localize('com_ui_contacts_title')}</h1>
-        <Button
-          variant={scope === 'personal' ? 'secondary' : 'outline'}
-          aria-pressed={scope === 'personal'}
-          onClick={() => setScope('personal')}
+        <nav
+          aria-label={localize('com_ui_contacts_scope')}
+          className="flex min-w-0 flex-1 snap-x snap-proximity gap-2 overflow-x-auto whitespace-nowrap pb-1"
         >
-          {localize('com_ui_contacts_personal')}
-        </Button>
-        <Button
-          variant={scope === 'riverchat' ? 'secondary' : 'outline'}
-          aria-pressed={scope === 'riverchat'}
-          onClick={() => setScope('riverchat')}
-        >
-          {localize('com_ui_contacts_riverchat')}
-        </Button>
-        <Button
-          variant={scope === 'community' ? 'secondary' : 'outline'}
-          aria-pressed={scope === 'community'}
-          onClick={() => setScope('community')}
-        >
-          {localize('com_ui_contacts_community')}
-        </Button>
-      </nav>
-      {sourcePicker}
-      {accountPicker}
+          <Button
+            variant={scope === 'personal' ? 'secondary' : 'outline'}
+            className={`${scope === 'personal' ? selectedNavigationClass : ''} shrink-0 snap-start`}
+            aria-pressed={scope === 'personal'}
+            onClick={() => setScope('personal')}
+          >
+            {localize('com_ui_contacts_personal')}
+          </Button>
+          <Button
+            variant={scope === 'riverchat' ? 'secondary' : 'outline'}
+            className={`${scope === 'riverchat' ? selectedNavigationClass : ''} shrink-0 snap-start`}
+            aria-pressed={scope === 'riverchat'}
+            onClick={() => setScope('riverchat')}
+          >
+            {localize('com_ui_contacts_riverchat')}
+          </Button>
+          <Button
+            variant={scope === 'community' ? 'secondary' : 'outline'}
+            className={`${scope === 'community' ? selectedNavigationClass : ''} shrink-0 snap-start`}
+            aria-pressed={scope === 'community'}
+            onClick={() => setScope('community')}
+          >
+            {localize('com_ui_contacts_community')}
+          </Button>
+        </nav>
+      </div>
+      <div className="border-border-light bg-surface-secondary flex min-h-12 flex-wrap items-center gap-2 rounded-md border p-2">
+        <span className="text-text-secondary shrink-0 px-1 text-xs font-semibold uppercase tracking-wide">
+          {localize('com_ui_contacts_current_view')}
+        </span>
+        {sourcePicker ?? (
+          <span className="text-text-primary px-2 text-sm">
+            {localize('com_ui_contacts_community')}
+          </span>
+        )}
+        {accountPicker}
+      </div>
     </header>
   );
   const personalSourcePicker = (
     <nav
       aria-label={localize('com_ui_contacts_personal_sources')}
-      className="flex items-center gap-2"
+      className="flex min-w-0 snap-x snap-proximity gap-2 overflow-x-auto whitespace-nowrap pb-1"
     >
       <Button
         variant={personalSource === 'saved' ? 'secondary' : 'outline'}
+        className={`${personalSource === 'saved' ? selectedNavigationClass : ''} shrink-0 snap-start`}
         aria-pressed={personalSource === 'saved'}
         onClick={() => setPersonalSource('saved')}
       >
@@ -444,6 +467,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
       </Button>
       <Button
         variant={personalSource === 'whatsapp' ? 'secondary' : 'outline'}
+        className={`${personalSource === 'whatsapp' ? selectedNavigationClass : ''} shrink-0 snap-start`}
         aria-pressed={personalSource === 'whatsapp'}
         onClick={() => setPersonalSource('whatsapp')}
       >
@@ -454,10 +478,11 @@ function ContactsWorkspace({ userId }: { userId: string }) {
   const riverChatSourcePicker = (
     <nav
       aria-label={localize('com_ui_contacts_riverchat_sources')}
-      className="flex items-center gap-2"
+      className="flex min-w-0 snap-x snap-proximity gap-2 overflow-x-auto whitespace-nowrap pb-1"
     >
       <Button
         variant={riverChatSource === 'assistants' ? 'secondary' : 'outline'}
+        className={`${riverChatSource === 'assistants' ? selectedNavigationClass : ''} shrink-0 snap-start`}
         aria-pressed={riverChatSource === 'assistants'}
         onClick={() => setRiverChatSource('assistants')}
       >
@@ -465,6 +490,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
       </Button>
       <Button
         variant={riverChatSource === 'whatsapp' ? 'secondary' : 'outline'}
+        className={`${riverChatSource === 'whatsapp' ? selectedNavigationClass : ''} shrink-0 snap-start`}
         aria-pressed={riverChatSource === 'whatsapp'}
         onClick={() => setRiverChatSource('whatsapp')}
       >
