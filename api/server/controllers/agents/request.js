@@ -3343,7 +3343,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               agentId: req.body.agent_id,
               conversationId: req.body.conversationId,
             },
-            responseText: response?.text,
+            response,
             responseMessageId:
               savedResponseMessage?._id == null ? undefined : String(savedResponseMessage._id),
             responseMessageReferenceDurable:

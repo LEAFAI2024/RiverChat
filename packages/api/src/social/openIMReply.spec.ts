@@ -109,7 +109,7 @@ it('sends one explicit #DM reply to the verified source Agent without a tool cal
       proof,
       request,
       responseMessageId: 'response-1',
-      responseText: '#DM @Master Agent: 45',
+      response: { text: '#DM @Master Agent: 45' },
       responseMessageReferenceDurable: true,
       send,
     }),
@@ -142,7 +142,7 @@ it.each([
         proof,
         request: testCase.request,
         responseMessageId: 'response-1',
-        responseText: testCase.text,
+        response: { text: testCase.text },
         responseMessageReferenceDurable: true,
         send,
       }),
@@ -160,6 +160,70 @@ it('gives the Agent the fixed, one-way reply syntax without exposing a tool', ()
   );
   expect(instructions).toContain('without tools or waiting for a receipt');
   expect(instructions).toContain('Do not send an acknowledgment just because the message arrived');
+});
+
+it('dispatches an explicit directive from the persisted terminal content when text is empty', async () => {
+  const send = jest.fn(async (message: { clientMsgID: string }) => ({
+    serverMsgID: 'message-2',
+    clientMsgID: message.clientMsgID,
+  }));
+  await expect(
+    dispatchOpenIMReplyDirective({
+      proof,
+      request,
+      response: {
+        text: '',
+        content: [{ type: 'text', text: '#DM @Master Agent: 53' }],
+      },
+      responseMessageId: 'response-1',
+      responseMessageReferenceDurable: true,
+      send,
+    }),
+  ).resolves.toBe('sent');
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: '53' }));
+});
+
+it.each([
+  {
+    name: 'conflicting final text sources',
+    response: {
+      text: '#DM @Master Agent: 53',
+      content: [{ type: 'text', text: '#DM @Master Agent: 54' }],
+    },
+  },
+  {
+    name: 'multiple final text blocks',
+    response: {
+      text: '',
+      content: [
+        { type: 'text', text: '#DM @Master Agent: 5' },
+        { type: 'text', text: '3' },
+      ],
+    },
+  },
+  {
+    name: 'tool or reasoning content without final text',
+    response: {
+      text: '',
+      content: [
+        { type: 'reasoning', text: '#DM @Master Agent: 53' },
+        { type: 'tool_call', text: '#DM @Master Agent: 53' },
+      ],
+    },
+  },
+])('does not dispatch from $name', async ({ response }) => {
+  const send = jest.fn();
+  await expect(
+    dispatchOpenIMReplyDirective({
+      proof,
+      request,
+      response,
+      responseMessageId: 'response-1',
+      responseMessageReferenceDurable: true,
+      send,
+    }),
+  ).resolves.toBe('not-requested');
+  expect(send).not.toHaveBeenCalled();
 });
 
 it('only adds reply instructions when the exact authenticated source message is proven', () => {
@@ -220,7 +284,7 @@ it('does not send a reply before the assistant response and its chat reference a
       proof,
       request,
       responseMessageId: 'response-1',
-      responseText: '#DM @Master Agent: 45',
+      response: { text: '#DM @Master Agent: 45' },
       responseMessageReferenceDurable: false,
       send,
     }),
@@ -237,7 +301,7 @@ it('deduplicates a retry by deriving the same OpenIM client message ID from the 
     proof,
     request,
     responseMessageId: 'durable-response-1',
-    responseText: '#DM @Master Agent: 45',
+    response: { text: '#DM @Master Agent: 45' },
     responseMessageReferenceDurable: true,
     send,
   };
@@ -254,7 +318,7 @@ it('does not report a send when OpenIM returns an incomplete result or fails amb
       proof,
       request,
       responseMessageId: 'response-1',
-      responseText: '#DM @Master Agent: 45',
+      response: { text: '#DM @Master Agent: 45' },
       responseMessageReferenceDurable: true,
       send: incomplete,
     }),
@@ -265,7 +329,7 @@ it('does not report a send when OpenIM returns an incomplete result or fails amb
       proof,
       request,
       responseMessageId: 'response-1',
-      responseText: '#DM @Master Agent: 45',
+      response: { text: '#DM @Master Agent: 45' },
       responseMessageReferenceDurable: true,
       send: ambiguous,
     }),
