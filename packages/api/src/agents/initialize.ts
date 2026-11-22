@@ -76,7 +76,6 @@ import type { CommunityToolPort } from '../leaf/work/community-tools';
 import type { ResolvedChatProjectContext } from '../projects/context';
 import type { TencentMemoryRuntime } from '../memory/tencent/runtime';
 import type { LeafWorkToolPort } from '../leaf/work/assistant-tools';
-import type { HubAgentSendPort } from '../social/hubAgentSendTool';
 import type { TextContentFragment } from '../protection/types';
 import type { CheckAccessParams } from '../middleware/access';
 import type { GetProjectFiles } from '../projects/resources';
@@ -173,7 +172,6 @@ import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
 import { registerMemoryTools, memoryToolUsageGuard } from './memory';
 import { isImplicitStatefulCodeRouteAvailable } from '~/code/config';
-import { createHubAgentSendTool } from '../social/hubAgentSendTool';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { resolveNativeOwnerTenantId } from '~/middleware/tenant';
@@ -2657,24 +2655,6 @@ export async function initializeAgent(
       appendAdditionalInstructions(
         agent,
         'Use the available RiverChat personal Calendar tool that matches the requested action. For a full count or complete list over a time range, follow every nextCursor until none remains; never report a partial page as a total. Ask for missing dates, times, timezone, event ID, or revision instead of guessing. Update and delete must use the exact event revision returned by Calendar. Calendar events are personal and separate from Tasks and Work Orders.',
-      );
-    }
-    const messengerHubSendPort = res.locals?.leafMessengerHubSendPort as
-      | HubAgentSendPort
-      | undefined;
-    const messengerHubSendAgentId = res.locals?.leafMessengerHubSendAgentId;
-    if (
-      typeof messengerHubSendPort === 'function' &&
-      req?.user?.provider === 'leaf' &&
-      messengerHubSendAgentId === agent.id &&
-      typeof agent.id === 'string' &&
-      agent.id.trim() !== '' &&
-      (req as Request & { _isSocialAgentTrigger?: boolean })._isSocialAgentTrigger !== true
-    ) {
-      workTools.push(createHubAgentSendTool(agent.id, messengerHubSendPort));
-      appendAdditionalInstructions(
-        agent,
-        'For internal communication with another RiverChat Agent, identify the intended saved Agent from the instruction and use leaf_messenger_hub_send; never route Agent-to-Agent communication through WhatsApp, email, or a human-contact tool. If asked to contact multiple Agents, send one Hub message to each. If the requested Agent cannot be uniquely identified, ask the user rather than guessing or changing channels. Report only the send status returned by Messenger Hub; acceptance is not proof of receipt or task completion.',
       );
     }
     const includedTools = appConfig?.includedTools;

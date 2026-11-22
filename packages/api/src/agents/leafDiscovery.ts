@@ -34,7 +34,6 @@ export function discoverLeafTools(
   for (const candidate of tools) {
     if (
       candidate.name === 'leaf_capability_hub' ||
-      candidate.name === 'leaf_messenger_hub_send' ||
       (directlyAvailableRequestTools.has(candidate.name) &&
         requestScopedDirectToolSet.has(candidate)) ||
       !candidate.name.startsWith('leaf_') ||

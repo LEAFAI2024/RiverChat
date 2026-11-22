@@ -9,8 +9,6 @@ const {
   applyResumeRequest,
   GenerationJobManager,
   getSafeErrorMetadata,
-  createHubAgentChatSendPort,
-  resolveHubAgentSenderId,
   createDirectMessageHandler,
   savePrivateTextMessage,
   getConfiguredSocialTenantId,
@@ -154,51 +152,6 @@ router.use(
 // but don't call an external moderation model before the one-way OpenIM send.
 router.use(moderateText);
 router.use(buildEndpointOption);
-if (process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true') {
-  router.use((req, res, next) => {
-    const senderAgentId = resolveHubAgentSenderId({
-      provider: req.user?.provider,
-      isMasterConversation: res.locals?.leafMasterConversation === true,
-      masterAgentId: res.locals?.leafMasterAgentId,
-    });
-    if (
-      req._isSocialAgentTrigger !== true &&
-      typeof senderAgentId === 'string' &&
-      typeof req.body?.messageId === 'string' &&
-      req.body.messageId.trim() !== ''
-    ) {
-      const tenantId = getConfiguredSocialTenantId(process.env);
-      res.locals.leafMessengerHubSendPort = createHubAgentChatSendPort({
-        tenantId,
-        senderAgentId,
-        turnId: req.body.messageId,
-        isSocialAgentTrigger: req._isSocialAgentTrigger === true,
-        findAgentsById: (id) => getAgents({ id, tenantId }, { id: 1, name: 1, tenantId: 1 }),
-        findAgentsByName: (name) => getAgents({ name, tenantId }, { id: 1, name: 1, tenantId: 1 }),
-        authorizeAgentResource: (agentId, permission) =>
-          authorizeAgentResource(
-            req,
-            agentId,
-            permission === 'edit' ? PermissionBits.EDIT : PermissionBits.VIEW,
-          ),
-        resolveChatBinding: async (recipientAgentId) => {
-          const sourceConversationId = req.body?.conversationId;
-          if (typeof sourceConversationId !== 'string') return null;
-          const binding = await require('~/server/services/leaf').resolveSocialPinnedChat(req, {
-            tenantId,
-            sourceConversationId,
-            senderAgentId,
-            recipientAgentId,
-          });
-          return binding && { ...binding, sourceConversationId };
-        },
-        send: (input) => socialAgents.sendHubMessageFromSavedAgent(input),
-      });
-      res.locals.leafMessengerHubSendAgentId = senderAgentId;
-    }
-    next();
-  });
-}
 router.use(workspace.installTools);
 
 const controller = async (req, res, next) => {

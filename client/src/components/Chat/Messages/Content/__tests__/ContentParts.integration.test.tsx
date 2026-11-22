@@ -1402,37 +1402,6 @@ describe('ContentParts: synthesized activity folds', () => {
     expect(screen.getByText(/com_ui_email_crs_score_threshold/)).toBeVisible();
   });
 
-  it('shows the circular Messenger Hub mark only after Hub accepts the message', () => {
-    const hubCall = (output: string): TMessageContentParts =>
-      ({
-        type: ContentTypes.TOOL_CALL,
-        [ContentTypes.TOOL_CALL]: {
-          id: 'hub-send',
-          name: 'leaf_messenger_hub_send',
-          args: '{}',
-          output,
-          progress: 1,
-          runStepStatus: 'completed',
-        },
-      }) as unknown as TMessageContentParts;
-
-    renderContentParts({
-      ...baseProps,
-      content: [
-        hubCall(JSON.stringify({ success: true, status: 'accepted', messageId: 'message-1' })),
-        hubCall(JSON.stringify({ success: false, status: 'failed' })),
-      ],
-    });
-
-    expect(screen.getAllByText('com_social_hub_message_sent')).toHaveLength(1);
-    const label = screen.getByText('com_social_hub_message_sent');
-    expect(label).toBeVisible();
-    expect(label.closest('[role="status"]')).toBeInTheDocument();
-    const icon = label.previousElementSibling;
-    expect(icon).toHaveClass('rounded-full', 'border-2');
-    expect(icon?.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
-  });
-
   const labeledRun = () => [
     makeMcpToolCall('t1'),
     makeChildLabel(FIRST),

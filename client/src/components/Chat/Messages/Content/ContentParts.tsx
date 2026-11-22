@@ -39,7 +39,6 @@ import { isPreviewedToolCallPart, PreviewedToolCallPart } from './hydration';
 import ReportResult, { parseLeafReportResult } from './Parts/ReportResult';
 import { MediaContext, MessageContext, SearchContext } from '~/Providers';
 import MemoryArtifacts, { hasMemoryArtifacts } from './MemoryArtifacts';
-import HubMessageSentMark from '~/components/Social/HubMessageSentMark';
 import { hasParallelLanes, parallelLaneGroups } from '~/utils/lanes';
 import DraftEmailLink from '~/components/Leaf/Email/DraftEmailLink';
 import { useMCPAppsPolicy } from '~/Providers/MCPAppsPolicyContext';
@@ -1522,9 +1521,6 @@ const ContentParts = memo(function ContentParts(props: ContentPartsProps) {
                 }
                 if (call.name === 'leaf_private_email_send') {
                   return <SentEmailLink key={index} output={call.output} />;
-                }
-                if (call.name === 'leaf_messenger_hub_send') {
-                  return <HubMessageSentMark key={index} output={call.output} />;
                 }
                 return null;
               })}

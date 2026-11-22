@@ -22,6 +22,13 @@ function setup() {
   });
   const authorize = jest.fn().mockResolvedValue(true);
   const getAgentTenantId = jest.fn().mockResolvedValue('tenant-1');
+  const agents = [
+    { id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' },
+    { id: 'agent_operating', name: 'Operating Agent', tenantId: 'tenant-1' },
+  ];
+  const findAgentsByName = jest
+    .fn()
+    .mockImplementation(async (name) => agents.filter((agent) => agent.name === name));
   const claim = jest.fn().mockResolvedValue({ claimed: true });
   const initializeModel = jest.fn((_req, res) => res.sendStatus(204));
   const app = express();
@@ -40,9 +47,7 @@ function setup() {
     createDirectMessageHandler({
       enabled: true,
       tenantId: 'tenant-1',
-      findAgentsByName: async () => [
-        { id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' },
-      ],
+      findAgentsByName,
       getAgentTenantId,
       authorize,
       send,
@@ -62,6 +67,7 @@ function setup() {
     statuses,
     authorize,
     getAgentTenantId,
+    findAgentsByName,
     claim,
     initializeModel,
   };
@@ -95,6 +101,97 @@ it('sends literal body once, persists status, never initializes a model', async 
   expect(s.saveStatus).toHaveBeenCalledTimes(2);
   expect(s.statuses.map((status) => (status.socialDelivery as { state: string }).state)).toEqual([
     'accepted',
+  ]);
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
+it('sends the exact natural-language body once to both named Agents without model or Hub tools', async () => {
+  const s = setup();
+  const text = '請你幫我聯絡 Staff Agent 跟 Operating Agent。要特別注意這兩天來的抱怨。';
+  const parsed = parseDirectMessage(text);
+  expect(parsed).toEqual({
+    kind: 'dm',
+    recipientAgentNames: ['Staff Agent', 'Operating Agent'],
+    text: '要特別注意這兩天來的抱怨。',
+  });
+
+  const response = await request(s.app)
+    .post('/')
+    .send({ ...body, text });
+  expect(response.status).toBe(200);
+  expect(s.send).toHaveBeenCalledTimes(2);
+  expect(s.send.mock.calls.map(([, message]) => message)).toEqual([
+    expect.objectContaining({
+      senderAgentId: 'agent_master',
+      recipientAgentId: 'agent_staff',
+      text: '要特別注意這兩天來的抱怨。',
+    }),
+    expect.objectContaining({
+      senderAgentId: 'agent_master',
+      recipientAgentId: 'agent_operating',
+      text: '要特別注意這兩天來的抱怨。',
+    }),
+  ]);
+  expect(s.findAgentsByName.mock.calls).toEqual([['Staff Agent'], ['Operating Agent']]);
+  expect(s.saveUserMessage).toHaveBeenCalledTimes(1);
+  expect(s.statuses).toHaveLength(2);
+  expect(s.statuses.map((status) => (status.socialDelivery as { state: string }).state)).toEqual([
+    'accepted',
+    'accepted',
+  ]);
+  expect(s.claim).toHaveBeenCalledTimes(1);
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
+it('extracts the message body from the explicit DirectMessage instruction form', () => {
+  expect(
+    parseDirectMessage(
+      '請以 OpenIM DirectMessage 分別單向通知 Staff Agent 和 Operating Agent，每位只傳一次以下內容：「請特別注意這兩天來的抱怨。」',
+    ),
+  ).toEqual({
+    kind: 'dm',
+    recipientAgentNames: ['Staff Agent', 'Operating Agent'],
+    text: '請特別注意這兩天來的抱怨。',
+  });
+});
+it('does not send to any Agent if one recipient is unresolved', async () => {
+  const s = setup();
+  s.findAgentsByName.mockImplementation(async (name) =>
+    name === 'Staff Agent'
+      ? [{ id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' }]
+      : [],
+  );
+  const text =
+    '請以 OpenIM DirectMessage 分別單向通知 Staff Agent 和 Operating Agent，每位只傳一次以下內容：「請特別注意這兩天來的抱怨。」';
+
+  expect(
+    (
+      await request(s.app)
+        .post('/')
+        .send({ ...body, text })
+    ).status,
+  ).toBe(403);
+  expect(s.send).not.toHaveBeenCalled();
+  expect(s.saveUserMessage).not.toHaveBeenCalled();
+  expect(s.saveStatus).not.toHaveBeenCalled();
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
+it('keeps a mixed two-recipient send truthful when the second OpenIM call fails', async () => {
+  const s = setup();
+  s.send
+    .mockResolvedValueOnce({ serverMsgID: 'server-staff', clientMsgID: 'client-staff' })
+    .mockRejectedValueOnce(new Error('private upstream detail'));
+  const text =
+    '請以 OpenIM DirectMessage 分別單向通知 Staff Agent 和 Operating Agent，每位只傳一次以下內容：「請特別注意這兩天來的抱怨。」';
+
+  const response = await request(s.app)
+    .post('/')
+    .send({ ...body, text });
+
+  expect(response.status).toBe(503);
+  expect(JSON.stringify(response.body)).not.toContain('private upstream detail');
+  expect(s.send).toHaveBeenCalledTimes(2);
+  expect(s.statuses.map((status) => (status.socialDelivery as { state: string }).state)).toEqual([
+    'accepted',
+    'unknown',
   ]);
   expect(s.initializeModel).not.toHaveBeenCalled();
 });
@@ -216,6 +313,13 @@ it('does not persist or send when the recipient belongs to another tenant', asyn
 });
 it('does not treat quoted/embedded #DM as a command', () => {
   expect(parseDirectMessage('please explain #DM')).toEqual({ kind: 'chat' });
+});
+it('accepts multiple exact recipients in the #DM header', () => {
+  expect(parseDirectMessage('#DM Staff Agent 跟 Operating Agent\nHello')).toEqual({
+    kind: 'dm',
+    recipientAgentNames: ['Staff Agent', 'Operating Agent'],
+    text: 'Hello',
+  });
 });
 
 it('rejects a conflicting user message instead of overwriting it', async () => {
