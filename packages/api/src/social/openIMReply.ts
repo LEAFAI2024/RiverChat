@@ -185,7 +185,7 @@ export function getOpenIMSourceMessageHeader(input: {
 }
 
 export function getOpenIMReplyInstructions(senderName: string): string {
-  return `OpenIM direct message format: #DM @${senderName}: <message>`;
+  return `#DM is the dedicated format for internal Agent messages. If you choose to send one, write: #DM @${senderName}: <message>. RiverChat recognizes this format and delivers it to that Agent.`;
 }
 
 function makeReplyClientId(input: {

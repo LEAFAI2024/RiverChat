@@ -152,11 +152,13 @@ it.each([
 );
 
 it.each(['Master Agent', 'Staff Agent'])(
-  'uses the same source and direct-message format for an inbound message from %s',
+  'uses the same neutral direct-message format contract for an inbound message from %s',
   (senderName) => {
     const format = getOpenIMReplyInstructions(senderName);
-    expect(format).toBe(`OpenIM direct message format: #DM @${senderName}: <message>`);
-    expect(format).not.toMatch(/treat the message body as the task|acknowledg|decide whether/i);
+    expect(format).toBe(
+      `#DM is the dedicated format for internal Agent messages. If you choose to send one, write: #DM @${senderName}: <message>. RiverChat recognizes this format and delivers it to that Agent.`,
+    );
+    expect(format).not.toMatch(/must|task|result|acknowledg|decide whether/i);
   },
 );
 
