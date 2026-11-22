@@ -86,6 +86,7 @@ import ProjectLandingChip from '../ProjectLandingChip';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useDictation from '~/hooks/Input/useDictation';
 import { useGetStartupConfig } from '~/data-provider';
+import { useChatActions } from '~/hooks/Chat/facade';
 import CodeWorkspaceMenu from './CodeWorkspaceMenu';
 import useSteering from '~/hooks/Chat/useSteering';
 import CodeApprovalMenu from './CodeApprovalMenu';
@@ -478,6 +479,7 @@ const ChatForm = memo(function ChatForm({
 
   const { submitMessage, submitPrompt } = useSubmitMessage();
   const { submissionReady, canSubmit } = useChatContext();
+  const { status: chatStatus } = useChatActions();
 
   useEffect(() => {
     if (!agentShare || index !== 0) return;
@@ -532,6 +534,21 @@ const ChatForm = memo(function ChatForm({
       return;
     }
     if (agentShare.phase !== 'running' || isSubmitting) return;
+    if (chatStatus === 'error') {
+      clearWhatsAppAgentShareActions(agentShare.id);
+      setAgentShare(null);
+      setAgentShareCompletion({
+        accountId: agentShare.accountId,
+        chatId: agentShare.chatId,
+        returnTo: agentShare.returnTo,
+        delivered: agentShare.targets.slice(0, agentShare.index),
+        pending: agentShare.targets.slice(agentShare.index),
+        sendFailed: true,
+        ...(agentShare.masterAgentId ? { masterAgentId: agentShare.masterAgentId } : {}),
+      });
+      navigate(agentShare.returnTo);
+      return;
+    }
     if (!claimWhatsAppAgentShareAction(agentShare.id, agentShare.index, 'complete')) return;
 
     const nextIndex = agentShare.index + 1;
@@ -561,7 +578,7 @@ const ChatForm = memo(function ChatForm({
       .then((opened) => {
         if (!opened) throw new Error('SPECIAL_AGENT_CONVERSATION_UNAVAILABLE');
       })
-      .catch((cause) => {
+      .catch(() => {
         clearWhatsAppAgentShareActions(agentShare.id);
         setAgentShare(null);
         setAgentShareCompletion({
@@ -570,8 +587,7 @@ const ChatForm = memo(function ChatForm({
           returnTo: agentShare.returnTo,
           delivered: agentShare.targets.slice(0, nextIndex),
           pending: agentShare.targets.slice(nextIndex),
-          openError:
-            cause instanceof Error ? cause.message : 'SPECIAL_AGENT_CONVERSATION_UNAVAILABLE',
+          openFailed: true,
           ...(agentShare.masterAgentId ? { masterAgentId: agentShare.masterAgentId } : {}),
         });
         navigate(agentShare.returnTo);
@@ -582,6 +598,7 @@ const ChatForm = memo(function ChatForm({
     conversation?.agent_id,
     conversation?.leafFixedAssistant,
     localize,
+    chatStatus,
     isSubmitting,
     index,
     openSpecialAgent,

@@ -143,17 +143,15 @@ export default function ShareWithAgentDialog({
         message: localize('com_ui_whatsapp_share_attachment_preparing'),
         status: 'info',
       });
-    } catch (cause) {
+    } catch {
       clearWhatsAppAgentShareActions(shareId);
       setShareQueue(null);
-      const reason = cause instanceof Error ? cause.message : 'ATTACHMENT_SHARE_FAILED';
       setError(
         librarySaved.length > 0
           ? localize('com_ui_whatsapp_share_attachment_saved_but_not_sent', {
               names: librarySaved.join(', '),
-              reason,
             })
-          : localize('com_ui_whatsapp_share_attachment_no_chat_received', { reason }),
+          : localize('com_ui_whatsapp_share_attachment_no_chat_received'),
       );
     } finally {
       sendingRef.current = false;
@@ -238,9 +236,7 @@ export default function ShareWithAgentDialog({
           )}
           {media.download.error && (
             <p role="alert" className="text-status-error-strong text-sm">
-              {localize('com_ui_whatsapp_share_attachment_read_error', {
-                reason: media.download.error.message,
-              })}
+              {localize('com_ui_whatsapp_share_attachment_read_error')}
             </p>
           )}
           <div className="flex justify-end gap-2">

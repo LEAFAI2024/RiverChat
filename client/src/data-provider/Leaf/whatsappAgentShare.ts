@@ -27,7 +27,8 @@ export const whatsappAgentShareCompletionAtom = atom<{
   delivered: Pick<WhatsAppAgentShareTarget, 'agentId' | 'name'>[];
   pending: Pick<WhatsAppAgentShareTarget, 'agentId' | 'name'>[];
   masterAgentId?: string;
-  openError?: string;
+  openFailed?: boolean;
+  sendFailed?: boolean;
 } | null>(null);
 
 const claimedActions = new Set<string>();

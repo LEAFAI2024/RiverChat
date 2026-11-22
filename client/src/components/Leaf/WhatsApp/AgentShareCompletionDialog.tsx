@@ -18,7 +18,8 @@ type ShareCompletion = {
   delivered: Pick<WhatsAppAgentShareTarget, 'agentId' | 'name'>[];
   pending: Pick<WhatsAppAgentShareTarget, 'agentId' | 'name'>[];
   masterAgentId?: string;
-  openError?: string;
+  openFailed?: boolean;
+  sendFailed?: boolean;
 };
 
 export default function AgentShareCompletionDialog({
@@ -31,13 +32,22 @@ export default function AgentShareCompletionDialog({
   const localize = useLocalize();
   const openSpecialAgent = useSpecialAgent();
   const [opening, setOpening] = useState(false);
-  const [error, setError] = useState<string>();
+  const [openError, setOpenError] = useState(false);
   const lastDelivered = completion.delivered[completion.delivered.length - 1];
+  const getTitleKey = () => {
+    if (completion.sendFailed && completion.delivered.length === 0) {
+      return 'com_ui_whatsapp_share_attachment_failed';
+    }
+    if (completion.pending.length === 0) {
+      return 'com_ui_whatsapp_share_attachment_complete';
+    }
+    return 'com_ui_whatsapp_share_attachment_partial';
+  };
 
   const openLastAgent = async () => {
     if (!lastDelivered) return;
     setOpening(true);
-    setError(undefined);
+    setOpenError(false);
     try {
       if (lastDelivered.agentId === completion.masterAgentId) {
         window.dispatchEvent(new Event('leaf:open-master'));
@@ -45,8 +55,8 @@ export default function AgentShareCompletionDialog({
         throw new Error('SPECIAL_AGENT_CONVERSATION_UNAVAILABLE');
       }
       close();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'SPECIAL_AGENT_CONVERSATION_UNAVAILABLE');
+    } catch {
+      setOpenError(true);
     } finally {
       setOpening(false);
     }
@@ -61,13 +71,7 @@ export default function AgentShareCompletionDialog({
     >
       <DialogContent showCloseButton={false} className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>
-            {localize(
-              completion.pending.length === 0
-                ? 'com_ui_whatsapp_share_attachment_complete'
-                : 'com_ui_whatsapp_share_attachment_partial',
-            )}
-          </DialogTitle>
+          <DialogTitle>{localize(getTitleKey())}</DialogTitle>
           <DialogDescription>
             {completion.delivered.length > 0 && (
               <span>
@@ -86,16 +90,19 @@ export default function AgentShareCompletionDialog({
             )}
           </DialogDescription>
         </DialogHeader>
-        {completion.openError && (
+        {completion.sendFailed && (
           <p role="alert" className="text-status-error-strong px-6 text-sm">
-            {localize('com_ui_whatsapp_share_attachment_open_failed', {
-              reason: completion.openError,
-            })}
+            {localize('com_ui_whatsapp_share_attachment_agent_read_failed')}
           </p>
         )}
-        {error && (
+        {completion.openFailed && (
           <p role="alert" className="text-status-error-strong px-6 text-sm">
-            {localize('com_ui_whatsapp_share_attachment_open_failed', { reason: error })}
+            {localize('com_ui_whatsapp_share_attachment_open_failed')}
+          </p>
+        )}
+        {openError && (
+          <p role="alert" className="text-status-error-strong px-6 text-sm">
+            {localize('com_ui_whatsapp_share_attachment_open_failed')}
           </p>
         )}
         <div className="flex justify-end gap-2 p-4">
