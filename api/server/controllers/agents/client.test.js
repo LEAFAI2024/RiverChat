@@ -6711,13 +6711,17 @@ describe('AgentClient - titleConvo', () => {
     it('presents a verified OpenIM source as one user input with the agent name', async () => {
       const inbound = {
         messageId: 'social-input',
-        parentMessageId: null,
+        parentMessageId: 'previous',
+        conversationId: 'convo-123',
+        user: 'user-123',
         sender: 'User',
         isCreatedByUser: true,
+        isUserSubmitted: false,
         text: 'Please check this',
         socialSource: { kind: 'openim', agentId: 'agent_master', agentName: 'Master Agent' },
       };
       mockReq.user.provider = 'leaf';
+      mockReq.user.tenantId = 'tenant-1';
       mockReq.body = {
         ...mockReq.body,
         agent_id: 'agent_staff',
@@ -6751,14 +6755,18 @@ describe('AgentClient - titleConvo', () => {
     it('keeps content parts when adding a verified source to a model input', async () => {
       const inbound = {
         messageId: 'social-parts',
-        parentMessageId: null,
+        parentMessageId: 'previous',
+        conversationId: 'convo-123',
+        user: 'user-123',
         sender: 'User',
         isCreatedByUser: true,
+        isUserSubmitted: false,
         text: '',
         content: [{ type: 'text', text: 'Please check this' }],
         socialSource: { kind: 'openim', agentId: 'agent_master', agentName: 'Master Agent' },
       };
       mockReq.user.provider = 'leaf';
+      mockReq.user.tenantId = 'tenant-1';
       mockReq.body = {
         ...mockReq.body,
         agent_id: 'agent_staff',

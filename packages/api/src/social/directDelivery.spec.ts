@@ -20,6 +20,8 @@ function setup() {
     inIdentityScope: (_tenant, fn) => fn(),
     attempts: {
       begin: async (value) => {
+        if (attempt?.route?.responseMessageId === value.route?.responseMessageId)
+          return 'already-started';
         attempt = { ...value, state: 'sending' };
         return 'started';
       },
@@ -87,6 +89,12 @@ it('stores send binding and receives in actual user pinned chat rather than auth
       messageId: 'server-1',
     }),
   );
+  expect(s.rawSend).toHaveBeenCalledTimes(1);
+});
+it('does not send the same durable response twice when its deterministic client ID is retried', async () => {
+  const s = setup();
+  await s.send();
+  await expect(s.send()).rejects.toThrow('DM_OUTCOME_UNCONFIRMED');
   expect(s.rawSend).toHaveBeenCalledTimes(1);
 });
 it('rejects a body that differs from the stored send', async () => {

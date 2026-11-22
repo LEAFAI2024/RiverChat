@@ -2462,9 +2462,18 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       const resolveConvoReady = () => convoSignal.open();
       /** A row this turn restored with a bare `saveMessage`, which writes the message and
        *  never tells the conversation about it. Every such retry hands its result here. */
-      const recoverMessageReference = (savedMessage, context) =>
+      const recoverMessageReference = (savedMessage, context, options = {}) =>
         recoverTurnMessageReference(
-          { appendConvoMessageReference },
+          {
+            appendConvoMessageReference: options.requireConversation
+              ? async (...args) => {
+                  const appended = await appendConvoMessageReference(...args);
+                  if (appended == null)
+                    throw new Error('Conversation message reference unavailable');
+                  return appended;
+                }
+              : appendConvoMessageReference,
+          },
           {
             userId,
             conversationId,
@@ -3289,22 +3298,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
          * save resolved falsy. Re-save the terminal row idempotently and require
          * the returned durable row before publishing the normal FINAL. */
         const responseIsUnfinished = terminalWasAborted || preemptIncomplete || stepLimitReached;
-        if (!responseIsUnfinished) {
-          await dispatchOpenIMReplyDirective({
-            proof: req._socialContinuationProof,
-            request: {
-              userId: req.user?.id,
-              provider: req.user?.provider,
-              tenantId: res.locals.leafMasterTenantId,
-              agentId: req.body.agent_id,
-              conversationId: req.body.conversationId,
-            },
-            responseText: response?.text,
-            responseMessageId: response?.messageId,
-            send: (message) =>
-              require('~/server/services/socialAgents').sendOpenIMChatMessage(req, message),
-          });
-        }
         const savedResponseMessage = await saveMessage(
           reqCtx,
           {
@@ -3335,10 +3328,31 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         }
         /** As for the user message above: a bare `saveMessage` restores the row
          * without telling the conversation about it. */
-        await recoverMessageReference(
+        const responseReferenceRecovered = await recoverMessageReference(
           savedResponseMessage,
           'api/server/controllers/agents/request.js - recovered response message reference',
+          { requireConversation: true },
         );
+        if (!responseIsUnfinished) {
+          await dispatchOpenIMReplyDirective({
+            proof: req._socialContinuationProof,
+            request: {
+              userId: req.user?.id,
+              provider: req.user?.provider,
+              tenantId: resolveNativeRequestTenantId(req),
+              agentId: req.body.agent_id,
+              conversationId: req.body.conversationId,
+            },
+            responseText: response?.text,
+            responseMessageId:
+              savedResponseMessage?._id == null ? undefined : String(savedResponseMessage._id),
+            responseMessageReferenceDurable:
+              convoSignal.recordedMessageReference(savedResponseMessage?._id) ||
+              responseReferenceRecovered,
+            send: (message) =>
+              require('~/server/services/socialAgents').sendOpenIMChatMessage(req, message),
+          });
+        }
         logAgentMemorySnapshot('after_terminal_save', terminalMemoryContext);
         if (appliedEventActor != null) {
           const recorded = await recordAgentEventActorReconciliation({

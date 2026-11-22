@@ -74,6 +74,7 @@ const mockStampConvoLastResponse = jest.fn().mockResolvedValue(undefined);
 const mockSaveMessage = jest.fn();
 const mockSaveConvo = jest.fn();
 const mockAppendConvoMessageReference = jest.fn();
+const mockDispatchOpenIMReplyDirective = jest.fn();
 const mockIsAgentTriggerPrincipalActive = jest.fn();
 const mockIsSubagentOwnerAdmissible = jest.fn();
 const mockAcquireEventChildGenerationLease = jest.fn();
@@ -287,6 +288,7 @@ jest.mock('@librechat/api', () => ({
   isAnnounceableReply: jest.requireActual('@librechat/api').isAnnounceableReply,
   announceReply: jest.requireActual('@librechat/api').announceReply,
   announceErrorTurn: jest.requireActual('@librechat/api').announceErrorTurn,
+  captureCompletedTencentTurn: jest.fn().mockResolvedValue(undefined),
   persistedReasoningOverrideFields:
     jest.requireActual('@librechat/api').persistedReasoningOverrideFields,
   logAgentMemorySnapshot: jest.fn(),
@@ -312,6 +314,7 @@ jest.mock('@librechat/api', () => ({
   resolveTitleTiming: jest.fn(() => 'immediate'),
   createConvoPersistenceSignal: jest.requireActual('@librechat/api').createConvoPersistenceSignal,
   recoverTurnMessageReference: jest.requireActual('@librechat/api').recoverTurnMessageReference,
+  dispatchOpenIMReplyDirective: (...args) => mockDispatchOpenIMReplyDirective(...args),
   resolveConversationAnchor: jest.requireActual('@librechat/api').resolveConversationAnchor,
   resolveRunCodeWorkspaces: jest.requireActual('@librechat/api').resolveRunCodeWorkspaces,
   AttachmentStorageError: jest.requireActual('@librechat/api').AttachmentStorageError,
@@ -571,6 +574,7 @@ describe('ResumableAgentController resume metadata', () => {
     mockSaveMessage.mockResolvedValue({});
     mockSaveConvo.mockResolvedValue({});
     mockAppendConvoMessageReference.mockResolvedValue({});
+    mockDispatchOpenIMReplyDirective.mockResolvedValue('not-requested');
     mockDeleteAgentCheckpoint.mockResolvedValue(undefined);
     mockSettleAgentQueuedTurnExecutionAdmission.mockResolvedValue(true);
     mockVerifyAgentQueuedTurnExecutionAdmission.mockResolvedValue(true);

@@ -215,7 +215,7 @@ const {
   resolvePersistableCodeEnvironmentDecision,
   selectModelHistory,
   getChatProjectContextKey,
-  getOpenIMReplyInstructions,
+  getOpenIMSourceMessageHeader,
 } = require('@librechat/api');
 const {
   Run,
@@ -2710,19 +2710,21 @@ class AgentClient extends BaseClient {
     const modelSourceMessage = (message) => {
       const source = message.socialSource;
       if (source?.kind !== 'openim' || typeof source.agentName !== 'string') return message;
-      const proof = this.options.req?._socialContinuationProof;
+      const request = this.options.req;
       const requestBody = this.options.req?.body;
-      const canReplyToVerifiedSource =
-        proof?.kind === 'openim' &&
-        proof.conversationId === this.conversationId &&
-        proof.agentId === requestBody?.agent_id &&
-        proof.senderAgentId === source.agentId &&
-        proof.senderAgentName === source.agentName &&
-        message.messageId === requestBody?.overrideUserMessageId;
-      const label = `Message from agent ${JSON.stringify(source.agentName)} (ID: ${JSON.stringify(source.agentId)}):`;
-      const modelHeader = canReplyToVerifiedSource
-        ? `${label}\n${getOpenIMReplyInstructions(source.agentName)}\nMessage body:`
-        : label;
+      const modelHeader = getOpenIMSourceMessageHeader({
+        proof: request?._socialContinuationProof,
+        request: {
+          userId: request?.user?.id,
+          provider: request?.user?.provider,
+          tenantId: resolveRequestTenantId(request ?? {}),
+          agentId: requestBody?.agent_id,
+          conversationId: this.conversationId,
+          overrideUserMessageId: requestBody?.overrideUserMessageId,
+        },
+        message,
+      });
+      if (modelHeader == null) return message;
       if (Array.isArray(message.content)) {
         return {
           ...message,

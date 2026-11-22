@@ -1,4 +1,8 @@
-import { dispatchOpenIMReplyDirective, getOpenIMReplyInstructions } from './openIMReply';
+import {
+  dispatchOpenIMReplyDirective,
+  getOpenIMReplyInstructions,
+  getOpenIMSourceMessageHeader,
+} from './openIMReply';
 
 const proof = {
   kind: 'openim' as const,
@@ -20,15 +24,30 @@ const request = {
   agentId: 'agent_staff',
   conversationId: 'staff-conversation',
 };
+const sourceRequest = { ...request, overrideUserMessageId: 'inbound-1' };
+const sourceMessage = {
+  messageId: 'inbound-1',
+  conversationId: 'staff-conversation',
+  parentMessageId: 'parent-1',
+  user: 'owner',
+  sender: 'User',
+  isCreatedByUser: true,
+  isUserSubmitted: false,
+  socialSource: { kind: 'openim', agentId: 'agent_master', agentName: 'Master Agent' },
+};
 
 it('sends one explicit #DM reply to the verified source Agent without a tool call', async () => {
-  const send = jest.fn().mockResolvedValue({ serverMsgID: 'message-2' });
+  const send = jest.fn(async (message: { clientMsgID: string }) => ({
+    serverMsgID: 'message-2',
+    clientMsgID: message.clientMsgID,
+  }));
   await expect(
     dispatchOpenIMReplyDirective({
       proof,
       request,
       responseMessageId: 'response-1',
       responseText: '#DM @Master Agent: 45',
+      responseMessageReferenceDurable: true,
       send,
     }),
   ).resolves.toBe('sent');
@@ -61,6 +80,7 @@ it.each([
         request: testCase.request,
         responseMessageId: 'response-1',
         responseText: testCase.text,
+        responseMessageReferenceDurable: true,
         send,
       }),
     ).resolves.toBe('not-requested');
@@ -71,7 +91,113 @@ it.each([
 it('gives the Agent the fixed, one-way reply syntax without exposing a tool', () => {
   const instructions = getOpenIMReplyInstructions('Master Agent');
   expect(instructions).toContain('#DM @Master Agent: <message>');
-  expect(instructions).toContain('If it asks you to return a result to the sender');
+  expect(instructions).toContain('The arrival of a message never triggers an acknowledgment');
+  expect(instructions).toContain(
+    'decide whether a separate one-way message to the sender is part of your work',
+  );
   expect(instructions).toContain('without tools or waiting for a receipt');
-  expect(instructions).toContain('Do not acknowledge receipt just because the message arrived');
+  expect(instructions).toContain('Do not send an acknowledgment just because the message arrived');
+});
+
+it('only adds reply instructions when the exact authenticated source message is proven', () => {
+  const header = getOpenIMSourceMessageHeader({
+    proof,
+    request: sourceRequest,
+    message: sourceMessage,
+  });
+  expect(header).toContain('Message from agent "Master Agent" (ID: "agent_master"):');
+  expect(header).toContain('#DM @Master Agent: <message>');
+});
+
+it.each([
+  ['wrong authenticated user', { request: { ...sourceRequest, userId: 'other' } }],
+  ['wrong provider', { request: { ...sourceRequest, provider: 'openai' } }],
+  ['wrong tenant', { request: { ...sourceRequest, tenantId: 'other' } }],
+  ['wrong target Agent', { request: { ...sourceRequest, agentId: 'agent_other' } }],
+  ['wrong conversation', { request: { ...sourceRequest, conversationId: 'other' } }],
+  ['wrong current message', { request: { ...sourceRequest, overrideUserMessageId: 'other' } }],
+  ['wrong message owner', { message: { ...sourceMessage, user: 'other' } }],
+  ['wrong message conversation', { message: { ...sourceMessage, conversationId: 'other' } }],
+  ['wrong message parent', { message: { ...sourceMessage, parentMessageId: 'other' } }],
+  ['not a user-originated message', { message: { ...sourceMessage, isCreatedByUser: false } }],
+  ['user-submitted message', { message: { ...sourceMessage, isUserSubmitted: true } }],
+  [
+    'mismatched source identity',
+    {
+      message: {
+        ...sourceMessage,
+        socialSource: { kind: 'openim', agentId: 'agent_other', agentName: 'Other' },
+      },
+    },
+  ],
+  ['missing signed lease', { proof: { ...proof, claimToken: '' } }],
+  ['missing source name', { proof: { ...proof, senderAgentName: undefined } }],
+])('withholds reply instructions on %s', (_label, overrides) => {
+  const header = getOpenIMSourceMessageHeader({
+    proof,
+    request: sourceRequest,
+    message: sourceMessage,
+    ...overrides,
+  });
+  expect(header).not.toContain('#DM @Master Agent: <message>');
+  expect(header).not.toContain('without tools or waiting for a receipt');
+});
+
+it('does not send a reply before the assistant response and its chat reference are durable', async () => {
+  const send = jest.fn();
+  await expect(
+    dispatchOpenIMReplyDirective({
+      proof,
+      request,
+      responseMessageId: 'response-1',
+      responseText: '#DM @Master Agent: 45',
+      responseMessageReferenceDurable: false,
+      send,
+    }),
+  ).rejects.toThrow('OPENIM_AGENT_REPLY_RESPONSE_NOT_DURABLE');
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('deduplicates a retry by deriving the same OpenIM client message ID from the durable response', async () => {
+  const send = jest.fn(async (message: { clientMsgID: string }) => ({
+    serverMsgID: 'server-1',
+    clientMsgID: message.clientMsgID,
+  }));
+  const input = {
+    proof,
+    request,
+    responseMessageId: 'durable-response-1',
+    responseText: '#DM @Master Agent: 45',
+    responseMessageReferenceDurable: true,
+    send,
+  };
+  await dispatchOpenIMReplyDirective(input);
+  await dispatchOpenIMReplyDirective(input);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[0][0].clientMsgID).toBe(send.mock.calls[1][0].clientMsgID);
+});
+
+it('does not report a send when OpenIM returns an incomplete result or fails ambiguously', async () => {
+  const incomplete = jest.fn().mockResolvedValue({ serverMsgID: '' });
+  await expect(
+    dispatchOpenIMReplyDirective({
+      proof,
+      request,
+      responseMessageId: 'response-1',
+      responseText: '#DM @Master Agent: 45',
+      responseMessageReferenceDurable: true,
+      send: incomplete,
+    }),
+  ).rejects.toThrow('OPENIM_AGENT_REPLY_SEND_FAILED');
+  const ambiguous = jest.fn().mockRejectedValue(new Error('private transport detail'));
+  await expect(
+    dispatchOpenIMReplyDirective({
+      proof,
+      request,
+      responseMessageId: 'response-1',
+      responseText: '#DM @Master Agent: 45',
+      responseMessageReferenceDurable: true,
+      send: ambiguous,
+    }),
+  ).rejects.toThrow('OPENIM_AGENT_REPLY_SEND_FAILED');
 });

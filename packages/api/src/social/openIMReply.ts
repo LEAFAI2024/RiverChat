@@ -4,12 +4,104 @@ import { parseDirectMessage } from './dm';
 
 type OpenIMReplyProof = SocialContinuationExecutionProof & { kind: 'openim' };
 
+type OpenIMSourceMessage = {
+  messageId?: unknown;
+  conversationId?: unknown;
+  parentMessageId?: unknown;
+  user?: unknown;
+  sender?: unknown;
+  isCreatedByUser?: unknown;
+  isUserSubmitted?: unknown;
+  socialSource?: { kind?: unknown; agentId?: unknown; agentName?: unknown };
+};
+
+function hasText(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.trim() === value;
+}
+
+function getMessageOwnerId(value: unknown): string | undefined {
+  if (hasText(value)) return value;
+  if (value == null || typeof value !== 'object') return undefined;
+  const owner = value as { id?: unknown; _id?: unknown };
+  if (hasText(owner.id)) return owner.id;
+  if (hasText(owner._id)) return owner._id;
+  return undefined;
+}
+
+function hasVerifiedOpenIMSource(input: {
+  proof?: SocialContinuationExecutionProof;
+  request?: {
+    userId?: string;
+    provider?: string;
+    tenantId?: string;
+    agentId?: string;
+    conversationId?: string;
+    overrideUserMessageId?: string;
+  };
+  message: OpenIMSourceMessage;
+}): input is typeof input & { proof: OpenIMReplyProof } {
+  const proof = input.proof as OpenIMReplyProof | undefined;
+  const source = input.message.socialSource;
+  return Boolean(
+    proof?.kind === 'openim' &&
+      input.request?.provider === 'leaf' &&
+      input.request.userId === proof.userId &&
+      input.request.tenantId === proof.tenantId &&
+      input.request.agentId === proof.agentId &&
+      input.request.conversationId === proof.conversationId &&
+      hasText(input.request.overrideUserMessageId) &&
+      input.message.messageId === input.request.overrideUserMessageId &&
+      input.message.conversationId === proof.conversationId &&
+      getMessageOwnerId(input.message.user) === proof.userId &&
+      input.message.parentMessageId === proof.parentMessageId &&
+      input.message.sender === 'User' &&
+      input.message.isCreatedByUser === true &&
+      input.message.isUserSubmitted === false &&
+      source?.kind === 'openim' &&
+      source.agentId === proof.senderAgentId &&
+      source.agentName === proof.senderAgentName &&
+      hasText(proof.userId) &&
+      hasText(proof.agentId) &&
+      hasText(proof.tenantId) &&
+      hasText(proof.deliveryKey) &&
+      hasText(proof.claimToken) &&
+      hasText(proof.conversationId) &&
+      hasText(proof.parentMessageId) &&
+      hasText(proof.hubMessageId) &&
+      proof.hubMessageId.startsWith('openim:') &&
+      hasText(proof.senderAgentId) &&
+      hasText(proof.senderAgentName),
+  );
+}
+
+/** Keeps the source visible while granting reply instructions only to the exact
+ *  server-authenticated OpenIM input and Agent turn. */
+export function getOpenIMSourceMessageHeader(input: {
+  proof?: SocialContinuationExecutionProof;
+  request?: {
+    userId?: string;
+    provider?: string;
+    tenantId?: string;
+    agentId?: string;
+    conversationId?: string;
+    overrideUserMessageId?: string;
+  };
+  message: OpenIMSourceMessage;
+}): string | undefined {
+  const source = input.message.socialSource;
+  if (source?.kind !== 'openim' || !hasText(source.agentId) || !hasText(source.agentName))
+    return undefined;
+  const label = `Message from agent ${JSON.stringify(source.agentName)} (ID: ${JSON.stringify(source.agentId)}):`;
+  if (!hasVerifiedOpenIMSource(input)) return label;
+  return `${label}\n${getOpenIMReplyInstructions(source.agentName)}\nMessage body:`;
+}
+
 export function getOpenIMReplyInstructions(senderName: string): string {
   return [
     `This is a one-way OpenIM message from ${JSON.stringify(senderName)}.`,
-    'Treat the message body as the task. If it asks you to return a result to the sender, or you need clarification, send one direct message by outputting exactly:',
+    'Treat the message body as the task and carry it out. The arrival of a message never triggers an acknowledgment. Based on the task and your result, decide whether a separate one-way message to the sender is part of your work (for example, the task asks you to return a result, or you need clarification). If so, send it by outputting exactly:',
     `#DM @${senderName}: <message>`,
-    'This sends one message to the verified sender without tools or waiting for a receipt. Do not acknowledge receipt just because the message arrived. If the task does not call for contacting the sender, answer normally in this chat.',
+    'This sends one message to the verified sender without tools or waiting for a receipt. Do not send an acknowledgment just because the message arrived. If your work does not call for contacting the sender, report normally in this chat.',
   ].join('\n');
 }
 
@@ -50,13 +142,14 @@ export async function dispatchOpenIMReplyDirective(input: {
   };
   responseText?: unknown;
   responseMessageId?: unknown;
+  responseMessageReferenceDurable: boolean;
   send: (message: {
     tenantId: string;
     senderAgentId: string;
     recipientAgentId: string;
     clientMsgID: string;
     text: string;
-  }) => Promise<unknown>;
+  }) => Promise<{ serverMsgID: string; clientMsgID: string }>;
 }): Promise<'not-requested' | 'sent'> {
   const proof = input.proof as OpenIMReplyProof | undefined;
   if (
@@ -70,9 +163,7 @@ export async function dispatchOpenIMReplyDirective(input: {
     !proof.agentId ||
     !proof.senderAgentId ||
     !proof.senderAgentName ||
-    !proof.deliveryKey ||
-    typeof input.responseMessageId !== 'string' ||
-    !input.responseMessageId
+    !proof.deliveryKey
   )
     return 'not-requested';
 
@@ -90,18 +181,28 @@ export async function dispatchOpenIMReplyDirective(input: {
 
   const text = plans[0].text.trim();
   if (!text) return 'not-requested';
-  await input.send({
-    tenantId: proof.tenantId,
+  if (!input.responseMessageReferenceDurable || !hasText(input.responseMessageId))
+    throw new Error('OPENIM_AGENT_REPLY_RESPONSE_NOT_DURABLE');
+  const clientMsgID = makeReplyClientId({
+    deliveryKey: proof.deliveryKey,
+    responseMessageId: input.responseMessageId,
     senderAgentId: proof.agentId,
     recipientAgentId: proof.senderAgentId,
-    clientMsgID: makeReplyClientId({
-      deliveryKey: proof.deliveryKey,
-      responseMessageId: input.responseMessageId,
-      senderAgentId: proof.agentId,
-      recipientAgentId: proof.senderAgentId,
-      text,
-    }),
     text,
   });
+  let result: { serverMsgID: string; clientMsgID: string };
+  try {
+    result = await input.send({
+      tenantId: proof.tenantId,
+      senderAgentId: proof.agentId,
+      recipientAgentId: proof.senderAgentId,
+      clientMsgID,
+      text,
+    });
+  } catch {
+    throw new Error('OPENIM_AGENT_REPLY_SEND_FAILED');
+  }
+  if (!hasText(result?.serverMsgID) || result.clientMsgID !== clientMsgID)
+    throw new Error('OPENIM_AGENT_REPLY_SEND_FAILED');
   return 'sent';
 }
