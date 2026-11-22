@@ -33,11 +33,12 @@ import {
 import { publishPrimaryVoice, removePrimaryVoice, usePrimaryVoiceControls } from './controls';
 import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
+import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import { useGetAgentByIdQuery } from '~/data-provider/Agents';
 import { currentContext } from '~/data-provider/Leaf/context';
 import { abortStream } from '~/data-provider/SSE/mutations';
 import { isVoiceRecordingTestConversation } from './mode';
 import { useChatContext } from '~/Providers/ChatContext';
-import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { createVoiceRequests } from './requests';
 import { logVoiceFailure } from './diagnostics';
@@ -66,7 +67,21 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     user?.provider === 'leaf' && conversation?.spec
       ? config.modelSpecs?.find((spec) => spec.name === conversation.spec)?.preset?.model
       : undefined;
-  const voiceModel = configuredModel || conversation?.model;
+  const needsAgentModel =
+    user?.provider === 'leaf' &&
+    conversation?.endpoint === EModelEndpoint.agents &&
+    !!conversation.agent_id &&
+    !configuredModel &&
+    !conversation.model;
+  const agentQuery = useGetAgentByIdQuery(conversation?.agent_id, { enabled: needsAgentModel });
+  const agentModel =
+    needsAgentModel &&
+    !agentQuery.isLoading &&
+    !agentQuery.isError &&
+    agentQuery.data?.id === conversation?.agent_id
+      ? agentQuery.data.model
+      : undefined;
+  const voiceModel = configuredModel || conversation?.model || agentModel;
   const navigate = useNavigate();
   const lifecycle = useOptionalLeafLifecycle();
   const queryClient = useQueryClient();

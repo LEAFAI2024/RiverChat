@@ -17,8 +17,8 @@ import {
   forwardNativeVoice,
   finishNativeVoice,
 } from './native';
-import { NaturalVoiceProvider, useNaturalVoice } from './Provider';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import { NaturalVoiceProvider, useNaturalVoice } from './Provider';
 import mockTranslations from '~/locales/en/translation.json';
 import useChatFunctions from '~/hooks/Chat/useChatFunctions';
 import NaturalVoiceButton from './Button';
@@ -45,6 +45,14 @@ let mockBoundFetching = false;
 let mockIsSubmitting = false;
 let mockRealChat = false;
 let mockRecordingTest = false;
+let mockAgentQuery: {
+  data?: { id: string; model?: string };
+  isLoading: boolean;
+  isError: boolean;
+} = {
+  isLoading: false,
+  isError: false,
+};
 let mockNativeRelease: (messages: TMessage[]) => void;
 const mockNativeSubmissions = jest.fn();
 
@@ -114,6 +122,9 @@ const mockBridge = {
   fail: jest.fn().mockResolvedValue(undefined),
   reject: jest.fn().mockResolvedValue(undefined),
 };
+jest.mock('~/data-provider/Agents', () => ({
+  useGetAgentByIdQuery: () => mockAgentQuery,
+}));
 jest.mock('./mode', () => ({
   isVoiceRecordingTestConversation: (conversationId?: string) =>
     mockRecordingTest && conversationId === mockConversation.conversationId,
@@ -345,6 +356,54 @@ it('keeps voice unavailable when neither the conversation nor platform has a mod
     view.unmount();
   } finally {
     mockConversation = original;
+  }
+});
+
+it('uses the resolved model of the conversation agent when no model is saved', async () => {
+  const original = mockConversation;
+  mockConversation = { ...original, model: '', spec: 'leaf-assistant' };
+  mockAgentQuery = {
+    data: { id: 'agent', model: 'agent-model' },
+    isLoading: false,
+    isError: false,
+  };
+  try {
+    const view = render(
+      <NaturalVoiceProvider index={44}>
+        <Controls />
+      </NaturalVoiceProvider>,
+    );
+    expect(screen.getByRole('button', { name: 'Start voice conversation' })).toBeEnabled();
+    fireEvent.click(screen.getByText('Toggle'));
+    await waitFor(() => expect(mockCreate).toHaveBeenCalled());
+    expect(mockCreate.mock.calls[0][0].model).toBe('agent-model');
+    view.unmount();
+  } finally {
+    mockConversation = original;
+    mockAgentQuery = { isLoading: false, isError: false };
+  }
+});
+
+it.each([
+  { data: { id: 'agent', model: 'agent-model' }, isLoading: true, isError: false },
+  { data: { id: 'other-agent', model: 'other-model' }, isLoading: false, isError: false },
+  { data: { id: 'agent' }, isLoading: false, isError: false },
+  { data: { id: 'agent', model: 'agent-model' }, isLoading: false, isError: true },
+])('keeps voice disabled until the matching agent model is available', (agentState) => {
+  const original = mockConversation;
+  mockConversation = { ...original, model: '', spec: 'leaf-assistant' };
+  mockAgentQuery = agentState;
+  try {
+    const view = render(
+      <NaturalVoiceProvider index={44}>
+        <Controls />
+      </NaturalVoiceProvider>,
+    );
+    expect(screen.getByRole('button', { name: 'Start voice conversation' })).toBeDisabled();
+    view.unmount();
+  } finally {
+    mockConversation = original;
+    mockAgentQuery = { isLoading: false, isError: false };
   }
 });
 
