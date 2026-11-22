@@ -30,6 +30,7 @@ import type {
   SystemCapability,
   IRole,
   PersonalContactSourceImageData,
+  TenantLeafDirectoryPage,
 } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { Request, RequestHandler, Response } from 'express';
@@ -378,6 +379,12 @@ export interface LeafRuntimeOptions
   ) => Promise<string | undefined>;
   canUseOpenAIModel?: (request: Request, model: string) => Promise<boolean>;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
+  listTenantLeafDirectoryAccounts?: (input: {
+    tenantId: string;
+    afterRiverUserId: string | null;
+    limit: number;
+    search: string;
+  }) => Promise<TenantLeafDirectoryPage>;
   findRolesByNames?: (names: string[], fields?: string | string[]) => Promise<IRole[]>;
   runAsSystem: <T>(operation: () => Promise<T>) => Promise<T>;
   tenantStorage: LeafTenantContextStorage;

@@ -139,6 +139,22 @@ export interface VerifiedLeafTenantUserRecord {
   readonly role: string | null;
 }
 
+export interface TenantLeafDirectoryAccount {
+  readonly riverUserId: string;
+  readonly leafUserId: string;
+  readonly tenantId: string;
+  readonly displayName?: string;
+  readonly email?: string;
+  readonly ambiguousSource: boolean;
+}
+
+export interface TenantLeafDirectoryPage {
+  readonly items: TenantLeafDirectoryAccount[];
+  readonly coverage: 'complete' | 'partial';
+  readonly hasMore: boolean;
+  readonly nextRiverUserId: string | null;
+}
+
 /** Factory function that takes mongoose instance and returns the methods */
 export function createUserMethods(
   mongoose: typeof import('mongoose'),
@@ -164,6 +180,12 @@ export function createUserMethods(
     offset: number;
     limit: number;
   }) => Promise<VerifiedLeafTenantUserRecord[]>;
+  listTenantLeafDirectoryAccounts: (input: {
+    tenantId: string;
+    afterRiverUserId: string | null;
+    limit: number;
+    search: string;
+  }) => Promise<TenantLeafDirectoryPage>;
   findOwnerContactUsers: (
     ownerIds: string[],
   ) => Promise<Array<Pick<IUser, '_id' | 'name' | 'username'>>>;
@@ -465,6 +487,120 @@ export function createUserMethods(
       displayName: record.name,
       role: typeof record.role === 'string' ? record.role : null,
     }));
+  }
+
+  async function listTenantLeafDirectoryAccounts(input: {
+    tenantId: string;
+    afterRiverUserId: string | null;
+    limit: number;
+    search: string;
+  }): Promise<TenantLeafDirectoryPage> {
+    const { tenantId, afterRiverUserId, limit, search } = input;
+    if (
+      typeof tenantId !== 'string' ||
+      tenantId.length === 0 ||
+      tenantId.trim() !== tenantId ||
+      tenantId === SYSTEM_TENANT_ID ||
+      (afterRiverUserId !== null && !/^[a-f\d]{24}$/i.test(afterRiverUserId)) ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 200 ||
+      typeof search !== 'string' ||
+      search.length > 100 ||
+      search.trim() !== search ||
+      search !== search.toLowerCase()
+    ) {
+      throw new Error('LEAF_CONTACT_DIRECTORY_QUERY_INVALID');
+    }
+
+    const User = mongoose.models.User as mongoose.Model<IUser>;
+    const searchPattern = search
+      ? new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
+      : undefined;
+    const filter: FilterQuery<IUser> = {
+      provider: 'leaf',
+      tenantId,
+      ...(afterRiverUserId ? { _id: { $gt: new mongoose.Types.ObjectId(afterRiverUserId) } } : {}),
+      ...(searchPattern ? { $or: [{ name: searchPattern }, { email: searchPattern }] } : {}),
+    };
+    const rows = await tenantStorage.run({ tenantId }, async () =>
+      User.find(filter)
+        .select('_id provider idOnTheSource tenantId name email')
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .lean<
+          Array<{
+            _id: Types.ObjectId;
+            provider: string;
+            idOnTheSource?: string;
+            tenantId?: string;
+            name?: string;
+            email?: string;
+          }>
+        >(),
+    );
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const leafUserIds = [
+      ...new Set(
+        pageRows
+          .map((record) => record.idOnTheSource)
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+      ),
+    ];
+    const otherAccounts =
+      leafUserIds.length === 0
+        ? []
+        : await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, async () =>
+            User.find({ provider: 'leaf', idOnTheSource: { $in: leafUserIds } })
+              .select('_id idOnTheSource')
+              .lean<Array<{ _id: Types.ObjectId; idOnTheSource?: string }>>(),
+          );
+    const accountsByLeafId = new Map<string, Set<string>>();
+    for (const account of otherAccounts) {
+      if (typeof account.idOnTheSource !== 'string') continue;
+      const riverUserId = account._id.toString();
+      const accounts = accountsByLeafId.get(account.idOnTheSource) ?? new Set<string>();
+      accounts.add(riverUserId);
+      accountsByLeafId.set(account.idOnTheSource, accounts);
+    }
+    let incomplete = false;
+    const items = pageRows.flatMap((record) => {
+      const riverUserId = record._id.toString();
+      const leafUserId = record.idOnTheSource;
+      if (
+        record.provider !== 'leaf' ||
+        record.tenantId !== tenantId ||
+        typeof leafUserId !== 'string' ||
+        leafUserId.trim().length === 0
+      ) {
+        incomplete = true;
+        return [];
+      }
+      const otherRiverUserIds = accountsByLeafId.get(leafUserId);
+      const ambiguousSource = (otherRiverUserIds?.size ?? 0) > 1;
+      if (ambiguousSource) incomplete = true;
+      return [
+        {
+          riverUserId,
+          leafUserId,
+          tenantId,
+          ...(typeof record.name === 'string' && record.name.trim()
+            ? { displayName: record.name.trim() }
+            : {}),
+          ...(typeof record.email === 'string' && record.email.trim()
+            ? { email: record.email.trim() }
+            : {}),
+          ambiguousSource,
+        },
+      ];
+    });
+    return {
+      items,
+      coverage: incomplete ? 'partial' : 'complete',
+      hasMore,
+      nextRiverUserId: hasMore ? pageRows[pageRows.length - 1]._id.toString() : null,
+    };
   }
 
   async function findOwnerContactUsers(
@@ -1496,6 +1632,7 @@ export function createUserMethods(
     findUser,
     findUsers,
     listVerifiedLeafTenantUsers,
+    listTenantLeafDirectoryAccounts,
     findOwnerContactUsers,
     countUsers,
     createUser,

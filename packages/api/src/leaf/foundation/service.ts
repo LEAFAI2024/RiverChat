@@ -63,6 +63,19 @@ export interface SavedRoom extends RoomRequest {
   updatedAt: string;
   state: 'READY' | 'SYNC_REQUIRED' | 'STALE' | 'REVOKED';
 }
+export interface ProjectIdentityCandidate {
+  readonly riverUserId: string;
+  readonly leafUserId: string;
+  readonly displayName?: string;
+  readonly email?: string;
+  readonly ambiguousSource: boolean;
+}
+export interface ProjectIdentityPage {
+  readonly items: ProjectIdentityCandidate[];
+  readonly coverage: 'complete' | 'partial';
+  readonly hasMore: boolean;
+  readonly nextRiverUserId: string | null;
+}
 interface GroupRow {
   group_id: string;
   name: string;
@@ -521,6 +534,138 @@ export class LeafFoundation {
     );
     if (permission && !hasPermission(payload, permission)) return false;
     return (await lookup()) === leafUserId;
+  }
+
+  /** Lists verified tenant identities as candidates; current project access is checked separately. */
+  async listProjectIdentityCandidates(input: {
+    tenantId: string;
+    afterRiverUserId: string | null;
+    limit: number;
+    search: string;
+  }): Promise<ProjectIdentityPage> {
+    const { tenantId, afterRiverUserId, limit, search } = input;
+    requireId(tenantId);
+    if (
+      (afterRiverUserId !== null && !/^[a-f\d]{24}$/i.test(afterRiverUserId)) ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 200 ||
+      typeof search !== 'string' ||
+      search.length > 100 ||
+      search.trim() !== search ||
+      search !== search.toLowerCase()
+    ) {
+      throw new FoundationError('CONTACTS_DIRECTORY_QUERY_INVALID');
+    }
+    return this.readOnlyTransaction(async (connection) => {
+      const result = await connection.query<{
+        river_user_id: string;
+        leaf_user_id: string;
+        name: string | null;
+        email: string | null;
+        ambiguous_source: boolean;
+      }>(
+        `SELECT i.river_user_id,i.leaf_user_id,i.name,i.email,
+           EXISTS (
+             SELECT 1 FROM leaf_foundation.identities other
+             WHERE (other.leaf_user_id=i.leaf_user_id
+                    AND (other.tenant_id<>i.tenant_id OR other.river_user_id<>i.river_user_id))
+                OR (other.river_user_id=i.river_user_id AND other.tenant_id<>i.tenant_id)
+           ) AS ambiguous_source
+         FROM leaf_foundation.identities i
+         WHERE i.tenant_id=$1 AND i.verified_at IS NOT NULL
+           AND ($2::text IS NULL OR (i.river_user_id COLLATE "C") > ($2::text COLLATE "C"))
+           AND ($4::text = '' OR position($4::text in lower(coalesce(i.name,''))) > 0
+                OR position($4::text in lower(coalesce(i.email,''))) > 0)
+         ORDER BY i.river_user_id COLLATE "C"
+         LIMIT $3`,
+        [tenantId, afterRiverUserId, limit + 1, search],
+      );
+      const hasMore = result.rows.length > limit;
+      const rows = hasMore ? result.rows.slice(0, limit) : result.rows;
+      let incomplete = false;
+      const items = rows.map((row) => {
+        requireId(row.river_user_id);
+        requireId(row.leaf_user_id);
+        if (row.ambiguous_source) incomplete = true;
+        return {
+          riverUserId: row.river_user_id,
+          leafUserId: row.leaf_user_id,
+          ...(typeof row.name === 'string' && row.name.trim()
+            ? { displayName: row.name.trim() }
+            : {}),
+          ...(typeof row.email === 'string' && row.email.trim() ? { email: row.email.trim() } : {}),
+          ambiguousSource: row.ambiguous_source,
+        };
+      });
+      return {
+        items,
+        coverage: incomplete ? 'partial' : 'complete',
+        hasMore,
+        nextRiverUserId: hasMore ? rows[rows.length - 1].river_user_id : null,
+      };
+    });
+  }
+
+  /** Checks a tenant identity against live AccessRight and rejects cross-tenant source collisions. */
+  async verifyDirectoryProjectAccess(input: {
+    tenantId: string;
+    riverUserId: string;
+    leafUserId: string;
+    groupId: string;
+    requireIdentity: boolean;
+  }): Promise<boolean> {
+    const { tenantId, riverUserId, leafUserId, groupId, requireIdentity } = input;
+    requireId(tenantId);
+    requireId(riverUserId);
+    requireId(leafUserId);
+    requireId(groupId);
+    const readIdentityState = async () =>
+      this.readOnlyTransaction(async (connection) => {
+        const result = await connection.query<{
+          tenant_id: string;
+          river_user_id: string;
+          leaf_user_id: string;
+        }>(
+          `SELECT tenant_id,river_user_id,leaf_user_id
+           FROM leaf_foundation.identities
+           WHERE river_user_id=$1 OR leaf_user_id=$2`,
+          [riverUserId, leafUserId],
+        );
+        const rows = result.rows;
+        const hasExact = rows.some(
+          (row) =>
+            row.tenant_id === tenantId &&
+            row.river_user_id === riverUserId &&
+            row.leaf_user_id === leafUserId,
+        );
+        const conflict = rows.some(
+          (row) =>
+            (row.river_user_id === riverUserId &&
+              (row.tenant_id !== tenantId || row.leaf_user_id !== leafUserId)) ||
+            (row.leaf_user_id === leafUserId &&
+              (row.tenant_id !== tenantId || row.river_user_id !== riverUserId)),
+        );
+        if (conflict) throw new FoundationError('AMBIGUOUS_IDENTITY');
+        return hasExact;
+      });
+    const initialIdentity = await readIdentityState();
+    if (requireIdentity && !initialIdentity) throw new FoundationError('CONTACTS_IDENTITY_MISSING');
+    let hasAccess = false;
+    try {
+      const payload = parseAccess(
+        await this.options.accessClient.getUserAccess(leafUserId, groupId),
+        leafUserId,
+        groupId,
+      );
+      hasAccess = hasPermission(payload, { moduleCode: 'MODULE__PMS', capability: 'read' });
+    } catch (error) {
+      if (!(error instanceof FoundationError) || error.code !== 'ACCESS_NO_GROUP_ACCESS')
+        throw error;
+    }
+    const currentIdentity = await readIdentityState();
+    if (initialIdentity !== currentIdentity) throw new FoundationError('IDENTITY_CHANGED');
+    return hasAccess;
   }
 
   /** Resolve only current members in this tenant; source IDs are never River user IDs. */
