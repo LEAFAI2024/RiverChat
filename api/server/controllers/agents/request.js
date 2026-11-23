@@ -74,6 +74,7 @@ const {
   markAbortedCompactionContent,
   captureCompletedTencentTurn,
   dispatchAgentCommunication,
+  getConversationAgentResponse,
   getVerifiedOpenIMSourceStamp,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
@@ -3298,10 +3299,15 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
          * save resolved falsy. Re-save the terminal row idempotently and require
          * the returned durable row before publishing the normal FINAL. */
         const responseIsUnfinished = terminalWasAborted || preemptIncomplete || stepLimitReached;
+        const conversationResponse =
+          typeof res.locals?.agentCommunicationSend === 'function' &&
+          typeof res.locals?.agentCommunicationSenderId === 'string'
+            ? getConversationAgentResponse(response)
+            : response;
         const savedResponseMessage = await saveMessage(
           reqCtx,
           {
-            ...response,
+            ...conversationResponse,
             /** A neutral finish unsets what a disconnect snapshot may have stored. */
             contextMeta: response.contextMeta ?? null,
             user: userId,
@@ -3375,9 +3381,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               conversationId: response.conversationId,
               reply: {
                 messageId: savedResponseMessage.messageId,
-                content: response.content,
-                text: response.text,
-                attachments: response.attachments,
+                content: conversationResponse.content,
+                text: conversationResponse.text,
+                attachments: conversationResponse.attachments,
                 isTemporary: reqCtx.isTemporary,
               },
               context: 'AgentController - skipped terminal persistence',
@@ -3438,7 +3444,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             title: conversation.title,
             requestMessage: sanitizeMessageForTransmit(userMessage),
             responseMessage: {
-              ...response,
+              ...conversationResponse,
               ...(responseIsUnfinished && { unfinished: true }),
               ...(stepLimitReached && {
                 finish_reason: Constants.TOOL_CALL_LIMIT_FINISH_REASON,

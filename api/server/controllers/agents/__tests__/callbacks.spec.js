@@ -35,10 +35,14 @@ jest.mock('@librechat/api', () => ({
   collectToolCallIds: jest.requireActual('@librechat/api').collectToolCallIds,
   captureSubagentIdentity: jest.requireActual('@librechat/api').captureSubagentIdentity,
   createToolTimingAdapter: jest.requireActual('@librechat/api').createToolTimingAdapter,
+  createAgentCommunicationStreamFilter: jest.requireActual(
+    '../../../../../packages/api/src/social/communication.ts',
+  ).createAgentCommunicationStreamFilter,
   stampCommandExecutor: jest.requireActual('@librechat/api').stampCommandExecutor,
 }));
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     debug: jest.fn(),
     info: jest.fn(),
@@ -577,6 +581,122 @@ describe('agent startup model timing', () => {
 
     expect(handlers[GraphEvents.CHAT_MODEL_START]).toBeUndefined();
     expect(handlers[GraphEvents.CHAT_MODEL_STREAM]).toBeUndefined();
+  });
+});
+
+describe('Agent message routing stream visibility', () => {
+  const { GraphEvents, StepTypes, createContentAggregator } =
+    jest.requireActual('@librechat/agents');
+
+  const createHandlers = (senderId) => {
+    const { contentParts, stepMap, aggregateContent } = createContentAggregator();
+    const res = {
+      write: jest.fn(),
+      locals: {
+        agentCommunicationSend: jest.fn(),
+        agentCommunicationSenderId: senderId,
+      },
+    };
+    const { getDefaultHandlers } = require('../callbacks');
+    const handlers = getDefaultHandlers({
+      res,
+      aggregateContent,
+      contentParts,
+      stepMap,
+      toolEndCallback: jest.fn(),
+      collectedUsage: [],
+      streamId: 'agent-message-test',
+    });
+    return { handlers, contentParts };
+  };
+
+  const sendDelta = (handlers, id, text, senderId) =>
+    handlers[GraphEvents.ON_MESSAGE_DELTA].handle(
+      GraphEvents.ON_MESSAGE_DELTA,
+      { id, delta: { content: [{ type: 'text', text }] } },
+      { last_agent_id: senderId, langgraph_node: `agent_${senderId}` },
+    );
+
+  const openMessageStep = (handlers, id) =>
+    handlers[GraphEvents.ON_RUN_STEP].handle(GraphEvents.ON_RUN_STEP, {
+      id,
+      index: 0,
+      stepDetails: {
+        type: StepTypes.MESSAGE_CREATION,
+        message_creation: { message_id: id },
+      },
+    });
+
+  const closeMessage = (handlers, id) =>
+    handlers[GraphEvents.ON_RUN_STEP_CLOSED].handle(GraphEvents.ON_RUN_STEP_CLOSED, {
+      id,
+      index: 0,
+      type: 'message_creation',
+      status: 'completed',
+      closed_at: Date.now(),
+    });
+
+  const visibleStreamText = (GenerationJobManager) =>
+    GenerationJobManager.emitChunk.mock.calls
+      .map(([, event]) => event)
+      .filter((event) => event.event === GraphEvents.ON_MESSAGE_DELTA)
+      .flatMap((event) => event.data.delta.content)
+      .filter((part) => part.type === 'text')
+      .map((part) => part.text)
+      .join('');
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it.each([
+    ['Master', 'master-agent', 'Staff Agent'],
+    ['Staff', 'staff-agent', 'Master Agent'],
+  ])(
+    'keeps the %s route private across split chunks and persists only its natural body',
+    async (_role, senderId, recipientName) => {
+      const { GenerationJobManager } = require('@librechat/api');
+      const { handlers, contentParts } = createHandlers(senderId);
+      const stepId = `${senderId}-message`;
+
+      await openMessageStep(handlers, stepId);
+      await sendDelta(handlers, stepId, '#D', senderId);
+      await sendDelta(handlers, stepId, `M @${recipientName}: `, senderId);
+      await sendDelta(handlers, stepId, 'Please check the latest update.', senderId);
+      await closeMessage(handlers, stepId);
+
+      expect(visibleStreamText(GenerationJobManager)).toBe('Please check the latest update.');
+      expect(contentParts).toEqual([
+        expect.objectContaining({
+          type: 'text',
+          text: 'Please check the latest update.',
+        }),
+      ]);
+      expect(JSON.stringify(contentParts)).not.toContain('#DM');
+    },
+  );
+
+  it('streams ordinary assistant text unchanged when it contains no routing marker', async () => {
+    const { GenerationJobManager } = require('@librechat/api');
+    const { handlers, contentParts } = createHandlers('master-agent');
+    const text = 'I checked the latest update and will follow up tomorrow.';
+
+    await openMessageStep(handlers, 'plain-message');
+    await sendDelta(handlers, 'plain-message', text, 'master-agent');
+    await closeMessage(handlers, 'plain-message');
+
+    expect(visibleStreamText(GenerationJobManager)).toBe(text);
+    expect(contentParts[0]).toMatchObject({ type: 'text', text });
+  });
+
+  it('releases a trailing partial leading marker as ordinary text when its message step closes', async () => {
+    const { GenerationJobManager } = require('@librechat/api');
+    const { handlers, contentParts } = createHandlers('staff-agent');
+
+    await openMessageStep(handlers, 'partial-message');
+    await sendDelta(handlers, 'partial-message', '#D', 'staff-agent');
+    await closeMessage(handlers, 'partial-message');
+
+    expect(visibleStreamText(GenerationJobManager)).toBe('#D');
+    expect(contentParts[0]).toMatchObject({ type: 'text', text: '#D' });
   });
 });
 

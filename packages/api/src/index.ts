@@ -4,7 +4,12 @@ export {
   createDirectRecipientAuthorizer,
 } from './social/directDelivery';
 export { createDirectMessageHandler } from './social/dm';
-export { agentCommunicationInstructions, dispatchAgentCommunication } from './social/communication';
+export {
+  agentCommunicationInstructions,
+  createAgentCommunicationStreamFilter,
+  dispatchAgentCommunication,
+  getConversationAgentResponse,
+} from './social/communication';
 export * from './app';
 export * from './acl/accessControlService';
 export * from './acl/insightsPermissions';
@@ -34,10 +39,7 @@ export {
   createOpenIMAgentChatSendPort,
   resolveOpenIMAgentSenderId,
 } from './social/openIMAgentSend';
-export {
-  getVerifiedOpenIMSourceStamp,
-  getOpenIMSourceMessageHeader,
-} from './social/openIMReply';
+export { getVerifiedOpenIMSourceStamp, getOpenIMSourceMessageHeader } from './social/openIMReply';
 export { createOpenIMClient } from './social/openim';
 export {
   createAgentTriggerEnvelope,
