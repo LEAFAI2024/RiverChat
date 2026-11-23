@@ -9,6 +9,8 @@
   "com_social_agent_inbox_open_chat": "Fetch from Hub and open Agent chat",
   "com_social_agent_inbox_loading": "Fetching the message and saving it to the Agent chat…",
   "com_social_agent_inbox_error": "Could not fetch and save this Hub message. Check the Agent and message ID, then try again.",
+  "com_social_special_agent_open_error": "This assistant could not be opened. Please try again.",
+  "com_social_special_agent_opening": "Opening assistant…",
   "com_ui_openim_dm_sending": "Sending…",
   "com_ui_openim_dm_sent": "Sent",
   "com_ui_openim_dm_not_sent": "Not sent",

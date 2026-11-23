@@ -1,64 +1,89 @@
-import { Button } from '@librechat/client';
+import { useEffect, useRef, useState } from 'react';
+import { Button, Spinner } from '@librechat/client';
 import { Constants, EModelEndpoint } from 'librechat-data-provider';
-import { Navigate, useLocation, useParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
+import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { useLocalize } from '~/hooks';
 import ChatRoute from './ChatRoute';
 
-const preservedParams = ['prompt', 'q', 'submit', 'projectId'] as const;
+function OpenSpecialAgent({ agentId }: { agentId: string }) {
+  const localize = useLocalize();
+  const navigate = useNavigate();
+  const openSpecialAgent = useSpecialAgent();
+  const openRef = useRef(openSpecialAgent);
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+  openRef.current = openSpecialAgent;
+
+  useEffect(() => {
+    let active = true;
+    setFailed(false);
+    void openRef.current(agentId).then(
+      (opened) => {
+        if (active && !opened) setFailed(true);
+      },
+      () => {
+        if (active) setFailed(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [agentId, attempt]);
+
+  if (failed) {
+    return (
+      <main className="text-text-primary flex flex-1 flex-col items-center justify-center gap-3 p-4">
+        <p role="alert">{localize('com_social_special_agent_open_error')}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
+            {localize('com_ui_leaf_retry')}
+          </Button>
+          <Button variant="outline" onClick={() => navigate('/agents')}>
+            {localize('com_agents_marketplace')}
+          </Button>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <div
+      className="text-text-secondary flex flex-1 items-center justify-center gap-2"
+      role="status"
+    >
+      <Spinner className="size-5" />
+      {localize('com_social_special_agent_opening')}
+    </div>
+  );
+}
 
 export default function MasterNewChatRoute() {
+  const { user } = useAuthContext();
   const lifecycle = useOptionalLeafLifecycle();
   const location = useLocation();
   const { conversationId = '' } = useParams();
-  const localize = useLocalize();
-  const params = new URLSearchParams(location.search);
 
   if (conversationId !== Constants.NEW_CONVO) return <ChatRoute />;
+  if (user?.provider !== 'leaf') return <ChatRoute />;
+
+  const params = new URLSearchParams(location.search);
+  const selectedEndpoint = params.get('endpoint');
+  const requestedAgentId = params.get('agent_id')?.trim();
   const selectedAgentId =
-    params.get('endpoint') === EModelEndpoint.agents ? params.get('agent_id')?.trim() : undefined;
+    selectedEndpoint === EModelEndpoint.agents || selectedEndpoint == null
+      ? requestedAgentId
+      : undefined;
+
   if (selectedAgentId) {
     const masterAgentId = lifecycle?.context.data?.masterAgentId;
-    return selectedAgentId === masterAgentId ? (
-      <ChatRoute defaultAgentId={masterAgentId} />
-    ) : (
-      <ChatRoute />
-    );
-  }
-  if (!lifecycle) return <ChatRoute />;
-
-  const masterAgentId = lifecycle.context.data?.masterAgentId;
-  if (!masterAgentId) {
-    return (
-      <div
-        className="text-text-primary flex flex-1 flex-col items-center justify-center gap-3 p-4"
-        role="alert"
-      >
-        <p>{localize('com_ui_workspace_master_error')}</p>
-        <Button variant="outline" onClick={() => void lifecycle.context.refetch()}>
-          {localize('com_ui_leaf_retry')}
-        </Button>
-      </div>
-    );
-  }
-
-  const masterParams = new URLSearchParams();
-  for (const key of preservedParams) {
-    for (const value of params.getAll(key)) {
-      masterParams.append(key, value);
+    if (masterAgentId && selectedAgentId === masterAgentId) {
+      return <Navigate to="/assistant" replace />;
     }
+    return <OpenSpecialAgent agentId={selectedAgentId} />;
   }
-  masterParams.set('endpoint', EModelEndpoint.agents);
-  masterParams.set('agent_id', masterAgentId);
 
-  return (
-    <Navigate
-      to={{
-        pathname: location.pathname,
-        search: `?${masterParams.toString()}`,
-        hash: location.hash,
-      }}
-      replace
-    />
-  );
+  return <Navigate to="/agents" replace />;
 }
