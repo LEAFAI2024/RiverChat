@@ -42,7 +42,10 @@ const mockOpenIMClient = {
 };
 
 it('loads only the exact OpenIM route and rejects a changed body without calling Hub', async () => {
-  const { createOpenIMContinuation } = require('../../../packages/api/src/social/continuation');
+  const {
+    createOpenIMContinuation,
+    getSocialInboundMessageId,
+  } = require('../../../packages/api/src/social/continuation');
   const {
     getAgentTriggerIdempotencyKey,
   } = require('../../../packages/api/src/agents/triggers/envelope');
@@ -126,6 +129,7 @@ it('loads only the exact OpenIM route and rejects a changed body without calling
       clientRequestId: deliveryKey,
       text: safeBody,
       parentMessageId: 'parent',
+      overrideUserMessageId: getSocialInboundMessageId('tenant', 'user', 'openim:server'),
     },
   };
   const resolveSession = createSocialSessionResolver({
