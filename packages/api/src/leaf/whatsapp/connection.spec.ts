@@ -1315,6 +1315,55 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(false);
     gate.release();
   });
+  test('shutdown waits for an in-flight capture before releasing the receiver lease', async () => {
+    const gate = barrier();
+    capture.mockImplementationOnce(async () => gate.wait);
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    await waitFor(() => capture.mock.calls.length === 1);
+
+    let closed = false;
+    const shutdown = connections.shutdown().then(() => {
+      closed = true;
+    });
+    await waitFor(() => jest.mocked(receiver.stopWhatsAppReceiver).mock.calls.length === 1);
+    await settle();
+    expect(closed).toBe(false);
+    expect(registry.lock).toBe(true);
+
+    gate.release();
+    await shutdown;
+    expect(closed).toBe(true);
+    expect(registry.lock).toBe(false);
+  });
+  test('shutdown capture drain has a bounded timeout and reports it without releasing the lease', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    const gate = barrier();
+    capture.mockImplementationOnce(async () => gate.wait);
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    await waitFor(() => capture.mock.calls.length === 1);
+
+    const outcome = connections.shutdown().then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    await waitFor(() => jest.mocked(receiver.stopWhatsAppReceiver).mock.calls.length === 1);
+    await jest.advanceTimersByTimeAsync(10000);
+    await settle();
+
+    await expect(outcome).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'WHATSAPP_CONNECTION_STOP_FAILED' },
+    });
+    expect(report).toHaveBeenCalledWith('WHATSAPP_CONNECTION_CAPTURE_DRAIN_TIMEOUT');
+    expect(registry.lock).toBe(true);
+
+    gate.release();
+    await settle();
+    await jest.advanceTimersByTimeAsync(5000);
+    await waitFor(() => registry.lock === false);
+  });
   test('a failed process stop is retried and releases the lease only after a later close', async () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate'] });
     await connections.connect(owner, binding.accountId, check);
