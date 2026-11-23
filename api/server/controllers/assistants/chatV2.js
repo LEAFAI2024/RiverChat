@@ -609,6 +609,7 @@ const chatV2 = async (req, res) => {
       if (completedRun.usage) {
         await recordUsage({
           ...completedRun.usage,
+          modelCallRunId: completedRun.id,
           user: req.user.id,
           model: completedRun.model ?? model,
           conversationId,
@@ -618,6 +619,7 @@ const chatV2 = async (req, res) => {
     } else {
       await recordUsage({
         ...response.run.usage,
+        modelCallRunId: response.run.id,
         user: req.user.id,
         model: response.run.model ?? model,
         conversationId,

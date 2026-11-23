@@ -571,6 +571,7 @@ async function checkMessageGaps({
  * @param {string} params.model - The model used by the assistant run.
  * @param {string} params.user - The user's ID.
  * @param {string} params.conversationId - LibreChat conversation ID.
+ * @param {string} [params.modelCallRunId] - Provider-issued assistant run identity.
  * @param {string} [params.context='message'] - The context of the usage. Defaults to 'message'.
  * @param {AppConfig['transactions']} [params.transactions] - Resolved transactions config.
  * @return {Promise<void>}
@@ -581,6 +582,7 @@ const recordUsage = async ({
   model,
   user,
   conversationId,
+  modelCallRunId,
   context = 'message',
   transactions,
   moduleCode = 'chat.assistant',
@@ -592,6 +594,7 @@ const recordUsage = async ({
       model,
       context,
       conversationId,
+      ...(modelCallRunId ? { modelCallRunId } : {}),
       moduleCode,
       actionCode,
       transactions,

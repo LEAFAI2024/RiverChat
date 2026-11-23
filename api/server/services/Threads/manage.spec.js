@@ -12,7 +12,9 @@ jest.mock('@librechat/api', () => ({
   countTokens: jest.fn().mockResolvedValue(0),
   /* The real predicate, because what may raise an unseen indicator is the behaviour under test
      here; a stub would assert only that this file calls something. */
-  isAnnounceableReply: jest.requireActual('@librechat/api').isAnnounceableReply,
+  isAnnounceableReply: jest.requireActual(
+    '../../../../packages/api/src/conversations/announce.ts',
+  ).isAnnounceableReply,
   announceReply: jest.fn().mockResolvedValue(false),
 }));
 
@@ -56,8 +58,33 @@ describe('recordUsage', () => {
         model: 'gpt-4',
         context: 'message',
         conversationId: 'convo-123',
+        moduleCode: 'chat.assistant',
+        actionCode: 'assistant.run',
         transactions: { enabled: false },
       },
+      { promptTokens: 100, completionTokens: 50 },
+    );
+  });
+
+  it('forwards the provider run identity with the token transaction metadata', async () => {
+    await recordUsage({
+      prompt_tokens: 100,
+      completion_tokens: 50,
+      model: 'gpt-4',
+      user: 'user-123',
+      conversationId: 'convo-123',
+      modelCallRunId: 'assistant-run-123',
+      transactions: { enabled: true },
+    });
+
+    expect(mockSpendTokens).toHaveBeenCalledTimes(1);
+    expect(mockSpendTokens).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelCallRunId: 'assistant-run-123',
+        moduleCode: 'chat.assistant',
+        actionCode: 'assistant.run',
+        transactions: { enabled: true },
+      }),
       { promptTokens: 100, completionTokens: 50 },
     );
   });
