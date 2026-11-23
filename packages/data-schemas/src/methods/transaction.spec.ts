@@ -484,6 +484,43 @@ describe('Transactions Config Tests', () => {
     });
   });
 
+  test('persists trusted capability and operation attribution through spendTokens', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const attribution = {
+      moduleCode: 'browser',
+      actionCode: 'search',
+      capabilityHubRunId: 'run-browser-cost-spend',
+      capabilityId: 'browser.search',
+      capabilityExecutionId: 'execution-browser-search',
+      operationId: 'operation-search-1',
+      subjectType: 'browser_run',
+      subjectId: 'run-browser-cost-spend',
+    };
+
+    await spendTokens(
+      {
+        user: userId,
+        conversationId: 'browser-cost-spend-conversation',
+        model: 'gpt-6-luna',
+        context: 'message',
+        transactions: { enabled: true },
+        ...attribution,
+      },
+      { promptTokens: 10, completionTokens: 5 },
+    );
+
+    const transactions = await Transaction.find({
+      conversationId: 'browser-cost-spend-conversation',
+    });
+    expect(transactions).toHaveLength(2);
+    expect(transactions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ tokenType: 'prompt', ...attribution }),
+        expect.objectContaining({ tokenType: 'completion', ...attribution }),
+      ]),
+    );
+  });
+
   test('persists only server-bound Group scope and rejects caller-supplied Group attribution', async () => {
     const userId = new mongoose.Types.ObjectId();
     await tenantStorage.run(

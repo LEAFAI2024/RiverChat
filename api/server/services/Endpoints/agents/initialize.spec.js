@@ -1142,6 +1142,37 @@ describe('initializeClient — processAgent ACL gate', () => {
       canCreateSkillSpy.mockRestore();
     }
   });
+
+  it('passes only the trusted generation job identity to AgentClient', async () => {
+    mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
+    const req = makeReq();
+    req.body.capabilityHubRunId = 'forged-body-run';
+
+    await initializeClient({
+      req,
+      res: {},
+      signal: new AbortController().signal,
+      endpointOption: makeEndpointOption(),
+      capabilityHubRunId: 'server-job-run',
+    });
+
+    expect(agentClientArgs.capabilityHubRunId).toBe('server-job-run');
+  });
+
+  it('leaves generation job attribution unset when no trusted job identity exists', async () => {
+    mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
+    const req = makeReq();
+    req.body.capabilityHubRunId = 'forged-body-run';
+
+    await initializeClient({
+      req,
+      res: {},
+      signal: new AbortController().signal,
+      endpointOption: makeEndpointOption(),
+    });
+
+    expect(agentClientArgs.capabilityHubRunId).toBeUndefined();
+  });
 });
 
 describe('initializeClient — subagent loading', () => {

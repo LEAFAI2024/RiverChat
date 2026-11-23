@@ -1,3 +1,4 @@
+import type { TCustomConfig, TTransactionsConfig } from 'librechat-data-provider';
 import type { TxData, TransactionResult } from './transaction';
 import logger from '~/config/winston';
 
@@ -13,12 +14,19 @@ export interface SpendTxData {
   modelCallRunId?: string;
   modelCallSeq?: number;
   provider?: string;
+  moduleCode?: string;
+  actionCode?: string;
   usage_type?: string;
   estimatedCallCostUsd?: number;
   costBasis?: 'configured_rate_estimate' | 'unpriced';
+  capabilityId?: string;
+  capabilityExecutionId?: string;
+  operationId?: string;
+  subjectType?: string;
+  subjectId?: string;
   endpointTokenConfig?: Record<string, Record<string, number>> | null;
-  balance?: { enabled?: boolean };
-  transactions?: { enabled?: boolean };
+  balance?: Partial<TCustomConfig['balance']> | null;
+  transactions?: Partial<TTransactionsConfig>;
   valueKey?: string;
 }
 

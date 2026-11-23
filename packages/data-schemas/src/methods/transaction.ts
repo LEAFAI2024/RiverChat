@@ -75,6 +75,11 @@ export interface TxData {
   provider?: string;
   moduleCode?: string;
   actionCode?: string;
+  capabilityId?: string;
+  capabilityExecutionId?: string;
+  operationId?: string;
+  subjectType?: string;
+  subjectId?: string;
   usage_type?: string;
   estimatedCallCostUsd?: number;
   costBasis?: 'configured_rate_estimate' | 'unpriced';

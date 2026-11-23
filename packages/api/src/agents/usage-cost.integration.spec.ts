@@ -8,8 +8,9 @@ import { recordCollectedUsage } from './usage';
 
 const TENANT_A = 'cost-readback-tenant-a';
 const TENANT_B = 'cost-readback-tenant-b';
-const FROM = '2026-11-21';
-const TO = '2026-11-21';
+const TEST_NOW = new Date();
+const FROM = TEST_NOW.toISOString().slice(0, 10);
+const TO = FROM;
 
 function createReply() {
   const reply = {
@@ -125,7 +126,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
     const handlers = createAdminUsageHandlers({
       getUsageMetrics: methods.getUsageMetrics,
       strictTenantIsolation: true,
-      now: () => new Date('2026-11-21T12:00:00.000Z'),
+      now: () => TEST_NOW,
     });
     const overviewReply = createReply();
     const overviewRequest = createUsageRequest(TENANT_A, { from: FROM, to: TO });

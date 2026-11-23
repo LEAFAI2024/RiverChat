@@ -2213,6 +2213,8 @@ const initializeClientWithProvider = async ({
     toolInputValidationErrors,
     jobCreatedAt,
     checkpointNamespace,
+    /** Trusted generation-job identity used to join model costs to tool/browser work. */
+    capabilityHubRunId,
     mcpRequestBody: runtimeRequestBody,
   });
 
