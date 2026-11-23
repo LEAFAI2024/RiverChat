@@ -134,11 +134,11 @@ jest.mock('@brftech/filex-react', () => {
   };
 });
 
-function mount() {
+function mount(onShareActionChange?: Parameters<typeof Workspace>[0]['onShareActionChange']) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const page = render(
     <QueryClientProvider client={client}>
-      <Workspace />
+      <Workspace onShareActionChange={onShareActionChange} />
     </QueryClientProvider>,
   );
   return { ...page, client };
@@ -409,13 +409,21 @@ it('exposes public-link actions only when the FileX session grants share.links',
 });
 
 it('offers sharing of selected project files to an Agent without copying file bytes', async () => {
-  mount();
+  const onShareActionChange = jest.fn();
+  mount(onShareActionChange);
 
   fireEvent.click(await screen.findByTestId('mock-select-file'));
 
-  expect(
-    await screen.findByRole('button', { name: 'com_ui_filex_share_with_ai' }),
-  ).toBeInTheDocument();
+  await waitFor(() => {
+    expect(onShareActionChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ count: 1, disabled: false, onShare: expect.any(Function) }),
+    );
+  });
+  const action = onShareActionChange.mock.calls.at(-1)?.[0];
+  act(() => action?.onShare());
+  expect(await screen.findByRole('dialog', { name: 'share with agent' })).toHaveTextContent(
+    'report.pdf',
+  );
 });
 
 it('opens the existing Agent share dialog from FileX native single-file menu actions', async () => {

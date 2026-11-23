@@ -1,5 +1,5 @@
-import { lazy, Suspense } from 'react';
-import { ArrowLeft, Files } from 'lucide-react';
+import { lazy, Suspense, useCallback, useState } from 'react';
+import { ArrowLeft, Files, MessageCircle } from 'lucide-react';
 import { Alert, Button } from '@librechat/client';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
@@ -9,6 +9,13 @@ import { useAuthContext, useLocalize } from '~/hooks';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 
 const Workspace = lazy(() => import('./Workspace'));
+
+type FilexHeaderAction = {
+  count: number;
+  disabled: boolean;
+  titleKey?: string;
+  onShare: () => void;
+};
 
 export default function FilexPage() {
   const localize = useLocalize();
@@ -21,6 +28,10 @@ export default function FilexPage() {
       : '/c/new';
   const returnToChat = useChatReturn(() => navigate(chatPath));
   const { roles, user, roleLoadFailed, roleLoadRequestId, retryRoles } = useAuthContext();
+  const [headerAction, setHeaderAction] = useState<FilexHeaderAction | null>(null);
+  const updateHeaderAction = useCallback((action: FilexHeaderAction | null) => {
+    setHeaderAction(action);
+  }, []);
   // Keep existing saved Files permissions effective during provider retirement.
   const canUse = useHasAccess({
     permissionType: PermissionTypes.FILEX_FILES,
@@ -66,18 +77,38 @@ export default function FilexPage() {
           </p>
         }
       >
-        <Workspace />
+        <Workspace onShareActionChange={updateHeaderAction} />
       </Suspense>
     );
   return (
     <main className="flex h-full min-h-0 flex-col">
-      <header className="border-border-light flex shrink-0 items-center gap-2 border-b px-3 py-1">
+      <header className="border-border-light flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-1">
         <Button type="button" variant="ghost" size="sm" onClick={() => void returnToChat()}>
           <ArrowLeft className="size-4" aria-hidden="true" />
           <span>{localize('com_ui_filex_back_to_chat')}</span>
         </Button>
         <Files className="text-text-secondary size-5 shrink-0" aria-hidden="true" />
-        <h1 className="truncate text-base font-semibold">{localize('com_ui_filex_files')}</h1>
+        <h1 className="min-w-0 flex-1 truncate text-base font-semibold">
+          {localize('com_ui_filex_files')}
+        </h1>
+        {headerAction && (
+          <div className="ml-auto flex min-w-0 shrink-0 items-center gap-2">
+            <span className="text-text-secondary hidden text-sm sm:inline">
+              {localize('com_ui_filex_selected_count', { count: headerAction.count })}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={headerAction.disabled}
+              title={headerAction.titleKey ? localize(headerAction.titleKey) : undefined}
+              onClick={headerAction.onShare}
+            >
+              <MessageCircle className="size-4" aria-hidden="true" />
+              <span className="max-sm:sr-only">{localize('com_ui_filex_share_with_ai')}</span>
+            </Button>
+          </div>
+        )}
       </header>
       {content}
     </main>

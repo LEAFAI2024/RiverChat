@@ -54,7 +54,16 @@ function initialFolderPath(rootPath: string, relativePath: string | null): strin
 }
 
 /** Native FileX UI, backed by RiverChat authentication and the project's confined proxy identity. */
-export default function FilexWorkspace() {
+export default function FilexWorkspace({
+  onShareActionChange,
+}: {
+  onShareActionChange?: (action: {
+    count: number;
+    disabled: boolean;
+    titleKey?: string;
+    onShare: () => void;
+  } | null) => void;
+}) {
   const localize = useLocalize();
   const { user, token } = useAuthContext();
   const currentToken = useRef(token);
@@ -132,6 +141,25 @@ export default function FilexWorkspace() {
     },
   );
   const activeSession = session.data?.status === 'ready' ? session.data : undefined;
+  useEffect(() => {
+    if (!onShareActionChange) return;
+    if (selectedFiles.length === 0 || !selectedFiles.every((file) => file.projectId === groupId)) {
+      onShareActionChange(null);
+      return;
+    }
+    const canShare = roomGroupId === groupId && !!activeSession;
+    onShareActionChange({
+      count: selectedFiles.length,
+      disabled: !canShare,
+      ...(roomGroupId !== groupId ? { titleKey: 'com_ui_filex_share_with_ai_same_project' } : {}),
+      onShare: () => {
+        setShareInvalid(false);
+        setShareFiles(selectedFiles);
+        setShareOpen(true);
+      },
+    });
+  }, [activeSession, groupId, onShareActionChange, roomGroupId, selectedFiles]);
+  useEffect(() => () => onShareActionChange?.(null), [onShareActionChange]);
   const requestedInitialPath = activeSession
     ? initialFolderPath(activeSession.rootPath, requestedPath)
     : null;
@@ -434,32 +462,6 @@ export default function FilexWorkspace() {
         <Alert variant="error" className="m-4">
           {localize('com_ui_filex_upload_unavailable')}
         </Alert>
-      )}
-      {selectedFiles.length > 0 && selectedFiles.every((file) => file.projectId === groupId) && (
-        <div className="border-border-light bg-surface-secondary flex shrink-0 items-center gap-3 border-y px-4 py-2">
-          <span className="text-text-secondary text-sm">
-            {localize('com_ui_filex_selected_count', { count: selectedFiles.length })}
-          </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={roomGroupId !== groupId || !activeSession}
-            title={
-              roomGroupId !== groupId
-                ? localize('com_ui_filex_share_with_ai_same_project')
-                : undefined
-            }
-            onClick={() => {
-              setShareInvalid(false);
-              setShareFiles(selectedFiles);
-              setShareOpen(true);
-            }}
-          >
-            <MessageCircle className="size-4" aria-hidden="true" />
-            {localize('com_ui_filex_share_with_ai')}
-          </Button>
-        </div>
       )}
       {/* FileX owns listing retry states and action errors. Its generic `error` event
           also covers recoverable refreshes; do not turn one into a failed workspace. */}

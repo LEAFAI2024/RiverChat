@@ -22,7 +22,8 @@ jest.mock('@librechat/client', () => {
     Button: ({ children, disabled, onClick }: ButtonHTMLAttributes<HTMLButtonElement>) =>
       React.createElement('button', { disabled, onClick }, children),
     Dialog: passthrough,
-    DialogContent: passthrough,
+    DialogContent: ({ children, className }: { children: ReactNode; className?: string }) =>
+      React.createElement('div', { className, 'data-testid': 'share-dialog-content' }, children),
     DialogDescription: passthrough,
     DialogHeader: passthrough,
     DialogTitle: ({ children }: { children: ReactNode }) =>
@@ -123,4 +124,16 @@ it('queues selected FileX paths as project-scoped references for an Agent', asyn
   );
   expect(queued?.targets[0]).not.toHaveProperty('file');
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the share dialog and long file names within the viewport', () => {
+  setup();
+
+  expect(screen.getByTestId('share-dialog-content')).toHaveClass(
+    'w-[calc(100vw-2rem)]',
+    'min-w-0',
+    'max-w-lg',
+    'overflow-x-hidden',
+  );
+  expect(screen.getByRole('list').firstElementChild).toHaveClass('max-w-full', 'truncate');
 });

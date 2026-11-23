@@ -105,15 +105,24 @@ export default function ShareWithAgentDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && !sending && close()}>
-      <DialogContent showCloseButton={false} className="max-h-[85vh] max-w-lg overflow-y-auto">
-        <DialogHeader>
+      <DialogContent
+        showCloseButton={false}
+        className="w-[calc(100vw-2rem)] min-w-0 max-w-lg max-h-[85dvh] overflow-x-hidden overflow-y-auto"
+      >
+        <DialogHeader className="min-w-0">
           <DialogTitle>{localize('com_ui_filex_share_with_ai')}</DialogTitle>
-          <DialogDescription>{localize('com_ui_filex_share_with_ai_description')}</DialogDescription>
+          <DialogDescription className="break-words">
+            {localize('com_ui_filex_share_with_ai_description')}
+          </DialogDescription>
         </DialogHeader>
-        <div className="space-y-3 px-6 pb-4">
-          <ul className="text-text-primary max-h-32 overflow-y-auto text-sm">
+        <div className="min-w-0 space-y-3 px-6 pb-4">
+          <ul className="text-text-primary min-w-0 max-h-32 overflow-y-auto text-sm">
             {files.map((file) => (
-              <li key={`${file.projectId}:${file.path}`} className="truncate" title={file.path}>
+              <li
+                key={`${file.projectId}:${file.path}`}
+                className="max-w-full truncate"
+                title={file.path}
+              >
                 {file.name}
               </li>
             ))}
@@ -156,7 +165,7 @@ export default function ShareWithAgentDialog({
               {error}
             </p>
           )}
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" disabled={sending} onClick={close}>
               {localize('com_ui_cancel')}
             </Button>
