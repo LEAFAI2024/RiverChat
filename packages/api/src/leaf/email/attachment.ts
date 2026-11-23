@@ -46,16 +46,18 @@ type ResolvedSnapshot =
 export type PrivateEmailChatResolution =
   | { ok: true; attachments: { ok: true; sourceId: string; content: Snapshot['content'] }[] }
   | AttachmentFailure;
+export type PrivateEmailSourceDiagnostic = {
+  stage: 'reference_issue' | 'reference_detail' | 'chat_resolution';
+  code: AttachmentFailure['code'];
+  reason: string;
+  /** Field names only; never include identifiers, values, message data, or provider errors. */
+  fields?: string[];
+};
 type Dependencies = {
   key: Buffer;
   read: ReturnType<typeof createPrivateEmailService>;
   /** Receives fixed codes and field names only; never source values or provider errors. */
-  diagnostic?: (event: {
-    stage: 'reference_issue' | 'reference_detail';
-    code: AttachmentFailure['code'];
-    reason: string;
-    fields?: string[];
-  }) => void;
+  diagnostic?: (event: PrivateEmailSourceDiagnostic) => void;
 };
 
 const denied: AttachmentFailure = { ok: false, code: 'EMAIL_SOURCE_DENIED' };
@@ -405,6 +407,8 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
         protectConversation: (actor: PrivateEmailActor) => Promise<boolean>;
       },
     ): Promise<PrivateEmailChatResolution> {
+      const diagnoseChat = (reason: string, code: AttachmentFailure['code'], fields?: string[]) =>
+        diagnose({ stage: 'chat_resolution', code, reason, ...(fields && { fields }) });
       if (
         !Array.isArray(handles) ||
         handles.length === 0 ||
@@ -415,6 +419,7 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
         ) ||
         new Set(handles).size !== handles.length
       ) {
+        diagnoseChat('invalid_selection', invalid.code);
         return invalid;
       }
       const authenticatedReferences = createPrivateEmailSourceReferences({
@@ -425,22 +430,36 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
         },
       });
       if (!handles.every((handle: string) => authenticatedReferences.authenticate(actor, handle))) {
+          diagnoseChat('invalid_source_handle', invalid.code);
         return invalid;
       }
-      if (
-        typeof guard.mailboxId !== 'string' ||
-        !guard.mailboxId.trim() ||
-        guard.mailboxId.trim() !== guard.mailboxId ||
-        actor.surface !== 'ai' ||
-        (actor.projectId !== null &&
-          (typeof actor.projectId !== 'string' ||
-            !actor.projectId.trim() ||
-            actor.projectId.trim() !== actor.projectId)) ||
-        !actor.conversationId ||
-        !(await guard.canAttach(actor)) ||
-        !(await guard.protectConversation(actor)) ||
-        !(await guard.canAttach(actor))
-      ) {
+      const malformedFields = [
+        ...(typeof guard.mailboxId !== 'string' || !guard.mailboxId.trim() || guard.mailboxId.trim() !== guard.mailboxId ? ['mailboxId'] : []),
+        ...(actor.surface !== 'ai' ? ['surface'] : []),
+        ...(actor.projectId !== null &&
+        (typeof actor.projectId !== 'string' || !actor.projectId.trim() || actor.projectId.trim() !== actor.projectId)
+          ? ['projectId']
+          : []),
+        ...(!actor.conversationId ? ['conversationId'] : []),
+      ];
+      if (malformedFields.length > 0) {
+        diagnoseChat('invalid_chat_scope', denied.code, malformedFields);
+        return denied;
+      }
+
+      let attached = await guard.canAttach(actor);
+      if (!attached) {
+        diagnoseChat('chat_context_denied', denied.code);
+        return denied;
+      }
+      const protectedConversation = await guard.protectConversation(actor);
+      if (!protectedConversation) {
+        diagnoseChat('conversation_protection_denied', denied.code);
+        return denied;
+      }
+      attached = await guard.canAttach(actor);
+      if (!attached) {
+        diagnoseChat('chat_context_changed', denied.code);
         return denied;
       }
 
@@ -453,12 +472,21 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
       );
       const failed = results.find((result) => !result.ok);
       if (failed) return failed;
-      if (
-        !(await guard.canAttach(actor)) ||
-        !(await guard.protectConversation(actor)) ||
-        !(await guard.canAttach(actor))
-      )
+      attached = await guard.canAttach(actor);
+      if (!attached) {
+        diagnoseChat('chat_context_changed_after_read', denied.code);
         return denied;
+      }
+      const protectedAfterRead = await guard.protectConversation(actor);
+      if (!protectedAfterRead) {
+        diagnoseChat('conversation_protection_denied_after_read', denied.code);
+        return denied;
+      }
+      attached = await guard.canAttach(actor);
+      if (!attached) {
+        diagnoseChat('chat_context_changed_after_protection', denied.code);
+        return denied;
+      }
       return { ok: true as const, attachments: results.filter((result) => result.ok) };
     },
   };

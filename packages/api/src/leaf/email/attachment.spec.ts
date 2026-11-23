@@ -295,6 +295,28 @@ it('persists privacy before reading the source and rechecks it before returning 
   );
 });
 
+it('records a fixed privacy-protection failure without sensitive source data', async () => {
+  const diagnostic = jest.fn();
+  const service = setup(diagnostic);
+  const { handle } = await issue(service);
+  diagnostic.mockClear();
+  service.guard.protectConversation.mockResolvedValue(false);
+
+  await expect(service.resolveForChat(ai, [handle], service.guard)).resolves.toEqual({
+    ok: false,
+    code: 'EMAIL_SOURCE_DENIED',
+  });
+  expect(diagnostic).toHaveBeenCalledWith({
+    stage: 'chat_resolution',
+    code: 'EMAIL_SOURCE_DENIED',
+    reason: 'conversation_protection_denied',
+  });
+  const serialized = JSON.stringify(diagnostic.mock.calls);
+  expect(serialized).not.toContain('owner@example.test');
+  expect(serialized).not.toContain(value.body);
+  expect(serialized).not.toContain(handle);
+});
+
 it('rejects a changed IMAP epoch even when the UID and content match', async () => {
   const service = setup();
   const { handle } = await issue(service);

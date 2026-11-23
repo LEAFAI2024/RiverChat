@@ -478,7 +478,11 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   return {
     createAssistantPort,
     createChatResolver: (port) =>
-      createPrivateEmailChatResolver({ key: deps.sourceReferenceKey, port }),
+        createPrivateEmailChatResolver({
+          key: deps.sourceReferenceKey,
+          port,
+          diagnostic: (event) => logger.warn('[PrivateEmailShare] chat resolution failed', event),
+        }),
     ...(deps.readReviewMode &&
       deps.writeReviewMode && {
         reviewModeRouter: createPrivateEmailReviewModeRouter({
