@@ -1359,6 +1359,11 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
       expect(listRiverchatSettings).toHaveBeenCalledWith(tenantId);
 
       await supertest(app)
+        .get('/v2/projects/services/riverchat')
+        .expect(200)
+        .expect({ projects: [], sourceCoverage: 'verified_user_membership_observations' });
+
+      await supertest(app)
         .put(`/projects/${groupId}/services/riverchat`)
         .send({ enabled: false })
         .expect(200)
@@ -1370,6 +1375,12 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
           action: 'project.riverchat_service',
         }),
       );
+
+      await supertest(app)
+        .put(`/v2/projects/${groupId}/services/riverchat`)
+        .send({ enabled: false })
+        .expect(200)
+        .expect({ setting: updatedSetting });
       expect(setRiverchatEnabled).toHaveBeenCalledWith({
         tenantId,
         groupId,

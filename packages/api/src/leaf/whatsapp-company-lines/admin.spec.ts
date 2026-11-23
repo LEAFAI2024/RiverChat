@@ -553,10 +553,113 @@ test('administrator reads the locally persisted PMS Project directory', async ()
   expect(state.projectServices.listRiverchatSettings).toHaveBeenCalledWith(tenantId);
 });
 
+test('v2 administrator reads complete RiverChat Project service state independently', async () => {
+  const state = setup();
+  jest.mocked(state.registryStore.listProjects).mockResolvedValue([
+    {
+      groupId: '315',
+      name: 'Hillcrest',
+      sourceScope: 'membership_observation',
+      firstObservedAt: occurredAt,
+      lastObservedAt: occurredAt,
+      activeMemberCount: 1,
+      memberUserIds: [platformUserId],
+    },
+    {
+      groupId: '316',
+      name: 'River View',
+      sourceScope: 'membership_observation',
+      firstObservedAt: occurredAt,
+      lastObservedAt: occurredAt,
+      activeMemberCount: 1,
+      memberUserIds: [platformUserId],
+    },
+  ]);
+  jest.mocked(state.projectServices.listRiverchatSettings).mockResolvedValue([
+    {
+      groupId: '315',
+      serviceKey: 'riverchat',
+      enabled: true,
+      updatedByUserId: actorUserId,
+      updatedAt: occurredAt,
+    },
+  ]);
+
+  const response = await request(state.app).get(
+    '/admin/whatsapp-company-lines/v2/projects/services/riverchat',
+  );
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({
+    projects: [
+      {
+        groupId: '315',
+        service: {
+          status: 'enabled',
+          enabled: true,
+          updatedByUserId: actorUserId,
+          updatedAt: occurredAt,
+        },
+      },
+      {
+        groupId: '316',
+        service: {
+          status: 'not_configured',
+          enabled: false,
+          updatedByUserId: null,
+          updatedAt: null,
+        },
+      },
+    ],
+    sourceCoverage: 'verified_user_membership_observations',
+  });
+  expect(state.authorize).toHaveBeenLastCalledWith(
+    expect.anything(),
+    { tenantId, actorUserId },
+    'read',
+  );
+  expect(state.projectServices.listFilexSettings).not.toHaveBeenCalled();
+});
+
 test('administrator records an explicit RiverChat service switch for one Project', async () => {
   const state = setup();
   const response = await request(state.app)
     .put('/admin/whatsapp-company-lines/projects/315/services/riverchat')
+    .send({ enabled: true });
+
+  expect(response.status).toBe(200);
+  expect(response.body.setting).toEqual({
+    groupId: '315',
+    serviceKey: 'riverchat',
+    enabled: true,
+    updatedByUserId: actorUserId,
+    updatedAt: occurredAt,
+  });
+  expect(state.authorize).toHaveBeenLastCalledWith(
+    expect.anything(),
+    { tenantId, actorUserId },
+    'manage',
+  );
+  expect(state.recordMutationIntent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      action: 'project.riverchat_service',
+      tenantId,
+      resourceId: '315',
+      changedByUserId: actorUserId,
+    }),
+  );
+  expect(state.projectServices.setRiverchatEnabled).toHaveBeenCalledWith({
+    tenantId,
+    groupId: '315',
+    enabled: true,
+    actorUserId,
+  });
+});
+
+test('v2 administrator records an explicit RiverChat service switch for one Project', async () => {
+  const state = setup();
+  const response = await request(state.app)
+    .put('/admin/whatsapp-company-lines/v2/projects/315/services/riverchat')
     .send({ enabled: true });
 
   expect(response.status).toBe(200);
