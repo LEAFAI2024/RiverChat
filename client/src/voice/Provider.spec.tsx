@@ -1995,11 +1995,12 @@ describe('local handoff provider', () => {
         bridgeDisposed: true,
       });
     });
-    expect(mockClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockClose).toHaveBeenCalledWith(sessionId));
+    expect(screen.getByTitle('Start voice conversation')).toBeInTheDocument();
     await act(async () => {
       parentOptions!.onMediaClosed({ closeRequestId, mediaClosed: true, bridgeDisposed: true });
     });
-    await waitFor(() => expect(mockClose).toHaveBeenCalledWith(sessionId));
+    expect(mockClose).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByTitle('Start voice conversation')).not.toBeInTheDocument());
     expect(createVoiceRoom).not.toHaveBeenCalled();
     view.unmount();
@@ -2100,9 +2101,11 @@ describe('local handoff provider', () => {
       .toHaveAttribute('aria-pressed', 'true'));
     fireEvent.click(screen.getByText('Toggle'));
     await waitFor(() => expect(mockClose).toHaveBeenCalledWith(sessionId));
-    expect(stop).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.getByText(mockTranslations.com_ui_voice_cleanup_failed)).toBeInTheDocument());
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(stop.mock.calls[1][0]).toBe(stop.mock.calls[0][0]);
+    expect(mockClose).toHaveBeenCalledTimes(1);
     expect(screen.getByTitle('Start voice conversation')).toBeInTheDocument();
-    expect(screen.getByText(mockTranslations.com_ui_voice_cleanup_failed)).toBeInTheDocument();
     view.unmount();
   });
 
