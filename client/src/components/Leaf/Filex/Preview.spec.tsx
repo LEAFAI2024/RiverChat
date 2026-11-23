@@ -98,6 +98,19 @@ it('does not frame unsupported content or add a download action', async () => {
   expect(document.querySelector('object')).toBeNull();
 });
 
+it('offers the Agent share action when the host provides it', () => {
+  const onShareWithAI = jest.fn();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <Preview selection={selection} onClose={jest.fn()} onShareWithAI={onShareWithAI} />
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_filex_share_with_ai_action' }));
+  expect(onShareWithAI).toHaveBeenCalledTimes(1);
+});
+
 it.each(['text/html', 'image/svg+xml'])('does not embed %s with a PDF filename', async (type) => {
   jest.mocked(dataService.getFilexFileContent).mockResolvedValue({
     data: new Blob(['<script>document.cookie</script>'], { type }),

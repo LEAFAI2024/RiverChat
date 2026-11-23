@@ -1,13 +1,21 @@
 import { atom } from 'jotai';
 import type { TFileUpload } from 'librechat-data-provider';
 
-export type WhatsAppAgentShareTarget = {
+type AgentShareTargetBase = {
   agentId: string;
   name: string;
-  file: TFileUpload;
-  additionalFiles?: TFileUpload[];
-  prompt?: string;
 };
+
+export type WhatsAppAgentShareTarget = AgentShareTargetBase &
+  (
+    | {
+        file: TFileUpload;
+        additionalFiles?: TFileUpload[];
+        prompt?: string;
+        message?: never;
+      }
+    | { file?: never; additionalFiles?: never; prompt?: never; message: string }
+  );
 
 export type WhatsAppAgentShareQueue = {
   id: string;

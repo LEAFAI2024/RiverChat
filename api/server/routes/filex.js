@@ -40,12 +40,17 @@ router.get('/content', handlers.readFile);
 router.get('/native-session', native.session);
 router.get('/upload-capability', upload.capability);
 router.post('/upload', upload.multipart);
+router.get(/^\/native\/([1-9]\d{0,15})\/api\/files\/plugins\/actions$/, native.pluginActions);
 router.post(/^\/native\/([1-9]\d{0,15})\/(api\/.*)$/, (req, res, next) => {
   if (req.params[1] === 'api/files/manager' && req.query.action === 'upload') {
     return upload.native(req, res, next);
   }
   return native.write(req, res);
 });
+router.delete(
+  /^\/native\/([1-9]\d{0,15})\/(api\/files\/share\/[1-9]\d{0,18})$/,
+  native.write,
+);
 router.get(/^\/native\/([1-9]\d{0,15})\/api\/files\/ops$/, native.operations);
 router.get(/^\/native\/([1-9]\d{0,15})\/(api\/.*)$/, native.read);
 router.attachRealtime = realtime.attach;

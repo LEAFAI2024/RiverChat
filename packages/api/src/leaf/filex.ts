@@ -66,6 +66,7 @@ export interface FilexDependencies {
 const identitySchema = z.object({
   user: z.object({ email: z.string().email() }),
   realm: z.string().min(1),
+  permissions: z.array(z.string()).optional(),
 });
 interface FilexListingEntry {
   path: string;
@@ -178,6 +179,7 @@ export function canOpenOnlyOfficeFilex(input: {
 export interface FilexSession {
   resource: FilexConfig['resources'][number];
   config: FilexConfig;
+  permissions?: string[];
   userId: string;
   tenantId: string;
   request: (
@@ -348,6 +350,7 @@ export function createFilexAccess(
       const value = await run({
         resource,
         config,
+        permissions: identity.permissions,
         userId,
         tenantId: resource.tenantId,
         request,

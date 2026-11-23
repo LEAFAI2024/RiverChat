@@ -41,11 +41,12 @@ server-issued resource revision. More than one configured location for the same 
 project fails closed with `FILEX_PROJECT_CONFIGURATION_INVALID`; the first entry is never
 chosen implicitly.
 `GET /api/filex/native/{projectId}/api/...` proxies an explicit allow-list of native file
-endpoints. The browser supplies its RiverChat JWT; the server injects the verified email
+endpoints, including project-confined public-share operations. The browser supplies its
+RiverChat JWT; the server injects the verified email
 and stable user ID (`X-Auth-User`) plus configured root, and rechecks RiverChat authority
 before returning bytes. FileX applies
-its own per-user ACL to every operation. Administration, credential management, public
-shares, WebSocket tickets and arbitrary proxy targets are not exposed.
+its own per-user ACL to every operation. Administration, credential management, WebSocket
+tickets and arbitrary proxy targets are not exposed.
 Global storage IDs in FileX 0.59 capabilities are removed before reaching this confined UI.
 Default Open uses FileX's supported `openInHost` hook and the authenticated FileX preview
 inside RiverChat. Native context Preview/Space are separate SDK paths, not yet verified.
@@ -53,10 +54,16 @@ Permission failure unmounts the Explorer to clear visible data.
 Connections/global sidebar/trash are disabled for this folder embed. The embed uses FileX's
 simple profile and compact density: search, New folder and the native Upload action share
 the toolbar row, and the embed has no connection selector or second host upload control.
+The native App Plugin action list adds a single-file `Share with AI` row to FileX's own
+More actions/context menu. The host intercepts the SDK page action and opens the existing
+Agent picker with a project-scoped reference; it sends no file bytes. RiverChat returns the
+menu action only after authenticating the user and revalidating project membership and the
+current FileX resource revision. The FileX selected-items toolbar remains the multi-file path.
 
 This source change still requires deployment and visible Chrome verification of initial load,
-folder navigation, file/PDF preview, denied access, retry and restored login. A successful
-local build or mocked endpoint test does not establish this acceptance.
+folder navigation, file/PDF preview, denied access, retry, restored login and the native
+Share with AI context action. A successful local build or mocked endpoint test does not
+establish this acceptance.
 
 Assistant discovery/permission/schema wiring is documented separately in
 [FileX documents capabilities](capabilities/filex-documents.md).
@@ -166,3 +173,18 @@ and asks the user to check before retrying. It never claims cancellation removed
 The upload proxy accepts the synchronous command and does not expose staged upload routes.
 The host passes its supported actions through `permissions` and delegates their folder-level
 visibility to FileX through `permissionsByFolder`.
+
+## Native external share links
+
+The embedded Explorer uses FileX's native public-link dialog. RiverChat proxies
+`GET/POST /api/files/share` and `DELETE /api/files/share/:id` with the assigned
+resource revision and translates every share path against the project's configured root.
+The host shows the action only when the authenticated provider identity has `share.links`;
+RiverChat rejects link listing, creation and revocation unless that capability is present.
+FileX remains responsible for its per-user and per-path permission checks, link PIN,
+expiration and download-limit policy. RiverChat does not create public links automatically
+or expose direct bucket credentials/URLs. A link can be created, copied or revoked by the
+user from FileX's native file actions. The FileX deployment must set `FILEX_PUBLIC_URL` to
+its externally reachable HTTPS address (the address recipients will open); otherwise FileX
+generates links to its localhost default. FileX's capabilities response and admin panel
+report whether this setting is configured.

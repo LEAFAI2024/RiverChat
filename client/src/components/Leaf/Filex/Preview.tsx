@@ -32,11 +32,13 @@ export type FileSelection = {
 export default function Preview({
   selection,
   onClose,
+  onShareWithAI,
   returnFocus,
   fullPage = false,
 }: {
   selection: FileSelection;
   onClose: () => void;
+  onShareWithAI?: () => void;
   returnFocus?: RefObject<HTMLElement | null>;
   fullPage?: boolean;
 }) {
@@ -83,6 +85,11 @@ export default function Preview({
 
   const actions = (
     <div className="flex shrink-0 gap-2">
+      {onShareWithAI && (
+        <Button variant="outline" size="sm" onClick={onShareWithAI}>
+          {localize('com_ui_filex_share_with_ai_action')}
+        </Button>
+      )}
       <Button variant="outline" size="sm" onClick={onClose}>
         {localize(fullPage ? 'com_ui_filex_back_to_chat' : 'com_ui_close')}
       </Button>

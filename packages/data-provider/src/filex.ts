@@ -4,6 +4,7 @@ export interface FilexNativeSession {
   groupId: string;
   rootPath: string;
   displayName: string;
+  canShareLinks?: boolean;
 }
 
 export type FilexUploadCapability =

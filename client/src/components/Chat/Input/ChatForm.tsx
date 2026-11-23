@@ -502,9 +502,12 @@ const ChatForm = memo(function ChatForm({
       if (!claimWhatsAppAgentShareAction(agentShare.id, agentShare.index, 'submit')) return;
       const submitted = submitMessage({
         text:
-          target.prompt ??
-          'Please read the attached WhatsApp file and summarize its contents and key points.',
-        overrideFiles: [target.file, ...(target.additionalFiles ?? [])],
+            target.message ??
+            target.prompt ??
+            'Please read the attached WhatsApp file and summarize its contents and key points.',
+          ...(target.file
+            ? { overrideFiles: [target.file, ...(target.additionalFiles ?? [])] }
+            : {}),
         preserveComposer: true,
       });
       if (submitted === false) {

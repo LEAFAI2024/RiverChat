@@ -8,6 +8,7 @@ const mockCreateFilexHandlers = jest.fn(() => ({
 }));
 const mockCreateFilexNativeHandlers = jest.fn(() => ({
   session: mockRouteHandler,
+  pluginActions: mockRouteHandler,
   write: mockRouteHandler,
   operations: mockRouteHandler,
   read: mockRouteHandler,
@@ -77,6 +78,18 @@ it('injects project role and membership authorization into every FileX route fac
       }),
     );
   }
+});
+
+it('routes the native FileX plugin action list through the project-scoped handler', () => {
+  jest.isolateModules(() => {
+    const router = require('../filex');
+    const layer = router.stack.find(
+      ({ route }) => route?.path instanceof RegExp && route.path.test('/native/764/api/files/plugins/actions'),
+    );
+
+    expect(layer?.route?.methods.get).toBe(true);
+    expect(layer?.route?.stack[0]?.handle).toBe(mockRouteHandler);
+  });
 });
 
 it('injects project role and membership authorization into OnlyOffice FileX access', () => {

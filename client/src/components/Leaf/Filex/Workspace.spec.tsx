@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ExplorerConfig } from '@brftech/filex-react';
+import type { ExplorerConfig, FilexSelectionChangeDetail } from '@brftech/filex-react';
 import Workspace from './Workspace';
 
 let mockToken = 'first-host-jwt';
@@ -15,6 +15,7 @@ let mockWrappedEvent = false;
 let mockContextError = false;
 let mockLocked = false;
 let mockNativeDownloadUrl: string | null = null;
+let mockCanShareLinks = false;
 const originalWindowOpen = window.open;
 const originalCreateObjectURL = URL.createObjectURL;
 const originalRevokeObjectURL = URL.revokeObjectURL;
@@ -23,6 +24,16 @@ jest.mock('./Preview', () => ({
   __esModule: true,
   default: ({ selection }: { selection: { path: string } }) => (
     <div data-testid="host-preview">{selection.path}</div>
+  ),
+}));
+jest.mock('./ShareWithAgentDialog', () => ({
+  __esModule: true,
+  default: ({ files }: { files: Array<{ name: string }> }) => (
+    <div role="dialog" aria-label="share with agent">
+      {files.map((file, index) => (
+        <span key={`${file.name}:${index}`}>{file.name}</span>
+      ))}
+    </div>
   ),
 }));
 jest.mock('@brftech/filex-core', () => ({ applyAccountDensity: jest.fn() }));
@@ -64,8 +75,12 @@ jest.mock('@brftech/filex-react', () => {
   return {
     FileManager: React.forwardRef<
       HTMLDivElement,
-      { onError?: () => void; onFileOpened?: (event: CustomEvent) => void }
-    >(({ onError, onFileOpened }, forwardedRef) => {
+      {
+        onError?: () => void;
+        onFileOpened?: (event: CustomEvent) => void;
+        onSelectionChange?: (event: CustomEvent<FilexSelectionChangeDetail>) => void;
+      }
+    >(({ onError, onFileOpened, onSelectionChange }, forwardedRef) => {
       const [config, setConfig] = React.useState<MockNativeConfig>();
       const elementRef = React.useRef<HTMLDivElement>(null);
       React.useImperativeHandle(forwardedRef, () => {
@@ -83,7 +98,22 @@ jest.mock('@brftech/filex-react', () => {
       return React.createElement('div', {
         ref: elementRef,
         onClick: (event: React.MouseEvent<HTMLDivElement>) => {
-          if (event.target !== event.currentTarget) return;
+          if (event.target !== event.currentTarget) {
+            if ((event.target as HTMLElement).dataset.testid === 'mock-select-file') {
+              onSelectionChange?.(
+                new CustomEvent('selection-change', {
+                  detail: [
+                    {
+                      type: 'file',
+                      path: 'brf://Documents/764/report.pdf',
+                      basename: 'report.pdf',
+                    },
+                  ],
+                }),
+              );
+            }
+            return;
+          }
           if (mockNativeDownloadUrl) {
             globalThis.open(mockNativeDownloadUrl, '_blank');
             return;
@@ -99,7 +129,7 @@ jest.mock('@brftech/filex-react', () => {
             }),
           ),
         'data-testid': 'native-filex',
-      });
+      }, React.createElement('button', { type: 'button', 'data-testid': 'mock-select-file' }, 'select'));
     }),
   };
 });
@@ -134,14 +164,16 @@ beforeEach(() => {
   mockContextError = false;
   mockLocked = false;
   mockNativeDownloadUrl = null;
+  mockCanShareLinks = false;
   mockRefetchContext.mockReset().mockResolvedValue({ isSuccess: true });
-  jest.spyOn(dataService, 'getFilexNativeSession').mockResolvedValue({
+  jest.spyOn(dataService, 'getFilexNativeSession').mockImplementation(async () => ({
     status: 'ready',
     resourceId: 'company:1',
     groupId: '764',
     rootPath: 'Documents://764',
     displayName: 'Documents',
-  });
+    canShareLinks: mockCanShareLinks,
+  }));
   jest.spyOn(dataService, 'getFilexUploadCapability').mockResolvedValue({ status: 'disabled' });
 });
 
@@ -363,6 +395,89 @@ it('passes FileX create permission without fabricating an upload control in the 
   });
   expect(screen.queryByRole('button', { name: /upload/i })).not.toBeInTheDocument();
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+
+it('exposes public-link actions only when the FileX session grants share.links', async () => {
+  mockCanShareLinks = true;
+  mount();
+
+  await waitFor(() => {
+    expect(configuration().shareCreate).toContain('/api/files/share?resourceId=');
+    expect(configuration().permissions).toEqual(['files.download', 'share.links']);
+    expect(configuration().permissionsByFolder).toEqual(['share.links']);
+  });
+});
+
+it('offers sharing of selected project files to an Agent without copying file bytes', async () => {
+  mount();
+
+  fireEvent.click(await screen.findByTestId('mock-select-file'));
+
+  expect(
+    await screen.findByRole('button', { name: 'com_ui_filex_share_with_ai' }),
+  ).toBeInTheDocument();
+});
+
+it('opens the existing Agent share dialog from FileX native single-file menu actions', async () => {
+  mount();
+
+  await screen.findByTestId('native-filex');
+  await waitFor(() => {
+    expect(configuration().plugins).toBe(true);
+    expect(configuration().pluginActions).toContain('/api/files/plugins/actions?resourceId=');
+  });
+  const openPluginPage = configuration().openPluginPage;
+  expect(openPluginPage).toBeDefined();
+  act(() => {
+    expect(
+      openPluginPage?.({
+        plugin: 'riverchat',
+        view: 'share-with-ai',
+        path: 'brf://Documents/764/from-menu.pdf',
+        url: 'http://localhost/apps/riverchat/share-with-ai?path=from-menu.pdf',
+      }),
+    ).toBe(true);
+  });
+
+  expect(await screen.findByRole('dialog', { name: 'share with agent' })).toHaveTextContent(
+    'from-menu.pdf',
+  );
+  expect(screen.queryByRole('button', { name: 'com_ui_filex_share_with_ai' })).not.toBeInTheDocument();
+});
+
+it('does not open an external plugin page for a FileX menu path outside the project root', async () => {
+  mount();
+
+  await screen.findByTestId('native-filex');
+  const openPluginPage = configuration().openPluginPage;
+  expect(openPluginPage).toBeDefined();
+  act(() => {
+    expect(
+      openPluginPage?.({
+        plugin: 'riverchat',
+        view: 'share-with-ai',
+        path: 'brf://Documents/764/previous.pdf',
+        url: 'http://localhost/apps/riverchat/share-with-ai?path=previous.pdf',
+      }),
+    ).toBe(true);
+  });
+  expect(await screen.findByRole('dialog', { name: 'share with agent' })).toHaveTextContent(
+    'previous.pdf',
+  );
+
+  act(() => {
+    expect(
+      openPluginPage?.({
+        plugin: 'riverchat',
+        view: 'share-with-ai',
+        path: 'brf://Other/764/private.pdf',
+        url: 'http://localhost/apps/riverchat/share-with-ai?path=private.pdf',
+      }),
+    ).toBe(true);
+  });
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_filex_share_with_ai_invalid');
+  expect(screen.queryByRole('dialog', { name: 'share with agent' })).not.toBeInTheDocument();
 });
 
 it('does not delay the native file view while the separate upload permission check is pending', async () => {

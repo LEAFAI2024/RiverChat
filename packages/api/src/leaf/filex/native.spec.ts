@@ -15,6 +15,7 @@ function setup(
       displayName: 'Hillcrest',
     },
   ],
+  permissions: string[] = [],
 ) {
   const config = configSchema.shape.filex.parse({
     allowedAddresses: ['127.0.0.1:443'],
@@ -26,17 +27,19 @@ function setup(
       Response.json({
         user: { email: 'employee@leaf.com.my', role: 'viewer' },
         realm: 'hillcrest',
+        permissions,
       }),
     )
     .mockResolvedValue(Response.json({ files: [] }));
   const membership = jest.fn().mockResolvedValue(true);
   const json = jest.fn();
   const send = jest.fn();
+  const status = jest.fn().mockReturnValue({ json });
   const res = {
     json,
     send,
     setHeader: jest.fn(),
-    status: jest.fn().mockReturnValue({ json }),
+    status,
   } as unknown as Response;
   const req = {
     user: { _id: 'employee', tenantId: 'tenant', role: 'USER', email: 'employee@leaf.com.my' },
@@ -61,7 +64,7 @@ function setup(
     logError: jest.fn(),
     fetcher: Object.assign(fetcher, { preconnect: jest.fn() }),
   });
-  return { req, res, json, send, fetcher, membership, handlers };
+  return { req, res, json, send, status, fetcher, membership, handlers };
 }
 
 it('bootstraps the original UI without exposing a FileX identity or server origin', async () => {
@@ -73,8 +76,160 @@ it('bootstraps the original UI without exposing a FileX identity or server origi
     groupId: '764',
     rootPath: 'Documents://764',
     displayName: 'Hillcrest',
+    canShareLinks: false,
   });
   expect(JSON.stringify(t.json.mock.calls)).not.toContain('employee@leaf.com.my');
+});
+
+it('exposes public-link capability only when the authenticated FileX identity has permission', async () => {
+  const t = setup(undefined, ['share.links']);
+  t.req.query = { projectId: '764' };
+
+  await t.handlers.session(t.req, t.res);
+
+  expect(t.json).toHaveBeenCalledWith(
+    expect.objectContaining({ status: 'ready', canShareLinks: true }),
+  );
+});
+
+it('provides the native Share with AI action only for the authorized project resource', async () => {
+  const t = setup();
+  t.req.query = { resourceId: 'hillcrest:1' };
+
+  await t.handlers.pluginActions(t.req, t.res);
+
+  expect(t.json).toHaveBeenCalledWith({
+    actions: [
+      expect.objectContaining({
+        plugin: 'riverchat',
+        id: 'share-with-ai',
+        key: 'plugin:riverchat/share-with-ai',
+        applies: { kind: 'file', multi: false, min: 1, max: 1 },
+        view: 'share-with-ai',
+        view_placement: 'page',
+        read_only_ok: true,
+      }),
+    ],
+    views: [],
+  });
+  expect(t.fetcher).toHaveBeenCalledTimes(1);
+  expect(t.membership).toHaveBeenCalled();
+});
+
+it('fails closed for a stale project resource when listing Share with AI actions', async () => {
+  const t = setup();
+  t.req.query = { resourceId: 'hillcrest:2' };
+
+  await t.handlers.pluginActions(t.req, t.res);
+
+  expect(t.status).toHaveBeenCalledWith(409);
+  expect(t.json).toHaveBeenCalledWith({ success: false, error_code: 'FILEX_RESOURCE_CHANGED' });
+});
+
+it('creates a project-confined public link and supports FileX generated PINs', async () => {
+  const t = setup(undefined, ['share.links']);
+  t.req.method = 'POST';
+  t.req.params = { '0': '764', '1': 'api/files/share' };
+  t.req.query = { resourceId: 'hillcrest:1' };
+  t.req.body = {
+    path: 'brf://Documents/764/report.pdf',
+    password: true,
+    expires_in: 86400,
+    max_downloads: 5,
+  };
+  t.fetcher.mockResolvedValueOnce(Response.json({ url: 'https://files.example.test/s/token' }));
+
+  await t.handlers.write(t.req, t.res);
+
+  const [input, init] = t.fetcher.mock.calls[1];
+  expect(new URL(String(input)).pathname).toBe('/api/files/share');
+  expect(init).toMatchObject({
+    method: 'POST',
+    headers: expect.objectContaining({ 'Content-Type': 'application/json' }),
+  });
+  expect(JSON.parse(String(init.body))).toEqual({
+    path: 'Documents://764/report.pdf',
+    password: true,
+    expires_in: 86400,
+    max_downloads: 5,
+  });
+});
+
+it('rejects unsafe share expiry values before calling FileX', async () => {
+  const t = setup(undefined, ['share.links']);
+  t.req.method = 'POST';
+  t.req.params = { '0': '764', '1': 'api/files/share' };
+  t.req.query = { resourceId: 'hillcrest:1' };
+  t.req.body = {
+    path: 'brf://Documents/764/report.pdf',
+    expires_in: 3651 * 24 * 60 * 60,
+  };
+
+  await t.handlers.write(t.req, t.res);
+
+  expect(t.res.status).toHaveBeenCalledWith(400);
+  expect(t.fetcher).toHaveBeenCalledTimes(1);
+});
+
+it('lists and revokes public links only through their project-scoped endpoints', async () => {
+  const id = '42';
+  const listing = setup(undefined, ['share.links']);
+  listing.req.method = 'GET';
+  listing.req.params = { '0': '764', '1': 'api/files/share' };
+  listing.req.query = {
+    resourceId: 'hillcrest:1',
+    path: 'brf://Documents/764/report.pdf',
+  };
+  listing.fetcher.mockResolvedValueOnce(Response.json({ links: [] }));
+
+  await listing.handlers.read(listing.req, listing.res);
+
+  const listUrl = new URL(String(listing.fetcher.mock.calls[1][0]));
+  expect(listUrl.pathname).toBe('/api/files/share');
+  expect(listUrl.searchParams.get('path')).toBe('Documents://764/report.pdf');
+
+  const revoke = setup(undefined, ['share.links']);
+  revoke.req.method = 'DELETE';
+  revoke.req.params = { '0': '764', '1': `api/files/share/${id}` };
+  revoke.req.query = { resourceId: 'hillcrest:1' };
+  revoke.fetcher.mockResolvedValueOnce(Response.json({ success: true }));
+
+  await revoke.handlers.write(revoke.req, revoke.res);
+
+  expect(revoke.fetcher.mock.calls[1][1]).toMatchObject({ method: 'DELETE' });
+});
+
+it('rejects public-link reads and writes when the FileX identity lacks share.links', async () => {
+  const listing = setup();
+  listing.req.method = 'GET';
+  listing.req.params = { '0': '764', '1': 'api/files/share' };
+  listing.req.query = { resourceId: 'hillcrest:1', path: 'brf://Documents/764/report.pdf' };
+
+  await listing.handlers.read(listing.req, listing.res);
+
+  expect(listing.res.status).toHaveBeenCalledWith(403);
+  expect(listing.fetcher).toHaveBeenCalledTimes(1);
+
+  const create = setup();
+  create.req.method = 'POST';
+  create.req.params = { '0': '764', '1': 'api/files/share' };
+  create.req.query = { resourceId: 'hillcrest:1' };
+  create.req.body = { path: 'brf://Documents/764/report.pdf' };
+
+  await create.handlers.write(create.req, create.res);
+
+  expect(create.res.status).toHaveBeenCalledWith(403);
+  expect(create.fetcher).toHaveBeenCalledTimes(1);
+
+  const revoke = setup();
+  revoke.req.method = 'DELETE';
+  revoke.req.params = { '0': '764', '1': 'api/files/share/42' };
+  revoke.req.query = { resourceId: 'hillcrest:1' };
+
+  await revoke.handlers.write(revoke.req, revoke.res);
+
+  expect(revoke.res.status).toHaveBeenCalledWith(403);
+  expect(revoke.fetcher).toHaveBeenCalledTimes(1);
 });
 
 it('forwards the native folder ACL query for confined paths and returns only requested rights', async () => {

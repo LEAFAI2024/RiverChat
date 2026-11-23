@@ -1,9 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useQuery } from '@tanstack/react-query';
+import { MessageCircle } from 'lucide-react';
+import { useAtom } from 'jotai';
 import { Alert, Button } from '@librechat/client';
 import { useSearchParams } from 'react-router-dom';
 import { FileManager } from '@brftech/filex-react';
+import type { FilexSelectionChangeDetail } from '@brftech/filex-react';
 import { applyAccountDensity } from '@brftech/filex-core';
 import { dataService, filexNativeBase, QueryKeys } from 'librechat-data-provider';
 import type { ExplorerConfig } from '@brftech/filex-react';
@@ -11,6 +14,9 @@ import type { FileSelection } from './Preview';
 import { useLeafContext, useLeafConversationRoom } from '~/data-provider/Leaf/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
 import Preview from './Preview';
+import ShareWithAgentDialog from './ShareWithAgentDialog';
+import AgentShareCompletionDialog from '../WhatsApp/AgentShareCompletionDialog';
+import { whatsappAgentShareCompletionAtom } from '~/data-provider/Leaf/whatsappAgentShare';
 
 type FilexDownloadErrorKey =
   | 'com_ui_filex_download_failed'
@@ -58,6 +64,11 @@ export default function FilexWorkspace() {
   const [failed, setFailed] = useState(false);
   const [mount, setMount] = useState(0);
   const [selection, setSelection] = useState<FileSelection | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<FileSelection[]>([]);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareFiles, setShareFiles] = useState<FileSelection[]>([]);
+  const [shareInvalid, setShareInvalid] = useState(false);
+  const [shareCompletion, setShareCompletion] = useAtom(whatsappAgentShareCompletionAtom);
   const [downloadCount, setDownloadCount] = useState(0);
   const [downloadError, setDownloadError] = useState<FilexDownloadErrorKey | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -92,6 +103,10 @@ export default function FilexWorkspace() {
   useEffect(() => {
     setFailed(false);
     setSelection(null);
+    setSelectedFiles([]);
+    setShareFiles([]);
+    setShareOpen(false);
+    setShareInvalid(false);
   }, [groupId, user?.id]);
   const ready =
     !!group?.snapshot &&
@@ -254,11 +269,43 @@ export default function FilexWorkspace() {
       me: `${base}/api/auth/me${resourceQuery}`,
       copy: `${base}/api/files/copy?resourceId=${encodeURIComponent(activeSession.resourceId)}`,
       opsList: `${base}/api/files/ops?resourceId=${encodeURIComponent(activeSession.resourceId)}`,
+      shareCreate: `${base}/api/files/share${resourceQuery}`,
+      shareList: `${base}/api/files/share${resourceQuery}`,
+      shareDelete: `${base}/api/files/share/{uuid}${resourceQuery}`,
+      pluginActions: `${base}/api/files/plugins/actions${resourceQuery}`,
+      pluginPageBase: `${window.location.origin}/`,
+      openPluginPage: ({ plugin, view, path }) => {
+        if (plugin !== 'riverchat' || view !== 'share-with-ai') return false;
+        const relativePath = filexRelativePathFromManagerPath(activeSession.rootPath, path ?? null);
+        if (!relativePath || !user || !groupId || roomGroupId !== groupId) {
+          setShareFiles([]);
+          setShareOpen(false);
+          setShareInvalid(true);
+          return true;
+        }
+        setShareInvalid(false);
+        setShareFiles([
+          {
+            userId: user.id,
+            projectId: groupId,
+            resourceId: activeSession.resourceId,
+            path: relativePath,
+            name: relativePath.slice(relativePath.lastIndexOf('/') + 1),
+          },
+        ]);
+        setShareOpen(true);
+        return true;
+      },
       // Native 0.59 upload polling/cancellation is not reliable; the host verifies writes.
-      permissions: canUpload
-        ? ['files.download', 'files.create', 'files.rename', 'files.delete']
-        : ['files.download'],
-      permissionsByFolder: canUpload ? ['files.create', 'files.rename', 'files.delete'] : [],
+      permissions: [
+        'files.download',
+        ...(canUpload ? (['files.create', 'files.rename', 'files.delete'] as const) : []),
+        ...(activeSession.canShareLinks ? (['share.links'] as const) : []),
+      ],
+      permissionsByFolder: [
+        ...(canUpload ? (['files.create', 'files.rename', 'files.delete'] as const) : []),
+        ...(activeSession.canShareLinks ? (['share.links'] as const) : []),
+      ],
       // This is the host's first-party JWT. FileX credentials stay behind the proxy.
       auth: {
         kind: 'bearer',
@@ -282,11 +329,11 @@ export default function FilexWorkspace() {
       uiProfile: 'simple',
       showInfoPanel: false,
       connections: false,
-      plugins: false,
+      plugins: roomGroupId === groupId,
       sideNav: false,
       trashVisible: false,
     };
-  }, [activeSession, groupId, token, user, canUpload, requestedInitialPath]);
+  }, [activeSession, groupId, roomGroupId, token, user, canUpload, requestedInitialPath]);
   if (invalidFolderTarget || (requestedPath != null && activeSession && !requestedInitialPath))
     return (
       <Alert variant="error" className="m-4">
@@ -368,6 +415,11 @@ export default function FilexWorkspace() {
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {sessionError}
+      {shareInvalid && (
+        <Alert variant="error" className="m-4">
+          {localize('com_ui_filex_share_with_ai_invalid')}
+        </Alert>
+      )}
       {downloadCount > 0 && (
         <p role="status" className="px-4 py-2">
           {localize('com_ui_filex_download_in_progress')}
@@ -382,6 +434,32 @@ export default function FilexWorkspace() {
         <Alert variant="error" className="m-4">
           {localize('com_ui_filex_upload_unavailable')}
         </Alert>
+      )}
+      {selectedFiles.length > 0 && selectedFiles.every((file) => file.projectId === groupId) && (
+        <div className="border-border-light bg-surface-secondary flex shrink-0 items-center gap-3 border-y px-4 py-2">
+          <span className="text-text-secondary text-sm">
+            {localize('com_ui_filex_selected_count', { count: selectedFiles.length })}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={roomGroupId !== groupId || !activeSession}
+            title={
+              roomGroupId !== groupId
+                ? localize('com_ui_filex_share_with_ai_same_project')
+                : undefined
+            }
+            onClick={() => {
+              setShareInvalid(false);
+              setShareFiles(selectedFiles);
+              setShareOpen(true);
+            }}
+          >
+            <MessageCircle className="size-4" aria-hidden="true" />
+            {localize('com_ui_filex_share_with_ai')}
+          </Button>
+        </div>
       )}
       {/* FileX owns listing retry states and action errors. Its generic `error` event
           also covers recoverable refreshes; do not turn one into a failed workspace. */}
@@ -437,6 +515,43 @@ export default function FilexWorkspace() {
           }
           setSelection(fileSelection);
         }}
+        onSelectionChange={(event) => {
+          if (!activeSession || !user || !groupId) {
+            setSelectedFiles([]);
+            return;
+          }
+          const payload: unknown = event.detail;
+          const detail: unknown =
+            Array.isArray(payload) && payload.length === 1 && Array.isArray(payload[0])
+              ? payload[0]
+              : payload;
+          if (!Array.isArray(detail)) {
+            setSelectedFiles([]);
+            return;
+          }
+          const files = (detail as FilexSelectionChangeDetail)
+            .filter(
+              (item) =>
+                typeof item === 'object' &&
+                item !== null &&
+                item.type === 'file' &&
+                typeof item.path === 'string' &&
+                typeof item.basename === 'string',
+            )
+            .map((item): FileSelection | null => {
+              const path = filexRelativePathFromManagerPath(activeSession.rootPath, item.path);
+              if (!path || !item.basename) return null;
+              return {
+                userId: user.id,
+                projectId: groupId,
+                resourceId: activeSession.resourceId,
+                path,
+                name: item.basename,
+              };
+            })
+            .filter((item): item is FileSelection => item !== null);
+          setSelectedFiles(files);
+        }}
       />
       {selection &&
         selection.userId === user?.id &&
@@ -445,7 +560,33 @@ export default function FilexWorkspace() {
           <Preview
             selection={selection}
             onClose={() => setSelection(null)}
+            onShareWithAI={
+              roomGroupId === groupId
+                ? () => {
+                    setSelection(null);
+                    setSelectedFiles([selection]);
+                    setShareOpen(true);
+                  }
+                : undefined
+            }
             returnFocus={explorerRef}
+          />
+        )}
+      {shareOpen && shareFiles.length > 0 && groupId === roomGroupId && (
+        <ShareWithAgentDialog
+          files={shareFiles}
+          projectName={group?.name ?? groupId}
+          close={() => {
+            setShareOpen(false);
+            setShareFiles([]);
+          }}
+        />
+      )}
+      {shareCompletion?.chatId === 'filex' &&
+        shareCompletion.returnTo === `${window.location.pathname}${window.location.search}` && (
+          <AgentShareCompletionDialog
+            completion={shareCompletion}
+            close={() => setShareCompletion(null)}
           />
         )}
     </div>
@@ -468,7 +609,12 @@ function filexRelativePathFromManagerPath(rootPath: string, path: string | null)
   const prefix = prefixes.find((candidate) => path.startsWith(candidate));
   if (!prefix) return null;
   const relativePath = path.slice(prefix.length);
-  if (relativePath.split('/').some((segment) => !segment || segment === '.' || segment === '..'))
+  if (
+    !relativePath ||
+    relativePath.length > 1024 ||
+    /[\u0000-\u001f\u007f]/.test(relativePath) ||
+    relativePath.split('/').some((segment) => !segment || segment === '.' || segment === '..')
+  )
     return null;
   return relativePath;
 }

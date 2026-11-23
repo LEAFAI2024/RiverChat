@@ -1,0 +1,181 @@
+import { useMemo, useRef, useState } from 'react';
+import { useSetAtom } from 'jotai';
+import { PermissionBits } from 'librechat-data-provider';
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@librechat/client';
+import type { FileSelection } from './Preview';
+import { whatsappAgentShareAtom } from '~/data-provider/Leaf/whatsappAgentShare';
+import { useListAgentsQuery } from '~/data-provider/Agents/queries';
+import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
+import { useLeafContext } from '~/data-provider/Leaf/hooks';
+import { useAuthContext, useLocalize } from '~/hooks';
+
+export default function ShareWithAgentDialog({
+  files,
+  projectName,
+  close,
+}: {
+  files: FileSelection[];
+  projectName: string;
+  close: () => void;
+}) {
+  const localize = useLocalize();
+  const { user } = useAuthContext();
+  const context = useLeafContext(user?.id ?? '');
+  const agents = useListAgentsQuery({ requiredPermission: PermissionBits.VIEW });
+  const openSpecialAgent = useSpecialAgent();
+  const setShareQueue = useSetAtom(whatsappAgentShareAtom);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string>();
+  const sendingRef = useRef(false);
+  const masterAgentId = context.data?.masterAgentId;
+  const specialAgents = useMemo(
+    () => agents.data?.data.filter((agent) => agent.id !== masterAgentId) ?? [],
+    [agents.data?.data, masterAgentId],
+  );
+
+  const toggle = (id: string) =>
+    setSelected((current) =>
+      current.includes(id) ? current.filter((selectedId) => selectedId !== id) : [...current, id],
+    );
+
+  const submit = async () => {
+    if (sendingRef.current || !user) return;
+    const chosen = [
+      ...(masterAgentId && selected.includes(masterAgentId)
+        ? [{ id: masterAgentId, name: localize('com_ui_whatsapp_share_attachment_master') }]
+        : []),
+      ...specialAgents
+        .filter((agent) => selected.includes(agent.id))
+        .map((agent) => ({ id: agent.id, name: agent.name?.trim() || agent.id })),
+    ];
+    if (!chosen.length) {
+      setError(localize('com_ui_whatsapp_share_attachment_select_agent'));
+      return;
+    }
+    sendingRef.current = true;
+    setSending(true);
+    setError(undefined);
+    const returnTo = `${window.location.pathname}${window.location.search}`;
+    const fileReferences = files
+      .map((file) => `- ${file.path} (name: ${file.name})`)
+      .join('\n');
+    const message = [
+      `The user shared ${files.length === 1 ? 'a file' : `${files.length} files`} from FileX.`,
+      `Project: ${projectName} (project ID ${files[0]?.projectId}).`,
+      'These are references to the originals; do not expect uploaded copies.',
+      fileReferences,
+      'Use the authorized FileX tools for this project to read the named file(s), then help with the user’s request.',
+    ].join('\n');
+    const shareId = crypto.randomUUID();
+    const targets = chosen.map(({ id, name }) => ({ agentId: id, name, message }));
+    setShareQueue({
+      id: shareId,
+      ...(masterAgentId ? { masterAgentId } : {}),
+      accountId: user.id,
+      chatId: 'filex',
+      returnTo,
+      targets,
+      index: 0,
+      phase: 'opening',
+    });
+    try {
+      const first = targets[0];
+      if (first.agentId === masterAgentId) {
+        window.dispatchEvent(new Event('leaf:open-master'));
+      } else if (!(await openSpecialAgent(first.agentId))) {
+        throw new Error('SPECIAL_AGENT_CONVERSATION_UNAVAILABLE');
+      }
+      close();
+    } catch {
+      setShareQueue(null);
+      setError(localize('com_ui_whatsapp_share_attachment_no_chat_received'));
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !sending && close()}>
+      <DialogContent showCloseButton={false} className="max-h-[85vh] max-w-lg overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{localize('com_ui_filex_share_with_ai')}</DialogTitle>
+          <DialogDescription>{localize('com_ui_filex_share_with_ai_description')}</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3 px-6 pb-4">
+          <ul className="text-text-primary max-h-32 overflow-y-auto text-sm">
+            {files.map((file) => (
+              <li key={`${file.projectId}:${file.path}`} className="truncate" title={file.path}>
+                {file.name}
+              </li>
+            ))}
+          </ul>
+          {(context.isLoading || agents.isLoading) && (
+            <p role="status" className="text-text-secondary text-sm">
+              {localize('com_ui_whatsapp_share_attachment_loading_agents')}
+            </p>
+          )}
+          {(context.isError || agents.isError) && (
+            <p role="alert" className="text-status-error-strong text-sm">
+              {localize('com_ui_whatsapp_share_attachment_agents_error')}
+            </p>
+          )}
+          {masterAgentId && (
+            <label className="flex cursor-pointer items-center gap-3 rounded-md border p-3">
+              <input
+                type="checkbox"
+                checked={selected.includes(masterAgentId)}
+                onChange={() => toggle(masterAgentId)}
+              />
+              <span>{localize('com_ui_whatsapp_share_attachment_master')}</span>
+            </label>
+          )}
+          {specialAgents.map((agent) => (
+            <label
+              key={agent.id}
+              className="flex cursor-pointer items-center gap-3 rounded-md border p-3"
+            >
+              <input
+                type="checkbox"
+                checked={selected.includes(agent.id)}
+                onChange={() => toggle(agent.id)}
+              />
+              <span className="min-w-0 break-words">{agent.name?.trim() || agent.id}</span>
+            </label>
+          ))}
+          {error && (
+            <p role="alert" className="text-status-error-strong text-sm">
+              {error}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" disabled={sending} onClick={close}>
+              {localize('com_ui_cancel')}
+            </Button>
+            <Button
+              disabled={
+                sending ||
+                selected.length === 0 ||
+                context.isLoading ||
+                agents.isLoading ||
+                context.isError ||
+                agents.isError
+              }
+              onClick={() => void submit()}
+            >
+              {localize(sending ? 'com_ui_whatsapp_share_attachment_submitting' : 'com_ui_filex_share_with_ai_action')}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

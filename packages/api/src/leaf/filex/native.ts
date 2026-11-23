@@ -10,6 +10,7 @@ const routes = new Set([
   '/api/files/capabilities',
   '/api/files/limits',
   '/api/files/manager',
+  '/api/files/share',
   '/api/files/search',
   '/api/files/permissions',
   '/api/files/comments',
@@ -18,10 +19,13 @@ const routes = new Set([
   '/api/files/quota/me',
   '/api/files/quota/storages',
 ]);
+// FileX 0.59.0 DELETE /api/files/share/{id} takes the numeric share id.
+const shareIdPattern = '[1-9]\\d{0,18}';
 
 /** Only the native Explorer's read surface is exposed; identity and root stay server-owned. */
 export function createFilexNativeHandlers(deps: FilexDependencies): {
   session: (req: Request, res: Response) => Promise<unknown>;
+  pluginActions: (req: Request, res: Response) => Promise<unknown>;
   read: (req: Request, res: Response) => Promise<unknown>;
   write: (req: Request, res: Response) => Promise<unknown>;
   operations: (req: Request, res: Response) => Promise<unknown>;
@@ -30,7 +34,7 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
   const writeAccess = createFilexAccess(deps, 'upload');
   const copyOperations = new Map<string, Set<number>>();
   const failure = (res: Response, error: unknown): unknown => {
-    deps.logError('[filex] Native read failed', getSafeErrorMetadata(error));
+    deps.logError('[filex] Native operation failed', getSafeErrorMetadata(error));
     return res.status(error instanceof FilexAccessError ? error.status : 503).json({
       success: false,
       error_code: error instanceof FilexAccessError ? error.code : 'FILEX_UNAVAILABLE',
@@ -104,11 +108,20 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
         const resourceId = typeof req.query.resourceId === 'string' ? req.query.resourceId : '';
         if (!resourceId) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
         const endpoint = `/${req.params[1]}`;
+        const shareDelete = new RegExp(`^/api/files/share/${shareIdPattern}$`, 'i').test(endpoint);
         const action = typeof req.query.action === 'string' ? req.query.action : '';
         if (
           (endpoint !== '/api/files/manager' ||
             !['allowed', 'newfolder', 'rename', 'delete', 'move'].includes(action)) &&
-          endpoint !== '/api/files/copy'
+          endpoint !== '/api/files/copy' &&
+          endpoint !== '/api/files/share' &&
+          !shareDelete
+        ) {
+          throw new FilexAccessError('FILEX_OPERATION_NOT_ALLOWED', 403);
+        }
+        if (
+          (shareDelete && req.method !== 'DELETE') ||
+          (!shareDelete && req.method !== 'POST')
         ) {
           throw new FilexAccessError('FILEX_OPERATION_NOT_ALLOWED', 403);
         }
@@ -121,7 +134,7 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
         const result = await writeAccess(
           req as FilexActorRequest,
           groupId,
-          async ({ resource, config, request }) => {
+          async ({ resource, config, request, permissions }) => {
             const storage = resource.rootPath.slice(0, resource.rootPath.indexOf('://'));
             const translate = (value: string): string => {
               const prefix = `brf://${storage}/`;
@@ -131,9 +144,46 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
               filexRelativePath(resource.rootPath, path);
               return path;
             };
+            if (shareDelete) {
+              if (!permissions?.includes('share.links'))
+                throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+              const response = await request(endpoint, {}, { method: 'DELETE' });
+              if (!response.ok) {
+                await response.body?.cancel();
+                throw new FilexAccessError(
+                  'FILEX_WRITE_FAILED',
+                  [400, 401, 403, 404, 409].includes(response.status) ? response.status : 502,
+                );
+              }
+              return readFilexBytes(response, config.maxDirectoryResponseBytes);
+            }
             let translated: Record<string, unknown>;
             let permissionQuery: { permissions: string[]; items: { path: string }[] } | undefined;
-            if (endpoint === '/api/files/copy') {
+            if (endpoint === '/api/files/share') {
+              if (!permissions?.includes('share.links'))
+                throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+              const shareBody = z
+                .object({
+                  path: pathValue,
+                  password: z.union([z.string().max(256), z.literal(true)]).optional().nullable(),
+                  expires_in: z
+                    .number()
+                    .int()
+                    .positive()
+                    .max(3650 * 24 * 60 * 60)
+                    .optional()
+                    .nullable(),
+                  max_downloads: z.number().int().positive().max(1000000).optional().nullable(),
+                })
+                .strict()
+                .safeParse(req.body);
+              if (!shareBody.success) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+              const body = shareBody.data;
+              translated = {
+                ...body,
+                path: translate(body.path),
+              };
+            } else if (endpoint === '/api/files/copy') {
               const body = z
                 .object({ source: z.array(pathValue).min(1).max(100), target: pathValue })
                 .strict()
@@ -147,9 +197,11 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
               const body = z
                 .object({
                   permissions: z
-                    .array(z.enum(['files.create', 'files.rename', 'files.delete']))
+                    .array(
+                      z.enum(['files.create', 'files.rename', 'files.delete', 'share.links']),
+                    )
                     .min(1)
-                    .max(3),
+                    .max(4),
                   items: z
                     .array(z.object({ path: pathValue }).strict())
                     .min(1)
@@ -227,7 +279,7 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
             }
             const response = await request(
               endpoint,
-              endpoint === '/api/files/copy' ? {} : { action },
+              endpoint === '/api/files/copy' || endpoint === '/api/files/share' ? {} : { action },
               {
                 method: 'POST',
                 contentType: 'application/json',
@@ -295,13 +347,52 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
       res.setHeader('Cache-Control', 'no-store');
       try {
         const groupId = typeof req.query.projectId === 'string' ? req.query.projectId : '';
-        const result = await access(req as FilexActorRequest, groupId, async ({ resource }) => ({
-          status: 'ready' as const,
-          resourceId: `${resource.id}:${resource.revision}`,
+        const result = await access(
+          req as FilexActorRequest,
           groupId,
-          rootPath: resource.rootPath,
-          displayName: resource.displayName,
-        }));
+          async ({ resource, permissions }) => ({
+            status: 'ready' as const,
+            resourceId: `${resource.id}:${resource.revision}`,
+            groupId,
+            rootPath: resource.rootPath,
+            displayName: resource.displayName,
+            canShareLinks: permissions?.includes('share.links') === true,
+          }),
+        );
+        return res.json(result);
+      } catch (error) {
+        return failure(res, error);
+      }
+    },
+    pluginActions: async (req, res): Promise<unknown> => {
+      res.setHeader('Cache-Control', 'no-store');
+      try {
+        const groupId = req.params[0];
+        const resourceId = typeof req.query.resourceId === 'string' ? req.query.resourceId : '';
+        if (!resourceId) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+        const result = await access(
+          req as FilexActorRequest,
+          groupId,
+          async () => ({
+            actions: [
+              {
+                plugin: 'riverchat',
+                id: 'share-with-ai',
+                key: 'plugin:riverchat/share-with-ai',
+                label: { en: 'Share with AI' },
+                icon: 'share',
+                applies: { kind: 'file', multi: false, min: 1, max: 1 },
+                view: 'share-with-ai',
+                view_placement: 'page',
+                min_role: 'viewer',
+                output_mode: 'none',
+                read_only_ok: true,
+              },
+            ],
+            views: [],
+          }),
+          resourceId,
+        );
         return res.json(result);
       } catch (error) {
         return failure(res, error);
@@ -314,13 +405,17 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
         const endpoint = `/${req.params[1]}`;
         if (!routes.has(endpoint) && !/^\/api\/files\/thumb\/[1-9]\d*$/.test(endpoint))
           throw new FilexAccessError('FILEX_OPERATION_NOT_ALLOWED', 403);
-        const params = z.record(z.string()).parse(req.query);
+        const parsedParams = z.record(z.string()).safeParse(req.query);
+        if (!parsedParams.success) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+        const params = parsedParams.data;
         const uiBase = params.uiBase;
         const resourceId = params.resourceId;
         delete params.uiBase;
         delete params.resourceId;
         const listingRequest =
           endpoint === '/api/files/manager' && ['index', 'search'].includes(params.action);
+        if (endpoint === '/api/files/share' && !params.path)
+          throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
         if (
           listingRequest &&
           (!uiBase ||
@@ -337,12 +432,24 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
         const result = await access(
           req as FilexActorRequest,
           groupId,
-          async ({ request, config, resource }) => {
+          async ({ request, config, resource, permissions }) => {
             const upstreamParams = { ...params };
             // The published Explorer uses brf://name/path internally, while this
             // server's confined manager accepts name://path. Translate only the
             // configured storage and verify the resulting path against the same root.
             const storage = resource.rootPath.slice(0, resource.rootPath.indexOf('://'));
+            if (endpoint === '/api/files/share') {
+              if (!permissions?.includes('share.links'))
+                throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+              const path = upstreamParams.path;
+              if (!path) throw new FilexAccessError('FILEX_INVALID_REQUEST', 400);
+              const prefix = `brf://${storage}/`;
+              const translated = path.startsWith(prefix)
+                ? `${storage}://${path.slice(prefix.length)}`
+                : path;
+              filexRelativePath(resource.rootPath, translated);
+              upstreamParams.path = translated;
+            }
             for (const key of ['path', 'under', 'not_under']) {
               const path = upstreamParams[key];
               if (!path?.startsWith('brf://')) continue;
