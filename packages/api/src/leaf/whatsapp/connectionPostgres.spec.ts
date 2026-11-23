@@ -18,6 +18,31 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 
 /** SQL boundary only; real PostgreSQL acceptance remains explicitly opt-in below. */
 describe('managed allocation before external PostgreSQL writes', () => {
+  test('bootstrap adds recovery_state to existing connection tables idempotently', async () => {
+    const pool = new Pool();
+    const receiverPool = new Pool();
+    const query = jest.spyOn(pool, 'query').mockResolvedValue({
+      command: 'ALTER',
+      rowCount: null,
+      oid: 0,
+      fields: [],
+      rows: [],
+    });
+    try {
+      const registry = new WhatsAppConnectionRegistry(pool, tmpdir(), receiverPool);
+      await registry.bootstrap();
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(query.mock.calls[0][0]).toContain('recovery_state jsonb');
+      expect(query.mock.calls[0][0]).toContain('ADD COLUMN IF NOT EXISTS recovery_state jsonb');
+      expect(query.mock.calls[0][0]).toContain(
+        'CREATE TABLE IF NOT EXISTS leaf_whatsapp.connections',
+      );
+    } finally {
+      jest.restoreAllMocks();
+      await Promise.all([pool.end(), receiverPool.end()]);
+    }
+  });
+
   test('recovery status writes are lease-scoped and persist bounded JSON state', async () => {
     const pool = new Pool();
     const receiverPool = new Pool();
@@ -93,6 +118,8 @@ describe('managed allocation before external PostgreSQL writes', () => {
           phase: string;
           lease_active: boolean;
           last_connected_at: Date;
+          capture_phase: string;
+          capture_source_cursor: null;
         }
       | undefined;
     const query = jest.spyOn(client, 'query').mockImplementation(async (sql) => ({
@@ -124,6 +151,8 @@ describe('managed allocation before external PostgreSQL writes', () => {
         phase: 'stopped',
         lease_active: false,
         last_connected_at: new Date(),
+        capture_phase: 'idle',
+        capture_source_cursor: null,
       };
       await expect(registry.enableAuthenticated(binding, authorize)).resolves.toMatchObject({
         registered: true,
@@ -279,6 +308,8 @@ describe('managed allocation before external PostgreSQL writes', () => {
           desired_running: false,
           phase: 'idle',
           lease_active: false,
+          capture_phase: 'idle',
+          capture_source_cursor: null,
         },
       ],
     }));
@@ -396,6 +427,8 @@ describe('managed allocation before external PostgreSQL writes', () => {
       desired_running: true,
       phase: 'idle',
       lease_active: false,
+      capture_phase: 'idle',
+      capture_source_cursor: null,
     };
     jest.spyOn(pool, 'connect').mockImplementation(async () => client);
     const query = jest.spyOn(client, 'query').mockImplementation(async () => ({
@@ -565,7 +598,12 @@ integration('connection leases in real isolated PostgreSQL without provider proc
       desiredRunning: false,
       verifiedConnected: false,
     });
-    expect(await registry.get({ ...row.binding, riverUserId: 'other-owner' })).toBeUndefined();
+    expect(
+      (await registry.get({ ...row.binding, riverUserId: 'other-owner' }))?.binding.riverUserId,
+    ).toBe(owner.riverUserId);
+    await expect(
+      service().state({ ...owner, riverUserId: 'other-owner' }, row.binding.accountId),
+    ).rejects.toThrow('ACCOUNT_NOT_FOUND');
     expect(await registry.get({ ...row.binding, tenantId: `${tenantId}-other` })).toBeUndefined();
   });
   test('revocation at post-write authorization rolls back actual create transaction', async () => {

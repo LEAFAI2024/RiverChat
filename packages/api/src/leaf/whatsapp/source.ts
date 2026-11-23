@@ -288,6 +288,11 @@ export async function readWhatsAppSource(
       throw new FoundationError('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED');
 
     database.exec('BEGIN');
+    const sourceHighWater = z
+      .object({ max_rowid: z.number().int().nonnegative().safe() })
+      .parse(
+        database.prepare('SELECT COALESCE(MAX(rowid),0) AS max_rowid FROM messages').get(),
+      ).max_rowid;
     const removals = database.prepare(
       `SELECT chat_jid,msg_id FROM messages WHERE deleted_at IS NOT NULL
        UNION SELECT chat_jid,msg_id FROM message_payload_purges`,
@@ -350,21 +355,23 @@ export async function readWhatsAppSource(
               media_type,media_caption,filename,mime_type${optionalColumns.length > 0 ? ',' + optionalColumns.join(',') : ''}
        FROM messages WHERE rowid>? AND deleted_at IS NULL ORDER BY rowid LIMIT 250`,
     );
-    let sourceCursor = 0;
+    let scanCursor = 0;
     let captured = 0;
     for (;;) {
-      const rows = statement.all(sourceCursor);
+      const rows = statement.all(scanCursor);
       if (rows.length === 0) break;
       const messages: WhatsAppMessage[] = [];
       for (const raw of rows) {
         const row = sourceRow.safeParse(raw);
         if (!row.success) throw new FoundationError('WHATSAPP_SOURCE_ROW_INVALID');
         messages.push(toMessage(row.data, includeReplyText));
-        sourceCursor = row.data.rowid;
+        scanCursor = row.data.rowid;
       }
-      await consume({ messages, removals: [], sourceCursor });
+      await consume({ messages, removals: [], sourceCursor: scanCursor });
       captured += messages.length;
     }
+    if (scanCursor < sourceHighWater)
+      await consume({ messages: [], removals: [], sourceCursor: sourceHighWater });
     let callSourceError: WhatsAppCallSourceError['code'] | undefined;
     if (options?.consumeCalls)
       try {
@@ -399,12 +406,17 @@ export async function readWhatsAppSource(
     if (reader)
       reader.completed = {
         version,
-        sourceCursor,
+        sourceCursor: sourceHighWater,
         includeReplyText,
         includeCalls,
         ...(callSourceError ? { callSourceError } : {}),
       };
-    return { captured, reconciled, sourceCursor, ...(callSourceError ? { callSourceError } : {}) };
+    return {
+      captured,
+      reconciled,
+      sourceCursor: sourceHighWater,
+      ...(callSourceError ? { callSourceError } : {}),
+    };
   } catch (error) {
     if (reader) reader.dispose = true;
     if (error instanceof FoundationError) throw error;

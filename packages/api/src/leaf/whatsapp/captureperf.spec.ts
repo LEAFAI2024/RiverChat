@@ -1,12 +1,13 @@
 import { Pool } from 'pg';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { PoolClient } from 'pg';
 import type { WhatsAppMessage } from 'librechat-data-provider';
+import type { PoolClient } from 'pg';
 import type { WhatsAppBinding } from './types';
+import { WhatsAppConnectionRegistry } from './connectionRegistry';
 import { WhatsAppStore } from './store';
 
 const integration = process.env.LEAF_WHATSAPP_CAPTURE_PERF_TEST === '1' ? describe : describe.skip;
@@ -278,5 +279,45 @@ integration('capture write suppression on disposable PostgreSQL', () => {
       'WHATSAPP_ACCOUNT_NOT_FOUND',
     );
     expect(await snapshot(second)).toEqual(other);
+  });
+
+  test('capture drain status and cursor survive registry restart in isolated PostgreSQL', async () => {
+    const registry = new WhatsAppConnectionRegistry(pool, tmpdir(), pool);
+    await registry.bootstrap();
+    const created = await registry.create(
+      { tenantId: randomUUID(), riverUserId: 'capture-drain-qc-user' },
+      { label: 'Capture drain QC', timeZone: 'Asia/Singapore' },
+      async (client: PoolClient) => {
+        const result = await client.query<{ authorized: boolean }>(
+          'SELECT current_database()=$1 AS authorized',
+          ['capture_qc'],
+        );
+        if (result.rows[0]?.authorized !== true) throw new Error('WRONG_CAPTURE_QC_DATABASE');
+      },
+    );
+    const { binding } = await registry.enable(created.binding, async (client: PoolClient) => {
+      const result = await client.query<{ authorized: boolean }>(
+        'SELECT current_database()=$1 AS authorized',
+        ['capture_qc'],
+      );
+      if (result.rows[0]?.authorized !== true) throw new Error('WRONG_CAPTURE_QC_DATABASE');
+    });
+    const lease = await registry.claim(binding, async () => {});
+    await registry.captureState(binding, lease.token, lease.client, 'capturing');
+    await registry.captureState(binding, lease.token, lease.client, 'draining');
+    await registry.captureState(binding, lease.token, lease.client, 'drained', 42);
+
+    const restarted = new WhatsAppConnectionRegistry(pool, tmpdir(), pool);
+    await restarted.bootstrap();
+    await expect(restarted.get(binding)).resolves.toMatchObject({
+      state: {
+        capture: {
+          phase: 'drained',
+          sourceCursor: 42,
+          completedAt: expect.any(String),
+        },
+      },
+    });
+    await registry.finish(binding, lease.token, lease.client, 'stopped');
   });
 });

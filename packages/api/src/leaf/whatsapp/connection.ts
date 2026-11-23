@@ -78,6 +78,7 @@ export type ConnectionRegistry = Pick<
   | 'heartbeat'
   | 'observe'
   | 'updateRecovery'
+  | 'captureState'
   | 'authenticated'
   | 'finish'
   | 'recoverable'
@@ -92,6 +93,7 @@ interface Job {
   child: ChildProcessWithoutNullStreams;
   connected: boolean;
   stopping: boolean;
+  draining: boolean;
   spawnFailed: boolean;
   pairingCheck?: ConnectionAuthorize;
   pairingDeadline: number;
@@ -1117,6 +1119,7 @@ export class WhatsAppConnections {
       resolve,
       connected: false,
       stopping: false,
+      draining: false,
       spawnFailed: false,
       pairingCheck: recovery ? undefined : authorize,
       pairingDeadline: Date.now() + pairingTimeoutMs,
@@ -1338,7 +1341,10 @@ export class WhatsAppConnections {
             at: new Date().toISOString(),
             replayCompleted: job.offlineReplayCompleted,
           });
-          if (job.offlineReplayCompleted) this.requestCapture(job);
+          // Continue ordinary archive capture as soon as the receiver reconnects.
+          // wacli may omit or delay offline_sync_completed (including when the replay
+          // backlog is empty), so receiving must not wait for that notification.
+          this.requestCapture(job);
         } else {
           this.requestCapture(job);
         }
@@ -1427,19 +1433,20 @@ export class WhatsAppConnections {
   }
 
   private requestCapture(job: Job): void {
-    if (job.stopping || !job.connected) return;
+    if ((job.stopping || !job.connected) && !job.draining) return;
     if (job.capturing) {
       if (job.recoveryPending && job.offlineReplayCompleted) job.captureAfterRecoveryReplay = true;
       return;
     }
     const capturesAfterRecoveryReplay = job.recoveryPending && job.offlineReplayCompleted;
+    const startedDraining = job.draining;
     job.captureFailure = undefined;
     let captureAuthorizationFailed = false;
     const authorize: ConnectionAuthorize = async (client) => {
       try {
         await this.options.authorizeBackground(job.binding, client);
         const row = await this.registry.get(job.binding, client);
-        if (job.stopping || !row?.state.desiredRunning)
+        if ((job.stopping && !job.draining) || !row?.state.desiredRunning)
           throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
       } catch (error) {
         captureAuthorizationFailed = true;
@@ -1447,10 +1454,28 @@ export class WhatsAppConnections {
       }
     };
     job.capturing = Promise.resolve()
-      .then(() => this.options.capture(job.binding, authorize))
+      .then(async () => {
+        await this.registry.captureState(
+          job.binding,
+          job.token,
+          job.client,
+          job.draining ? 'draining' : 'capturing',
+        );
+        return this.options.capture(job.binding, authorize);
+      })
       .then(async (result) => {
+        if (!result) throw new FoundationError('WHATSAPP_RECOVERY_CAPTURE_SUMMARY_UNAVAILABLE');
+        let capturePhase: 'idle' | 'draining' | 'drained' = 'idle';
+        if (startedDraining) capturePhase = 'drained';
+        else if (job.draining) capturePhase = 'draining';
+        await this.registry.captureState(
+          job.binding,
+          job.token,
+          job.client,
+          capturePhase,
+          result.sourceCursor,
+        );
         if (capturesAfterRecoveryReplay) {
-          if (!result) throw new FoundationError('WHATSAPP_RECOVERY_CAPTURE_SUMMARY_UNAVAILABLE');
           await this.withPoolClient(async (client) => {
             await this.options.authorizeBackground(job.binding, client);
             await this.registry.updateRecovery(job.binding, job.token, job.client, {
@@ -1483,6 +1508,20 @@ export class WhatsAppConnections {
           }
         }
         job.captureAfterRecoveryReplay = false;
+        if (job.draining) {
+          const code = this.code(error);
+          job.captureFailure = code;
+          this.options.reportFailure(code);
+          await this.registry.captureState(
+            job.binding,
+            job.token,
+            job.client,
+            'failed',
+            undefined,
+            code,
+          );
+          return;
+        }
         if (job.stopping) {
           const code = this.code(error);
           job.captureFailure = code;
@@ -1617,9 +1656,18 @@ export class WhatsAppConnections {
     try {
       await this.stopChild(job);
       job.detachProcess();
+      cleanupStage = 'CAPTURE';
+      await this.waitForCaptureDrain(job);
       if (drainCapture) {
-        cleanupStage = 'CAPTURE';
-        await this.waitForCaptureDrain(job);
+        await job.pending;
+        if (job.authenticated) {
+          job.draining = true;
+          await this.registry.captureState(job.binding, job.token, job.client, 'draining');
+          this.requestCapture(job);
+          await this.waitForCaptureDrain(job);
+          if (job.captureFailure)
+            throw new FoundationError('WHATSAPP_CONNECTION_CAPTURE_DRAIN_FAILED');
+        }
       }
       job.client.off('error', job.clientError);
       const failure = this.operations.get(job.binding.accountId)?.failure;

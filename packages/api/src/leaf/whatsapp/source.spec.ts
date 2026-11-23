@@ -870,6 +870,20 @@ describe('read-only wacli companion source', () => {
     expect(database.prepare('SELECT COUNT(*) AS count FROM messages').get()?.count).toBe(501);
   });
 
+  it('advances the source cursor past deleted trailing rows', async () => {
+    insert(1, 'Retained');
+    insert(2, 'Deleted tail');
+    database.exec('UPDATE messages SET deleted_at=1 WHERE rowid=2');
+    const batches: WhatsAppSourceBatch[] = [];
+
+    const result = await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+
+    expect(result.sourceCursor).toBe(2);
+    expect(batches.at(-1)).toMatchObject({ messages: [], sourceCursor: 2 });
+  });
+
   it('reads both inbound and phone-originated outbound messages and retains real audio metadata', async () => {
     insert(1, 'Phone reply');
     insert(2, null, 'audio');

@@ -14,6 +14,7 @@ import type {
   ConnectionAuthorize,
   ConnectionRecord,
   ConnectionRecoveryUpdate,
+  WhatsAppCapturePhase,
 } from './connectionRegistry';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
 import type { ConnectionRegistry } from './connection';
@@ -150,6 +151,7 @@ class RegistryFixture implements ConnectionRegistry {
       desiredRunning: true,
       verifiedConnected: phase === 'connected',
       ...(row.state.recovery ? { recovery: row.state.recovery } : {}),
+      ...(row.state.capture ? { capture: row.state.capture } : {}),
     };
     if (qr) {
       row.state.qrCode = qr.code;
@@ -229,6 +231,7 @@ class RegistryFixture implements ConnectionRegistry {
       phase,
       desiredRunning: phase === 'stopped' && row.state.desiredRunning,
       verifiedConnected: false,
+      ...(row.state.capture ? { capture: row.state.capture } : {}),
       ...(errorCode ? { errorCode } : {}),
     };
     this.finishCount++;
@@ -243,6 +246,30 @@ class RegistryFixture implements ConnectionRegistry {
       phase: 'reconnecting',
       desiredRunning: true,
       verifiedConnected: false,
+      ...(row.state.capture ? { capture: row.state.capture } : {}),
+    };
+  }
+
+  async captureState(
+    binding: WhatsAppBinding,
+    _token: string,
+    _client: PoolClient,
+    phase: WhatsAppCapturePhase,
+    sourceCursor?: number,
+    errorCode?: string,
+  ) {
+    const row = this.rows.get(binding.accountId);
+    if (!row) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+    let cursor = row.state.capture?.sourceCursor;
+    if (sourceCursor !== undefined) cursor = Math.max(sourceCursor, cursor ?? 0);
+    let completedAt = row.state.capture?.completedAt;
+    if (phase === 'idle' || phase === 'drained' || phase === 'failed')
+      completedAt = new Date().toISOString();
+    row.state.capture = {
+      phase,
+      ...(cursor !== undefined ? { sourceCursor: cursor } : {}),
+      ...(completedAt ? { completedAt } : {}),
+      ...(errorCode ? { errorCode } : {}),
     };
   }
 
@@ -738,6 +765,12 @@ describe('connection lifecycle with synthetic external registry/process', () => 
   const check: ConnectionAuthorize = async () => {
     if (revoked) throw new FoundationError('SESSION_INVALID');
   };
+  const captureResponse = (sourceCursor = 0): WhatsAppSyncResponse => ({
+    captured: 0,
+    reconciled: 0,
+    sourceCursor,
+    source: 'local_wacli_store',
+  });
   const event = (
     name: string,
     data?: Record<string, unknown>,
@@ -801,7 +834,10 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     authorizeBackground = jest.fn<Promise<void>, [WhatsAppBinding, PoolClient]>(async () => {
       if (backgroundRevoked) throw new FoundationError('WHATSAPP_OWNER_UNAVAILABLE');
     });
-    capture = jest.fn(async (_binding, authorize) => authorize(registry.client));
+    capture = jest.fn(async (_binding, authorize) => {
+      await authorize(registry.client);
+      return captureResponse();
+    });
     report = jest.fn();
     child = syntheticChild();
     jest.spyOn(receiver, 'spawnWhatsAppReceiver').mockReturnValue(child);
@@ -1115,6 +1151,8 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     await connections.connect(owner, binding.accountId, check);
     await receiveConnected();
     await waitFor(() => capture.mock.calls.length === 1);
+    await capture.mock.results[0].value;
+    await settle();
 
     event('disconnected');
     await waitFor(
@@ -1155,6 +1193,115 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       offlineSyncCount: 8,
       offlineSyncPreview: { total: 9, messages: 6 },
       archiveCapture: { captured: 4, reconciled: 1, sourceCursor: 183 },
+    });
+  });
+  test('continues archive capture after reconnect when offline replay completion is missing', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    await waitFor(() => capture.mock.calls.length === 1);
+    await capture.mock.results[0].value;
+    await settle();
+
+    event('disconnected');
+    await waitFor(
+      () => registry.rows.get(binding.accountId)!.state.recovery?.status === 'gap_detected',
+    );
+    event('connected');
+    await waitFor(() =>
+      jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.some((args) => args[2] === false),
+    );
+    event('connected');
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'connected');
+    await waitFor(() => capture.mock.calls.length >= 2);
+    await settle();
+
+    expect(registry.rows.get(binding.accountId)!.state.recovery).toMatchObject({
+      status: 'replay_pending',
+      coverage: 'unverified',
+    });
+  });
+  test('late replay completion triggers a reconciliation capture after normal capture resumed', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    await waitFor(() => capture.mock.calls.length === 1);
+    await capture.mock.results[0].value;
+    await settle();
+
+    event('disconnected');
+    await waitFor(
+      () => registry.rows.get(binding.accountId)!.state.recovery?.status === 'gap_detected',
+    );
+    event('connected');
+    await waitFor(() =>
+      jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.some((args) => args[2] === false),
+    );
+    event('connected');
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'connected');
+    await waitFor(() => capture.mock.calls.length >= 2);
+    expect(registry.rows.get(binding.accountId)!.state.recovery?.status).toBe('replay_pending');
+
+    capture.mockResolvedValueOnce({
+      captured: 2,
+      reconciled: 1,
+      sourceCursor: 17,
+      source: 'local_wacli_store',
+    });
+    event('offline_sync_completed', { count: 0 });
+    await waitFor(
+      () => registry.rows.get(binding.accountId)!.state.recovery?.status === 'archive_captured',
+    );
+    expect(registry.rows.get(binding.accountId)!.state.recovery).toMatchObject({
+      status: 'archive_captured',
+      coverage: 'unverified',
+      offlineSyncCount: 0,
+      archiveCapture: { captured: 2, reconciled: 1, sourceCursor: 17 },
+    });
+  });
+  test('keeps replay metadata when completion arrives before connection and preview follows it', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    await waitFor(() => capture.mock.calls.length === 1);
+
+    event('disconnected');
+    await waitFor(
+      () => registry.rows.get(binding.accountId)!.state.recovery?.status === 'gap_detected',
+    );
+    event('offline_sync_completed', { count: 3 });
+    await waitFor(
+      () => registry.rows.get(binding.accountId)!.state.recovery?.status === 'replay_received',
+    );
+    event('offline_sync_preview', {
+      total: 4,
+      messages: 3,
+      receipts: 1,
+      notifications: 0,
+      app_data_changes: 0,
+    });
+    await waitFor(
+      () => registry.rows.get(binding.accountId)!.state.recovery?.status === 'replay_announced',
+    );
+
+    capture.mockResolvedValueOnce({
+      captured: 3,
+      reconciled: 0,
+      sourceCursor: 19,
+      source: 'local_wacli_store',
+    });
+    event('connected');
+    await waitFor(() =>
+      jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.some((args) => args[2] === false),
+    );
+    event('connected');
+    await waitFor(
+      () => registry.rows.get(binding.accountId)!.state.recovery?.status === 'archive_captured',
+    );
+
+    expect(registry.rows.get(binding.accountId)!.state.recovery).toMatchObject({
+      status: 'archive_captured',
+      coverage: 'unverified',
+      offlineSyncCount: 3,
+      offlineSyncPreview: { total: 4, messages: 3 },
+      archiveCapture: { captured: 3, reconciled: 0, sourceCursor: 19 },
     });
   });
   test('duplicate Start is blocked and multiworker lock cannot spawn a second process', async () => {
@@ -1459,18 +1606,64 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(registry.lock).toBe(false);
     releaseGate();
   });
-  test('confirmed child exit releases the receiver lease without waiting for capture', async () => {
+  test('confirmed child exit waits for the in-flight capture before releasing its lease', async () => {
     const gate = barrier();
-    capture.mockImplementationOnce(async () => gate.wait);
+    capture.mockImplementationOnce(async () => {
+      await gate.wait;
+      return captureResponse(41);
+    });
     await connections.connect(owner, binding.accountId, check);
     await receiveConnected();
     await waitFor(() => capture.mock.calls.length === 1);
     expect(registry.lock).toBe(true);
 
-    await connections.disconnect(owner, binding.accountId, check);
+    let disconnected = false;
+    const stopping = connections.disconnect(owner, binding.accountId, check).then(() => {
+      disconnected = true;
+    });
+    await settle();
+    expect(disconnected).toBe(false);
+    expect(registry.lock).toBe(true);
+    gate.release();
+    await stopping;
+
     expect(registry.lock).toBe(false);
     expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(false);
+    expect(registry.rows.get(binding.accountId)!.state.capture).toMatchObject({
+      phase: 'idle',
+      sourceCursor: 41,
+    });
+  });
+  test('shutdown waits for the current capture and persists the final drained cursor', async () => {
+    const gate = barrier();
+    capture.mockImplementationOnce(async () => {
+      await gate.wait;
+      return captureResponse(41);
+    });
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    await waitFor(() => capture.mock.calls.length === 1);
+
+    let completed = false;
+    const shuttingDown = connections.shutdown().then(() => {
+      completed = true;
+    });
+    await settle();
+    expect(completed).toBe(false);
+    expect(registry.lock).toBe(true);
+
     gate.release();
+    await shuttingDown;
+
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(registry.rows.get(binding.accountId)!.state.capture).toMatchObject({
+      phase: 'drained',
+      sourceCursor: 41,
+    });
+    expect(registry.rows.get(binding.accountId)!.state.capture?.completedAt).toEqual(
+      expect.any(String),
+    );
+    expect(registry.lock).toBe(false);
   });
   test('shutdown waits for an in-flight capture before releasing the receiver lease', async () => {
     const gate = barrier();

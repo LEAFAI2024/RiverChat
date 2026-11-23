@@ -12,12 +12,20 @@ import { assertWhatsAppStorePath } from './connectionProcess';
 import { FoundationError } from '../foundation/types';
 
 export type ConnectionAuthorize = (client: PoolClient) => Promise<void>;
+export type WhatsAppCapturePhase = 'idle' | 'capturing' | 'draining' | 'drained' | 'failed';
+
+export interface WhatsAppCaptureStatus {
+  phase: WhatsAppCapturePhase;
+  sourceCursor?: number;
+  completedAt?: string;
+  errorCode?: string;
+}
 
 export interface ConnectionRecord {
   binding: WhatsAppBinding;
   registered: boolean;
   authenticated: boolean;
-  state: WhatsAppConnectionState;
+  state: WhatsAppConnectionState & { capture?: WhatsAppCaptureStatus };
 }
 
 interface ConnectionRow {
@@ -38,6 +46,10 @@ interface ConnectionRow {
   last_connected_at: Date | null;
   error_code: string | null;
   recovery_state: unknown;
+  capture_phase: WhatsAppCapturePhase;
+  capture_source_cursor: string | null;
+  capture_completed_at: Date | null;
+  capture_error_code: string | null;
 }
 
 export type ConnectionRecoveryUpdate =
@@ -139,7 +151,7 @@ function record(row: ConnectionRow): ConnectionRecord {
   if (!row.lease_active && !['idle', 'stopped', 'expired', 'failed'].includes(phase))
     phase = 'stopped';
   if (!row.desired_running && row.lease_active) phase = 'stopping';
-  const state: WhatsAppConnectionState = {
+  const state: ConnectionRecord['state'] = {
     accountId: row.account_id,
     desiredRunning: row.desired_running,
     phase,
@@ -160,6 +172,16 @@ function record(row: ConnectionRow): ConnectionRecord {
   if (row.recovery_state !== null && row.recovery_state !== undefined)
     state.recovery = recoverySchema.parse(row.recovery_state) as WhatsAppConnectionRecovery;
   if (row.error_code) state.errorCode = row.error_code;
+  const capture: WhatsAppCaptureStatus = { phase: row.capture_phase };
+  if (row.capture_source_cursor !== null) {
+    const cursor = Number(row.capture_source_cursor);
+    if (!Number.isSafeInteger(cursor) || cursor < 0)
+      throw new FoundationError('WHATSAPP_CONNECTION_REGISTRY_INVALID');
+    capture.sourceCursor = cursor;
+  }
+  if (row.capture_completed_at) capture.completedAt = row.capture_completed_at.toISOString();
+  if (row.capture_error_code) capture.errorCode = row.capture_error_code;
+  state.capture = capture;
   return {
     binding: {
       tenantId: row.tenant_id,
@@ -197,10 +219,33 @@ export class WhatsAppConnectionRegistry {
         phase text NOT NULL DEFAULT 'idle' CHECK (phase IN ('idle','pairing','connected','reconnecting','stopped','expired','failed')),
         lease_token uuid, lease_until timestamptz, qr_code text, qr_expires_at timestamptz,
         last_connected_at timestamptz, error_code text, recovery_state jsonb,
+        capture_phase text NOT NULL DEFAULT 'idle'
+          CHECK (capture_phase IN ('idle','capturing','draining','drained','failed')),
+        capture_source_cursor bigint CHECK (capture_source_cursor >= 0),
+        capture_completed_at timestamptz,
+        capture_error_code text,
         created_at timestamptz NOT NULL DEFAULT clock_timestamp()
       );
       ALTER TABLE leaf_whatsapp.connections
-        ADD COLUMN IF NOT EXISTS recovery_state jsonb`);
+        ADD COLUMN IF NOT EXISTS recovery_state jsonb;
+      ALTER TABLE leaf_whatsapp.connections
+        ADD COLUMN IF NOT EXISTS capture_phase text NOT NULL DEFAULT 'idle';
+      ALTER TABLE leaf_whatsapp.connections
+        ADD COLUMN IF NOT EXISTS capture_source_cursor bigint;
+      ALTER TABLE leaf_whatsapp.connections
+        ADD COLUMN IF NOT EXISTS capture_completed_at timestamptz;
+      ALTER TABLE leaf_whatsapp.connections
+        ADD COLUMN IF NOT EXISTS capture_error_code text;
+      DO $$ BEGIN
+        ALTER TABLE leaf_whatsapp.connections ADD CONSTRAINT connection_capture_phase_check
+          CHECK (capture_phase IN ('idle','capturing','draining','drained','failed'));
+      EXCEPTION WHEN duplicate_object THEN NULL;
+      END $$;
+      DO $$ BEGIN
+        ALTER TABLE leaf_whatsapp.connections ADD CONSTRAINT connection_capture_cursor_check
+          CHECK (capture_source_cursor >= 0);
+      EXCEPTION WHEN duplicate_object THEN NULL;
+      END $$;`);
   }
 
   private async write<T>(
@@ -536,6 +581,32 @@ export class WhatsAppConnectionRegistry {
       phase='reconnecting',qr_code=NULL,qr_expires_at=NULL,last_connected_at=clock_timestamp()
       WHERE tenant_id=$1 AND account_id=$2 AND lease_token=$3 AND desired_running=true`,
       [...accountScope(binding), token],
+    );
+    if (result.rowCount !== 1) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+  }
+
+  async captureState(
+    binding: WhatsAppBinding,
+    token: string,
+    client: PoolClient,
+    phase: WhatsAppCapturePhase,
+    sourceCursor?: number,
+    errorCode?: string,
+  ): Promise<void> {
+    if (
+      (sourceCursor !== undefined && (!Number.isSafeInteger(sourceCursor) || sourceCursor < 0)) ||
+      (errorCode !== undefined && !/^[A-Z0-9_]{1,128}$/.test(errorCode))
+    )
+      throw new FoundationError('WHATSAPP_CONNECTION_REGISTRY_INVALID');
+    const result = await client.query(
+      `UPDATE leaf_whatsapp.connections SET capture_phase=$4,
+        capture_source_cursor=CASE WHEN $5::bigint IS NULL THEN capture_source_cursor
+          ELSE GREATEST(COALESCE(capture_source_cursor,-1),$5::bigint) END,
+        capture_completed_at=CASE WHEN $4 IN ('idle','drained','failed')
+          THEN clock_timestamp() ELSE capture_completed_at END,
+        capture_error_code=$6
+       WHERE tenant_id=$1 AND account_id=$2 AND lease_token=$3`,
+      [...accountScope(binding), token, phase, sourceCursor ?? null, errorCode ?? null],
     );
     if (result.rowCount !== 1) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
   }
