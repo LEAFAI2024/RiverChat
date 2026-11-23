@@ -46,6 +46,7 @@ jest.mock('~/utils', () => ({
 
 jest.mock('~/data-provider', () => ({
   useActiveJobs: () => ({ data: undefined }),
+  useRunningConversationsQuery: () => [],
   useGetPinnedOrderQuery: () => ({
     data: mockPinnedOrder,
     isSuccess: mockOrderFetched,

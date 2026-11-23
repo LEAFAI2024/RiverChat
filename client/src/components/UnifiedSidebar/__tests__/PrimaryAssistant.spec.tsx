@@ -24,6 +24,7 @@ jest.mock('~/data-provider/Leaf/masterBootstrap', () => ({
   ],
 }));
 jest.mock('~/data-provider', () => ({
+  useActiveJobs: () => ({ data: { activeJobIds: [] } }),
   useMarkConversationUnreadMutation: () => ({ mutate: mockUnread, isLoading: false }),
   useGetStartupConfig: () => ({
     data: {

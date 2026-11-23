@@ -10,6 +10,13 @@ import type {
 import type { ConversationDragItem } from './dnd';
 import type { Favorite } from '~/store/favorites';
 import {
+  useActiveJobs,
+  useGetPinnedOrderQuery,
+  usePinConversationMutation,
+  useRunningConversationsQuery,
+  useUpdatePinnedOrderMutation,
+} from '~/data-provider';
+import {
   CONVERSATION_DRAG_TYPE,
   beginPinnedDrag,
   endedOverExternalTarget,
@@ -17,12 +24,6 @@ import {
   mergeVisibleOrder,
   shouldSwapOnHover,
 } from './dnd';
-import {
-  useActiveJobs,
-  useGetPinnedOrderQuery,
-  usePinConversationMutation,
-  useUpdatePinnedOrderMutation,
-} from '~/data-provider';
 import useFavoritesData from '~/components/Nav/Favorites/useFavoritesData';
 import FavoriteItem from '~/components/Nav/Favorites/FavoriteItem';
 import { useLocalize, useLocalStorage } from '~/hooks';
@@ -214,6 +215,7 @@ const DraggablePinnedRow = ({
 
 interface FavoriteRowProps {
   activeAgentId?: string;
+  runningConversations: TConversation[];
   favorite: Favorite;
   agentsMap: ReturnType<typeof useFavoritesData>['agentsMap'];
   specsMap: ReturnType<typeof useFavoritesData>['specsMap'];
@@ -231,6 +233,7 @@ interface FavoriteRowProps {
  *  latter asynchronously). */
 const FavoriteRow = ({
   activeAgentId,
+  runningConversations,
   favorite,
   agentsMap,
   specsMap,
@@ -254,6 +257,9 @@ const FavoriteRow = ({
       <FavoriteItem
         item={agent}
         type="agent"
+        isGenerating={runningConversations.some(
+          (conversation) => conversation.agent_id === agent.id,
+        )}
         isActive={activeAgentId === agent.id}
         onSelectEndpoint={onSelectEndpoint}
         afterNavigation={afterNavigation}
@@ -348,6 +354,7 @@ const PinnedSection = ({
     () => new Set(activeJobsData?.activeJobIds ?? []),
     [activeJobsData?.activeJobIds],
   );
+  const runningConversations = useRunningConversationsQuery(activeJobsData?.activeJobIds ?? []);
 
   /* Dropping an unpinned conversation anywhere on the section pins it. Row
    * drops reorder instead (their targets carry no drop handler, so a drop that
@@ -813,6 +820,7 @@ const PinnedSection = ({
                   >
                     <FavoriteRow
                       activeAgentId={activeAgentId}
+                      runningConversations={runningConversations}
                       favorite={entry.favorite}
                       agentsMap={favoritesData.agentsMap}
                       specsMap={favoritesData.specsMap}

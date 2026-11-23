@@ -3,8 +3,8 @@ import * as Ariakit from '@ariakit/react';
 import { useParams } from 'react-router-dom';
 import { Ellipsis, Mail } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { DropdownPopup, useToastContext } from '@librechat/client';
 import { dataService, EModelEndpoint } from 'librechat-data-provider';
+import { DropdownPopup, Spinner, useToastContext } from '@librechat/client';
 import type { Agent, TModelSpec, TEndpointsConfig } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
 import {
@@ -32,6 +32,7 @@ type Kwargs = {
 
 type FavoriteItemBaseProps = {
   isActive?: boolean;
+  isGenerating?: boolean;
   onRemoveFocus?: () => void;
   /** Shortcuts an owning list handles for this row, declared here because this
    *  is the element that takes focus. */
@@ -65,7 +66,7 @@ type SpecFavoriteProps = FavoriteItemBaseProps & {
 type FavoriteItemProps = AgentFavoriteProps | ModelFavoriteProps | SpecFavoriteProps;
 
 export default function FavoriteItem(props: FavoriteItemProps) {
-  const { onRemoveFocus, keyShortcuts, isActive = false } = props;
+  const { onRemoveFocus, keyShortcuts, isActive = false, isGenerating = false } = props;
   const localize = useLocalize();
   const openSpecialAgent = useSpecialAgent();
   const { showToast } = useToastContext();
@@ -176,8 +177,21 @@ export default function FavoriteItem(props: FavoriteItemProps) {
   const renderIcon = () => {
     if (props.type === 'agent') {
       return (
-        <span className="mr-2 shrink-0">
-          <AgentAppearance agent={props.item} size="sidebar" />
+        <span className="relative mr-2 flex size-7 shrink-0 items-center justify-center md:size-9">
+          <span
+            data-testid="favorite-running-avatar"
+            className={isGenerating ? 'convo-running-avatar' : undefined}
+          >
+            <AgentAppearance agent={props.item} size="sidebar" />
+          </span>
+          {isGenerating && (
+            <Spinner
+              size={44}
+              strokeWidth={1.9}
+              bgOpacity={0.14}
+              className="pointer-events-none absolute top-1/2 left-1/2 size-11 -translate-x-1/2 -translate-y-1/2"
+            />
+          )}
         </span>
       );
     }
@@ -211,13 +225,16 @@ export default function FavoriteItem(props: FavoriteItemProps) {
     name = props.item.model;
     typeLabel = localize('com_ui_model');
   }
-  const ariaLabel = `${name} (${typeLabel})`;
+  const ariaLabel =
+    `${name} (${typeLabel})` +
+    (props.type === 'agent' && isGenerating ? `, ${localize('com_ui_generating')}` : '');
 
   return (
     <div
       role="button"
       tabIndex={0}
       aria-label={ariaLabel}
+      aria-busy={props.type === 'agent' ? isGenerating : undefined}
       aria-current={isActive ? 'page' : undefined}
       aria-keyshortcuts={keyShortcuts}
       className={cn(

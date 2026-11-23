@@ -4,16 +4,16 @@ import { useParams } from 'react-router-dom';
 import { Ellipsis, Mail } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { dataService, QueryKeys } from 'librechat-data-provider';
-import { DropdownPopup, useToastContext } from '@librechat/client';
+import { DropdownPopup, Spinner, useToastContext } from '@librechat/client';
 import type { Agent } from 'librechat-data-provider';
 import type { AssistantFaceMood } from '~/components/UnifiedSidebar/AssistantFaceIcon';
 import {
   suppressConversationSeen,
   clearConversationSeenSuppression,
 } from '~/hooks/Conversations/unreadSuppression';
+import { useActiveJobs, useMarkConversationUnreadMutation } from '~/data-provider';
 import useMasterConversation from '~/data-provider/Leaf/useMasterConversation';
 import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
-import { useMarkConversationUnreadMutation } from '~/data-provider';
 import AgentAppearance from '~/components/Agents/Appearance';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -50,6 +50,7 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
     const { conversationId: activeId } = useParams();
     const { showToast } = useToastContext();
     const unreadMutation = useMarkConversationUnreadMutation();
+    const { data: activeJobsData } = useActiveJobs();
     const {
       open: openMaster,
       openError,
@@ -65,6 +66,8 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
     const menuId = useId();
     const menuButtonRef = useRef<HTMLButtonElement>(null);
     const label = localize('com_ui_leaf_assistant');
+    const isGenerating =
+      opening || (!!masterId && activeJobsData?.activeJobIds.includes(masterId) === true);
     const assistantAvatar = (className: string) =>
       masterAgentId ? (
         <AgentAppearance
@@ -103,10 +106,10 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
       <a
         href="/c/new"
         data-testid="primary-assistant-entry"
-        aria-label={label}
+        aria-label={`${label}${isGenerating ? `, ${localize('com_ui_generating')}` : ''}`}
         aria-current={masterId && activeId === masterId ? 'page' : undefined}
         onClick={(event) => void openAssistant(event)}
-        aria-busy={opening}
+        aria-busy={isGenerating}
         className={cn(
           'relative',
           masterId && activeId === masterId
@@ -117,7 +120,22 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
             : 'text-text-primary focus-visible:ring-border-heavy flex min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none motion-reduce:transition-none',
         )}
       >
-        {assistantAvatar(compact ? 'size-7' : 'size-7 shrink-0 md:size-9')}
+        <span className="relative flex shrink-0 items-center justify-center">
+          <span
+            data-testid="primary-assistant-running-avatar"
+            className={isGenerating ? 'convo-running-avatar' : undefined}
+          >
+            {assistantAvatar(compact ? 'size-7' : 'size-7 shrink-0 md:size-9')}
+          </span>
+          {isGenerating && (
+            <Spinner
+              size={34}
+              strokeWidth={1.9}
+              bgOpacity={0.14}
+              className="pointer-events-none absolute -top-[0.4375rem] -left-[0.4375rem] size-[2.125rem]"
+            />
+          )}
+        </span>
         {!compact && <span className="truncate">{label}</span>}
         {isConversationUnseen(masterQuery.data) && (
           <span
