@@ -63,8 +63,8 @@ it('shows only the natural message body in the conversation while preserving the
   });
 
   expect(agentCommunicationInstructions).toContain('AI colleagues');
-  expect(agentCommunicationInstructions).toContain('natural, direct language');
-  expect(agentCommunicationInstructions).toContain('transport metadata only');
+  expect(agentCommunicationInstructions).toContain('compose a natural message');
+  expect(agentCommunicationInstructions).toContain('RiverChat removes the marker');
   expect(rawResponse.content[0].text).toBe('#DM @Staff Agent: 24 + 19 = 43');
 });
 

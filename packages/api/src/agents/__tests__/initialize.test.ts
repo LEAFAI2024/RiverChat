@@ -35,7 +35,9 @@ jest.mock('@librechat/agents', () => ({
 
 import { Providers } from '@librechat/agents';
 import type { GenericTool, LCToolRegistry } from '@librechat/agents';
+import { tool } from '@librechat/agents/langchain/tools';
 import { createHash } from 'node:crypto';
+import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
 import { createRepositoryInstructionLoader } from '../../code/instructions';
 import {
@@ -1319,6 +1321,70 @@ it('gives a saved Master the shared LEAF capability hub', async () => {
   expect(catalog).toBeDefined();
   expect(await catalog!.invoke({ groupId: '764' })).toContain('rc.work.work-order.query');
   expect(catalogPort).toHaveBeenCalledWith('764', undefined);
+});
+
+it('places direct Agent communication after workspace and deferred-tool guidance', async () => {
+  const deferredTool = tool(async () => 'ok', {
+    name: 'leaf_test_deferred_lookup',
+    description: 'A deferred LEAF lookup used to verify prompt assembly order.',
+    schema: z.object({}),
+  });
+  const { agent, req, res, loadTools, db } = createMocks({
+    structuredTools: [deferredTool],
+  });
+  agent.name = 'Master Agent';
+  req.user = {
+    ...req.user,
+    id: '507f1f77bcf86cd799439011',
+    provider: 'leaf',
+  } as ServerRequest['user'];
+  req.config = {
+    endpoints: {
+      agents: {
+        leafToolDiscovery: true,
+        capabilities: [AgentCapabilities.deferred_tools],
+      },
+    },
+  } as ServerRequest['config'];
+  res.locals = {
+    agentCommunicationSend: jest.fn(),
+    workspacePort: jest.fn().mockResolvedValue({ rows: [] }),
+  };
+
+  const result = await initializeAgent(
+    {
+      req,
+      res,
+      agent,
+      loadTools,
+      isInitialAgent: true,
+      conversationId: 'agent-communication-prompt-order',
+      endpointOption: { endpoint: EModelEndpoint.agents },
+      allowedProviders: new Set([Providers.OPENAI]),
+    },
+    db,
+  );
+
+  const instructions = result.additional_instructions ?? '';
+  const deferredDiscoveryIndex = instructions.indexOf(
+    'When a LEAF tool you need is not available, use tool_search',
+  );
+  const workspaceIndex = instructions.indexOf('leaf_workspace discovers those windows');
+  const directCommunicationIndex = instructions.indexOf(
+    'Your saved Agent name is "Master Agent".',
+  );
+  expect(deferredDiscoveryIndex).toBeGreaterThanOrEqual(0);
+  expect(workspaceIndex).toBeGreaterThanOrEqual(0);
+  expect(directCommunicationIndex).toBeGreaterThan(deferredDiscoveryIndex);
+  expect(directCommunicationIndex).toBeGreaterThan(workspaceIndex);
+  expect(instructions.slice(directCommunicationIndex)).toContain(
+    'This built-in internal communication is delivered directly through OpenIM',
+  );
+  expect(instructions.slice(directCommunicationIndex)).toContain(
+    'those windows are not Agent colleagues',
+  );
+  const installedTools: readonly GenericTool[] = result.tools;
+  expect(installedTools.some((entry) => entry.name === 'tool_search')).toBe(true);
 });
 
 describe('initializeAgent — Notebook execution binding', () => {

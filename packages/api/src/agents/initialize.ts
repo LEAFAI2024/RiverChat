@@ -1274,16 +1274,6 @@ export async function initializeAgent(
   if (
     isLeafRequest &&
     isInitialAgent &&
-    typeof res?.locals?.agentCommunicationSend === 'function'
-  ) {
-    appendAdditionalInstructions(
-      agent,
-      `Your saved Agent name is ${JSON.stringify(agent.name)}. ${agentCommunicationInstructions}`,
-    );
-  }
-  if (
-    isLeafRequest &&
-    isInitialAgent &&
     Array.isArray(leafScope?.groupIds) &&
     leafScope.groupIds.length > 0 &&
     leafScope.groupIds.every((id: unknown) => typeof id === 'string' && /^[1-9][0-9]*$/.test(id))
@@ -3391,6 +3381,17 @@ export async function initializeAgent(
   );
 
   appendAdditionalInstructions(agent, browserOperationInstructions(toolDefinitions ?? []));
+
+  if (
+    isLeafRequest &&
+    isInitialAgent &&
+    typeof res?.locals?.agentCommunicationSend === 'function'
+  ) {
+    appendAdditionalInstructions(
+      agent,
+      `Your saved Agent name is ${JSON.stringify(agent.name)}. ${agentCommunicationInstructions}`,
+    );
+  }
 
   const initializedAgent: InitializedAgent = {
     ...agent,
