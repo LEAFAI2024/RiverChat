@@ -3,7 +3,11 @@ import { Menu } from 'lucide-react';
 import { isAxiosError } from 'axios';
 import { Button, TooltipAnchor } from '@librechat/client';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import type { WhatsAppAccount, WhatsAppChat } from 'librechat-data-provider';
+import type {
+  WhatsAppAccount,
+  WhatsAppChat,
+  WhatsAppConnectionRecovery,
+} from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import {
   useWhatsAppConnection,
@@ -29,6 +33,32 @@ const connectionDisplayCopy = {
   disconnected: 'com_ui_whatsapp_connection_disconnected',
   unavailable: 'com_ui_whatsapp_connection_status_unavailable',
 } as const;
+
+function recoveryDisplayCopy(
+  recovery: WhatsAppConnectionRecovery | undefined,
+  localize: ReturnType<typeof useLocalize>,
+): string | undefined {
+  if (!recovery) return undefined;
+  if (recovery.status === 'archive_captured' && recovery.archiveCapture) {
+    return localize('com_ui_whatsapp_recovery_archive_read', {
+      captured: recovery.archiveCapture.captured,
+      replayed: recovery.offlineSyncCount,
+    });
+  }
+  if (recovery.status === 'capture_failed')
+    return localize('com_ui_whatsapp_recovery_capture_failed');
+  if (recovery.offlineSyncCount !== undefined) {
+    return localize('com_ui_whatsapp_recovery_replay_received', {
+      count: recovery.offlineSyncCount,
+    });
+  }
+  if (recovery.offlineSyncPreview) {
+    return localize('com_ui_whatsapp_recovery_replay_announced', {
+      count: recovery.offlineSyncPreview.total,
+    });
+  }
+  return localize('com_ui_whatsapp_recovery_pending');
+}
 
 function Inbox({
   userId,
@@ -88,6 +118,10 @@ function Inbox({
       ? 'com_ui_whatsapp_session_required'
       : connectionDisplayCopy[connectionDisplay];
   const connectionLabel = localize(connectionCopy);
+  const recoveryLabel = recoveryDisplayCopy(connection.data?.recovery, localize);
+  const connectionIndicatorLabel = [connectionLabel, recoveryLabel]
+    .filter((label): label is string => label !== undefined)
+    .join(' ');
   const connectionDotTone = {
     connecting: 'bg-text-secondary',
     connected: 'bg-status-success-strong dark:bg-status-success',
@@ -110,13 +144,13 @@ function Inbox({
             connectionIndicator={
               (features.data?.connections === true || features.isError) && (
                 <TooltipAnchor
-                  description={connectionLabel}
+                  description={connectionIndicatorLabel}
                   side="bottom"
                   tabIndex={0}
                   className="flex size-7 items-center justify-center"
                 >
                   <span aria-hidden="true" className={`size-2 rounded-full ${connectionDotTone}`} />
-                  <span className="sr-only">{connectionLabel}</span>
+                  <span className="sr-only">{connectionIndicatorLabel}</span>
                 </TooltipAnchor>
               )
             }

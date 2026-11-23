@@ -7,10 +7,14 @@ import { PassThrough } from 'node:stream';
 import { createHash, randomUUID } from 'node:crypto';
 import childProcess, { ChildProcess } from 'node:child_process';
 import { mkdtemp, writeFile, readFile, realpath, rm, mkdir, symlink } from 'node:fs/promises';
+import type { WhatsAppConnectionState, WhatsAppSyncResponse } from 'librechat-data-provider';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import type { WhatsAppConnectionState } from 'librechat-data-provider';
 import type { PoolClient } from 'pg';
-import type { ConnectionAuthorize, ConnectionRecord } from './connectionRegistry';
+import type {
+  ConnectionAuthorize,
+  ConnectionRecord,
+  ConnectionRecoveryUpdate,
+} from './connectionRegistry';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
 import type { ConnectionRegistry } from './connection';
 import { connectionCreateSchema, WhatsAppConnectionRegistry } from './connectionRegistry';
@@ -145,12 +149,71 @@ class RegistryFixture implements ConnectionRegistry {
       phase,
       desiredRunning: true,
       verifiedConnected: phase === 'connected',
+      ...(row.state.recovery ? { recovery: row.state.recovery } : {}),
     };
     if (qr) {
       row.state.qrCode = qr.code;
       row.state.qrExpiresAt = qr.expiresAt.toISOString();
     }
     if (phase === 'connected') row.authenticated = true;
+  }
+
+  async updateRecovery(
+    binding: WhatsAppBinding,
+    _token: string,
+    _client: PoolClient,
+    update: ConnectionRecoveryUpdate,
+  ) {
+    const state = this.rows.get(binding.accountId)!.state;
+    const at = 'at' in update ? update.at : new Date().toISOString();
+    const current = state.recovery;
+    if (update.type === 'gap_detected') {
+      state.recovery = {
+        status: 'gap_detected',
+        coverage: 'unverified',
+        disconnectedAt: update.at,
+      };
+    } else if (update.type === 'reconnected') {
+      state.recovery = {
+        ...(current ?? {
+          status: 'gap_detected' as const,
+          coverage: 'unverified' as const,
+          disconnectedAt: at,
+        }),
+        status: update.replayCompleted ? 'replay_received' : 'replay_pending',
+        reconnectedAt: update.at,
+      };
+    } else if (update.type === 'replay_announced') {
+      if (current)
+        state.recovery = {
+          ...current,
+          status: 'replay_announced',
+          offlineSyncPreview: update.preview,
+        };
+    } else if (update.type === 'replay_received') {
+      if (current)
+        state.recovery = {
+          ...current,
+          status: 'replay_received',
+          offlineSyncCount: update.count,
+          offlineSyncCompletedAt: update.at,
+        };
+    } else if (update.type === 'archive_captured') {
+      if (current)
+        state.recovery = {
+          ...current,
+          status: 'archive_captured',
+          archiveCapture: {
+            captured: update.captured,
+            reconciled: update.reconciled,
+            sourceCursor: update.sourceCursor,
+            capturedAt: update.at,
+          },
+          errorCode: undefined,
+        };
+    } else if (current) {
+      state.recovery = { ...current, status: 'capture_failed', errorCode: update.errorCode };
+    }
   }
 
   async finish(
@@ -381,6 +444,51 @@ describe('official event and process boundary', () => {
     expect(decoder.push(Buffer.from('{"event":"connected","ts":11}\n'))).toEqual([
       { event: 'connected', ts: 11 },
     ]);
+  });
+  test('keeps only bounded server offline-sync counts and rejects malformed counts', () => {
+    const decoder = new receiver.WhatsAppEventDecoder();
+    expect(
+      decoder.push(
+        Buffer.from(
+          JSON.stringify({
+            event: 'offline_sync_preview',
+            ts: 12,
+            data: {
+              total: 7,
+              messages: 5,
+              receipts: 1,
+              notifications: 0,
+              app_data_changes: 1,
+              private_payload: 'must not leave the decoder',
+            },
+          }) + '\n',
+        ),
+      ),
+    ).toEqual([
+      {
+        event: 'offline_sync_preview',
+        ts: 12,
+        offlineSyncPreview: {
+          total: 7,
+          messages: 5,
+          receipts: 1,
+          notifications: 0,
+          appDataChanges: 1,
+        },
+      },
+    ]);
+    expect(
+      decoder.push(
+        Buffer.from(
+          JSON.stringify({ event: 'offline_sync_completed', ts: 13, data: { count: 6 } }) + '\n',
+        ),
+      ),
+    ).toEqual([{ event: 'offline_sync_completed', ts: 13, offlineSyncCount: 6 }]);
+    expect(() =>
+      new receiver.WhatsAppEventDecoder().push(
+        Buffer.from('{"event":"offline_sync_completed","ts":13,"data":{"count":-1}}\n'),
+      ),
+    ).toThrow('WHATSAPP_CONNECTION_EVENT_INVALID');
   });
   test.each(['{"event":"qr_code","ts":1}\n', '{"event":"connected"}\n', '{broken}\n'])(
     'rejects malformed events %s',
@@ -615,7 +723,10 @@ describe('connection lifecycle with synthetic external registry/process', () => 
   let revoked: boolean;
   let backgroundRevoked: boolean;
   let expectShutdownFailure: boolean;
-  let capture: jest.Mock<Promise<void>, [WhatsAppBinding, ConnectionAuthorize]>;
+  let capture: jest.Mock<
+    Promise<WhatsAppSyncResponse | void>,
+    [WhatsAppBinding, ConnectionAuthorize]
+  >;
   let authorizeBackground: jest.Mock<Promise<void>, [WhatsAppBinding, PoolClient]>;
   let report: jest.Mock<void, [string]>;
   let app: express.Express;
@@ -629,7 +740,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
   };
   const event = (
     name: string,
-    data?: Record<string, string>,
+    data?: Record<string, unknown>,
     target: ChildProcessWithoutNullStreams = child,
   ) =>
     target.stderr.emit(
@@ -999,6 +1110,52 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(capture).toHaveBeenCalledTimes(1);
     expect(get).toHaveBeenCalledWith(binding, registry.client);
     expect(JSON.stringify(report.mock.calls)).not.toContain('synthetic-secret-QR');
+  });
+  test('records reconnect replay and archive capture while leaving coverage explicitly unverified', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    await waitFor(() => capture.mock.calls.length === 1);
+
+    event('disconnected');
+    await waitFor(
+      () => registry.rows.get(binding.accountId)!.state.recovery?.status === 'gap_detected',
+    );
+    const disconnectedAt = registry.rows.get(binding.accountId)!.state.recovery?.disconnectedAt;
+    event('disconnected');
+    await settle();
+    expect(registry.rows.get(binding.accountId)!.state.recovery?.disconnectedAt).toBe(
+      disconnectedAt,
+    );
+    event('offline_sync_preview', {
+      total: 9,
+      messages: 6,
+      receipts: 1,
+      notifications: 1,
+      app_data_changes: 1,
+    });
+    event('offline_sync_completed', { count: 8 });
+    await waitFor(
+      () => registry.rows.get(binding.accountId)!.state.recovery?.status === 'replay_received',
+    );
+
+    capture.mockResolvedValueOnce({
+      captured: 4,
+      reconciled: 1,
+      sourceCursor: 183,
+      source: 'local_wacli_store',
+    });
+    event('connected');
+    await waitFor(
+      () => registry.rows.get(binding.accountId)!.state.recovery?.status === 'archive_captured',
+    );
+
+    expect(registry.rows.get(binding.accountId)!.state.recovery).toMatchObject({
+      status: 'archive_captured',
+      coverage: 'unverified',
+      offlineSyncCount: 8,
+      offlineSyncPreview: { total: 9, messages: 6 },
+      archiveCapture: { captured: 4, reconciled: 1, sourceCursor: 183 },
+    });
   });
   test('duplicate Start is blocked and multiworker lock cannot spawn a second process', async () => {
     await connections.connect(owner, binding.accountId, check);
@@ -1811,6 +1968,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       child.stderr.emit('data', Buffer.from('Connected.\n'));
       await settle();
       expect((await connections.state(owner, binding.accountId)).verifiedConnected).toBe(false);
+      event('offline_sync_completed', { count: 0 });
       event('connected');
       await settle();
       expect(await connections.state(owner, binding.accountId)).toMatchObject({

@@ -4,6 +4,7 @@ import { relative, isAbsolute, join, resolve } from 'node:path';
 import type {
   WhatsAppConnectionCreateInput,
   WhatsAppConnectionState,
+  WhatsAppSyncResponse,
 } from 'librechat-data-provider';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { Pool, PoolClient } from 'pg';
@@ -55,7 +56,10 @@ export interface WhatsAppConnectionsOptions {
   /** Verifies the server-read phone identity before any connected state or capture. */
   verifyConnectedIdentity?: (binding: WhatsAppBinding, client: PoolClient) => Promise<void>;
   /** Reuses the strict reader/store; must invoke authorize for each committed batch. */
-  capture: (binding: WhatsAppBinding, authorize: ConnectionAuthorize) => Promise<void>;
+  capture: (
+    binding: WhatsAppBinding,
+    authorize: ConnectionAuthorize,
+  ) => Promise<WhatsAppSyncResponse | void>;
   reportFailure: (code: string) => void;
 }
 
@@ -73,6 +77,7 @@ export type ConnectionRegistry = Pick<
   | 'claim'
   | 'heartbeat'
   | 'observe'
+  | 'updateRecovery'
   | 'authenticated'
   | 'finish'
   | 'recoverable'
@@ -113,6 +118,9 @@ interface Job {
   authorizationStartedAt?: number;
   authenticated: boolean;
   recoveryFailureRecorded: boolean;
+  recoveryPending: boolean;
+  offlineReplayCompleted: boolean;
+  captureAfterRecoveryReplay: boolean;
 }
 
 interface ReceiverOperation {
@@ -143,6 +151,7 @@ const archiveCaptureFailures = new Set([
   'WHATSAPP_CAPTURE_STORE_REQUIRED',
   'WHATSAPP_SYNC_RUNNING',
   'WHATSAPP_SYNC_UNLOCK_FAILED',
+  'WHATSAPP_RECOVERY_CAPTURE_SUMMARY_UNAVAILABLE',
 ]);
 
 function isArchiveCaptureFailure(error: unknown): boolean {
@@ -1037,6 +1046,10 @@ export class WhatsAppConnections {
     // the connection. An unverified account needs QR pairing before it can send;
     // startup recovery remains limited to rows already marked authenticated.
     const pairingProcess = !row.authenticated;
+    const startsRestartGap =
+      recovery &&
+      row.state.lastConnectedAt !== undefined &&
+      (!row.state.recovery || row.state.recovery.status === 'archive_captured');
     const lease = await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_CLAIM_FAILED', () =>
       this.registry.claim(binding, authorize),
     );
@@ -1057,6 +1070,14 @@ export class WhatsAppConnections {
       if (!heartbeat) {
         if (recovery) this.reportRecoveryCode('WHATSAPP_RECOVERY_HEARTBEAT_FAILED');
         throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+      }
+      if (startsRestartGap) {
+        await this.options.authorizeBackground(binding, lease.client);
+        await this.registry.updateRecovery(binding, lease.token, lease.client, {
+          type: 'gap_detected',
+          at: new Date().toISOString(),
+        });
+        await this.options.authorizeBackground(binding, lease.client);
       }
       if (this.closing || operation?.cancelResume)
         throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
@@ -1110,6 +1131,11 @@ export class WhatsAppConnections {
       authorizationPending: false,
       authenticated: row.authenticated,
       recoveryFailureRecorded: false,
+      recoveryPending:
+        startsRestartGap ||
+        (row.state.recovery !== undefined && row.state.recovery.status !== 'archive_captured'),
+      offlineReplayCompleted: false,
+      captureAfterRecoveryReplay: false,
     };
     this.jobs.set(binding.accountId, job);
     this.attachProcess(job);
@@ -1150,6 +1176,8 @@ export class WhatsAppConnections {
               'logged_out',
               'event_handler_panic',
               'warning',
+              'offline_sync_preview',
+              'offline_sync_completed',
             ].includes(event.event)
           )
             this.enqueue(job, () =>
@@ -1304,13 +1332,56 @@ export class WhatsAppConnections {
         this.recoveryFailures.delete(job.binding.accountId);
         job.pairingCheck = undefined;
         if (job.expiry) clearTimeout(job.expiry);
-        this.requestCapture(job);
+        if (job.recoveryPending) {
+          await this.registry.updateRecovery(job.binding, job.token, job.client, {
+            type: 'reconnected',
+            at: new Date().toISOString(),
+            replayCompleted: job.offlineReplayCompleted,
+          });
+          if (job.offlineReplayCompleted) this.requestCapture(job);
+        } else {
+          this.requestCapture(job);
+        }
         break;
       case 'disconnected':
       case 'stream_replaced':
       case 'stale':
-        job.connected = false;
-        await this.registry.observe(job.binding, job.token, job.client, 'reconnecting');
+        // Providers can repeat a disconnect notification while they remain offline.
+        // Only a real connected -> disconnected transition starts a new gap record.
+        // This keeps the original timestamp and avoids erasing replay progress on
+        // duplicate notifications for the same outage.
+        {
+          const beganDisconnect = job.connected;
+          job.connected = false;
+          if (!beganDisconnect) break;
+          job.recoveryPending = true;
+          job.offlineReplayCompleted = false;
+          job.captureAfterRecoveryReplay = false;
+          await this.registry.updateRecovery(job.binding, job.token, job.client, {
+            type: 'gap_detected',
+            at: new Date().toISOString(),
+          });
+          await this.registry.observe(job.binding, job.token, job.client, 'reconnecting');
+        }
+        break;
+      case 'offline_sync_preview':
+        if (job.recoveryPending && event.offlineSyncPreview) {
+          await this.registry.updateRecovery(job.binding, job.token, job.client, {
+            type: 'replay_announced',
+            preview: event.offlineSyncPreview,
+          });
+        }
+        break;
+      case 'offline_sync_completed':
+        if (job.recoveryPending && event.offlineSyncCount !== undefined) {
+          job.offlineReplayCompleted = true;
+          await this.registry.updateRecovery(job.binding, job.token, job.client, {
+            type: 'replay_received',
+            count: event.offlineSyncCount,
+            at: new Date().toISOString(),
+          });
+          if (job.connected) this.requestCapture(job);
+        }
         break;
       case 'error':
         this.options.reportFailure('WHATSAPP_CONNECTION_PROVIDER_EVENT_ERROR');
@@ -1356,7 +1427,12 @@ export class WhatsAppConnections {
   }
 
   private requestCapture(job: Job): void {
-    if (job.stopping || !job.connected || job.capturing) return;
+    if (job.stopping || !job.connected) return;
+    if (job.capturing) {
+      if (job.recoveryPending && job.offlineReplayCompleted) job.captureAfterRecoveryReplay = true;
+      return;
+    }
+    const capturesAfterRecoveryReplay = job.recoveryPending && job.offlineReplayCompleted;
     job.captureFailure = undefined;
     let captureAuthorizationFailed = false;
     const authorize: ConnectionAuthorize = async (client) => {
@@ -1372,10 +1448,41 @@ export class WhatsAppConnections {
     };
     job.capturing = Promise.resolve()
       .then(() => this.options.capture(job.binding, authorize))
-      .then(() => {
+      .then(async (result) => {
+        if (capturesAfterRecoveryReplay) {
+          if (!result) throw new FoundationError('WHATSAPP_RECOVERY_CAPTURE_SUMMARY_UNAVAILABLE');
+          await this.withPoolClient(async (client) => {
+            await this.options.authorizeBackground(job.binding, client);
+            await this.registry.updateRecovery(job.binding, job.token, job.client, {
+              type: 'archive_captured',
+              captured: result.captured,
+              reconciled: result.reconciled,
+              sourceCursor: result.sourceCursor,
+              at: new Date().toISOString(),
+            });
+            await this.options.authorizeBackground(job.binding, client);
+          });
+          job.recoveryPending = false;
+        }
         job.reportedCaptureFailure = undefined;
       })
-      .catch((error) => {
+      .catch(async (error) => {
+        if (capturesAfterRecoveryReplay && !job.stopping) {
+          const code = this.code(error);
+          try {
+            await this.withPoolClient(async (client) => {
+              await this.options.authorizeBackground(job.binding, client);
+              await this.registry.updateRecovery(job.binding, job.token, job.client, {
+                type: 'capture_failed',
+                errorCode: code,
+              });
+              await this.options.authorizeBackground(job.binding, client);
+            });
+          } catch {
+            this.options.reportFailure('WHATSAPP_RECOVERY_STATUS_UPDATE_FAILED');
+          }
+        }
+        job.captureAfterRecoveryReplay = false;
         if (job.stopping) {
           const code = this.code(error);
           job.captureFailure = code;
@@ -1416,6 +1523,10 @@ export class WhatsAppConnections {
       })
       .finally(() => {
         job.capturing = undefined;
+        const captureAgain = job.captureAfterRecoveryReplay;
+        job.captureAfterRecoveryReplay = false;
+        if (captureAgain && job.recoveryPending && job.offlineReplayCompleted)
+          this.requestCapture(job);
       });
   }
 

@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, join } from 'node:path';
-import type { WhatsAppConnectionState } from 'librechat-data-provider';
+import type {
+  WhatsAppConnectionRecovery,
+  WhatsAppConnectionState,
+  WhatsAppOfflineSyncPreview,
+} from 'librechat-data-provider';
 import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
 import { assertWhatsAppStorePath } from './connectionProcess';
@@ -33,7 +37,62 @@ interface ConnectionRow {
   qr_expires_at: Date | null;
   last_connected_at: Date | null;
   error_code: string | null;
+  recovery_state: unknown;
 }
+
+export type ConnectionRecoveryUpdate =
+  | { type: 'gap_detected'; at: string }
+  | { type: 'reconnected'; at: string; replayCompleted: boolean }
+  | { type: 'replay_announced'; preview: WhatsAppOfflineSyncPreview }
+  | { type: 'replay_received'; count: number; at: string }
+  | {
+      type: 'archive_captured';
+      captured: number;
+      reconciled: number;
+      sourceCursor: number;
+      at: string;
+    }
+  | { type: 'capture_failed'; errorCode: string };
+
+const recoveryStatus = z.enum([
+  'gap_detected',
+  'replay_pending',
+  'replay_announced',
+  'replay_received',
+  'archive_captured',
+  'capture_failed',
+]);
+const recoverySchema = z
+  .object({
+    status: recoveryStatus,
+    coverage: z.literal('unverified'),
+    disconnectedAt: z.string().datetime(),
+    reconnectedAt: z.string().datetime().optional(),
+    offlineSyncPreview: z
+      .object({
+        total: z.number().int().nonnegative().safe(),
+        messages: z.number().int().nonnegative().safe(),
+        receipts: z.number().int().nonnegative().safe(),
+        notifications: z.number().int().nonnegative().safe(),
+        appDataChanges: z.number().int().nonnegative().safe(),
+      })
+      .optional(),
+    offlineSyncCount: z.number().int().nonnegative().safe().optional(),
+    offlineSyncCompletedAt: z.string().datetime().optional(),
+    archiveCapture: z
+      .object({
+        captured: z.number().int().nonnegative().safe(),
+        reconciled: z.number().int().nonnegative().safe(),
+        sourceCursor: z.number().int().nonnegative().safe(),
+        capturedAt: z.string().datetime(),
+      })
+      .optional(),
+    errorCode: z
+      .string()
+      .regex(/^[A-Z0-9_]{1,96}$/)
+      .optional(),
+  })
+  .strict();
 
 const columns = `*, lease_until > clock_timestamp() AS lease_active`;
 export const connectionAuthorizationTimeoutMs = 10000;
@@ -98,6 +157,8 @@ function record(row: ConnectionRow): ConnectionRecord {
     state.qrExpiresAt = row.qr_expires_at.toISOString();
   }
   if (row.last_connected_at) state.lastConnectedAt = row.last_connected_at.toISOString();
+  if (row.recovery_state !== null && row.recovery_state !== undefined)
+    state.recovery = recoverySchema.parse(row.recovery_state) as WhatsAppConnectionRecovery;
   if (row.error_code) state.errorCode = row.error_code;
   return {
     binding: {
@@ -135,9 +196,11 @@ export class WhatsAppConnectionRegistry {
         desired_running boolean NOT NULL DEFAULT false,
         phase text NOT NULL DEFAULT 'idle' CHECK (phase IN ('idle','pairing','connected','reconnecting','stopped','expired','failed')),
         lease_token uuid, lease_until timestamptz, qr_code text, qr_expires_at timestamptz,
-        last_connected_at timestamptz, error_code text,
+        last_connected_at timestamptz, error_code text, recovery_state jsonb,
         created_at timestamptz NOT NULL DEFAULT clock_timestamp()
-      )`);
+      );
+      ALTER TABLE leaf_whatsapp.connections
+        ADD COLUMN IF NOT EXISTS recovery_state jsonb`);
   }
 
   private async write<T>(
@@ -288,7 +351,10 @@ export class WhatsAppConnectionRegistry {
     });
   }
 
-  async enableAuthenticated(binding: WhatsAppBinding, authorize: ConnectionAuthorize): Promise<ConnectionRecord> {
+  async enableAuthenticated(
+    binding: WhatsAppBinding,
+    authorize: ConnectionAuthorize,
+  ): Promise<ConnectionRecord> {
     return this.write(authorize, async (client) => {
       const result = await client.query<ConnectionRow>(
         `UPDATE leaf_whatsapp.connections SET desired_running=true,qr_code=NULL,qr_expires_at=NULL,error_code=NULL
@@ -390,6 +456,76 @@ export class WhatsAppConnectionRegistry {
         last_connected_at=CASE WHEN $4='connected' THEN clock_timestamp() ELSE last_connected_at END
       WHERE tenant_id=$1 AND account_id=$2 AND lease_token=$3 AND desired_running=true`,
       [...accountScope(binding), token, phase, qr ? qr.code : null, qr ? qr.expiresAt : null],
+    );
+    if (result.rowCount !== 1) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+  }
+
+  async updateRecovery(
+    binding: WhatsAppBinding,
+    token: string,
+    client: PoolClient,
+    update: ConnectionRecoveryUpdate,
+  ): Promise<void> {
+    const at = (value: string) => {
+      const date = new Date(value);
+      if (!Number.isFinite(date.getTime()))
+        throw new FoundationError('WHATSAPP_CONNECTION_RECOVERY_STATE_INVALID');
+      return date.toISOString();
+    };
+    let reset = false;
+    let clearError = false;
+    let patch: Partial<WhatsAppConnectionRecovery>;
+    switch (update.type) {
+      case 'gap_detected':
+        reset = true;
+        patch = { status: 'gap_detected', coverage: 'unverified', disconnectedAt: at(update.at) };
+        break;
+      case 'reconnected':
+        patch = {
+          status: update.replayCompleted ? 'replay_received' : 'replay_pending',
+          coverage: 'unverified',
+          reconnectedAt: at(update.at),
+        };
+        break;
+      case 'replay_announced':
+        patch = {
+          status: 'replay_announced',
+          coverage: 'unverified',
+          offlineSyncPreview: update.preview,
+        };
+        break;
+      case 'replay_received':
+        patch = {
+          status: 'replay_received',
+          coverage: 'unverified',
+          offlineSyncCount: update.count,
+          offlineSyncCompletedAt: at(update.at),
+        };
+        break;
+      case 'archive_captured':
+        clearError = true;
+        patch = {
+          status: 'archive_captured',
+          coverage: 'unverified',
+          archiveCapture: {
+            captured: update.captured,
+            reconciled: update.reconciled,
+            sourceCursor: update.sourceCursor,
+            capturedAt: at(update.at),
+          },
+        };
+        break;
+      case 'capture_failed':
+        patch = { status: 'capture_failed', coverage: 'unverified', errorCode: update.errorCode };
+        break;
+    }
+    const result = await client.query(
+      `UPDATE leaf_whatsapp.connections
+       SET recovery_state=CASE WHEN $4::boolean THEN $5::jsonb
+         WHEN $6::boolean THEN (COALESCE(recovery_state,'{}'::jsonb) - 'errorCode') || $5::jsonb
+         ELSE COALESCE(recovery_state,'{}'::jsonb) || $5::jsonb END
+       WHERE tenant_id=$1 AND account_id=$2 AND lease_token=$3 AND desired_running=true`,
+      [...accountScope(binding), token, reset, JSON.stringify(patch), clearError],
     );
     if (result.rowCount !== 1) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
   }

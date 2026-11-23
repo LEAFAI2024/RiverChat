@@ -704,7 +704,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
             );
         },
         capture: async (binding, authorize) => {
-          await captureWhatsAppRuntimeSource({
+          return captureWhatsAppRuntimeSource({
             pool: options.pool,
             store,
             companyLineStore,

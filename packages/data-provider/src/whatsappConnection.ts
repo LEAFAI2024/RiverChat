@@ -8,7 +8,46 @@ export interface WhatsAppConnectionConnectInput {
 }
 
 export type WhatsAppConnectionPhase =
-  'idle' | 'pairing' | 'connected' | 'reconnecting' | 'stopping' | 'stopped' | 'expired' | 'failed';
+  | 'idle'
+  | 'pairing'
+  | 'connected'
+  | 'reconnecting'
+  | 'stopping'
+  | 'stopped'
+  | 'expired'
+  | 'failed';
+
+export interface WhatsAppOfflineSyncPreview {
+  total: number;
+  messages: number;
+  receipts: number;
+  notifications: number;
+  appDataChanges: number;
+}
+
+/** Reconnect replay is observable, but WhatsApp does not prove that the local archive is complete. */
+export interface WhatsAppConnectionRecovery {
+  status:
+    | 'gap_detected'
+    | 'replay_pending'
+    | 'replay_announced'
+    | 'replay_received'
+    | 'archive_captured'
+    | 'capture_failed';
+  coverage: 'unverified';
+  disconnectedAt: string;
+  reconnectedAt?: string;
+  offlineSyncPreview?: WhatsAppOfflineSyncPreview;
+  offlineSyncCount?: number;
+  offlineSyncCompletedAt?: string;
+  archiveCapture?: {
+    captured: number;
+    reconciled: number;
+    sourceCursor: number;
+    capturedAt: string;
+  };
+  errorCode?: string;
+}
 
 /** QR codes are credentials: owner-only, no-store, and never persisted in logs. */
 export interface WhatsAppConnectionState {
@@ -19,6 +58,7 @@ export interface WhatsAppConnectionState {
   qrCode?: string;
   qrExpiresAt?: string;
   lastConnectedAt?: string;
+  recovery?: WhatsAppConnectionRecovery;
   errorCode?: string;
 }
 

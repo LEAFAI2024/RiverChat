@@ -4,10 +4,7 @@ import { Pool, Client } from 'pg';
 import crypto, { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { WhatsAppBinding } from './types';
-import {
-  WhatsAppConnectionRegistry,
-  connectionAuthorizationTimeoutMs,
-} from './connectionRegistry';
+import { WhatsAppConnectionRegistry, connectionAuthorizationTimeoutMs } from './connectionRegistry';
 import { FoundationError } from '../foundation/types';
 import { WhatsAppConnections } from './connection';
 
@@ -21,6 +18,54 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 
 /** SQL boundary only; real PostgreSQL acceptance remains explicitly opt-in below. */
 describe('managed allocation before external PostgreSQL writes', () => {
+  test('recovery status writes are lease-scoped and persist bounded JSON state', async () => {
+    const pool = new Pool();
+    const receiverPool = new Pool();
+    const client = Object.assign(new Client(), { release: jest.fn() });
+    const query = jest.spyOn(client, 'query').mockResolvedValue({
+      command: 'UPDATE',
+      rowCount: 1,
+      oid: 0,
+      fields: [],
+      rows: [],
+    });
+    const binding: WhatsAppBinding = {
+      tenantId: 'synthetic-recovery-tenant',
+      riverUserId: 'synthetic-owner',
+      accountId: 'a712083f-03b4-46fd-b98e-8c0bdd468a91',
+      label: 'Personal',
+      storePath: join(tmpdir(), 'a712083f-03b4-46fd-b98e-8c0bdd468a91'),
+      timeZone: 'Asia/Singapore',
+    };
+    try {
+      const registry = new WhatsAppConnectionRegistry(pool, tmpdir(), receiverPool);
+      await registry.updateRecovery(binding, 'synthetic-lease-token', client, {
+        type: 'gap_detected',
+        at: '2026-11-23T00:00:00.000Z',
+      });
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('UPDATE leaf_whatsapp.connections'),
+        [
+          binding.tenantId,
+          binding.accountId,
+          'synthetic-lease-token',
+          true,
+          JSON.stringify({
+            status: 'gap_detected',
+            coverage: 'unverified',
+            disconnectedAt: '2026-11-23T00:00:00.000Z',
+          }),
+          false,
+        ],
+      );
+      expect(query.mock.calls[0][0]).toContain('lease_token=$3');
+      expect(query.mock.calls[0][0]).toContain('desired_running=true');
+    } finally {
+      jest.restoreAllMocks();
+      await Promise.all([pool.end(), receiverPool.end()]);
+    }
+  });
+
   test('resume enables only an already authenticated registered row', async () => {
     const pool = new Pool();
     const receiverPool = new Pool();
@@ -55,11 +100,10 @@ describe('managed allocation before external PostgreSQL writes', () => {
       rowCount: 1,
       oid: 0,
       fields: [],
-      rows: String(sql).includes('UPDATE leaf_whatsapp.connections SET desired_running=true')
-        ? row
+      rows:
+        String(sql).includes('UPDATE leaf_whatsapp.connections SET desired_running=true') && row
           ? [row]
-          : []
-        : [],
+          : [],
     }));
     const authorize = jest.fn(async (_client: PoolClient) => {});
     try {
@@ -89,9 +133,7 @@ describe('managed allocation before external PostgreSQL writes', () => {
       const resume = query.mock.calls.find(([sql]) =>
         String(sql).includes('UPDATE leaf_whatsapp.connections SET desired_running=true'),
       );
-      expect(resume?.[0]).toEqual(
-        expect.stringMatching(/registered=true AND authenticated=true/),
-      );
+      expect(resume?.[0]).toEqual(expect.stringMatching(/registered=true AND authenticated=true/));
       expect(resume?.[1]).toEqual([binding.tenantId, binding.accountId]);
       expect(authorize).toHaveBeenCalledTimes(3);
     } finally {

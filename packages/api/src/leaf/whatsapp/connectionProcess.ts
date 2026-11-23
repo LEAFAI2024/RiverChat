@@ -4,6 +4,7 @@ import { isAbsolute, join, win32 } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { spawn, execFile } from 'node:child_process';
 import { readFile, realpath, stat } from 'node:fs/promises';
+import type { WhatsAppOfflineSyncPreview } from 'librechat-data-provider';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { FoundationError } from '../foundation/types';
 
@@ -34,7 +35,19 @@ export interface ConnectionEvent {
   event: string;
   ts: number;
   code?: string;
+  offlineSyncPreview?: WhatsAppOfflineSyncPreview;
+  offlineSyncCount?: number;
 }
+
+const count = z.number().int().nonnegative().safe();
+const offlineSyncPreview = z.object({
+  total: count,
+  messages: count,
+  receipts: count,
+  notifications: count,
+  app_data_changes: count,
+});
+const offlineSyncCompleted = z.object({ count });
 
 /** Lines are bounded, never logged, and unstructured stderr can never verify connection. */
 export class WhatsAppEventDecoder {
@@ -58,6 +71,28 @@ export class WhatsAppEventDecoder {
       }
       if (value.event === 'qr_code' && !value.data?.code)
         throw new FoundationError('WHATSAPP_CONNECTION_EVENT_INVALID');
+      if (value.event === 'offline_sync_preview') {
+        const parsed = offlineSyncPreview.safeParse(value.data);
+        if (!parsed.success) throw new FoundationError('WHATSAPP_CONNECTION_EVENT_INVALID');
+        events.push({
+          event: value.event,
+          ts: value.ts,
+          offlineSyncPreview: {
+            total: parsed.data.total,
+            messages: parsed.data.messages,
+            receipts: parsed.data.receipts,
+            notifications: parsed.data.notifications,
+            appDataChanges: parsed.data.app_data_changes,
+          },
+        });
+        continue;
+      }
+      if (value.event === 'offline_sync_completed') {
+        const parsed = offlineSyncCompleted.safeParse(value.data);
+        if (!parsed.success) throw new FoundationError('WHATSAPP_CONNECTION_EVENT_INVALID');
+        events.push({ event: value.event, ts: value.ts, offlineSyncCount: parsed.data.count });
+        continue;
+      }
       events.push({
         event: value.event,
         ts: value.ts,
