@@ -79,11 +79,15 @@ def write_export(stream, path, state, process):
         with path.open('xb') as raw:
             bounded = BoundedWriter(raw, EXPORT_LIMIT_BYTES)
             with gzip.GzipFile(fileobj=bounded, mode='wb', mtime=0) as target:
+                source_bytes = 0
                 while True:
                     chunk = stream.read(65536)
                     if not chunk:
                         break
+                    source_bytes += len(chunk)
                     target.write(chunk)
+            if source_bytes == 0:
+                raise RuntimeError('temporary export stream was empty')
             state['exportBytes'] = bounded.count
     except BaseException as exc:
         state.setdefault('reason', 'export-limit' if isinstance(exc, ExportLimitExceeded) else 'export-write-failed')
@@ -453,7 +457,7 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
             receipt['reason'] = 'build-timeout'
             raise RuntimeError('build stopped: build-timeout')
         archive = subprocess.Popen([*git, "archive", "--format=tar", args.commit], stdout=subprocess.PIPE)
-        output_args = ['--load'] if export_path is None else ['--output', 'type=docker']
+        output_args = ['--load'] if export_path is None else ['--output', 'type=docker,dest=-']
         build = subprocess.Popen([
         "docker", "buildx", "build", "--builder", builder, *output_args, "--pull=false", "--file", "Dockerfile", "--tag", args.tag,
         "--resource", "memory=6g", "--resource", "cpu-period=100000", "--resource", "cpu-quota=200000",

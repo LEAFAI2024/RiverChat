@@ -359,6 +359,14 @@ class BuildLifecycleTests(unittest.TestCase):
             self.assertLessEqual(path.stat().st_size, module.EXPORT_LIMIT_BYTES)
             self.assertEqual(state['exportBytes'], path.stat().st_size)
 
+    def test_empty_export_stops_the_owned_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = {}
+            with patch.object(module, 'stop_and_wait') as stop:
+                module.write_export(io.BytesIO(b''), Path(directory) / 'candidate.tar.gz', state, 'owned-process')
+            self.assertEqual(state['reason'], 'export-write-failed')
+            stop.assert_called_once_with('owned-process')
+
     def test_export_cap_stops_owned_process_without_exceeding_limit(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'candidate.tar.gz'
