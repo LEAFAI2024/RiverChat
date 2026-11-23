@@ -42,6 +42,7 @@ export function createHandoffMedia({
   let released = false;
   let cleanup: Promise<void> | undefined;
   let receipt: Receipt | undefined;
+  let cleanupAttempted = false;
   const waiters = new Set<() => void>();
   const notify = () => {
     for (const waiter of [...waiters]) waiter();
@@ -94,7 +95,13 @@ export function createHandoffMedia({
       onClose();
     },
     onMediaClosed: (result) => {
-      if (!closing || result.closeRequestId !== closeId || receipt) return;
+      if (
+        !closing ||
+        result.closeRequestId !== closeId ||
+        receipt ||
+        (cleanupAttempted && !settleReceipt)
+      )
+        return;
       receipt = result;
       settleReceipt?.(result);
     },
@@ -127,7 +134,8 @@ export function createHandoffMedia({
       }
       const id = closeId ?? crypto.randomUUID();
       closeId = id;
-      cleanup = new Promise<void>((resolve, reject) => {
+      cleanupAttempted = true;
+      const operation = new Promise<void>((resolve, reject) => {
         let settled = false;
         const finish = (error?: Error) => {
           if (settled) return;
@@ -158,6 +166,11 @@ export function createHandoffMedia({
         } catch {
           finish(new Error('VOICE_MEDIA_CLEANUP_FAILED'));
         }
+      });
+      cleanup = operation.catch((error: unknown) => {
+        cleanup = undefined;
+        receipt = undefined;
+        throw error;
       });
       return cleanup;
     },

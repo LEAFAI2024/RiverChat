@@ -77,7 +77,7 @@ it('rejects aborted and closed waits and fences late readiness and status', asyn
   await closing;
 });
 
-it('requires a matching successful receipt, shares cleanup and ignores late receipt after timeout', async () => {
+it('retries a timed-out cleanup and requires a new matching successful receipt', async () => {
   jest.useFakeTimers();
   try {
     const f = setup();
@@ -90,7 +90,31 @@ it('requires a matching successful receipt, shares cleanup and ignores late rece
     await outcome;
     const id = f.parent.stop.mock.calls[0][0];
     f.events().onMediaClosed({ closeRequestId: id, mediaClosed: true, bridgeDisposed: true });
-    await expect(f.ports.disposeMedia()).rejects.toThrow('VOICE_MEDIA_CLEANUP_TIMEOUT');
+    const retry = f.ports.disposeMedia();
+    expect(f.parent.stop).toHaveBeenCalledTimes(2);
+    expect(f.parent.stop).toHaveBeenLastCalledWith(id);
+    f.events().onMediaClosed({ closeRequestId: closeId, mediaClosed: true, bridgeDisposed: true });
+    f.events().onMediaClosed({ closeRequestId: id, mediaClosed: true, bridgeDisposed: true });
+    await expect(retry).resolves.toBeUndefined();
+    await f.ports.disposeMedia();
+    expect(f.parent.stop).toHaveBeenCalledTimes(2);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('still fails when a retry receives no receipt', async () => {
+  jest.useFakeTimers();
+  try {
+    const f = setup();
+    await f.ports.connect(grant, context, signal());
+    const first = expect(f.ports.disposeMedia()).rejects.toThrow('VOICE_MEDIA_CLEANUP_TIMEOUT');
+    jest.advanceTimersByTime(100);
+    await first;
+    const retry = expect(f.ports.disposeMedia()).rejects.toThrow('VOICE_MEDIA_CLEANUP_TIMEOUT');
+    jest.advanceTimersByTime(100);
+    await retry;
+    expect(f.parent.stop).toHaveBeenCalledTimes(2);
   } finally {
     jest.useRealTimers();
   }
@@ -106,6 +130,10 @@ it.each([
   const id = f.parent.stop.mock.calls[0][0];
   f.events().onMediaClosed({ closeRequestId: id, mediaClosed, bridgeDisposed });
   await expect(cleanup).rejects.toThrow('VOICE_MEDIA_CLEANUP_FAILED');
+  const retry = f.ports.disposeMedia();
+  expect(f.parent.stop).toHaveBeenCalledTimes(2);
+  f.events().onMediaClosed({ closeRequestId: id, mediaClosed: true, bridgeDisposed: true });
+  await expect(retry).resolves.toBeUndefined();
 });
 
 it('caches child-initiated close receipt before session cleanup', async () => {

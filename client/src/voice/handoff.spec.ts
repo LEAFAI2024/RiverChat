@@ -392,6 +392,18 @@ it('correlates Engine acknowledgements and close receipts', async () => {
     mediaClosed: false,
     bridgeDisposed: true,
   });
+  send({
+    ...bound,
+    type: 'leaf.voice.session.media.closed.v1',
+    closeRequestId: closeId,
+    mediaClosed: true,
+    bridgeDisposed: true,
+  });
+  expect(onMediaClosed).toHaveBeenLastCalledWith({
+    closeRequestId: closeId,
+    mediaClosed: true,
+    bridgeDisposed: true,
+  });
   parent.dispose();
 });
 

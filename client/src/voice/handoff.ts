@@ -488,7 +488,7 @@ export function createVoiceHandoffParent({
       typeof message.mediaClosed === 'boolean' &&
       typeof message.bridgeDisposed === 'boolean'
     ) {
-      receiptReceived = true;
+      receiptReceived = message.mediaClosed && message.bridgeDisposed;
       onMediaClosed({
         closeRequestId: closeId,
         mediaClosed: message.mediaClosed,
