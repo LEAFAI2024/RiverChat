@@ -97,9 +97,9 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
         handleNewChatClick(event);
         return;
       }
-      event.preventDefault();
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
         return;
+      event.preventDefault();
       void openMaster();
     };
 

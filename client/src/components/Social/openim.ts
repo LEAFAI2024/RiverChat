@@ -24,7 +24,7 @@ export type SocialRoomConnection = {
 
 let activeClient: ActiveClient | undefined;
 let sdkQueue: Promise<void> = Promise.resolve();
-let logoutFailed = false;
+let logoutPendingClient: ActiveClient | undefined;
 
 function serialize<T>(operation: () => Promise<T>): Promise<T> {
   const next = sdkQueue.then(operation, operation);
@@ -45,7 +45,13 @@ export function acquireSocialRoomConnection(
   listener: MessageListener,
 ): Promise<SocialRoomConnection> {
   return serialize(async () => {
-    if (logoutFailed) throw new Error('SOCIAL_IM_RELOAD_REQUIRED');
+    if (logoutPendingClient) {
+      try {
+        await stopClient(logoutPendingClient);
+      } catch {
+        throw new Error('SOCIAL_IM_RELOAD_REQUIRED');
+      }
+    }
     if (activeClient && activeClient.userId !== session.principalId) {
       throw new Error('SOCIAL_IM_SESSION_CONFLICT');
     }
@@ -142,16 +148,17 @@ export function acquireSocialRoomConnection(
 }
 
 async function stopClient(client: ActiveClient): Promise<void> {
-  if (activeClient !== client) return;
-  client.sdk.off(CbEvents.OnRecvNewMessages, client.receiveMessages);
-  activeClient = undefined;
+  if (activeClient !== client && logoutPendingClient !== client) return;
+  if (activeClient === client) {
+    client.sdk.off(CbEvents.OnRecvNewMessages, client.receiveMessages);
+    activeClient = undefined;
+  }
   try {
     const result = await client.sdk.logout();
-    if (result.errCode === 0) return;
-    logoutFailed = true;
-    throw new Error('SOCIAL_IM_LOGOUT_FAILED');
+    if (result.errCode !== 0) throw new Error('SOCIAL_IM_LOGOUT_FAILED');
+    if (logoutPendingClient === client) logoutPendingClient = undefined;
   } catch {
-    logoutFailed = true;
+    logoutPendingClient = client;
     throw new Error('SOCIAL_IM_LOGOUT_FAILED');
   }
 }

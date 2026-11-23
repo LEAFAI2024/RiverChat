@@ -37,6 +37,7 @@ export default function RoomChat({
   const userId = user?.id ?? '';
   const [connection, setConnection] = useState<SocialRoomConnection>();
   const [connectionError, setConnectionError] = useState(false);
+  const [connectionRequiresReload, setConnectionRequiresReload] = useState(false);
   const [connectionAttempt, setConnectionAttempt] = useState(0);
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -75,6 +76,7 @@ export default function RoomChat({
     let ownedConnection: SocialRoomConnection | undefined;
     setConnection(undefined);
     setConnectionError(false);
+    setConnectionRequiresReload(false);
     setMessages([]);
     setHasMore(false);
     void acquireSocialRoomConnection(session, openIMGroupId, receiveMessages)
@@ -85,8 +87,12 @@ export default function RoomChat({
         }
         setConnection(nextConnection);
       })
-      .catch(() => {
-        if (!cancelled) setConnectionError(true);
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setConnectionError(true);
+        setConnectionRequiresReload(
+          error instanceof Error && error.message === 'SOCIAL_IM_RELOAD_REQUIRED',
+        );
       });
     return () => {
       cancelled = true;
@@ -173,23 +179,35 @@ export default function RoomChat({
       ) : null}
       {connectionFailed ? (
         <div className="text-text-primary flex flex-wrap items-center gap-3" role="alert">
-          <span>{localize('com_social_room_chat_connection_error')}</span>
-          <Button
-            variant="outline"
-            onClick={() => {
-              setConnectionError(false);
-              setConnection(undefined);
-              void sessionQuery.refetch().then(({ data, error }) => {
-                if (error || !data) {
-                  setConnectionError(true);
-                  return;
-                }
-                setConnectionAttempt((current) => current + 1);
-              });
-            }}
-          >
-            {localize('com_ui_retry')}
-          </Button>
+          <span>
+            {localize(
+              connectionRequiresReload
+                ? 'com_social_room_chat_reload_required'
+                : 'com_social_room_chat_connection_error',
+            )}
+          </span>
+          {connectionRequiresReload ? (
+            <Button variant="outline" onClick={() => window.location.reload()}>
+              {localize('com_social_room_chat_reload')}
+            </Button>
+          ) : (
+            <Button
+              variant="outline"
+              onClick={() => {
+                setConnectionError(false);
+                setConnection(undefined);
+                void sessionQuery.refetch().then(({ data, error }) => {
+                  if (error || !data) {
+                    setConnectionError(true);
+                    return;
+                  }
+                  setConnectionAttempt((current) => current + 1);
+                });
+              }}
+            >
+              {localize('com_ui_retry')}
+            </Button>
+          )}
         </div>
       ) : null}
       {connection && historyQuery.isLoading ? (

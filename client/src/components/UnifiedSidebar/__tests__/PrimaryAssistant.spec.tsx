@@ -2,7 +2,7 @@ import { Provider, createStore } from 'jotai';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import PrimaryAssistant from '../PrimaryAssistant';
 
 const mockHandleNewChatClick = jest.fn();
@@ -244,6 +244,18 @@ describe('PrimaryAssistant', () => {
     );
     expect(onNavigate).toHaveBeenCalled();
     expect(mockStartNewChat).not.toHaveBeenCalled();
+  });
+
+  it('preserves modified link clicks for the browser', () => {
+    mockAuthUser.provider = 'leaf';
+    renderAssistant();
+    const link = screen.getByRole('link', { name: 'com_ui_leaf_assistant' });
+    const event = createEvent.click(link, { ctrlKey: true });
+
+    fireEvent(link, event);
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(mockNavigateToConvo).not.toHaveBeenCalled();
   });
 
   it('opens the selected Group Master when requested by the community switch', async () => {
