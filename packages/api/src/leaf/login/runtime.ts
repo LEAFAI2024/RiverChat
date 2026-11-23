@@ -1664,6 +1664,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             resource: setting.resource ?? resources.get(setting.groupId) ?? null,
           }));
         },
+        listRiverchatSettings: (scopeTenantId) =>
+          projectServices.listRiverchatSettings(scopeTenantId),
+        setRiverchatEnabled: (input) => projectServices.setRiverchatEnabled(input),
         setFilexEnabled: async (input) => {
           if (input.enabled) {
             const filex = await getEffectiveFilexConfig(input.tenantId);

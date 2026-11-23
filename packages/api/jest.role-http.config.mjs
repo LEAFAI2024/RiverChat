@@ -7,6 +7,7 @@ export default {
   resolver: path.resolve(import.meta.dirname, 'jest.role-http.resolver.cjs'),
   moduleNameMapper: {
     '^@librechat/data-schemas$': '<rootDir>/../data-schemas/src/index.ts',
+    '^librechat-data-provider$': '<rootDir>/../data-provider/src/index.ts',
     '^@src/(.*)$': '<rootDir>/src/$1',
   },
   transformIgnorePatterns: [

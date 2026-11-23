@@ -38,6 +38,7 @@
     "build:watch": "tsdown --watch",
     "test": "jest --coverage --watch",
     "test:ci": "jest --coverage --ci",
+    "test:project-services": "jest --config jest.project-services.config.mjs --runInBand --silent --runTestsByPath src/methods/projectServices.spec.ts",
     "verify": "npm run test:ci",
     "b:clean": "bun run rimraf dist",
     "b:build": "bun run b:clean && bun run tsdown"

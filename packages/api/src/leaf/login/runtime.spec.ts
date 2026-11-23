@@ -7,13 +7,18 @@ import { EventEmitter } from 'node:events';
 import { toJsonSchema } from '@librechat/agents';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createTcpServer, connect } from 'node:net';
-import { ProjectServicesStore, tenantStorage, WhatsAppActionOutbox } from '@librechat/data-schemas';
 import {
   PermissionTypes,
   roleDefaults,
   SystemRoles,
   actionGovernanceConfigSchema,
 } from 'librechat-data-provider';
+import {
+  ProjectServicesStore,
+  tenantStorage,
+  WhatsAppActionOutbox,
+  WhatsAppRegistryStore,
+} from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { TenantContext } from '@librechat/data-schemas';
 import type { Server as HttpServer } from 'node:http';
@@ -40,6 +45,7 @@ import { LeafLoginBridge, sessionDisplayNameFromVerifiedProfile } from './bridge
 import { workOrderAssigneeReadPermission } from '../workorders/permissions';
 import { mergeActionApprovalHooks } from '../../actionGovernance/approval';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
+import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { whatsappMessageSendCapabilityId } from '../capabilities/catalog';
 import { createPrivateDraftReadBridge } from '../email/draftReadBridge';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
@@ -249,6 +255,7 @@ async function createWorkRuntimeFixture(
     reportSourceApiLocalOnly?: boolean;
     reportSourceApiUrl?: string;
     getFilexRuntimeConfig?: LeafRuntimeOptions['getFilexRuntimeConfig'];
+    whatsappCompanyLineAdmin?: LeafRuntimeOptions['whatsappCompanyLineAdmin'];
     nodeEnv?: string;
     hubDiscovery?: {
       workOrderReadAllowed: boolean;
@@ -639,6 +646,9 @@ async function createWorkRuntimeFixture(
     getCompanyFormsRuntimeConfig: companyFormSyncRuntimeConfig,
     ...(options.getFilexRuntimeConfig
       ? { getFilexRuntimeConfig: options.getFilexRuntimeConfig }
+      : {}),
+    ...(options.whatsappCompanyLineAdmin
+      ? { whatsappCompanyLineAdmin: options.whatsappCompanyLineAdmin }
       : {}),
     canUseSpecialAgent: options.canUseSpecialAgent,
     getOwnedConversation: options.getOwnedConversation,
@@ -1292,6 +1302,88 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
       poolOn.mockRestore();
       warning.mockRestore();
       await fixture.dispose();
+    }
+  });
+
+  it('wires RiverChat project settings through the company-line runtime router', async () => {
+    const tenantId = 'runtime-test-tenant';
+    const actorUserId = 'registry-admin';
+    const groupId = '901';
+    const listedSetting = {
+      groupId,
+      serviceKey: 'riverchat' as const,
+      enabled: true,
+      updatedByUserId: actorUserId,
+      updatedAt: '2026-11-23T00:00:00.000Z',
+    };
+    const updatedSetting = { ...listedSetting, enabled: false };
+    const listProjects = jest
+      .spyOn(WhatsAppRegistryStore.prototype, 'listProjects')
+      .mockResolvedValue([]);
+    const listFilexSettings = jest
+      .spyOn(ProjectServicesStore.prototype, 'listFilexSettings')
+      .mockResolvedValue([]);
+    const initializeFilexSettings = jest
+      .spyOn(ProjectServicesStore.prototype, 'initializeFilexSettings')
+      .mockResolvedValue(undefined);
+    const listRiverchatSettings = jest
+      .spyOn(ProjectServicesStore.prototype, 'listRiverchatSettings')
+      .mockResolvedValue([listedSetting]);
+    const setRiverchatEnabled = jest
+      .spyOn(ProjectServicesStore.prototype, 'setRiverchatEnabled')
+      .mockResolvedValue(updatedSetting);
+    const recordAdminAuditEvent = jest
+      .spyOn(WhatsAppCompanyLineStore.prototype, 'recordAdminAuditEvent')
+      .mockResolvedValue(undefined);
+    let fixture: WorkRuntimeFixture | undefined;
+
+    try {
+      fixture = await createWorkRuntimeFixture(() => false, {
+        companyLinesEnabled: true,
+        skipWorkContext: true,
+        whatsappCompanyLineAdmin: {
+          resolveTrustedContext: async () => ({ tenantId, actorUserId }),
+          authorize: async () => true,
+          isEligiblePlatformUser: async () => true,
+          listEligiblePlatformUsers: async () => [],
+        },
+      });
+      const app = express();
+      app.use(express.json());
+      app.use('/', fixture.runtime.whatsappCompanyLineAdminRouter);
+
+      await supertest(app)
+        .get('/projects')
+        .expect(200)
+        .expect({ projects: [], sourceCoverage: 'verified_user_membership_observations' });
+      expect(listRiverchatSettings).toHaveBeenCalledWith(tenantId);
+
+      await supertest(app)
+        .put(`/projects/${groupId}/services/riverchat`)
+        .send({ enabled: false })
+        .expect(200)
+        .expect({ setting: updatedSetting });
+      expect(recordAdminAuditEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId,
+          resourceId: groupId,
+          action: 'project.riverchat_service',
+        }),
+      );
+      expect(setRiverchatEnabled).toHaveBeenCalledWith({
+        tenantId,
+        groupId,
+        enabled: false,
+        actorUserId,
+      });
+    } finally {
+      await fixture?.dispose();
+      listProjects.mockRestore();
+      listFilexSettings.mockRestore();
+      initializeFilexSettings.mockRestore();
+      listRiverchatSettings.mockRestore();
+      setRiverchatEnabled.mockRestore();
+      recordAdminAuditEvent.mockRestore();
     }
   });
 
