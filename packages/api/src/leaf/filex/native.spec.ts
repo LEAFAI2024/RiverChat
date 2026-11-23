@@ -109,6 +109,57 @@ it('blocks a folder ACL query outside the project before forwarding it', async (
   expect(t.send).not.toHaveBeenCalled();
 });
 
+it('forwards a confined native move to a different folder', async () => {
+  const t = setup();
+  t.req.query = { action: 'move', resourceId: 'hillcrest:1' };
+  t.req.body = {
+    path: 'brf://Documents/764',
+    item: 'brf://Documents/764/destination',
+    items: [{ path: 'brf://Documents/764/report.txt' }],
+  };
+
+  await t.handlers.write(t.req, t.res);
+
+  const [, init] = t.fetcher.mock.calls[1];
+  expect(JSON.parse(String(init.body))).toEqual({
+    path: 'Documents://764',
+    item: 'Documents://764/destination',
+    items: [{ path: 'Documents://764/report.txt' }],
+  });
+});
+
+it.each([
+  {
+    path: 'Documents://764',
+    item: 'Documents://764',
+    items: [{ path: 'Documents://764' }],
+  },
+  {
+    path: 'Documents://764',
+    item: 'Documents://764/report.txt/',
+    items: [{ path: 'Documents://764/report.txt' }],
+  },
+  {
+    path: 'Documents://764',
+    item: 'Documents://764/folder/child',
+    items: [{ path: 'Documents://764/folder' }],
+  },
+  {
+    path: 'Documents://764',
+    item: 'Documents://765',
+    items: [{ path: 'Documents://764/report.txt' }],
+  },
+])('refuses an unsafe native move before provider mutation', async (body) => {
+  const t = setup();
+  t.req.query = { action: 'move', resourceId: 'hillcrest:1' };
+  t.req.body = body;
+
+  await t.handlers.write(t.req, t.res);
+
+  expect(t.fetcher).toHaveBeenCalledTimes(1);
+  expect(t.send).not.toHaveBeenCalled();
+});
+
 it('rejects duplicate project endpoints without offering a connection choice', async () => {
   const t = setup([
     {

@@ -107,7 +107,7 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
         const action = typeof req.query.action === 'string' ? req.query.action : '';
         if (
           (endpoint !== '/api/files/manager' ||
-            !['allowed', 'newfolder', 'rename', 'delete'].includes(action)) &&
+            !['allowed', 'newfolder', 'rename', 'delete', 'move'].includes(action)) &&
           endpoint !== '/api/files/copy'
         ) {
           throw new FilexAccessError('FILEX_OPERATION_NOT_ALLOWED', 403);
@@ -175,6 +175,36 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
               if (!item.startsWith(`${path.replace(/\/$/, '')}/`))
                 throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
               translated = { path, item, name: body.name };
+            } else if (action === 'move') {
+              const body = z
+                .object({
+                  path: pathValue,
+                  item: pathValue,
+                  items: z.array(z.object({ path: pathValue }).strict()).min(1).max(100),
+                })
+                .strict()
+                .parse(req.body);
+              const path = translate(body.path);
+              const item = translate(body.item);
+              const items = body.items.map(({ path: source }) => ({ path: translate(source) }));
+              const destination = item.replace(/\/+$/, '');
+              const currentFolder = path.replace(/\/+$/, '');
+              if (
+                items.some(({ path: source }) => {
+                  const relative = filexRelativePath(resource.rootPath, source);
+                  const normalizedSource = source.replace(/\/+$/, '');
+                  const parent = normalizedSource.slice(0, normalizedSource.lastIndexOf('/'));
+                  return (
+                    !relative ||
+                    parent !== currentFolder ||
+                    destination === normalizedSource ||
+                    destination.startsWith(`${normalizedSource}/`) ||
+                    destination === parent
+                  );
+                })
+              )
+                throw new FilexAccessError('FILEX_ACCESS_DENIED', 403);
+              translated = { path, item, items };
             } else {
               const body = z
                 .object({
