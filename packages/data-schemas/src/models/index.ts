@@ -18,6 +18,7 @@ import { createSkillSyncStatusModel } from './skillSyncStatus';
 import { createConversationTagModel } from './conversationTag';
 import { createCodeEnvironmentModel } from './codeEnvironment';
 import { createCompanyMailboxModel } from './companyMailbox';
+import { createBrowserPasswordCredentialModel } from './browserPasswordVault';
 import { createPrivateMailboxModel } from './privateMailbox';
 import { createWorkHandoffDraftModel } from './handoffDraft';
 import { createSkillDeletionModel } from './skillDeletion';
@@ -101,6 +102,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   SkillUploadIntent: ReturnType<typeof createSkillUploadIntentModel>;
   SkillSyncCredential: ReturnType<typeof createSkillSyncCredentialModel>;
   CompanyMailbox: ReturnType<typeof createCompanyMailboxModel>;
+  BrowserPasswordCredential: ReturnType<typeof createBrowserPasswordCredentialModel>;
   PrivateMailbox: ReturnType<typeof createPrivateMailboxModel>;
   MailboxWriteFence: ReturnType<typeof createMailboxWriteFenceModel>;
   MailboxAddressClaim: ReturnType<typeof createMailboxAddressClaimModel>;
@@ -165,6 +167,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     SkillUploadIntent: createSkillUploadIntentModel(mongoose),
     SkillSyncCredential: createSkillSyncCredentialModel(mongoose),
     CompanyMailbox: createCompanyMailboxModel(mongoose),
+    BrowserPasswordCredential: createBrowserPasswordCredentialModel(mongoose),
     PrivateMailbox: createPrivateMailboxModel(mongoose),
     MailboxWriteFence: createMailboxWriteFenceModel(mongoose),
     MailboxAddressClaim: createMailboxAddressClaimModel(mongoose),

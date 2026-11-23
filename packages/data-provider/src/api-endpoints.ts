@@ -546,6 +546,9 @@ export const browserRun = (runId?: string) =>
   `${BASE_URL}/api/agents/chat/browser/run${runId ? `/${encodeURIComponent(runId)}` : ''}`;
 export const browserRunStatus = (conversationId: string) =>
   `${BASE_URL}/api/agents/chat/browser/run/status/${encodeURIComponent(conversationId)}`;
+export const browserPasswords = () => `${BASE_URL}/api/agents/chat/browser/passwords`;
+export const browserPasswordById = (credentialId: string) =>
+  `${browserPasswords()}/${encodeURIComponent(credentialId)}`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;
 export const agentQueuedTurns = (protocolVersion?: 2) =>

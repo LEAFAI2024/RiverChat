@@ -1,6 +1,7 @@
 export enum QueryKeys {
   browserViewer = 'browserViewer',
   browserRunStatus = 'browserRunStatus',
+  browserPasswords = 'browserPasswords',
   leafPrivateEmailSearch = 'leafPrivateEmailSearch',
   leafRcAccounts = 'leafRcAccounts',
   leafRcEnsure = 'leafRcEnsure',
@@ -209,6 +210,8 @@ export const DynamicQueryKeys = {
 export enum MutationKeys {
   socialAgentHubMessageOpen = 'socialAgentHubMessageOpen',
   browserViewer = 'browserViewer',
+  browserPasswordCredentialSave = 'browserPasswordCredentialSave',
+  browserPasswordCredentialDelete = 'browserPasswordCredentialDelete',
   filexUpload = 'filexUpload',
   whatsappReviewMode = 'whatsappReviewMode',
   whatsappDeleteMessage = 'whatsappDeleteMessage',

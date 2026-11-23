@@ -31,6 +31,8 @@ import type { CalendarMethods } from './calendar';
 import { createToolApprovalGrantMethods } from './toolApprovalGrant';
 import { createScheduleMCPConsentStorage } from './scheduleConsent';
 import { createCompanyMailboxMethods } from './companyMailbox';
+import { createBrowserPasswordVaultMethods } from './browserPasswordVault';
+import type { BrowserPasswordVaultMethods } from './browserPasswordVault';
 import { guardCompanyMailboxWrites } from './companyMailboxGuard';
 import { createMailboxWriteFence } from './mailboxWriteFence';
 import { createPrivateMailboxMethods } from './privateMailbox';
@@ -419,6 +421,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   AgentQueuedTurnMethods &
   NotebookMethods &
   CompanyMailboxMethods &
+  BrowserPasswordVaultMethods &
   MailboxAddressClaimMethods &
   TodoMethods &
   CalendarMethods &
@@ -695,6 +698,7 @@ export function createMethods(
       mailboxAddressClaimMethods,
       mailboxWriteFence,
     ),
+    ...createBrowserPasswordVaultMethods(mongoose),
     ...mailboxAddressClaimMethods,
     ...createSessionMethods(mongoose),
     ...createTokenMethods(mongoose),
@@ -859,6 +863,7 @@ export type {
   AgentQueuedTurnMethods,
   NotebookMethods,
   CompanyMailboxMethods,
+  BrowserPasswordVaultMethods,
   CreateCompanyMailboxInput,
   AssignedCompanyMailbox,
   UpdateCompanyMailboxInput,

@@ -12,6 +12,7 @@ import {
   RotateCw,
   Settings,
   Star,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -28,6 +29,9 @@ import {
 import type { BrowserViewerIndicatorStatus } from './state';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import { getBrowserIndicatorDotClass } from './indicator';
+import { PasswordsPanel } from './Passwords';
+import type { PasswordDraftRequest } from './Passwords';
+import type { BrowserPasswordCredentialSummary } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
 
 type ViewerAccess = {
@@ -40,6 +44,10 @@ type PanelStatus = 'idle' | 'loading' | 'connecting' | 'connected' | 'error' | '
 type ControlStatus = 'waiting' | 'assistant' | 'working' | 'needs_user' | 'human' | 'requesting';
 type MenuPage = 'menu' | 'bookmarks' | 'history' | 'passwords' | 'settings';
 type SavedBookmark = { url: string; title: string };
+type DisplayBookmark = SavedBookmark & {
+  credential?: BrowserPasswordCredentialSummary;
+  credentialOnly: boolean;
+};
 const STREAM_RECOVERY_GRACE_MS = 10_000;
 const statusCopyKeys: Record<PanelStatus, TranslationKeys> = {
   idle: 'com_ui_browser_viewer_idle',
@@ -107,6 +115,18 @@ function browserNavigation(input: string): string {
   const search = new URL('https://duckduckgo.com/');
   search.searchParams.set('q', text);
   return search.href;
+}
+
+function browserOrigin(input: string): string | null {
+  try {
+    return new URL(browserAddress(input)).origin;
+  } catch {
+    return null;
+  }
+}
+
+function passwordSiteInput(input: string): string {
+  return browserOrigin(input)?.replace(/^https:\/\//i, '') ?? input;
 }
 
 export function BrowserViewerPanel({
@@ -206,6 +226,8 @@ export function BrowserViewerPanel({
   const closeRequested = useRef(false);
   const [menuPage, setMenuPage] = useState<MenuPage | null>(null);
   const [bookmarks, setBookmarks] = useState<SavedBookmark[]>([]);
+  const [passwordDraftRequest, setPasswordDraftRequest] = useState<PasswordDraftRequest>();
+  const passwordDraftSequence = useRef(0);
   const queryClient = useQueryClient();
   const [bookmarkStatus, setBookmarkStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>(
     'idle',
@@ -249,6 +271,39 @@ export function BrowserViewerPanel({
     retry: false,
     staleTime: 0,
   });
+  const browserPasswordsQuery = useQuery({
+    queryKey: [QueryKeys.browserPasswords, userId],
+    queryFn: ({ signal }) => dataService.getBrowserPasswords(signal),
+    enabled: !!userId,
+    retry: false,
+    staleTime: 0,
+    cacheTime: 0,
+  });
+  const browserPasswordEntries = browserPasswordsQuery.data?.entries ?? [];
+  const displayBookmarks = useMemo<DisplayBookmark[]>(() => {
+    const entriesByOrigin = new Map(
+      browserPasswordEntries.map((entry) => [entry.origin, entry] as const),
+    );
+    const bookmarkedOrigins = new Set<string>();
+    const manual = bookmarks.map((bookmark) => {
+      const origin = browserOrigin(bookmark.url);
+      if (origin) bookmarkedOrigins.add(origin);
+      return {
+        ...bookmark,
+        credential: origin ? entriesByOrigin.get(origin) : undefined,
+        credentialOnly: false,
+      };
+    });
+    const savedCredentials = browserPasswordEntries
+      .filter((entry) => !bookmarkedOrigins.has(entry.origin))
+      .map((entry) => ({
+        url: entry.origin,
+        title: entry.hostname,
+        credential: entry,
+        credentialOnly: true,
+      }));
+    return [...manual, ...savedCredentials];
+  }, [bookmarks, browserPasswordEntries]);
   const runStatusQueryKey = useMemo(
     () => [QueryKeys.browserRunStatus, userId, conversationId] as const,
     [userId, conversationId],
@@ -987,6 +1042,26 @@ export function BrowserViewerPanel({
     }
     setMenuPage(null);
   };
+  const removeBookmark = (target: string) => {
+    if (!bookmarkKey) return;
+    try {
+      const next = bookmarks.filter((bookmark) => bookmark.url !== target);
+      localStorage.setItem(bookmarkKey, JSON.stringify(next));
+      setBookmarks(next);
+      setBookmarkStatus('saved');
+    } catch {
+      setBookmarkStatus('error');
+    }
+  };
+  const openPasswordDraft = (site: string, credentialId?: string) => {
+    passwordDraftSequence.current += 1;
+    setPasswordDraftRequest({
+      requestId: passwordDraftSequence.current,
+      site: passwordSiteInput(site),
+      ...(credentialId ? { credentialId } : {}),
+    });
+    setMenuPage('passwords');
+  };
 
   return (
     <section
@@ -1167,26 +1242,88 @@ export function BrowserViewerPanel({
                 <p className="text-text-secondary mb-3 text-xs">
                   {localize('com_ui_browser_bookmark_local')}
                 </p>
-                {bookmarks.length === 0 ? (
+                {displayBookmarks.length === 0 ? (
                   <p className="text-text-secondary text-sm">
-                    {localize('com_ui_browser_bookmark_empty')}
+                    {browserPasswordsQuery.isLoading
+                      ? localize('com_ui_browser_password_loading')
+                      : localize('com_ui_browser_bookmark_empty')}
                   </p>
                 ) : (
-                  bookmarks.map((item) => (
-                    <button
-                      type="button"
-                      key={item.url}
-                      onClick={() => void openBookmark(item.url)}
-                      className="hover:bg-surface-hover block w-full rounded p-2 text-left text-sm"
-                    >
-                      <span className="block truncate">{item.title}</span>
-                      <span className="text-text-secondary block truncate text-xs">{item.url}</span>
-                    </button>
-                  ))
+                  <ul className="flex flex-col gap-1">
+                    {displayBookmarks.map((item) => (
+                      <li key={item.url} className="hover:bg-surface-hover flex items-start gap-1 rounded p-1">
+                        <button
+                          type="button"
+                          onClick={() => void openBookmark(item.url)}
+                          className="min-w-0 flex-1 rounded p-1 text-left text-sm"
+                        >
+                          <span className="block truncate">{item.title}</span>
+                          <span className="text-text-secondary block truncate text-xs">
+                            {item.url}
+                          </span>
+                        </button>
+                        {item.credential ? (
+                          <button
+                            type="button"
+                            aria-label={localize('com_ui_browser_password_manage_for_site', {
+                              site: item.title,
+                            })}
+                            title={localize('com_ui_browser_password_manage_for_site', {
+                              site: item.title,
+                            })}
+                            onClick={() =>
+                              openPasswordDraft(item.url, item.credential?.id)
+                            }
+                            className="text-text-secondary rounded p-2"
+                          >
+                            <KeyRound size={15} />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={localize('com_ui_browser_password_add_for_site', {
+                              site: item.title,
+                            })}
+                            title={localize('com_ui_browser_password_add_for_site', {
+                              site: item.title,
+                            })}
+                            onClick={() => openPasswordDraft(item.url)}
+                            className="text-text-secondary rounded p-2"
+                          >
+                            <KeyRound size={15} />
+                          </button>
+                        )}
+                        {!item.credentialOnly && (
+                          <button
+                            type="button"
+                            aria-label={localize('com_ui_browser_bookmark_delete', {
+                              site: item.title,
+                            })}
+                            title={localize('com_ui_browser_bookmark_delete', {
+                              site: item.title,
+                            })}
+                            onClick={() => removeBookmark(item.url)}
+                            className="text-status-error rounded p-2"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
                 )}
               </div>
             )}
-            {menuPage !== 'menu' && menuPage !== 'bookmarks' && (
+            {menuPage === 'passwords' && (
+              <PasswordsPanel
+                userId={userId}
+                entries={browserPasswordEntries}
+                loading={browserPasswordsQuery.isLoading}
+                loadFailed={browserPasswordsQuery.isError}
+                draftRequest={passwordDraftRequest}
+              />
+            )}
+            {menuPage !== 'menu' && menuPage !== 'bookmarks' && menuPage !== 'passwords' && (
               <p className="text-text-secondary p-4 text-sm" role="status">
                 {localize('com_ui_browser_menu_not_available')}
               </p>

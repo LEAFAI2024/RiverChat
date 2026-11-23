@@ -32,13 +32,14 @@ const {
   generationRetryProbeLimiter,
   generationRetryLimiter,
   startSseKeepalive,
+  createBrowserPasswordVaultHandlers,
   createBrowserViewerHandler,
   createBrowserUiViewerHandler,
   createBrowserUiRunHandler,
   isNewAgentChatRequest,
 } = require('@librechat/api');
 const { createSseStreamTelemetry } = require('@librechat/api/telemetry');
-const { logger } = require('@librechat/data-schemas');
+const { logger, tenantStorage } = require('@librechat/data-schemas');
 const {
   uaParser,
   checkBan,
@@ -68,6 +69,10 @@ const {
   getRoleByName,
   getMessages,
   getConvo,
+  listBrowserPasswordCredentials,
+  createBrowserPasswordCredential,
+  updateBrowserPasswordCredential,
+  deleteBrowserPasswordCredential,
   saveMessage,
   saveConvo,
   getPersistedPrivateTextId,
@@ -208,6 +213,25 @@ const browserUiRunHandler = createBrowserUiRunHandler({
   openBrowser: openBrowserUiRun,
   stopBrowser: stopBrowserUiRun,
 });
+const browserPasswordVaultHandlers = createBrowserPasswordVaultHandlers({
+  getRoleByName,
+  methods: {
+    listBrowserPasswordCredentials,
+    createBrowserPasswordCredential,
+    updateBrowserPasswordCredential,
+    deleteBrowserPasswordCredential,
+  },
+  getEncryptionKey: () => process.env.CREDS_KEY ?? '',
+  withTenant: (scope, operation) =>
+    tenantStorage.run(
+      {
+        ...tenantStorage.getStore(),
+        tenantId: scope.tenantId,
+        userId: scope.userId,
+      },
+      operation,
+    ),
+});
 router.get('/chat/browser-viewer', chatConfigMiddleware, browserViewerHandler);
 router.post('/chat/browser-viewer', chatConfigMiddleware, (req, res, next) => {
   if (req.body?.browserRunId) return browserUiViewerHandler(req, res, next);
@@ -218,6 +242,18 @@ router.post('/chat/browser/run', chatConfigMiddleware, browserUiRunHandler);
 router.post('/chat/browser/run/lookup/:lookup', chatConfigMiddleware, browserUiRunHandler);
 router.post('/chat/browser/run/:runId/navigate', chatConfigMiddleware, browserUiRunHandler);
 router.delete('/chat/browser/run/:runId', chatConfigMiddleware, browserUiRunHandler);
+router.get('/chat/browser/passwords', chatConfigMiddleware, browserPasswordVaultHandlers.list);
+router.post('/chat/browser/passwords', chatConfigMiddleware, browserPasswordVaultHandlers.create);
+router.put(
+  '/chat/browser/passwords/:credentialId',
+  chatConfigMiddleware,
+  browserPasswordVaultHandlers.update,
+);
+router.delete(
+  '/chat/browser/passwords/:credentialId',
+  chatConfigMiddleware,
+  browserPasswordVaultHandlers.remove,
+);
 
 /**
  * Stream endpoints - mounted before chatRouter to bypass rate limiters

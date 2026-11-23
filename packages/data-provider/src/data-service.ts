@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import type { AxiosResponse } from 'axios';
 import type { FilexNativeSession, FilexUploadReceipt, FilexUploadCapability } from './filex';
+import type {
+  BrowserPasswordCredentialCreateInput,
+  BrowserPasswordCredentialSummary,
+  BrowserPasswordCredentialUpdateInput,
+} from './types/browserPasswords';
 export { getActionLog } from './actionLog';
 export { getPrivateEmailSourceDetail } from './private-email';
 
@@ -147,6 +152,23 @@ export const navigateBrowserRun = (
   input: { url: string; conversationId?: string },
   signal?: AbortSignal,
 ) => request.post(`${endpoints.browserRun(runId)}/navigate`, input, { signal });
+export const getBrowserPasswords = (signal?: AbortSignal) =>
+  request.get<{ entries: BrowserPasswordCredentialSummary[] }>(endpoints.browserPasswords(), {
+    signal,
+  });
+export const createBrowserPassword = (input: BrowserPasswordCredentialCreateInput) =>
+  request.post(endpoints.browserPasswords(), input) as Promise<{
+    entry: BrowserPasswordCredentialSummary;
+  }>;
+export const updateBrowserPassword = (
+  credentialId: string,
+  input: BrowserPasswordCredentialUpdateInput,
+) =>
+  request.put(endpoints.browserPasswordById(credentialId), input) as Promise<{
+    entry: BrowserPasswordCredentialSummary;
+  }>;
+export const deleteBrowserPassword = (credentialId: string) =>
+  request.delete<void>(endpoints.browserPasswordById(credentialId));
 import { uploadEventStream } from './upload';
 import * as mcp from './types/mcpServers';
 import * as qt from './types/queuedTurns';

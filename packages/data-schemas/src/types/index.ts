@@ -38,6 +38,7 @@ export * from './prompts';
 export * from './skill';
 export * from './skillSync';
 export * from './companyMailbox';
+export * from './browserPasswordVault';
 export * from './mailboxAddressClaim';
 export * from './skillDeletion';
 export * from './triggerDelivery';

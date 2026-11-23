@@ -266,6 +266,7 @@ export type {
 } from './notebook/scheduler';
 export { createVoiceBootstrapHandler } from './voice/bootstrap';
 export { createVoiceInputProtection } from './voice/protection';
+export { createBrowserPasswordVaultHandlers } from './browser/passwordVault';
 export { createVoiceInputRepository } from './voice/persistence';
 export { preserveVoiceInput } from './voice/input';
 export { createMasterAdminHandlers } from './leaf/login/masterAdmin';
