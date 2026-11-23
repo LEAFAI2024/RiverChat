@@ -29,7 +29,10 @@ jest.mock('~/routes/Root', () => jest.requireActual('react-router-dom').Outlet);
 jest.mock('~/routes/ShareRoute', () => () => null);
 jest.mock('~/routes/ChatRoute', () => () => null);
 jest.mock('~/routes/Search', () => () => null);
-jest.mock('~/components/Leaf', () => ({ TasksWorkspace: () => mockMount() }));
+jest.mock('~/components/Leaf/TasksWorkspace', () => ({
+  __esModule: true,
+  default: () => mockMount(),
+}));
 jest.mock('~/components/Leaf/WorkOrders', () => {
   const { Navigate } = jest.requireActual('react-router-dom');
   return {

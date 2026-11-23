@@ -124,7 +124,7 @@ jest.mock('~/Providers/BadgeRowContext', () => ({
   default: ({ children }: { children: React.ReactNode }) => children,
   useBadgeRowContext: () => undefined,
 }));
-jest.mock('~/components/Leaf', () => ({ GroupSwitch: () => null, WorkPanel: () => null }));
+jest.mock('~/components/Leaf/GroupSwitch', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/utils', () => ({
   ...jest.requireActual('~/utils/drafts'),
   cn: (...values: Array<string | false | null | undefined>) => values.filter(Boolean).join(' '),
@@ -207,7 +207,10 @@ jest.mock('../Input/TokenUsage', () => ({ __esModule: true, default: () => null 
 jest.mock('../Input/StopButton', () => ({ __esModule: true, default: () => null }));
 jest.mock('../Input/SendButton', () => ({ __esModule: true, default: () => null }));
 jest.mock('../Input/Mention', () => ({ __esModule: true, default: () => null }));
-jest.mock('../Input/Composer/Bar', () => ({ __esModule: true, default: () => null }));
+jest.mock('../Input/Composer/Bar', () => ({
+  __esModule: true,
+  default: ({ textSlot }: { textSlot: React.ReactNode }) => textSlot,
+}));
 
 beforeEach(() => {
   // Dictation reads the speech endpoint even when this fixture never starts recording.

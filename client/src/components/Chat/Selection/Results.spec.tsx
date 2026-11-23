@@ -1,6 +1,7 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { OGDialog as Dialog, OGDialogContent as DialogContent } from '@librechat/client';
 import SearchSourcePreview from '../Input/Composer/SearchSourcePreview';
 import { WorkSelectionProvider, useWorkSelection } from './context';
 import WorkSelectionResults from './Results';
@@ -68,6 +69,11 @@ jest.mock('~/components/Leaf/WorkOrders', () => ({
   ),
 }));
 
+function SelectedReferencesProbe() {
+  const selection = useWorkSelection();
+  return <output data-testid="selected-references">{JSON.stringify(selection?.references ?? [])}</output>;
+}
+
 beforeEach(() => {
   mockUseSystemTask.mockReset();
   mockUseSystemTask.mockReturnValue({ isLoading: false, isError: false });
@@ -92,11 +98,15 @@ test('previews a shared search result with the shared detail reader', () => {
     data: { task_id: 2124, name: 'Shared task details' },
   });
   render(
-    <SearchSourcePreview
-      reference={existingSearchTask}
-      onClose={jest.fn()}
-      onOpenSource={jest.fn()}
-    />,
+    <Dialog open={true}>
+      <DialogContent>
+        <SearchSourcePreview
+          reference={existingSearchTask}
+          onClose={jest.fn()}
+          onOpenSource={jest.fn()}
+        />
+      </DialogContent>
+    </Dialog>,
   );
   expect(screen.getByText('Shared task details')).toBeInTheDocument();
   expect(mockUseSystemTask).toHaveBeenCalledWith('account-1', '764', 2124);
@@ -396,7 +406,7 @@ test('opens the parent Task and exact Subtask editor from the chat reference tra
   expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-floating', 'true');
 });
 
-test('opens the selected Work Order in the shared chat interaction panel', () => {
+test('opens the selected Work Order in the shared chat interaction panel', async () => {
   mockUseWorkOrderDetail.mockReturnValue({
     isLoading: false,
     isError: false,
@@ -436,7 +446,10 @@ test('opens the selected Work Order in the shared chat interaction panel', () =>
     }),
   );
   expect(mockUseWorkOrderDetail).toHaveBeenLastCalledWith('account-1', '764', 1110);
-  expect(screen.getByTestId('selected-work-order-editor')).toHaveAttribute('data-order-id', '1110');
+  expect(await screen.findByTestId('selected-work-order-editor')).toHaveAttribute(
+    'data-order-id',
+    '1110',
+  );
   expect(screen.getByTestId('selected-work-order-editor')).toHaveAttribute(
     'data-read-only',
     'true',
@@ -576,6 +589,7 @@ test('selects an exact WhatsApp chat without mistaking it for send approval', ()
           })}
         />
         <WorkSelectionTray />
+        <SelectedReferencesProbe />
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
@@ -584,7 +598,9 @@ test('selects an exact WhatsApp chat without mistaking it for send approval', ()
   );
   expect(
     screen.getByRole('group', { name: 'com_ui_leaf_selected_work_references' }),
-  ).toHaveTextContent(accountId);
+  ).toHaveTextContent('Resident A-4-2');
+  expect(screen.getByTestId('selected-references')).toHaveTextContent(accountId);
+  expect(screen.getByTestId('selected-references')).toHaveTextContent(chatId);
   expect(screen.queryByRole('button', { name: /send/i })).toBeNull();
 });
 
@@ -682,6 +698,7 @@ test('adds a source-verified PMS contact by clicking its name', () => {
           })}
         />
         <WorkSelectionTray />
+        <SelectedReferencesProbe />
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
@@ -693,7 +710,10 @@ test('adds a source-verified PMS contact by clicking its name', () => {
   );
   expect(
     screen.getByRole('group', { name: 'com_ui_leaf_selected_work_references' }),
-  ).toHaveTextContent('com_ui_leaf_work_type_group_user #162088');
+  ).toHaveTextContent('Chan Ee Lin');
+  expect(screen.getByTestId('selected-references')).toHaveTextContent('"kind":"group_user"');
+  expect(screen.getByTestId('selected-references')).toHaveTextContent('"id":162088');
+  expect(screen.getByTestId('selected-references')).toHaveTextContent('"groupId":"764"');
   expect(
     screen.getByRole('link', {
       name: 'com_ui_contacts_community_phone: +60164154938',

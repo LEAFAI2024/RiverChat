@@ -1,6 +1,7 @@
 import { Suspense } from 'react';
 import { PermissionTypes } from 'librechat-data-provider';
 import { createBrowserRouter, Navigate } from 'react-router-dom';
+import type { ComponentType } from 'react';
 import {
   Login,
   VerifyEmail,
@@ -10,33 +11,20 @@ import {
   TwoFactorSetupScreen,
   RequestPasswordReset,
 } from '~/components/Auth';
-import WorkOrders, { LegacyWorkOrderRedirect } from '~/components/Leaf/WorkOrders';
 import { importWithRecovery, lazyWithRecovery } from '~/lib/assets/lazy';
-import WhatsAppWorkspace from '~/components/Leaf/WhatsApp/Workspace';
 import { OAuthSuccess, OAuthError } from '~/components/OAuth';
 import FeatureAccess from '~/components/Leaf/FeatureAccess';
-import EmailPage from '~/components/Leaf/Email/Workspace';
-import AdminErrorLogs from '~/components/Admin/ErrorLogs';
-import OnlyOfficeWorkspace from './OnlyOfficeWorkspace';
 import RouteErrorBoundary from './RouteErrorBoundary';
 import MasterNewChatRoute from './MasterNewChatRoute';
-import FilesPage from '~/components/Leaf/Filex/Page';
-import { TasksWorkspace } from '~/components/Leaf';
 import AdminUsage from '~/components/Admin/Usage';
-import Notebook from '~/components/Leaf/Notebook';
-import Contacts from '~/components/Leaf/Contacts';
-import Workspace from '~/components/Workspace';
 import useLocalize from '~/hooks/useLocalize';
 import StartupLayout from './Layouts/Startup';
-import MarketplaceRoute from './Marketplace';
-import Todos from '~/components/Leaf/Todos';
 import LoginLayout from './Layouts/Login';
 import dashboardRoutes from './Dashboard';
 import AuthLayout from './Layouts/Auth';
 import ShareRoute from './ShareRoute';
 import FilexOpen from './FilexOpen';
 import Assistant from './Assistant';
-import Search from './Search';
 import Root from './Root';
 
 const loadInlinePromptsView = () =>
@@ -45,12 +33,62 @@ const loadInlinePromptsView = () =>
   }));
 
 const CalendarWorkspace = lazyWithRecovery(() => import('~/components/Leaf/Calendar/Workspace'));
-function CalendarLoading() {
+
+const AdminErrorLogs = lazyWithRecovery(() => import('~/components/Admin/ErrorLogs'));
+const Contacts = lazyWithRecovery(() => import('~/components/Leaf/Contacts'));
+const EmailPage = lazyWithRecovery(() => import('~/components/Leaf/Email/Workspace'));
+const FilesPage = lazyWithRecovery(() => import('~/components/Leaf/Filex/Page'));
+const MarketplaceRoutePage = lazyWithRecovery(() => import('./Marketplace'));
+const Notebook = lazyWithRecovery(() => import('~/components/Leaf/Notebook'));
+const OnlyOfficeWorkspace = lazyWithRecovery(() => import('./OnlyOfficeWorkspace'));
+const SearchPage = lazyWithRecovery(() => import('./Search'));
+const TasksWorkspace = lazyWithRecovery(() => import('~/components/Leaf/TasksWorkspace'));
+const Todos = lazyWithRecovery(() => import('~/components/Leaf/Todos'));
+const WhatsAppWorkspace = lazyWithRecovery(() => import('~/components/Leaf/WhatsApp/Workspace'));
+const WorkOrders = lazyWithRecovery(() => import('~/components/Leaf/WorkOrders'));
+const Workspace = lazyWithRecovery(() => import('~/components/Workspace'));
+const LegacyWorkOrderRedirect = lazyWithRecovery(() =>
+  import('~/components/Leaf/WorkOrders').then((module) => ({
+    default: module.LegacyWorkOrderRedirect,
+  })),
+);
+
+function RouteLoading() {
   const localize = useLocalize();
   return (
     <p role="status" className="p-4">
       {localize('com_ui_loading')}
     </p>
+  );
+}
+
+function renderLazyRoute(Component: ComponentType) {
+  return (
+    <Suspense fallback={<RouteLoading />}>
+      <Component />
+    </Suspense>
+  );
+}
+
+function renderLeafFeature(
+  Component: ComponentType,
+  permissionType: Parameters<typeof FeatureAccess>[0]['permissionType'],
+  leafOnly = false,
+) {
+  return (
+    <FeatureAccess permissionType={permissionType} leafOnly={leafOnly}>
+      {renderLazyRoute(Component)}
+    </FeatureAccess>
+  );
+}
+
+function LegacyTaskWorkOrderRoute() {
+  return (
+    <FeatureAccess permissionType={PermissionTypes.LEAF_TASKS} leafOnly>
+      <FeatureAccess permissionType={PermissionTypes.LEAF_WORK_ORDERS} leafOnly>
+        {renderLazyRoute(LegacyWorkOrderRedirect)}
+      </FeatureAccess>
+    </FeatureAccess>
   );
 }
 
@@ -165,7 +203,7 @@ export const router = createBrowserRouter(
             dashboardRoutes,
             {
               path: 'office-preview',
-              element: <OnlyOfficeWorkspace />,
+              element: renderLazyRoute(OnlyOfficeWorkspace),
               errorElement: <RouteErrorBoundary />,
             },
             {
@@ -179,7 +217,7 @@ export const router = createBrowserRouter(
               children: [
                 {
                   path: 'admin/errors',
-                  element: <AdminErrorLogs />,
+                  element: renderLazyRoute(AdminErrorLogs),
                 },
                 {
                   path: 'admin/usage',
@@ -210,7 +248,7 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'workspace',
-                  element: <Workspace />,
+                  element: renderLazyRoute(Workspace),
                 },
                 {
                   path: 'c/:conversationId',
@@ -218,88 +256,50 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'email',
-                  element: <EmailPage />,
+                  element: renderLazyRoute(EmailPage),
                 },
-                { path: 'files', element: <FilesPage /> },
+                { path: 'files', element: renderLazyRoute(FilesPage) },
                 {
                   path: 'tasks',
-                  element: (
-                    <FeatureAccess permissionType={PermissionTypes.LEAF_TASKS} leafOnly>
-                      <TasksWorkspace />
-                    </FeatureAccess>
-                  ),
+                  element: renderLeafFeature(TasksWorkspace, PermissionTypes.LEAF_TASKS, true),
                 },
                 {
                   path: 'work-orders',
-                  element: (
-                    <FeatureAccess permissionType={PermissionTypes.LEAF_WORK_ORDERS} leafOnly>
-                      <WorkOrders />
-                    </FeatureAccess>
-                  ),
+                  element: renderLeafFeature(WorkOrders, PermissionTypes.LEAF_WORK_ORDERS, true),
                 },
                 {
                   path: 'work-orders/:groupId/:workOrderId',
-                  element: (
-                    <FeatureAccess permissionType={PermissionTypes.LEAF_WORK_ORDERS} leafOnly>
-                      <WorkOrders />
-                    </FeatureAccess>
-                  ),
+                  element: renderLeafFeature(WorkOrders, PermissionTypes.LEAF_WORK_ORDERS, true),
                 },
                 {
                   path: 'todos',
-                  element: (
-                    <FeatureAccess permissionType={PermissionTypes.LEAF_TODOS}>
-                      <Todos />
-                    </FeatureAccess>
-                  ),
+                  element: renderLeafFeature(Todos, PermissionTypes.LEAF_TODOS),
                 },
                 {
                   path: 'notebook',
-                  element: (
-                    <FeatureAccess permissionType={PermissionTypes.LEAF_NOTEBOOK}>
-                      <Notebook />
-                    </FeatureAccess>
-                  ),
+                  element: renderLeafFeature(Notebook, PermissionTypes.LEAF_NOTEBOOK),
                 },
                 {
                   path: 'whatsapp',
-                  element: (
-                    <FeatureAccess permissionType={PermissionTypes.LEAF_WHATSAPP} leafOnly>
-                      <WhatsAppWorkspace />
-                    </FeatureAccess>
-                  ),
+                  element: renderLeafFeature(WhatsAppWorkspace, PermissionTypes.LEAF_WHATSAPP, true),
                 },
                 {
                   path: 'contacts',
-                  element: (
-                    <FeatureAccess permissionType={PermissionTypes.LEAF_CONTACTS} leafOnly>
-                      <Contacts />
-                    </FeatureAccess>
-                  ),
+                  element: renderLeafFeature(Contacts, PermissionTypes.LEAF_CONTACTS, true),
                 },
                 {
                   path: 'tasks/:groupId/work-orders/:workOrderId',
-                  element: (
-                    <FeatureAccess permissionType={PermissionTypes.LEAF_TASKS} leafOnly>
-                      <FeatureAccess permissionType={PermissionTypes.LEAF_WORK_ORDERS} leafOnly>
-                        <LegacyWorkOrderRedirect />
-                      </FeatureAccess>
-                    </FeatureAccess>
-                  ),
+                  element: <LegacyTaskWorkOrderRoute />,
                 },
                 {
                   path: 'tasks/:groupId/:taskId',
-                  element: (
-                    <FeatureAccess permissionType={PermissionTypes.LEAF_TASKS} leafOnly>
-                      <TasksWorkspace />
-                    </FeatureAccess>
-                  ),
+                  element: renderLeafFeature(TasksWorkspace, PermissionTypes.LEAF_TASKS, true),
                 },
                 {
                   path: 'calendar',
                   element: (
                     <FeatureAccess permissionType={PermissionTypes.LEAF_CALENDAR}>
-                      <Suspense fallback={<CalendarLoading />}>
+                      <Suspense fallback={<RouteLoading />}>
                         <CalendarWorkspace />
                       </Suspense>
                     </FeatureAccess>
@@ -307,7 +307,7 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'search',
-                  element: <Search />,
+                  element: renderLazyRoute(SearchPage),
                 },
                 {
                   path: 'prompts',
@@ -352,11 +352,11 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'agents',
-                  element: <MarketplaceRoute />,
+                  element: renderLazyRoute(MarketplaceRoutePage),
                 },
                 {
                   path: 'agents/:category',
-                  element: <MarketplaceRoute />,
+                  element: renderLazyRoute(MarketplaceRoutePage),
                 },
               ],
             },

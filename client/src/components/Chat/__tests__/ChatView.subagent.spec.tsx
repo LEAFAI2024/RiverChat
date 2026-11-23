@@ -58,7 +58,7 @@ jest.mock('~/Providers', () => {
   };
 });
 
-jest.mock('~/components/Leaf', () => ({ GroupSwitch: () => null, WorkPanel: () => null }));
+jest.mock('~/components/Leaf/GroupSwitch', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/data-provider', () => ({
   useProjectQuery: () => ({ data: undefined }),
 }));

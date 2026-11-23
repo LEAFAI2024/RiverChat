@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import { Button } from '@librechat/client';
 import type { SelectedReference, WorkReference } from './work';
 import { isSharedTaskReference, referenceKey, workTypeLabel } from './work';
 import { useWorkOrderDetail } from '~/data-provider/Leaf/workorders';
 import { useLeafSystemWorkTask } from '~/data-provider/Leaf/system';
+import { WorkOrderForm } from '~/components/Leaf/WorkOrders/lazy';
 import InteractionPanel from '~/components/InteractionPanel';
-import { WorkOrderForm } from '~/components/Leaf/WorkOrders';
 import { useLeafWorkTask } from '~/data-provider/Leaf/work';
 import TaskEditor from '~/components/Leaf/TaskEditor';
 import { displayReferenceName } from './work';
@@ -149,16 +149,18 @@ function RequestedWorkOrderEditor({
           </Button>
         </div>
       )}
-      <WorkOrderForm
-        key={`${reference.groupId}:${reference.id}`}
-        accountId={accountId}
-        groupId={reference.groupId}
-        order={order.data.order}
-        embedded
-        readOnly={!editing}
-        permitWriteAttempt
-        onDirtyChange={handleDirtyChange}
-      />
+      <Suspense fallback={<span role="status">{localize('com_ui_loading')}</span>}>
+        <WorkOrderForm
+          key={`${reference.groupId}:${reference.id}`}
+          accountId={accountId}
+          groupId={reference.groupId}
+          order={order.data.order}
+          embedded
+          readOnly={!editing}
+          permitWriteAttempt
+          onDirtyChange={handleDirtyChange}
+        />
+      </Suspense>
     </InteractionPanel>
   );
 }

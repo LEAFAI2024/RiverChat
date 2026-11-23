@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { Suspense, useLayoutEffect, useRef } from 'react';
 import { ArrowLeft, ExternalLink } from 'lucide-react';
 import { PermissionTypes } from 'librechat-data-provider';
 import { Button, OGDialogTitle as DialogTitle } from '@librechat/client';
@@ -9,8 +9,8 @@ import { useLeafSystemWorkTask } from '../../../../data-provider/Leaf/system';
 import { useLeafWorkTask } from '../../../../data-provider/Leaf/work';
 import { useAuthContext } from '../../../../hooks/AuthContext';
 import { useFeatureAccess } from '../../../Leaf/FeatureAccess';
+import { WorkOrderForm } from '../../../Leaf/WorkOrders/lazy';
 import { isSharedTaskReference } from '../../Selection/work';
-import { WorkOrderForm } from '../../../Leaf/WorkOrders';
 import useLocalize from '../../../../hooks/useLocalize';
 import TaskDetail from '../../../Leaf/TaskDetail';
 
@@ -153,13 +153,19 @@ function OrderPreview({ reference }: { reference: WorkReference }) {
   const order = useWorkOrderDetail(accountId, reference.groupId, reference.id);
   if (!order.isLoading && order.data && !order.isError)
     return (
-      <WorkOrderForm
-        accountId={accountId}
-        groupId={reference.groupId}
-        order={order.data.order}
-        embedded
-        readOnly
-      />
+      <Suspense
+        fallback={
+          <PreviewStatus loading={true} error={false} onRetry={() => void order.refetch()} />
+        }
+      >
+        <WorkOrderForm
+          accountId={accountId}
+          groupId={reference.groupId}
+          order={order.data.order}
+          embedded
+          readOnly
+        />
+      </Suspense>
     );
   return (
     <PreviewStatus

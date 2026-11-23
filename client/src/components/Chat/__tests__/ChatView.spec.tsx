@@ -152,6 +152,10 @@ jest.mock('~/components/Leaf', () => ({
     <header>{headerAction}</header>
   ),
 }));
+jest.mock('~/components/Leaf/GroupSwitch', () => ({
+  __esModule: true,
+  default: ({ headerAction }: { headerAction?: React.ReactNode }) => <header>{headerAction}</header>,
+}));
 jest.mock('../Assistant/Mobile', () => ({
   __esModule: true,
   default: (props: { isComposerFocused: boolean }) => {
