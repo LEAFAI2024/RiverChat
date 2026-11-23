@@ -22,6 +22,7 @@ import uuid
 
 NODE = "node:24.16.0-alpine"
 UV = "ghcr.io/astral-sh/uv:0.9.5-python3.12-alpine"
+GO = "golang:1.24.0-alpine"
 CAMERA_COMMIT = "abff23db9808726a920945cb1b1f651ff99daa7f"
 CAMERA_PATH = "client/src/components/Leaf/WhatsApp/ComposerControls.tsx"
 SHUTDOWN_PATH = "packages/api/src/app/shutdown.ts"
@@ -225,6 +226,8 @@ def main():
     parser.add_argument("--uv-digest", required=True, help="Pinned uv registry sha256 digest")
     parser.add_argument("--node-image-id", required=True, help="Expected local node image ID")
     parser.add_argument("--uv-image-id", required=True, help="Expected local uv image ID")
+    parser.add_argument("--go-digest", help="Pinned Go registry sha256 digest when the Go builder is used")
+    parser.add_argument("--go-image-id", help="Expected local Go image ID")
     parser.add_argument("--buildkit-image", help="Locally available BuildKit image pinned by digest")
     parser.add_argument("--receipt-dir", help="Directory for this run's build receipt")
     parser.add_argument("--max-seconds", type=int, default=1800)
@@ -247,20 +250,31 @@ def main():
     froms = re.findall(r"(?im)^\s*FROM\s+(\S+)", dockerfile)
     stages = re.findall(r"(?im)^\s*FROM\s+\S+\s+AS\s+(\S+)\s*$", dockerfile)
     externals = re.findall(r"(?im)^\s*COPY\s+--from=(\S+)", dockerfile)
-    if (froms != [NODE, "runtime-base", "runtime-base"] or
-            stages != ["runtime-base", "build", "runtime"] or externals != [UV, "build"]):
+    legacy = (froms == [NODE, "runtime-base", "runtime-base"] and
+              stages == ["runtime-base", "build", "runtime"] and externals == [UV, "build"])
+    with_go = (froms == [GO, NODE, "runtime-base", "runtime-base"] and
+               stages == ["openim-agent-receiver-build", "runtime-base", "build", "runtime"] and
+               externals == [UV, "build", "openim-agent-receiver-build"])
+    if not (legacy or with_go):
         raise ValueError("Dockerfile build inputs differ from the approved clean-base recipe")
+    if with_go and (not args.go_digest or not args.go_image_id):
+        raise ValueError("Go builder requires a pinned digest and expected image ID")
+    if legacy and (args.go_digest or args.go_image_id):
+        raise ValueError("Go image arguments do not match the legacy Dockerfile")
     camera = output(*git, "show", args.commit + ":" + CAMERA_PATH)
     required_camera = output(*git, "show", CAMERA_COMMIT + ":" + CAMERA_PATH)
     if camera_picker_source(camera) != camera_picker_source(required_camera):
         raise ValueError("candidate does not contain the currently deployed camera source")
     shutdown_sha256 = hashlib.sha256(output(*git, "show", args.commit + ":" + SHUTDOWN_PATH)).hexdigest()
-    for digest in (args.node_digest, args.uv_digest):
+    for digest in (args.node_digest, args.uv_digest, *([args.go_digest] if with_go else [])):
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             raise ValueError("base digest must be a full sha256 digest")
     pinned_node = NODE + "@" + args.node_digest
     pinned_uv = UV + "@" + args.uv_digest
-    for tag, expected in ((pinned_node, args.node_image_id), (pinned_uv, args.uv_image_id)):
+    inputs = [(pinned_node, args.node_image_id), (pinned_uv, args.uv_image_id)]
+    if with_go:
+        inputs.append((GO + "@" + args.go_digest, args.go_image_id))
+    for tag, expected in inputs:
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected):
             raise ValueError("base image ID must be a full sha256 ID")
         actual_id = output("docker", "image", "inspect", tag, "--format", "{{.Id}}").decode().strip()
@@ -284,6 +298,7 @@ def main():
     initial_vhdx, host_free, build_limit = measure_build_budget()
     receipt = {"schemaVersion": 1, "builderName": builder, "candidateTag": args.tag,
                "commit": args.commit, "shutdownSourceSha256": shutdown_sha256,
+               "buildInputs": [{"reference": tag, "imageId": image_id} for tag, image_id in inputs],
                "status": "failed", "cacheCleanup": "pending",
                "maxSeconds": args.max_seconds, "vhdxTargetBytes": VHDX_TARGET_BYTES,
                "initialVhdxBytes": initial_vhdx, "hostFreeBytesBefore": host_free,
@@ -415,6 +430,8 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
     # The release recipe is taken from the commit; only external image references
     # are replaced in the build stream with the already-checked immutable digests.
     pinned_dockerfile = dockerfile.replace("FROM " + NODE, "FROM " + pinned_node, 1)
+    if args.go_digest:
+        pinned_dockerfile = pinned_dockerfile.replace("FROM " + GO, "FROM " + GO + "@" + args.go_digest, 1)
     pinned_dockerfile = pinned_dockerfile.replace("--from=" + UV, "--from=" + pinned_uv, 1).encode()
     archive = None
     build = None
@@ -498,7 +515,10 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
                 exporter.join(timeout=10)
                 if exporter.is_alive():
                     raise RuntimeError('candidate export cleanup did not finish')
-    for tag, expected in ((pinned_node, args.node_image_id), (pinned_uv, args.uv_image_id)):
+    inputs = [(pinned_node, args.node_image_id), (pinned_uv, args.uv_image_id)]
+    if args.go_digest:
+        inputs.append((GO + "@" + args.go_digest, args.go_image_id))
+    for tag, expected in inputs:
         actual_id = output("docker", "image", "inspect", tag, "--format", "{{.Id}}").decode().strip()
         if actual_id != expected:
             raise RuntimeError("build input tag changed during build; candidate not approved: " + tag)

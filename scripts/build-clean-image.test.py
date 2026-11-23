@@ -96,7 +96,25 @@ class CandidateCleanupTests(unittest.TestCase):
 
 
 class BuildLifecycleTests(unittest.TestCase):
-    def run_case(self, failure=None, create_failure=None, orphan=False, container_failure=None, load_failure=None, bad_label=False, staged=True):
+    def test_go_builder_rejects_missing_pin_before_image_inspection(self):
+        dockerfile = (f'FROM {module.GO} AS openim-agent-receiver-build\n'
+                      f'FROM {module.NODE} AS runtime-base\nCOPY --from={module.UV} /a /b\n'
+                      'FROM runtime-base AS build\nFROM runtime-base AS runtime\n'
+                      'COPY --from=build /app /app\nCOPY --from=openim-agent-receiver-build /a /b\n')
+        def fake_output(*args):
+            if 'rev-parse' in args:
+                return SHA.encode()
+            if args[-1].endswith(':Dockerfile'):
+                return dockerfile.encode()
+            raise AssertionError('unexpected command: ' + repr(args))
+        argv = ['build', '--repo', '.', '--commit', SHA, '--tag', TAG,
+                '--node-digest', DIGEST, '--uv-digest', DIGEST,
+                '--node-image-id', IMAGE, '--uv-image-id', IMAGE]
+        with patch.object(sys, 'argv', argv), patch.object(module, 'output', side_effect=fake_output):
+            with self.assertRaisesRegex(ValueError, 'Go builder requires'):
+                module.main()
+
+    def run_case(self, failure=None, create_failure=None, orphan=False, container_failure=None, load_failure=None, bad_label=False, staged=True, with_go=False):
         calls = []
         builders = set()
         created = [False]
@@ -105,9 +123,11 @@ class BuildLifecycleTests(unittest.TestCase):
             if 'rev-parse' in args:
                 return SHA.encode()
             if 'show' in args and args[-1].endswith(':Dockerfile'):
-                return (f'FROM {module.NODE} AS runtime-base\nCOPY --from={module.UV} /a /b\n'
+                prefix = f'FROM {module.GO} AS openim-agent-receiver-build\n' if with_go else ''
+                suffix = 'COPY --from=openim-agent-receiver-build /a /b\n' if with_go else ''
+                return (prefix + f'FROM {module.NODE} AS runtime-base\nCOPY --from={module.UV} /a /b\n'
                         'FROM runtime-base AS build\nFROM runtime-base AS runtime\n'
-                        'COPY --from=build /app /app\n').encode()
+                        'COPY --from=build /app /app\n' + suffix).encode()
             if 'show' in args and args[-1].endswith(':' + module.CAMERA_PATH):
                 return CAMERA_SOURCE
             if 'show' in args:
@@ -161,6 +181,8 @@ class BuildLifecycleTests(unittest.TestCase):
                     '--receipt-dir', directory, '--build']
             if staged:
                 argv.append('--staged-export')
+            if with_go:
+                argv.extend(['--go-digest', DIGEST, '--go-image-id', IMAGE])
             with patch.object(sys, 'argv', argv), patch.object(module, 'output', side_effect=fake_output), \
                     patch.object(module, 'docker_output', side_effect=fake_docker), \
                     patch.object(module, 'measure_build_budget', return_value=(100, 40 * 1024**3, 200)), \
@@ -175,6 +197,9 @@ class BuildLifecycleTests(unittest.TestCase):
             receipts = list(Path(directory).glob('*.json'))
             self.assertEqual(len(receipts), 1)
             receipt = json.loads(receipts[0].read_text())
+            self.assertEqual(len(receipt['buildInputs']), 3 if with_go else 2)
+            if with_go:
+                self.assertIn({'reference': module.GO + '@' + DIGEST, 'imageId': IMAGE}, receipt['buildInputs'])
             self.assertEqual(receipt['shutdownSourceSha256'], hashlib.sha256(b'camera').hexdigest())
             if build_mock.called:
                 self.assertEqual(build_mock.call_args.args[-2], receipt['shutdownSourceSha256'])
@@ -211,6 +236,9 @@ class BuildLifecycleTests(unittest.TestCase):
 
     def test_success(self):
         self.run_case()
+
+    def test_go_builder_uses_pinned_input(self):
+        self.run_case(with_go=True)
 
     def test_direct_build_does_not_create_export_archive(self):
         self.run_case(staged=False)
