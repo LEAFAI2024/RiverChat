@@ -180,7 +180,10 @@ export function createFilexNativeHandlers(deps: FilexDependencies): {
                 .object({
                   path: pathValue,
                   item: pathValue,
-                  items: z.array(z.object({ path: pathValue }).strict()).min(1).max(100),
+                  items: z
+                    .array(z.object({ path: pathValue }).strict())
+                    .min(1)
+                    .max(100),
                 })
                 .strict()
                 .parse(req.body);
