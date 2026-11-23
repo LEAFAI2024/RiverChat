@@ -50,9 +50,67 @@ const hiddenSidebarIds = new Set(['skills', 'memories', 'bookmarks', 'mcp-builde
 
 function BrowserStatusIcon(props: LucideProps) {
   const browserState = useAtomValue(browserViewerStateAtom);
+  const location = useLocation();
+  const { user } = useAuthContext();
+  const routeConversation = location.pathname.match(/^\/c\/([^/]+)/)?.[1];
+  let conversationId = routeConversation;
+  if (conversationId) {
+    try {
+      conversationId = decodeURIComponent(conversationId);
+    } catch {
+      conversationId = undefined;
+    }
+  } else if (browserState?.conversationId && browserState.conversationId !== 'new') {
+    conversationId = browserState.conversationId;
+  }
+  const localStateIsVisible =
+    !!conversationId &&
+    browserState?.conversationId === conversationId &&
+    browserState.hidden !== true;
+  const serverStatus = useQuery({
+    queryKey: [QueryKeys.browserRunStatus, user?.id, conversationId],
+    queryFn: ({ signal }) => dataService.getBrowserRunStatus(conversationId!, signal),
+    enabled: !!conversationId && conversationId !== 'new',
+    refetchInterval: 3000,
+    retry: false,
+    staleTime: 0,
+  });
+  const localStatus =
+    browserState?.conversationId === conversationId
+      ? (browserState?.indicatorStatus ?? (browserState?.startOnOpen ? 'loading' : 'idle'))
+      : undefined;
   let status: BrowserViewerIndicatorStatus = 'idle';
-  if (browserState) {
-    status = browserState.indicatorStatus ?? (browserState.startOnOpen ? 'loading' : 'idle');
+  if (conversationId === 'new' || !conversationId) {
+    status = localStatus ?? 'idle';
+  } else if (serverStatus.data) {
+    const serverStatusToIndicator: Record<
+      (typeof serverStatus.data)['status'],
+      BrowserViewerIndicatorStatus
+    > = {
+      idle: 'idle',
+      connecting: 'connecting',
+      'session-open': 'session-open',
+      ending: 'ending',
+      error: 'error',
+      ended: 'ended',
+    };
+    status = serverStatusToIndicator[serverStatus.data.status];
+    const serverIsTerminal = status === 'ending' || status === 'error' || status === 'ended';
+    if (localStateIsVisible && localStatus && localStatus !== 'idle' && !serverIsTerminal) {
+      const serverConfirmsOpen = status === 'session-open';
+      const localConfirmsOpen = localStatus === 'connected' || localStatus === 'working';
+      const localReportsTerminalState =
+        localStatus === 'ending' || localStatus === 'error' || localStatus === 'ended';
+      if (!serverConfirmsOpen || localConfirmsOpen || localReportsTerminalState) {
+        // Viewer setup can lag behind an already-open Engine session. Keep the
+        // confirmed session state, but surface local errors and close progress.
+        status = localStatus;
+      }
+    }
+  } else if (serverStatus.isError) {
+    status = localStateIsVisible && localStatus ? localStatus : 'error';
+  } else if (serverStatus.isLoading && conversationId && conversationId !== 'new') {
+    status = localStatus ?? 'connecting';
   }
   const dotClass = getBrowserIndicatorDotClass(status);
 
@@ -64,7 +122,7 @@ function BrowserStatusIcon(props: LucideProps) {
     },
     createElement(Globe, { className: 'h-full w-full' }),
     createElement('span', {
-      className: `border-surface-primary absolute right-0 bottom-0 size-2.5 rounded-full border ring-1 ring-surface-primary ${dotClass}`,
+      className: `border-surface-primary absolute right-0 bottom-0 size-3 rounded-full border ring-1 ring-surface-primary ${dotClass}`,
     }),
   );
 }

@@ -18,7 +18,12 @@ const { resolveConfigServers } = require('./MCP');
 async function executeBrowserUiOperation(req, runId, signal, { url, close = false }) {
   const composition = req.app.locals.capabilityHubMCPComposition;
   const user = req.user;
-  const runtime = resolveBrowserUiRun({ runId, tenantId: user.tenantId, actorId: user.id });
+  const runtime = resolveBrowserUiRun({
+    runId,
+    tenantId: user.tenantId,
+    actorId: user.id,
+    allowClosing: close,
+  });
   const names = composition?.listBrowserServers?.(user.tenantId) ?? [];
   if (!runtime || names.length !== 1 || !composition.browserSchedulerOptions) {
     throw new Error('BROWSER_RUN_UNAVAILABLE');

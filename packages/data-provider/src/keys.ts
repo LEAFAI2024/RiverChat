@@ -1,5 +1,6 @@
 export enum QueryKeys {
   browserViewer = 'browserViewer',
+  browserRunStatus = 'browserRunStatus',
   leafPrivateEmailSearch = 'leafPrivateEmailSearch',
   leafRcAccounts = 'leafRcAccounts',
   leafRcEnsure = 'leafRcEnsure',

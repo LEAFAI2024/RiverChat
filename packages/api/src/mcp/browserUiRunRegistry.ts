@@ -13,6 +13,7 @@ type BrowserUiRun = {
   actorId: string;
   conversationId?: string;
   bound: boolean;
+  closeStatus?: 'ending' | 'error';
   leaseExpiresAt: string;
   policyRevision: string;
   controller: AbortController;
@@ -44,12 +45,16 @@ const pendingConversationBindings = new Map<
   string,
   { conversationId: string; result: Promise<boolean> }
 >();
-const closedReceipts = new Map<string, { tenantId: string; actorId: string; expiresAt: number }>();
+const closedReceipts = new Map<
+  string,
+  { tenantId: string; actorId: string; conversationId?: string; expiresAt: number }
+>();
 const failedCleanups = new Map<
   string,
   {
     tenantId: string;
     actorId: string;
+    conversationId?: string;
     expiresAt: number;
     runtime: CapabilityHubMCPRuntime;
     reason: 'revoked' | 'lease_expired';
@@ -58,8 +63,14 @@ const failedCleanups = new Map<
 >();
 const pendingCleanups = new Map<
   string,
-  { tenantId: string; actorId: string; result: Promise<void> }
+  {
+    tenantId: string;
+    actorId: string;
+    conversationId?: string;
+    result: Promise<void>;
+  }
 >();
+const startingScopes = new Map<string, BrowserUiRunScope>();
 const CLOSED_RECEIPT_MS = 60 * 60_000;
 function pruneClosedReceipts() {
   for (const [id, receipt] of closedReceipts) {
@@ -76,11 +87,25 @@ function rememberVerifiedClose(run: BrowserUiRun): void {
   closedReceipts.set(run.runtime.runId, {
     tenantId: run.tenantId,
     actorId: run.actorId,
+    conversationId: run.conversationId,
     expiresAt: Date.now() + CLOSED_RECEIPT_MS,
   });
 }
 const scopeKey = ({ tenantId, actorId, conversationId }: BrowserUiRunScope) =>
   JSON.stringify([tenantId, actorId, conversationId ?? null]);
+
+function trackBrowserUiRunStart(input: BeginInput): () => void {
+  const scope: BrowserUiRunScope = {
+    tenantId: input.tenantId,
+    actorId: input.actorId,
+    conversationId: input.conversationId,
+  };
+  const key = scopeKey(scope);
+  startingScopes.set(key, scope);
+  return () => {
+    if (startingScopes.get(key) === scope) startingScopes.delete(key);
+  };
+}
 
 /** Resolve only the authenticated conversation's bound opening; never select another run. */
 export function findBoundBrowserUiRun(input: {
@@ -152,7 +177,12 @@ function expireIn(
     }
     rememberVerifiedClose(run);
   })();
-  pendingCleanups.set(run.runtime.runId, { tenantId: run.tenantId, actorId: run.actorId, result });
+  pendingCleanups.set(run.runtime.runId, {
+    tenantId: run.tenantId,
+    actorId: run.actorId,
+    conversationId: run.conversationId,
+    result,
+  });
   void result
     .catch((error: unknown) => {
       pruneClosedReceipts();
@@ -160,6 +190,7 @@ function expireIn(
       failedCleanups.set(run.runtime.runId, {
         tenantId: run.tenantId,
         actorId: run.actorId,
+        conversationId: run.conversationId,
         expiresAt: Date.now() + CLOSED_RECEIPT_MS,
         runtime: run.runtime,
         reason,
@@ -199,10 +230,16 @@ export function waitForBrowserUiCleanup(input: {
         closedReceipts.set(input.runId, {
           tenantId: input.tenantId,
           actorId: input.actorId,
+          conversationId: failed.conversationId,
           expiresAt: Date.now() + CLOSED_RECEIPT_MS,
         });
       });
-    pendingCleanups.set(input.runId, { tenantId: input.tenantId, actorId: input.actorId, result });
+    pendingCleanups.set(input.runId, {
+      tenantId: input.tenantId,
+      actorId: input.actorId,
+      conversationId: failed.conversationId,
+      result,
+    });
     void result
       .finally(() => {
         if (pendingCleanups.get(input.runId)?.result === result)
@@ -232,18 +269,28 @@ type BeginInput = {
 /** Browser creation belongs to the authenticated scope, including while the first Viewer is gone. */
 export function beginBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceipt> {
   input.signal.throwIfAborted();
-  if (!input.initialize && !input.bindToConversation) return createBrowserUiRun(input);
   const key = scopeKey(input);
   if (reservedConversationScopes.has(key)) throw new Error('BROWSER_RUN_UNAVAILABLE');
-  for (const run of runs.values()) {
-    if (
-      run.bound &&
-      scopeKey(run) === key &&
-      (Date.parse(run.leaseExpiresAt) <= Date.now() || run.runtime.hasClosedBrowserSession())
-    ) {
+  const cleanupMatchesScope = (entry: BrowserUiRunScope) => scopeKey(entry) === key;
+  if ([...pendingCleanups.values(), ...failedCleanups.values()].some(cleanupMatchesScope)) {
+    throw new Error('BROWSER_RUN_ENDING');
+  }
+  if (!input.initialize && !input.bindToConversation) {
+    if ([...runs.values()].some((run) => scopeKey(run) === key && run.closeStatus === 'ending'))
+      throw new Error('BROWSER_RUN_ENDING');
+    return createBrowserUiRun(input);
+  }
+  const currentRuns = [...runs.values()].filter((run) => run.bound && scopeKey(run) === key);
+  if (currentRuns.some((run) => run.closeStatus === 'ending'))
+    throw new Error('BROWSER_RUN_ENDING');
+  let retiredRun = false;
+  for (const run of currentRuns) {
+    if (Date.parse(run.leaseExpiresAt) <= Date.now() || run.runtime.hasClosedBrowserSession()) {
       expireIn(run, 'revoked', run.createCleanupSignal);
+      retiredRun = true;
     }
   }
+  if (retiredRun) throw new Error('BROWSER_RUN_ENDING');
   const current = [...runs.values()].find((run) => run.bound && scopeKey(run) === key);
   if (current) input.onRunAllocated?.(current.runtime.runId);
   if (input.onRunAllocated && !current) {
@@ -280,78 +327,87 @@ async function createBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
     ...(input.conversationId && { conversationId: input.conversationId }),
   };
   const controller = new AbortController();
-  const decision = await composition.port.beginRun(request, { signal: controller.signal });
-  if (decision.decision !== 'allow') throw new Error(decision.code);
-  const expiry = Date.parse(decision.leaseExpiresAt);
-  if (
-    decision.source !== 'browser_ui' ||
-    !decision.runId.trim() ||
-    !decision.policyRevision.trim() ||
-    !Number.isFinite(expiry) ||
-    expiry <= Date.now()
-  ) {
-    throw new Error('CAPABILITY_AUTHORITY_UNAVAILABLE');
-  }
-  if (runs.has(decision.runId)) throw new Error('CAPABILITY_CONTEXT_REQUIRED');
-  const runtime = createCapabilityHubMCPRuntime({
-    port: composition.port,
-    resolveSourceRevision: composition.resolveSourceRevision,
-    requestId: input.requestId,
-    tenantId: input.tenantId,
-    actorId: input.actorId,
-    actorKind: 'user',
-    runId: decision.runId,
-    source: 'browser_ui',
-    conversationId: input.conversationId,
-    signal: controller.signal,
-    deadlineAt: decision.leaseExpiresAt,
-  });
-  if (!runtime) throw new Error('CAPABILITY_AUTHORITY_UNAVAILABLE');
-  const delay = Math.min(expiry - Date.now(), 2_147_000_000);
-  const run = {
-    runtime,
-    tenantId: input.tenantId,
-    actorId: input.actorId,
-    conversationId: input.conversationId,
-    bound: Boolean(input.initialize || input.bindToConversation),
-    leaseExpiresAt: decision.leaseExpiresAt,
-    policyRevision: decision.policyRevision,
-    controller,
-    createCleanupSignal: composition.createCleanupSignal,
-    timer: setTimeout(() => expireIn(run, 'lease_expired', composition.createCleanupSignal), delay),
-    unregisterViewer: () => undefined,
-  } as BrowserUiRun;
-  run.unregisterViewer = registerBrowserViewerRuntime(runtime, controller.signal);
-  runs.set(runtime.runId, run);
-  if (run.bound) {
-    const listeners = allocationListeners.get(scopeKey(run));
-    allocationListeners.delete(scopeKey(run));
-    for (const listener of listeners ?? []) listener(runtime.runId);
-  } else {
-    input.onRunAllocated?.(runtime.runId);
-  }
-  if (composition.reauthorizeBrowserOwner) {
-    const authorizeOwner = composition.reauthorizeBrowserOwner;
-    runtime.observeBrowserSessionOpened(() => {
-      if (runs.get(runtime.runId) !== run || run.controller.signal.aborted) return;
-      const session = runtime.getActiveViewerSession();
-      const policy = session && runtime.getBrowserRenewalPolicy(session.sourceRef);
-      if (!session || !policy) return;
-      activateBrowserUiRenewal({
-        runId: runtime.runId,
-        tenantId: run.tenantId,
-        actorId: run.actorId,
-        ...policy,
-        reauthorize: async (signal, conversationId) => {
-          signal.throwIfAborted();
-          const allowed = await authorizeOwner(run.actorId, run.tenantId, conversationId);
-          signal.throwIfAborted();
-          return allowed;
-        },
-      });
+  const untrackStart = trackBrowserUiRunStart(input);
+  try {
+    const decision = await composition.port.beginRun(request, { signal: controller.signal });
+    if (decision.decision !== 'allow') throw new Error(decision.code);
+    const expiry = Date.parse(decision.leaseExpiresAt);
+    if (
+      decision.source !== 'browser_ui' ||
+      !decision.runId.trim() ||
+      !decision.policyRevision.trim() ||
+      !Number.isFinite(expiry) ||
+      expiry <= Date.now()
+    ) {
+      throw new Error('CAPABILITY_AUTHORITY_UNAVAILABLE');
+    }
+    if (runs.has(decision.runId)) throw new Error('CAPABILITY_CONTEXT_REQUIRED');
+    const runtime = createCapabilityHubMCPRuntime({
+      port: composition.port,
+      resolveSourceRevision: composition.resolveSourceRevision,
+      requestId: input.requestId,
+      tenantId: input.tenantId,
+      actorId: input.actorId,
+      actorKind: 'user',
+      runId: decision.runId,
+      source: 'browser_ui',
+      conversationId: input.conversationId,
+      signal: controller.signal,
+      deadlineAt: decision.leaseExpiresAt,
     });
+    if (!runtime) throw new Error('CAPABILITY_AUTHORITY_UNAVAILABLE');
+    const delay = Math.min(expiry - Date.now(), 2_147_000_000);
+    const run = {
+      runtime,
+      tenantId: input.tenantId,
+      actorId: input.actorId,
+      conversationId: input.conversationId,
+      bound: Boolean(input.initialize || input.bindToConversation),
+      leaseExpiresAt: decision.leaseExpiresAt,
+      policyRevision: decision.policyRevision,
+      controller,
+      createCleanupSignal: composition.createCleanupSignal,
+      timer: setTimeout(
+        () => expireIn(run, 'lease_expired', composition.createCleanupSignal),
+        delay,
+      ),
+      unregisterViewer: () => undefined,
+    } as BrowserUiRun;
+    run.unregisterViewer = registerBrowserViewerRuntime(runtime, controller.signal);
+    runs.set(runtime.runId, run);
+    untrackStart();
+    if (run.bound) {
+      const listeners = allocationListeners.get(scopeKey(run));
+      allocationListeners.delete(scopeKey(run));
+      for (const listener of listeners ?? []) listener(runtime.runId);
+    } else {
+      input.onRunAllocated?.(runtime.runId);
+    }
+    if (composition.reauthorizeBrowserOwner) {
+      const authorizeOwner = composition.reauthorizeBrowserOwner;
+      runtime.observeBrowserSessionOpened(() => {
+        if (runs.get(runtime.runId) !== run || run.controller.signal.aborted) return;
+        const session = runtime.getActiveViewerSession();
+        const policy = session && runtime.getBrowserRenewalPolicy(session.sourceRef);
+        if (!session || !policy) return;
+        activateBrowserUiRenewal({
+          runId: runtime.runId,
+          tenantId: run.tenantId,
+          actorId: run.actorId,
+          ...policy,
+          reauthorize: async (signal, conversationId) => {
+            signal.throwIfAborted();
+            const allowed = await authorizeOwner(run.actorId, run.tenantId, conversationId);
+            signal.throwIfAborted();
+            return allowed;
+          },
+        });
+      });
+    }
+    return initializeBrowserUiRun(run, input.initialize);
+  } finally {
+    untrackStart();
   }
-  return initializeBrowserUiRun(run, input.initialize);
 }
 
 async function initializeBrowserUiRun(run: BrowserUiRun, initialize: BeginInput['initialize']) {
@@ -379,16 +435,128 @@ export function resolveBrowserUiRun(input: {
   tenantId: string;
   actorId: string;
   conversationId?: string;
+  allowClosing?: boolean;
 }): CapabilityHubMCPRuntime | undefined {
   const run = runs.get(input.runId);
   if (!run) return undefined;
+  if (run.tenantId !== input.tenantId || run.actorId !== input.actorId) return undefined;
+  if (input.conversationId && run.conversationId !== input.conversationId) return undefined;
+  if (run.closeStatus === 'ending') return input.allowClosing ? run.runtime : undefined;
   if (Date.parse(run.leaseExpiresAt) <= Date.now()) {
     expireIn(run, 'lease_expired', run.createCleanupSignal);
     return undefined;
   }
-  if (run.tenantId !== input.tenantId || run.actorId !== input.actorId) return undefined;
-  if (input.conversationId && run.conversationId !== input.conversationId) return undefined;
   return run.runtime;
+}
+
+/** Status derived from the server-owned run, not from a stale Browser panel atom. */
+export function getBoundBrowserUiRunStatus(input: {
+  tenantId: string;
+  actorId: string;
+  conversationId?: string;
+}): 'idle' | 'connecting' | 'session-open' | 'ending' | 'error' | 'ended' {
+  if (input.conversationId) {
+    return getBrowserUiConversationStatus({
+      tenantId: input.tenantId,
+      actorId: input.actorId,
+      conversationId: input.conversationId,
+    });
+  }
+  const runId = findBoundBrowserUiRun(input);
+  if (!runId) return 'idle';
+  const run = runs.get(runId);
+  if (!run) return 'idle';
+  if (run.closeStatus === 'ending' && !run.runtime.hasClosedBrowserSession()) return 'ending';
+  if (run.runtime.hasClosedBrowserSession()) {
+    expireIn(run, 'revoked', run.createCleanupSignal);
+    return 'ending';
+  }
+  if (run.closeStatus) return run.closeStatus;
+  return run.runtime.getActiveViewerSession() ? 'session-open' : 'connecting';
+}
+
+/** The authenticated conversation's lifecycle, including starts and verified cleanup. */
+export function getBrowserUiConversationStatus(input: {
+  tenantId: string;
+  actorId: string;
+  conversationId: string;
+}): 'idle' | 'connecting' | 'session-open' | 'ending' | 'error' | 'ended' {
+  pruneClosedReceipts();
+  for (const run of runs.values()) {
+    if (
+      !run.bound ||
+      run.tenantId !== input.tenantId ||
+      run.actorId !== input.actorId ||
+      run.conversationId !== input.conversationId
+    )
+      continue;
+    if (run.closeStatus === 'ending' && !run.runtime.hasClosedBrowserSession()) return 'ending';
+    if (run.runtime.hasClosedBrowserSession()) {
+      expireIn(run, 'revoked', run.createCleanupSignal);
+      return 'ending';
+    }
+    if (Date.parse(run.leaseExpiresAt) <= Date.now()) {
+      expireIn(run, 'lease_expired', run.createCleanupSignal);
+      return 'ending';
+    }
+    if (run.runtime.hasClosedBrowserSession()) {
+      expireIn(run, 'revoked', run.createCleanupSignal);
+      return 'ending';
+    }
+    if (run.closeStatus) return run.closeStatus;
+    return run.runtime.getActiveViewerSession() ? 'session-open' : 'connecting';
+  }
+  const matchesConversation = (scope: {
+    tenantId: string;
+    actorId: string;
+    conversationId?: string;
+  }) =>
+    scope.tenantId === input.tenantId &&
+    scope.actorId === input.actorId &&
+    scope.conversationId === input.conversationId;
+  if ([...startingScopes.values()].some(matchesConversation)) return 'connecting';
+  if ([...failedCleanups.values()].some(matchesConversation)) return 'error';
+  if ([...closedReceipts.values()].some(matchesConversation)) return 'ended';
+  if ([...pendingCleanups.values()].some(matchesConversation)) return 'ending';
+  return 'idle';
+}
+
+/** Track an explicit owner close request until the server verifies completion. */
+export function setBrowserUiRunCloseStatus(input: {
+  runId: string;
+  tenantId: string;
+  actorId: string;
+  status: 'ending' | 'error';
+}): boolean {
+  const run = runs.get(input.runId);
+  if (!run || run.tenantId !== input.tenantId || run.actorId !== input.actorId) return false;
+  run.closeStatus = input.status;
+  clearTimeout(run.timer);
+  if (input.status === 'error') {
+    run.timer = setTimeout(
+      () => expireIn(run, 'lease_expired', run.createCleanupSignal),
+      Math.max(0, Math.min(Date.parse(run.leaseExpiresAt) - Date.now(), 2_147_000_000)),
+    );
+  }
+  return true;
+}
+
+/** Clear a prior close failure only after a later Browser operation succeeds. */
+export function clearBrowserUiRunCloseError(input: {
+  runId: string;
+  tenantId: string;
+  actorId: string;
+}): boolean {
+  const run = runs.get(input.runId);
+  if (
+    !run ||
+    run.tenantId !== input.tenantId ||
+    run.actorId !== input.actorId ||
+    run.closeStatus !== 'error'
+  )
+    return false;
+  run.closeStatus = undefined;
+  return true;
 }
 
 /** Only call after freshly checking conversation ownership for the authenticated actor. */
@@ -616,7 +784,7 @@ export function closeBrowserUiRun(input: {
   tenantId: string;
   actorId: string;
 }): boolean {
-  const runtime = resolveBrowserUiRun(input);
+  const runtime = resolveBrowserUiRun({ ...input, allowClosing: true });
   if (!runtime) {
     pruneClosedReceipts();
     const receipt = closedReceipts.get(input.runId);

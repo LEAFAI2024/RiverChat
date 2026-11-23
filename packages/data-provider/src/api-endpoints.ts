@@ -1,6 +1,6 @@
+import type { AdminBrowserPayloadUsageQuery, AdminUsageQuery } from './adminUsage';
 import type { AdminErrorLogQuery } from './adminErrorLogs';
 import type { StartupConfigContext } from './config';
-import type { AdminBrowserPayloadUsageQuery, AdminUsageQuery } from './adminUsage';
 import type { AssistantsEndpoint } from './schemas';
 import { ResourceType } from './accessPermissions';
 import * as q from './types/queries';
@@ -544,6 +544,8 @@ export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
 export const browserViewer = () => `${BASE_URL}/api/agents/chat/browser-viewer`;
 export const browserRun = (runId?: string) =>
   `${BASE_URL}/api/agents/chat/browser/run${runId ? `/${encodeURIComponent(runId)}` : ''}`;
+export const browserRunStatus = (conversationId: string) =>
+  `${BASE_URL}/api/agents/chat/browser/run/status/${encodeURIComponent(conversationId)}`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;
 export const agentQueuedTurns = (protocolVersion?: 2) =>

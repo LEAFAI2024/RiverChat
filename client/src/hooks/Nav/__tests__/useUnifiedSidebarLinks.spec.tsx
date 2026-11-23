@@ -4,6 +4,7 @@ import { Folder, NotebookPen } from 'lucide-react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
 import { cleanup, render, renderHook as renderTestHook, waitFor } from '@testing-library/react';
+import type { ComponentType } from 'react';
 import type { NavLink } from '~/common';
 import {
   browserViewerConversationAtom,
@@ -107,6 +108,35 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
+});
+
+it('uses the server session state to show a green Browser dot while its panel is hidden', async () => {
+  mockPathname = '/c/conversation-1';
+  jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
+    viewerUrl: 'http://browser.test/viewer',
+  });
+  jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  await waitFor(() =>
+    expect(result.current.find((link) => link.id === 'browser-viewer')).toBeDefined(),
+  );
+
+  const BrowserIcon = result.current.find((link) => link.id === 'browser-viewer')
+    ?.icon as ComponentType;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { container } = render(createElement(BrowserIcon), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+
+  await waitFor(() => {
+    expect(container.querySelector('span > span')).toHaveClass('bg-status-success-strong');
+  });
+  expect(dataService.getBrowserRunStatus).toHaveBeenCalledWith(
+    'conversation-1',
+    expect.any(AbortSignal),
+  );
 });
 
 it('keeps the same run hidden when leaving chat and returning', () => {
@@ -296,7 +326,7 @@ it('opens Browser beside the current River Chat without navigating away', async 
 
 it.each([
   { status: 'connected' as const, dotClass: 'bg-status-success-strong' },
-  { status: 'ended' as const, dotClass: 'bg-status-warning-strong' },
+  { status: 'ended' as const, dotClass: 'bg-text-primary' },
   { status: 'error' as const, dotClass: 'bg-status-warning-strong' },
 ])('shows the hidden Browser $status state in the sidebar icon', async ({ status, dotClass }) => {
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
@@ -315,9 +345,112 @@ it.each([
 
   const browserIcon = result.current.find(({ id }) => id === 'browser-viewer')?.icon;
   if (!browserIcon) throw new Error('Browser sidebar link is unavailable');
-  const { container } = render(createElement(browserIcon));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { container } = render(createElement(browserIcon), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
 
   expect(container.querySelector('.rounded-full')).toHaveClass(dotClass);
+  browserStore.set(browserViewerStateAtom, null);
+});
+
+it.each([
+  { status: 'connected' as const, dotClass: 'bg-status-success-strong' },
+  { status: 'error' as const, dotClass: 'bg-status-warning-strong' },
+])(
+  'uses the visible Browser panel $status state when the server is still connecting',
+  async ({ status, dotClass }) => {
+    jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
+      viewerUrl: 'http://127.0.0.1:8325/viewer',
+    });
+    jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'connecting' });
+    mockPathname = '/c/conversation-1';
+    const browserStore = getDefaultStore();
+    browserStore.set(browserViewerStateAtom, {
+      conversationId: 'conversation-1',
+      indicatorStatus: status,
+    });
+
+    const { result } = renderHook(() => useUnifiedSidebarLinks());
+    await waitFor(() =>
+      expect(result.current.some(({ id }) => id === 'browser-viewer')).toBe(true),
+    );
+
+    const browserIcon = result.current.find(({ id }) => id === 'browser-viewer')?.icon;
+    if (!browserIcon) throw new Error('Browser sidebar link is unavailable');
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(createElement(browserIcon), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => {
+      expect(container.querySelector('.rounded-full')).toHaveClass(dotClass);
+    });
+    browserStore.set(browserViewerStateAtom, null);
+  },
+);
+
+it('keeps the Browser dot green when the session is open but the visible viewer is still connecting', async () => {
+  jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
+    viewerUrl: 'http://127.0.0.1:8325/viewer',
+  });
+  jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
+  mockPathname = '/c/conversation-1';
+  const browserStore = getDefaultStore();
+  browserStore.set(browserViewerStateAtom, {
+    conversationId: 'conversation-1',
+    indicatorStatus: 'connecting',
+  });
+
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  await waitFor(() => expect(result.current.some(({ id }) => id === 'browser-viewer')).toBe(true));
+
+  const browserIcon = result.current.find(({ id }) => id === 'browser-viewer')?.icon;
+  if (!browserIcon) throw new Error('Browser sidebar link is unavailable');
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { container } = render(createElement(browserIcon), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+
+  await waitFor(() => {
+    expect(container.querySelector('.rounded-full')).toHaveClass('bg-status-success-strong');
+  });
+  browserStore.set(browserViewerStateAtom, null);
+});
+
+it('keeps a visible confirmed Browser state during a failed status poll', async () => {
+  jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
+    viewerUrl: 'http://127.0.0.1:8325/viewer',
+  });
+  jest.spyOn(dataService, 'getBrowserRunStatus').mockRejectedValue(new Error('status unavailable'));
+  mockPathname = '/c/conversation-1';
+  const browserStore = getDefaultStore();
+  browserStore.set(browserViewerStateAtom, {
+    conversationId: 'conversation-1',
+    indicatorStatus: 'connected',
+  });
+
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  await waitFor(() => expect(result.current.some(({ id }) => id === 'browser-viewer')).toBe(true));
+
+  const browserIcon = result.current.find(({ id }) => id === 'browser-viewer')?.icon;
+  if (!browserIcon) throw new Error('Browser sidebar link is unavailable');
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { container } = render(createElement(browserIcon), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+
+  await waitFor(() => {
+    expect(container.querySelector('.rounded-full')).toHaveClass('bg-status-success-strong');
+  });
   browserStore.set(browserViewerStateAtom, null);
 });
 

@@ -6,6 +6,7 @@ import type { ServerRequest } from '~/types';
 import {
   activateBrowserUiRenewal,
   browserUiRunNeedsRenewal,
+  clearBrowserUiRunCloseError,
   retireBrowserUiRunFromViewer,
   renewBrowserUiRun,
   resolveBrowserUiRun,
@@ -92,11 +93,14 @@ export function createBrowserUiViewerHandler(dependencies: {
       const tenantId = req.user.tenantId;
       const reauthorize = async (signal: AbortSignal, conversationId?: string) => {
         signal.throwIfAborted();
+        const currentRole = req.user?.role ? await dependencies.getRoleByName(req.user.role) : null;
+        const roleStillAllowsBrowser =
+          currentRole?.permissions?.[PermissionTypes.BROWSER]?.[Permissions.USE] === true;
         const permitted = dependencies.reauthorizeOwner
           ? await dependencies.reauthorizeOwner(actorId, tenantId, conversationId)
           : false;
         signal.throwIfAborted();
-        return permitted;
+        return roleStillAllowsBrowser && permitted;
       };
       const renewalOptions = {
         ...scope,
@@ -121,6 +125,7 @@ export function createBrowserUiViewerHandler(dependencies: {
         user: { id: req.user.id, tenantId: req.user.tenantId },
         signal: controller.signal,
       });
+      clearBrowserUiRunCloseError(scope);
       if (dependencies.reauthorizeOwner) activateBrowserUiRenewal(renewalOptions);
       if (!controller.signal.aborted) res.json(result);
     } catch (error) {

@@ -8,6 +8,7 @@ export type BrowserViewerIndicatorStatus =
   | 'loading'
   | 'connecting'
   | 'connected'
+  | 'session-open'
   | 'working'
   | 'ending'
   | 'error'

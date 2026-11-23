@@ -4,9 +4,12 @@ import {
   activateBrowserUiRenewal,
   bindBrowserUiRunConversation,
   closeBrowserUiRun,
+  clearBrowserUiRunCloseError,
   findBoundBrowserUiRun,
+  getBrowserUiConversationStatus,
   resolveBrowserUiRun,
   renewBrowserUiRun,
+  setBrowserUiRunCloseStatus,
   waitForBrowserUiCleanup,
 } from './browserUiRunRegistry';
 
@@ -32,6 +35,204 @@ const mockRenewLease = jest.fn();
 jest.mock('./viewerClient', () => ({
   createBrowserViewerClient: () => ({ renewLease: mockRenewLease }),
 }));
+
+it('reports the server-owned Browser lifecycle for a conversation', async () => {
+  const owner = {
+    tenantId: 'status-tenant',
+    actorId: 'status-user',
+    conversationId: 'status-chat',
+  };
+  const composition = {
+    port: {
+      beginRun: jest.fn().mockResolvedValue({
+        decision: 'allow',
+        source: 'browser_ui',
+        runId: 'status-run',
+        policyRevision: 'policy',
+        leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      }),
+    },
+    createCleanupSignal: () => new AbortController().signal,
+  } as unknown as CapabilityHubMCPComposition;
+  try {
+    expect(getBrowserUiConversationStatus(owner)).toBe('idle');
+    await beginBrowserUiRun({
+      ...owner,
+      composition,
+      requestId: 'status-request',
+      signal: new AbortController().signal,
+      bindToConversation: true,
+    });
+    expect(getBrowserUiConversationStatus(owner)).toBe('session-open');
+    expect(setBrowserUiRunCloseStatus({ runId: 'status-run', ...owner, status: 'ending' })).toBe(
+      true,
+    );
+    expect(getBrowserUiConversationStatus(owner)).toBe('ending');
+    expect(setBrowserUiRunCloseStatus({ runId: 'status-run', ...owner, status: 'error' })).toBe(
+      true,
+    );
+    expect(getBrowserUiConversationStatus(owner)).toBe('error');
+    expect(clearBrowserUiRunCloseError({ runId: 'status-run', ...owner })).toBe(true);
+    expect(getBrowserUiConversationStatus(owner)).toBe('session-open');
+    setBrowserUiRunCloseStatus({ runId: 'status-run', ...owner, status: 'ending' });
+    expect(resolveBrowserUiRun({ ...owner, runId: 'status-run' })).toBeUndefined();
+    await expect(
+      Promise.resolve().then(() =>
+        beginBrowserUiRun({
+          ...owner,
+          composition,
+          requestId: 'status-reopen',
+          signal: new AbortController().signal,
+          bindToConversation: true,
+        }),
+      ),
+    ).rejects.toThrow('BROWSER_RUN_ENDING');
+    const runtime = resolveBrowserUiRun({ ...owner, runId: 'status-run', allowClosing: true })!;
+    (runtime.hasClosedBrowserSession as jest.Mock).mockReturnValue(true);
+    await expect(
+      Promise.resolve().then(() =>
+        beginBrowserUiRun({
+          ...owner,
+          composition,
+          requestId: 'status-reopen-after-engine-close',
+          signal: new AbortController().signal,
+          bindToConversation: true,
+        }),
+      ),
+    ).rejects.toThrow('BROWSER_RUN_ENDING');
+    expect(getBrowserUiConversationStatus(owner)).toBe('ending');
+    const cleanup = waitForBrowserUiCleanup({
+      runId: 'status-run',
+      tenantId: owner.tenantId,
+      actorId: owner.actorId,
+    });
+    await cleanup;
+    expect(getBrowserUiConversationStatus(owner)).toBe('ended');
+  } finally {
+    closeBrowserUiRun({ ...owner, runId: 'status-run' });
+  }
+});
+
+it('keeps an explicit close available after its run lease expires', async () => {
+  jest.useFakeTimers();
+  const owner = {
+    tenantId: 'closing-tenant',
+    actorId: 'closing-user',
+    conversationId: 'closing-chat',
+  };
+  const composition = {
+    port: {
+      beginRun: jest.fn().mockResolvedValue({
+        decision: 'allow',
+        source: 'browser_ui',
+        runId: 'closing-run',
+        policyRevision: 'policy',
+        leaseExpiresAt: new Date(Date.now() + 1000).toISOString(),
+      }),
+    },
+    createCleanupSignal: () => new AbortController().signal,
+  } as unknown as CapabilityHubMCPComposition;
+  try {
+    await beginBrowserUiRun({
+      ...owner,
+      composition,
+      requestId: 'closing-request',
+      signal: new AbortController().signal,
+      bindToConversation: true,
+    });
+    setBrowserUiRunCloseStatus({ runId: 'closing-run', ...owner, status: 'ending' });
+    jest.advanceTimersByTime(1500);
+
+    expect(getBrowserUiConversationStatus(owner)).toBe('ending');
+    expect(resolveBrowserUiRun({ ...owner, runId: 'closing-run' })).toBeUndefined();
+    expect(
+      resolveBrowserUiRun({ ...owner, runId: 'closing-run', allowClosing: true }),
+    ).toBeDefined();
+
+    closeBrowserUiRun({ ...owner, runId: 'closing-run' });
+    await waitForBrowserUiCleanup({
+      runId: 'closing-run',
+      tenantId: owner.tenantId,
+      actorId: owner.actorId,
+    });
+  } finally {
+    closeBrowserUiRun({ ...owner, runId: 'closing-run' });
+    jest.useRealTimers();
+  }
+});
+
+it('blocks replacement runs until an expired lease cleanup is verified', async () => {
+  const owner = {
+    tenantId: 'expired-tenant',
+    actorId: 'expired-user',
+    conversationId: 'expired-chat',
+  };
+  const beginRun = jest
+    .fn()
+    .mockResolvedValueOnce({
+      decision: 'allow',
+      source: 'browser_ui',
+      runId: 'expired-run',
+      policyRevision: 'policy',
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    })
+    .mockResolvedValueOnce({
+      decision: 'allow',
+      source: 'browser_ui',
+      runId: 'after-cleanup-run',
+      policyRevision: 'policy',
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+  const composition = {
+    port: { beginRun },
+    createCleanupSignal: () => new AbortController().signal,
+  } as unknown as CapabilityHubMCPComposition;
+  const input = {
+    ...owner,
+    composition,
+    requestId: 'expired-open',
+    signal: new AbortController().signal,
+    bindToConversation: true,
+  };
+  try {
+    await beginBrowserUiRun(input);
+    const runtime = resolveBrowserUiRun({ ...owner, runId: 'expired-run' })!;
+    let resolveCleanup!: () => void;
+    (runtime.cancelUnconfirmedBrowserOpen as jest.Mock).mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveCleanup = resolve;
+      }),
+    );
+    const currentTime = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(currentTime + 60_001);
+    try {
+      await expect(
+        Promise.resolve().then(() =>
+          beginBrowserUiRun({ ...input, requestId: 'open-before-cleanup' }),
+        ),
+      ).rejects.toThrow('BROWSER_RUN_ENDING');
+      expect(beginRun).toHaveBeenCalledTimes(1);
+      const cleanup = waitForBrowserUiCleanup({
+        runId: 'expired-run',
+        tenantId: owner.tenantId,
+        actorId: owner.actorId,
+      });
+      expect(cleanup).toBeDefined();
+      (runtime.hasClosedBrowserSession as jest.Mock).mockReturnValue(true);
+      resolveCleanup();
+      await cleanup;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      clock.mockRestore();
+    }
+    await expect(
+      beginBrowserUiRun({ ...input, requestId: 'open-after-cleanup' }),
+    ).resolves.toMatchObject({ runId: 'after-cleanup-run' });
+  } finally {
+    closeBrowserUiRun({ ...owner, runId: 'expired-run' });
+    closeBrowserUiRun({ ...owner, runId: 'after-cleanup-run' });
+  }
+});
 
 it('creates a new run after the prior browser is confirmed closed', async () => {
   const owner = { tenantId: 'tenant', actorId: 'user', conversationId: 'closed-chat' };
@@ -65,7 +266,28 @@ it('creates a new run after the prior browser is confirmed closed', async () => 
     await beginBrowserUiRun({ ...input, requestId: 'open' });
     const old = resolveBrowserUiRun({ ...owner, runId: 'closed-run' })!;
     (old.hasClosedBrowserSession as jest.Mock).mockReturnValue(true);
-    await expect(beginBrowserUiRun({ ...input, requestId: 'reopen' })).resolves.toMatchObject({
+    let resolveCleanup!: () => void;
+    (old.cancelUnconfirmedBrowserOpen as jest.Mock).mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveCleanup = resolve;
+      }),
+    );
+    await expect(
+      Promise.resolve().then(() => beginBrowserUiRun({ ...input, requestId: 'reopen' })),
+    ).rejects.toThrow('BROWSER_RUN_ENDING');
+    expect(beginRun).toHaveBeenCalledTimes(1);
+    const cleanup = waitForBrowserUiCleanup({
+      runId: 'closed-run',
+      tenantId: owner.tenantId,
+      actorId: owner.actorId,
+    });
+    expect(cleanup).toBeDefined();
+    resolveCleanup();
+    await cleanup;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await expect(
+      beginBrowserUiRun({ ...input, requestId: 'reopen-after-cleanup' }),
+    ).resolves.toMatchObject({
       runId: 'replacement-run',
     });
     expect(resolveBrowserUiRun({ ...owner, runId: 'closed-run' })).toBeUndefined();
@@ -89,6 +311,71 @@ it('creates a new run after the prior browser is confirmed closed', async () => 
   } finally {
     closeBrowserUiRun({ ...owner, runId: 'replacement-run' });
     closeBrowserUiRun({ ...owner, runId: 'closed-run' });
+  }
+});
+
+it('blocks an unbound start while same-scope Browser cleanup is pending', async () => {
+  const owner = { tenantId: 'unbound-tenant', actorId: 'unbound-user' };
+  const beginRun = jest
+    .fn()
+    .mockResolvedValueOnce({
+      decision: 'allow',
+      source: 'browser_ui',
+      runId: 'unbound-run',
+      policyRevision: 'policy',
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    })
+    .mockResolvedValueOnce({
+      decision: 'allow',
+      source: 'browser_ui',
+      runId: 'unbound-after-cleanup',
+      policyRevision: 'policy',
+      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+  const composition = {
+    port: { beginRun },
+    createCleanupSignal: () => new AbortController().signal,
+  } as unknown as CapabilityHubMCPComposition;
+  const input = {
+    ...owner,
+    composition,
+    requestId: 'unbound-open',
+    signal: new AbortController().signal,
+  };
+  try {
+    await beginBrowserUiRun(input);
+    const runtime = resolveBrowserUiRun({ ...owner, runId: 'unbound-run' })!;
+    let resolveCleanup!: () => void;
+    (runtime.cancelUnconfirmedBrowserOpen as jest.Mock).mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveCleanup = resolve;
+      }),
+    );
+    expect(closeBrowserUiRun({ ...owner, runId: 'unbound-run' })).toBe(true);
+    await expect(
+      Promise.resolve().then(() =>
+        beginBrowserUiRun({ ...input, requestId: 'unbound-open-during-cleanup' }),
+      ),
+    ).rejects.toThrow('BROWSER_RUN_ENDING');
+    expect(beginRun).toHaveBeenCalledTimes(1);
+
+    const cleanup = waitForBrowserUiCleanup({
+      runId: 'unbound-run',
+      ...owner,
+    });
+    expect(cleanup).toBeDefined();
+    (runtime.hasClosedBrowserSession as jest.Mock).mockReturnValue(true);
+    resolveCleanup();
+    await cleanup;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    await expect(
+      beginBrowserUiRun({ ...input, requestId: 'unbound-open-after-cleanup' }),
+    ).resolves.toMatchObject({ runId: 'unbound-after-cleanup' });
+    expect(beginRun).toHaveBeenCalledTimes(2);
+  } finally {
+    closeBrowserUiRun({ ...owner, runId: 'unbound-run' });
+    closeBrowserUiRun({ ...owner, runId: 'unbound-after-cleanup' });
   }
 });
 

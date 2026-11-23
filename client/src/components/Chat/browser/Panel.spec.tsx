@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { dataService } from 'librechat-data-provider';
+import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BrowserViewerPanel } from './Panel';
@@ -51,6 +51,7 @@ describe('BrowserViewerPanel', () => {
   beforeEach(() => {
     localStorage.clear();
     jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({ viewerUrl });
+    jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'idle' });
     jest.spyOn(dataService, 'exchangeBrowserViewer').mockResolvedValue({
       viewerToken: 'a'.repeat(43),
       sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
@@ -87,6 +88,222 @@ describe('BrowserViewerPanel', () => {
     renderPanel(null, undefined, undefined, 'browser-run-1', onClose);
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_hide' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the server-confirmed session as open while the Viewer handshake is still connecting', async () => {
+    jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
+    const onStatusChange = jest.fn();
+    renderPanel(
+      null,
+      undefined,
+      undefined,
+      'browser-run-1',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      false,
+      false,
+      onStatusChange,
+    );
+
+    await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('session-open'));
+    expect(
+      screen.getByRole('status', { name: 'com_ui_browser_viewer_session_open' }),
+    ).toBeInTheDocument();
+  });
+
+  it('lets the server ended state retire a stale connected Viewer', async () => {
+    jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onStatusChange = jest.fn();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BrowserViewerPanel
+          conversationId="conversation-1"
+          browserRunId="browser-run-1"
+          userId="test-user"
+          createdAt={null}
+          onClose={jest.fn()}
+          onStartBrowser={jest.fn(() => true)}
+          onStatusChange={onStatusChange}
+          onReplyToAssistant={jest.fn(() => true)}
+        />
+      </QueryClientProvider>,
+    );
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    fireEvent.load(frame);
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:connected',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          },
+        }),
+      ),
+    );
+    await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('connected'));
+
+    act(() =>
+      queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1'], {
+        status: 'ended',
+      }),
+    );
+    await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('ended'));
+    expect(await screen.findByText('com_ui_browser_ended_title')).toBeInTheDocument();
+  });
+
+  it('ignores a stale lifecycle poll that finishes after Browser close', async () => {
+    let resolveInitialStatus!: (value: { status: 'session-open' }) => void;
+    const initialStatus = new Promise<{ status: 'session-open' }>((resolve) => {
+      resolveInitialStatus = resolve;
+    });
+    const getStatus = jest
+      .spyOn(dataService, 'getBrowserRunStatus')
+      .mockImplementationOnce(() => initialStatus)
+      .mockResolvedValue({ status: 'ended' });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onEndSession = jest.fn().mockResolvedValue(undefined);
+    const onStatusChange = jest.fn();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BrowserViewerPanel
+          conversationId="conversation-1"
+          browserRunId="browser-run-1"
+          userId="test-user"
+          createdAt={null}
+          onClose={jest.fn()}
+          onEndSession={onEndSession}
+          onStartBrowser={jest.fn(() => true)}
+          onStatusChange={onStatusChange}
+          onReplyToAssistant={jest.fn(() => true)}
+        />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
+    await waitFor(() => expect(onEndSession).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('ended'));
+
+    await act(async () => {
+      resolveInitialStatus({ status: 'session-open' });
+      await initialStatus;
+    });
+    expect(
+      queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
+    ).toMatchObject({ status: 'ended' });
+  });
+
+  it('shows viewport capture errors without ending the browser session and clears them on a live frame', async () => {
+    jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
+    const onStatusChange = jest.fn();
+    renderPanel(
+      null,
+      undefined,
+      undefined,
+      'browser-run-1',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      false,
+      false,
+      onStatusChange,
+    );
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    fireEvent.load(frame);
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
+    const sessionId = '9be132f1-9543-4978-87b2-4a34ca6c3f75';
+    const send = (
+      data: unknown,
+      origin = new URL(viewerUrl).origin,
+      source = frame.contentWindow,
+    ) => window.dispatchEvent(new MessageEvent('message', { origin, source, data }));
+    const errorAt = new Date().toISOString();
+
+    act(() => send({ type: 'leaf-browser-viewer:connected', sessionId }));
+    await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('connected'));
+
+    act(() =>
+      send({
+        type: 'leaf-browser-viewer:viewport-state',
+        sessionId,
+        state: 'error',
+        error_code: 'BROWSER_VIEWPORT_CAPTURE_FAILED',
+        at: errorAt,
+      }),
+    );
+    await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('error'));
+    expect(
+      screen.getByRole('status', { name: 'com_ui_browser_viewer_capture_error' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_browser_ended_title')).not.toBeInTheDocument();
+    expect(screen.getByTestId('browser-takeover-button')).toBeDisabled();
+    expect(screen.getByText('com_ui_browser_viewer_capture_error')).toBeInTheDocument();
+    act(() =>
+      send({
+        type: 'leaf-browser-viewer:viewport-state',
+        sessionId,
+        state: 'live',
+        at: new Date(Date.parse(errorAt) - 1).toISOString(),
+      }),
+    );
+    expect(onStatusChange).toHaveBeenLastCalledWith('error');
+
+    act(() =>
+      send({ type: 'leaf-browser-viewer:viewport-state', sessionId, state: 'live', at: 'invalid' }),
+    );
+    expect(onStatusChange).toHaveBeenLastCalledWith('error');
+    act(() =>
+      send({
+        type: 'leaf-browser-viewer:viewport-state',
+        sessionId: '8be132f1-9543-4978-87b2-4a34ca6c3f75',
+        state: 'live',
+        at: new Date().toISOString(),
+      }),
+    );
+    expect(onStatusChange).toHaveBeenLastCalledWith('error');
+    act(() =>
+      send(
+        {
+          type: 'leaf-browser-viewer:viewport-state',
+          sessionId,
+          state: 'live',
+          at: new Date().toISOString(),
+        },
+        'https://attacker.example',
+      ),
+    );
+    expect(onStatusChange).toHaveBeenLastCalledWith('error');
+    act(() =>
+      send(
+        {
+          type: 'leaf-browser-viewer:viewport-state',
+          sessionId,
+          state: 'live',
+          at: new Date().toISOString(),
+        },
+        new URL(viewerUrl).origin,
+        window,
+      ),
+    );
+    expect(onStatusChange).toHaveBeenLastCalledWith('error');
+
+    act(() =>
+      send({
+        type: 'leaf-browser-viewer:viewport-state',
+        sessionId,
+        state: 'live',
+        at: new Date().toISOString(),
+      }),
+    );
+    await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('connected'));
+    expect(screen.getByTestId('browser-takeover-button')).toBeEnabled();
   });
 
   it('keeps the viewer available when ending its browser fails', async () => {
@@ -142,6 +359,7 @@ describe('BrowserViewerPanel', () => {
       );
       fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
       fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
+      await waitFor(() => expect(onEnd).toHaveBeenCalledTimes(1));
       act(() =>
         window.dispatchEvent(
           new MessageEvent('message', {
@@ -569,7 +787,7 @@ describe('BrowserViewerPanel', () => {
     });
     expect(onStatusChange).toHaveBeenLastCalledWith('connected');
 
-    act(() => {
+    await act(async () => {
       window.dispatchEvent(
         new MessageEvent('message', {
           origin: new URL(viewerUrl).origin,
@@ -577,10 +795,26 @@ describe('BrowserViewerPanel', () => {
           data: { type: 'leaf-browser-viewer:credential-required', sessionId },
         }),
       );
+      await Promise.resolve();
+      await Promise.resolve();
     });
-    expect(onStatusChange).toHaveBeenLastCalledWith('connecting');
+    expect(onStatusChange).toHaveBeenLastCalledWith('session-open');
 
-    act(() => jest.advanceTimersByTime(30_000));
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(2));
+    act(() => jest.advanceTimersByTime(29_000));
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: { type: 'leaf-browser-viewer:credential-required', sessionId },
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(3));
+    act(() => jest.advanceTimersByTime(1_000));
     expect(onStatusChange).toHaveBeenLastCalledWith('error');
   });
 
@@ -737,7 +971,7 @@ describe('BrowserViewerPanel', () => {
       fireEvent.change(address, { target: { value: url } });
       fireEvent.submit(address.closest('form')!);
     }
-    expect(onStartBrowser).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledTimes(1));
     await act(async () => {
       complete(true);
       await first;
@@ -820,7 +1054,7 @@ describe('BrowserViewerPanel', () => {
     });
     fireEvent.submit(screen.getByTestId('browser-viewer-start-url').closest('form')!);
 
-    expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/path');
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/path'));
   });
 
   it.each([

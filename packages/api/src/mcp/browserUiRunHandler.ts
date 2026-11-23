@@ -8,8 +8,12 @@ import type { ServerRequest } from '~/types';
 import {
   beginBrowserUiRun,
   bindBrowserUiRunConversation,
+  clearBrowserUiRunCloseError,
   closeBrowserUiRun,
   findBoundBrowserUiRun,
+  getBrowserUiConversationStatus,
+  getBoundBrowserUiRunStatus,
+  setBrowserUiRunCloseStatus,
   resolveBrowserUiRun,
   waitForBrowserUiCleanup,
 } from './browserUiRunRegistry';
@@ -38,6 +42,8 @@ const beginSchema = z
   })
   .strict();
 const closeSchema = z.object({ runId: z.string().min(1).max(256) }).strict();
+const statusParamsSchema = z.object({ conversationId: z.string().min(1).max(256) }).strict();
+const lookupParamsSchema = z.object({ lookup: z.string().min(1).max(32) });
 
 export function createBrowserUiRunHandler(dependencies: {
   getRoleByName: (roleName: string) => Promise<IRole | null>;
@@ -54,22 +60,59 @@ export function createBrowserUiRunHandler(dependencies: {
   return async (req: ServerRequest, res: Response): Promise<void> => {
     const local = req.config?.config.capabilityHub?.localPoc;
     const composition = req.app?.locals?.capabilityHubMCPComposition as
-      | CapabilityHubMCPComposition
-      | undefined;
+      CapabilityHubMCPComposition | undefined;
     if (local?.enabled !== true || !composition || !req.user?.id || !req.user.tenantId) {
       res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
       return;
     }
-    let role: IRole | null;
-    try {
-      role = req.user.role ? await dependencies.getRoleByName(req.user.role) : null;
-    } catch {
-      res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+    if (req.method === 'GET') {
+      const parsed = statusParamsSchema.safeParse(req.params);
+      if (!parsed.success || !dependencies.getConversation) {
+        res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+        return;
+      }
+      try {
+        if (!(await dependencies.getConversation(req.user.id, parsed.data.conversationId))) {
+          res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+          return;
+        }
+      } catch {
+        res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+        return;
+      }
+      let role: IRole | null;
+      try {
+        role = req.user.role ? await dependencies.getRoleByName(req.user.role) : null;
+      } catch {
+        res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+        return;
+      }
+      if (role?.permissions?.[PermissionTypes.BROWSER]?.[Permissions.USE] !== true) {
+        res.status(403).json({ code: 'BROWSER_RUN_FORBIDDEN' });
+        return;
+      }
+      res.set('Cache-Control', 'no-store');
+      res.status(200).json({
+        status: getBrowserUiConversationStatus({
+          tenantId: req.user.tenantId,
+          actorId: req.user.id,
+          conversationId: parsed.data.conversationId,
+        }),
+      });
       return;
     }
-    if (role?.permissions?.[PermissionTypes.BROWSER]?.[Permissions.USE] !== true) {
-      res.status(403).json({ code: 'BROWSER_RUN_FORBIDDEN' });
-      return;
+    if (req.method !== 'DELETE') {
+      let role: IRole | null;
+      try {
+        role = req.user.role ? await dependencies.getRoleByName(req.user.role) : null;
+      } catch {
+        res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+        return;
+      }
+      if (role?.permissions?.[PermissionTypes.BROWSER]?.[Permissions.USE] !== true) {
+        res.status(403).json({ code: 'BROWSER_RUN_FORBIDDEN' });
+        return;
+      }
     }
     res.set('Cache-Control', 'no-store');
     const controller = new AbortController();
@@ -87,7 +130,7 @@ export function createBrowserUiRunHandler(dependencies: {
         }
         const runId = parsedParams.data.runId;
         const owner = { runId, tenantId: req.user.tenantId, actorId: req.user.id };
-        const runtime = resolveBrowserUiRun(owner);
+        const runtime = resolveBrowserUiRun({ ...owner, allowClosing: true });
         if (!runtime) {
           const cleanup = waitForBrowserUiCleanup(owner);
           if (cleanup) {
@@ -103,24 +146,33 @@ export function createBrowserUiRunHandler(dependencies: {
           res.status(closeBrowserUiRun(owner) ? 204 : 404).end();
           return;
         }
+        setBrowserUiRunCloseStatus({ ...owner, status: 'ending' });
         let stop = pendingStops.get(runId);
         if (!stop) {
           stop = (async () => {
-            // A successful MCP close already verified cleanup. Retire its UI
-            // registration without attempting another close on the ended source.
-            if (!runtime.hasClosedBrowserSession()) {
-              if (!dependencies.stopBrowser) throw new Error('BROWSER_RUN_UNAVAILABLE');
-              const signal = AbortSignal.timeout(30_000);
-              await dependencies.stopBrowser(req, runId, signal);
+            try {
+              // A successful MCP close already verified cleanup. Retire its UI
+              // registration without attempting another close on the ended source.
+              if (!runtime.hasClosedBrowserSession()) {
+                if (!dependencies.stopBrowser) throw new Error('BROWSER_RUN_UNAVAILABLE');
+                const signal = AbortSignal.timeout(30_000);
+                await dependencies.stopBrowser(req, runId, signal);
+              }
+              const retired = closeBrowserUiRun(owner);
+              // Expiry can retire this exact run while stopBrowser is in flight.
+              const cleanup = waitForBrowserUiCleanup(owner);
+              if (cleanup) {
+                await cleanup;
+                const closed = closeBrowserUiRun(owner);
+                if (!closed) setBrowserUiRunCloseStatus({ ...owner, status: 'error' });
+                return closed;
+              }
+              if (!retired) setBrowserUiRunCloseStatus({ ...owner, status: 'error' });
+              return retired;
+            } catch (error) {
+              setBrowserUiRunCloseStatus({ ...owner, status: 'error' });
+              throw error;
             }
-            const retired = closeBrowserUiRun(owner);
-            // Expiry can retire this exact run while stopBrowser is in flight.
-            const cleanup = waitForBrowserUiCleanup(owner);
-            if (cleanup) {
-              await cleanup;
-              return closeBrowserUiRun(owner);
-            }
-            return retired;
           })().finally(() => pendingStops.delete(runId));
           pendingStops.set(runId, stop);
         }
@@ -147,7 +199,13 @@ export function createBrowserUiRunHandler(dependencies: {
         return;
       }
       if (req.params && Object.prototype.hasOwnProperty.call(req.params, 'lookup')) {
-        if (req.params.lookup !== 'current' || parsed.data.attachRunId || parsed.data.url) {
+        const lookup = lookupParamsSchema.safeParse(req.params);
+        if (
+          !lookup.success ||
+          lookup.data.lookup !== 'current' ||
+          parsed.data.attachRunId ||
+          parsed.data.url
+        ) {
           res.status(400).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
           return;
         }
@@ -160,7 +218,14 @@ export function createBrowserUiRunHandler(dependencies: {
           res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
           return;
         }
-        res.status(200).json({ runId });
+        res.status(200).json({
+          runId,
+          status: getBoundBrowserUiRunStatus({
+            tenantId: req.user.tenantId,
+            actorId: req.user.id,
+            conversationId: parsed.data.conversationId,
+          }),
+        });
         return;
       }
       if (parsed.data.attachRunId) {
@@ -191,7 +256,14 @@ export function createBrowserUiRunHandler(dependencies: {
           return;
         }
         await dependencies.openBrowser(req, params.data.runId, parsed.data.url, controller.signal);
-        if (!controller.signal.aborted) res.status(204).end();
+        if (!controller.signal.aborted) {
+          clearBrowserUiRunCloseError({
+            runId: params.data.runId,
+            tenantId: req.user.tenantId,
+            actorId: req.user.id,
+          });
+          res.status(204).end();
+        }
         return;
       }
       const run = await beginBrowserUiRun({
@@ -200,6 +272,7 @@ export function createBrowserUiRunHandler(dependencies: {
         tenantId: req.user.tenantId,
         actorId: req.user.id,
         conversationId: parsed.data.conversationId,
+        bindToConversation: Boolean(parsed.data.conversationId),
         signal: controller.signal,
         onRunAllocated: (runId) => {
           allocatedRunId = runId;
@@ -219,12 +292,14 @@ export function createBrowserUiRunHandler(dependencies: {
           : undefined,
       });
       if (!controller.signal.aborted) res.status(201).json(run);
-    } catch {
-      if (!controller.signal.aborted)
-        res.status(503).json({
-          code: 'BROWSER_RUN_UNAVAILABLE',
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const isClosing = error instanceof Error && error.message === 'BROWSER_RUN_ENDING';
+        res.status(isClosing ? 409 : 503).json({
+          code: isClosing ? 'BROWSER_RUN_ENDING' : 'BROWSER_RUN_UNAVAILABLE',
           ...(allocatedRunId && { browserRunId: allocatedRunId }),
         });
+      }
     } finally {
       res.removeListener('close', onClose);
     }

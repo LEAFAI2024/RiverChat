@@ -4,6 +4,7 @@ import { dataService } from 'librechat-data-provider';
 import { Provider as JotaiProvider, createStore, useSetAtom } from 'jotai';
 import type { TMessage } from 'librechat-data-provider';
 import {
+  browserViewerOpenRevisionAtom,
   browserViewerConversationAtom,
   browserViewerStateAtom,
   browserWorkspaceOpenAtom,
@@ -444,6 +445,42 @@ describe('ChatView Browser panel workspace', () => {
     begin.mockRestore();
     close.mockRestore();
     lookup.mockRestore();
+  });
+
+  test('preserves a new Browser open request that arrives while the previous session is closing', async () => {
+    let finishClose!: () => void;
+    const close = jest.spyOn(dataService, 'closeBrowserRun').mockReturnValue(
+      new Promise((resolve) => {
+        finishClose = () => resolve(undefined);
+      }),
+    );
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'run-old' });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('end-browser'));
+    await waitFor(() => expect(close).toHaveBeenCalledWith('run-old'));
+    const revisionBeforeReopen = store.get(browserViewerOpenRevisionAtom);
+    act(() => store.set(browserViewerConversationAtom, 'new'));
+    expect(store.get(browserViewerOpenRevisionAtom)).toBe(revisionBeforeReopen + 1);
+
+    await act(async () => finishClose());
+
+    await waitFor(() => {
+      expect(store.get(browserViewerStateAtom)).toMatchObject({
+        conversationId: 'new',
+        startOnOpen: true,
+        hidden: false,
+      });
+      expect(store.get(browserViewerStateAtom)?.browserRunId).toBeUndefined();
+      expect(store.get(browserWorkspaceOpenAtom)).toBe(true);
+    });
+    close.mockRestore();
   });
 
   test('stops an allocated run before its open request returns and ignores a late response', async () => {

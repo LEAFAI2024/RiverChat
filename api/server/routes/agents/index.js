@@ -213,6 +213,7 @@ router.post('/chat/browser-viewer', chatConfigMiddleware, (req, res, next) => {
   if (req.body?.browserRunId) return browserUiViewerHandler(req, res, next);
   return browserViewerHandler(req, res, next);
 });
+router.get('/chat/browser/run/status/:conversationId', chatConfigMiddleware, browserUiRunHandler);
 router.post('/chat/browser/run', chatConfigMiddleware, browserUiRunHandler);
 router.post('/chat/browser/run/lookup/:lookup', chatConfigMiddleware, browserUiRunHandler);
 router.post('/chat/browser/run/:runId/navigate', chatConfigMiddleware, browserUiRunHandler);

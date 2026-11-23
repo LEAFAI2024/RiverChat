@@ -4,8 +4,12 @@ import type { ServerRequest } from '~/types';
 import {
   beginBrowserUiRun,
   bindBrowserUiRunConversation,
+  clearBrowserUiRunCloseError,
   closeBrowserUiRun,
   findBoundBrowserUiRun,
+  getBrowserUiConversationStatus,
+  getBoundBrowserUiRunStatus,
+  setBrowserUiRunCloseStatus,
   resolveBrowserUiRun,
   waitForBrowserUiCleanup,
 } from './browserUiRunRegistry';
@@ -14,8 +18,12 @@ import { createBrowserUiRunHandler } from './browserUiRunHandler';
 jest.mock('./browserUiRunRegistry', () => ({
   beginBrowserUiRun: jest.fn(),
   bindBrowserUiRunConversation: jest.fn(),
+  clearBrowserUiRunCloseError: jest.fn(),
   closeBrowserUiRun: jest.fn(),
   findBoundBrowserUiRun: jest.fn(),
+  getBrowserUiConversationStatus: jest.fn(),
+  getBoundBrowserUiRunStatus: jest.fn(),
+  setBrowserUiRunCloseStatus: jest.fn(),
   resolveBrowserUiRun: jest.fn(),
   waitForBrowserUiCleanup: jest.fn(),
 }));
@@ -61,6 +69,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
       getConversation: jest.fn().mockResolvedValue({}),
     });
     jest.mocked(findBoundBrowserUiRun).mockReturnValue('pending-run');
+    jest.mocked(getBoundBrowserUiRunStatus).mockReturnValue('session-open');
     const req = makeRequest({ conversationId: 'owned-chat' });
     req.params = { lookup: 'current' };
     const response = makeResponse();
@@ -71,7 +80,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
       conversationId: 'owned-chat',
     });
     expect(response.status).toHaveBeenCalledWith(200);
-    expect(response.json).toHaveBeenCalledWith({ runId: 'pending-run' });
+    expect(response.json).toHaveBeenCalledWith({ runId: 'pending-run', status: 'session-open' });
     expect(beginBrowserUiRun).not.toHaveBeenCalled();
   });
 
@@ -107,6 +116,31 @@ describe('createBrowserUiRunHandler permission gate', () => {
     expect(response.status).toHaveBeenCalledWith(404);
   });
 
+  it('returns only the authenticated conversation Browser status', async () => {
+    const getConversation = jest.fn().mockResolvedValue({ conversationId: 'owned-chat' });
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getConversation,
+    });
+    jest.mocked(getBrowserUiConversationStatus).mockReturnValue('session-open');
+    const req = makeRequest();
+    req.method = 'GET';
+    req.params = { conversationId: 'owned-chat' };
+    const response = makeResponse();
+
+    await handler(req, response);
+
+    expect(getConversation).toHaveBeenCalledWith('user-1', 'owned-chat');
+    expect(getBrowserUiConversationStatus).toHaveBeenCalledWith({
+      tenantId: 'tenant-1',
+      actorId: 'user-1',
+      conversationId: 'owned-chat',
+    });
+    expect(response.set).toHaveBeenCalledWith('Cache-Control', 'no-store');
+    expect(response.status).toHaveBeenCalledWith(200);
+    expect(response.json).toHaveBeenCalledWith({ status: 'session-open' });
+  });
+
   it.each([
     ['missing role', null],
     ['missing permission map', { permissions: {} }],
@@ -137,6 +171,33 @@ describe('createBrowserUiRunHandler permission gate', () => {
     expect(beginBrowserUiRun).toHaveBeenCalledTimes(1);
     expect(response.status).toHaveBeenCalledWith(201);
     expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ runId: 'browser-run-1' }));
+  });
+
+  it('returns a retryable response when an explicit open races with session shutdown', async () => {
+    jest.mocked(beginBrowserUiRun).mockRejectedValueOnce(new Error('BROWSER_RUN_ENDING'));
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+    });
+    const response = makeResponse();
+
+    await handler(makeRequest(), response);
+
+    expect(response.status).toHaveBeenCalledWith(409);
+    expect(response.json).toHaveBeenCalledWith({ code: 'BROWSER_RUN_ENDING' });
+  });
+
+  it('binds an explicit Browser open to its conversation when no initial URL is supplied', async () => {
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getConversation: jest.fn().mockResolvedValue({ conversationId: 'owned-chat' }),
+    });
+    const response = makeResponse();
+
+    await handler(makeRequest({ conversationId: 'owned-chat' }), response);
+
+    expect(beginBrowserUiRun).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationId: 'owned-chat', bindToConversation: true }),
+    );
   });
 
   it('returns the allocated run on an unconfirmed opening so the owner can close it', async () => {
@@ -180,6 +241,12 @@ describe('createBrowserUiRunHandler permission gate', () => {
         actorId: 'user-1',
       });
       expect(response.status).toHaveBeenCalledWith(204);
+      expect(setBrowserUiRunCloseStatus).toHaveBeenCalledWith({
+        runId: 'existing-run',
+        tenantId: 'tenant-1',
+        actorId: 'user-1',
+        status: 'ending',
+      });
     },
   );
 
@@ -246,6 +313,12 @@ describe('createBrowserUiRunHandler permission gate', () => {
     await handler(request, response);
     expect(closeBrowserUiRun).not.toHaveBeenCalled();
     expect(response.status).toHaveBeenCalledWith(503);
+    expect(setBrowserUiRunCloseStatus).toHaveBeenLastCalledWith({
+      runId: 'existing-run',
+      tenantId: 'tenant-1',
+      actorId: 'user-1',
+      status: 'error',
+    });
   });
 
   it.each([true, false])(
@@ -364,7 +437,14 @@ describe('createBrowserUiRunHandler permission gate', () => {
     expect(closeBrowserUiRun).not.toHaveBeenCalled();
     expect(response.status).toHaveBeenCalledWith(fails ? 503 : 204);
     if (fails) expect(response.json).toHaveBeenCalledWith({ code: 'BROWSER_RUN_UNAVAILABLE' });
-    else expect(response.end).toHaveBeenCalledTimes(1);
+    else {
+      expect(clearBrowserUiRunCloseError).toHaveBeenCalledWith({
+        runId: 'existing-run',
+        tenantId: 'tenant-1',
+        actorId: 'user-1',
+      });
+      expect(response.end).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('does not open a Browser against a conversation the user cannot access', async () => {

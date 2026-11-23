@@ -16,6 +16,13 @@ import type { QueryObserverResult } from '@tanstack/react-query';
 import type { WhatsAppChatReference, WorkReference } from './Selection/work';
 import type { ChatFormValues } from '~/common';
 import {
+  browserViewerOpenRevisionAtom,
+  browserViewerConversationAtom,
+  browserViewerStateAtom,
+  browserWorkspaceOpenAtom,
+  type BrowserViewerIndicatorStatus,
+} from './browser/state';
+import {
   useScrollbarGutterSeed,
   useAddedResponse,
   useResumeOnLoad,
@@ -25,12 +32,6 @@ import {
   useQueuedTurnReveal,
   useLocalize,
 } from '~/hooks';
-import {
-  browserViewerConversationAtom,
-  browserViewerStateAtom,
-  browserWorkspaceOpenAtom,
-  type BrowserViewerIndicatorStatus,
-} from './browser/state';
 import {
   ChatContext,
   AddedChatContext,
@@ -187,6 +188,7 @@ function ChatView({
   );
   const endBrowserSession = useCallback(async () => {
     const activeConversation = conversationId ?? Constants.NEW_CONVO;
+    const closeOpenRevision = browserStore.get(browserViewerOpenRevisionAtom);
     const opening = pendingBrowserOpens.current.get(activeConversation);
     const scope =
       activeConversation === Constants.NEW_CONVO ? {} : { conversationId: activeConversation };
@@ -232,6 +234,18 @@ function ChatView({
       current?.conversationId === activeConversation &&
       (!current.browserRunId || current.browserRunId === runId)
     ) {
+      if (browserStore.get(browserViewerOpenRevisionAtom) !== closeOpenRevision) {
+        setBrowserViewerState({
+          ...current,
+          browserRunId: undefined,
+          initialNavigationFailed: undefined,
+          openFailed: undefined,
+          startOnOpen: true,
+          hidden: false,
+        });
+        setBrowserWorkspaceOpen(true);
+        return;
+      }
       setBrowserViewerState(null);
       setBrowserWorkspaceOpen(false);
     }
@@ -357,7 +371,10 @@ function ChatView({
       return;
     }
     const draftOpen = pendingBrowserOpens.current.get(Constants.NEW_CONVO);
-    const draftRun = browserViewerState?.browserRunId;
+    const draftRun =
+      browserViewerState?.conversationId === Constants.NEW_CONVO
+        ? browserViewerState.browserRunId
+        : undefined;
     if (draftOpen || draftRun) {
       const existing =
         draftOpen ??
@@ -389,14 +406,21 @@ function ChatView({
           if (pending.get(conversationId) === attaching) pending.delete(conversationId);
         });
     }
-    setBrowserViewerState({
-      conversationId: activeConversation,
-      hidden: browserViewerState?.hidden,
-      startOnOpen: browserStore.get(browserViewerStateAtom)?.startOnOpen,
-      openFailed: browserStore.get(browserViewerStateAtom)?.openFailed,
+    setBrowserViewerState((current) => {
+      const preserveCurrent = current?.conversationId === activeConversation;
+      const preserveDraft = attachingDraftViewer && current?.conversationId === Constants.NEW_CONVO;
+      const previous = preserveCurrent || preserveDraft ? current : undefined;
+      return {
+        ...(previous ?? {}),
+        conversationId: activeConversation,
+        hidden: previous?.hidden,
+        startOnOpen: previous?.startOnOpen,
+        openFailed: previous?.openFailed,
+      };
     });
   }, [
     browserViewerState?.browserRunId,
+    browserViewerState?.conversationId,
     browserViewerState?.hidden,
     browserViewerState?.initialNavigationFailed,
     browserViewerState?.openFailed,

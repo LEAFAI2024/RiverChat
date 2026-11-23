@@ -112,6 +112,10 @@ import * as permissions from './accessPermissions';
 import * as endpoints from './api-endpoints';
 export const getBrowserViewerConfig = (signal?: AbortSignal) =>
   request.get<{ viewerUrl: string }>(endpoints.browserViewer(), { signal });
+export type BrowserRunStatus =
+  'idle' | 'connecting' | 'session-open' | 'ending' | 'error' | 'ended';
+export const getBrowserRunStatus = (conversationId: string, signal?: AbortSignal) =>
+  request.get<{ status: BrowserRunStatus }>(endpoints.browserRunStatus(conversationId), { signal });
 export const exchangeBrowserViewer = (
   input: { browserRunId: string } | { streamId: string; expectedCreatedAt: number },
   signal?: AbortSignal,
@@ -132,7 +136,9 @@ export const beginBrowserRun = (
 }> => request.post(endpoints.browserRun(), input, { signal, timeout: 60_000 });
 export const closeBrowserRun = (runId: string) =>
   request.deleteWithOptions(endpoints.browserRun(runId), { timeout: 60_000 });
-export const lookupBrowserRun = (input: { conversationId?: string }): Promise<{ runId: string }> =>
+export const lookupBrowserRun = (input: {
+  conversationId?: string;
+}): Promise<{ runId: string; status?: BrowserRunStatus }> =>
   request.post(`${endpoints.browserRun()}/lookup/current`, input, { timeout: 5000 });
 export const attachBrowserRun = (runId: string, conversationId: string) =>
   request.post(endpoints.browserRun(), { attachRunId: runId, conversationId });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Constants, dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
   ArrowLeft,
   ArrowRight,
@@ -155,6 +155,8 @@ export function BrowserViewerPanel({
   const [startInFlight, setStartInFlight] = useState(false);
   const [queuedUrl, setQueuedUrl] = useState<string>();
   const autoStarted = useRef(false);
+  const closeInFlight = useRef(false);
+  const previousBrowserRunId = useRef(browserRunId);
   const replaceEndedRunOnRetry = useRef(false);
   const replaceEndedRunAfterInitialOpen = useRef(false);
   const startOnOpenRef = useRef(startOnOpen);
@@ -163,7 +165,7 @@ export function BrowserViewerPanel({
   startRef.current = onStartBrowser;
   const startRequestedBrowser = useCallback(
     (options: { replaceFailedRun?: boolean; reconnectAfterStart?: boolean } = {}) => {
-      if (starting.current) return;
+      if (starting.current || closeInFlight.current) return;
       starting.current = true;
       setStartInFlight(true);
       setStatus('loading');
@@ -194,14 +196,17 @@ export function BrowserViewerPanel({
   const [controlError, setControlError] = useState(false);
   const [streamDisconnected, setStreamDisconnected] = useState(false);
   const [streamRecoveryExpired, setStreamRecoveryExpired] = useState(false);
+  const [viewportCaptureError, setViewportCaptureError] = useState(false);
+  const viewportCaptureErrorSessionId = useRef<string>();
+  const viewportStateAt = useRef<{ sessionId: string; at: number }>();
   const [ending, setEnding] = useState(false);
   const [endError, setEndError] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [endedNoticeOpen, setEndedNoticeOpen] = useState(false);
   const closeRequested = useRef(false);
-  const closeInFlight = useRef(false);
   const [menuPage, setMenuPage] = useState<MenuPage | null>(null);
   const [bookmarks, setBookmarks] = useState<SavedBookmark[]>([]);
+  const queryClient = useQueryClient();
   const [bookmarkStatus, setBookmarkStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>(
     'idle',
   );
@@ -236,6 +241,18 @@ export function BrowserViewerPanel({
     queryFn: ({ signal }) => dataService.getBrowserViewerConfig(signal),
     retry: false,
   });
+  const serverRunStatus = useQuery({
+    queryKey: [QueryKeys.browserRunStatus, userId, conversationId],
+    queryFn: ({ signal }) => dataService.getBrowserRunStatus(conversationId, signal),
+    enabled: !!userId && conversationId !== Constants.NEW_CONVO && !ending,
+    refetchInterval: 3000,
+    retry: false,
+    staleTime: 0,
+  });
+  const runStatusQueryKey = useMemo(
+    () => [QueryKeys.browserRunStatus, userId, conversationId] as const,
+    [userId, conversationId],
+  );
   const exchange = useMutation({
     mutationKey: [MutationKeys.browserViewer],
     mutationFn: ({
@@ -281,6 +298,12 @@ export function BrowserViewerPanel({
 
   useEffect(() => {
     if (!closeInFlight.current) closeRequested.current = false;
+  }, [conversationId, browserRunId, viewerCreatedAt]);
+
+  useEffect(() => {
+    viewportCaptureErrorSessionId.current = undefined;
+    viewportStateAt.current = undefined;
+    setViewportCaptureError(false);
   }, [conversationId, browserRunId, viewerCreatedAt]);
 
   useEffect(() => {
@@ -332,8 +355,8 @@ export function BrowserViewerPanel({
       )
         setEndedNoticeOpen(true);
     };
-    const resetConnectionTimeout = () => {
-      window.clearTimeout(connectionTimeout);
+    const ensureConnectionTimeout = () => {
+      if (connectionTimeout !== undefined) return;
       connectionTimeout = window.setTimeout(() => fail(), 30_000);
     };
     const connect = () => {
@@ -352,9 +375,16 @@ export function BrowserViewerPanel({
       setStatus('connecting');
       void exchangeRef
         .current({ signal: controller.signal, runId: browserRunId, createdAt: viewerCreatedAt })
-        .then((value) => {
+        .then(async (value) => {
           if (finished || controller.signal.aborted || !isViewerAccess(value)) return fail();
           access.current = value;
+          if (viewportCaptureErrorSessionId.current !== value.sessionId) {
+            viewportCaptureErrorSessionId.current = undefined;
+            setViewportCaptureError(false);
+          }
+          await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
+          if (finished || controller.signal.aborted) return;
+          queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
           frame.current?.contentWindow?.postMessage(
             { type: 'leaf-browser-viewer:connect', ...value },
             viewer.origin,
@@ -376,7 +406,7 @@ export function BrowserViewerPanel({
         });
     };
     connectViewer.current = connect;
-    resetConnectionTimeout();
+    ensureConnectionTimeout();
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== viewer.origin || event.source !== frame.current?.contentWindow) return;
       if (event.data?.type === 'leaf-browser-viewer:ready') {
@@ -386,9 +416,11 @@ export function BrowserViewerPanel({
         event.data?.sessionId === access.current.sessionId &&
         event.data.type === 'leaf-browser-viewer:credential-required'
       ) {
-        resetConnectionTimeout();
         setStatus('connecting');
-        setRetry((value) => value + 1);
+        ensureConnectionTimeout();
+        access.current = undefined;
+        exchanging = false;
+        connect();
       } else if (
         access.current &&
         event.data?.sessionId === access.current.sessionId &&
@@ -431,6 +463,33 @@ export function BrowserViewerPanel({
             : '',
         );
       } else if (
+        event.data?.type === 'leaf-browser-viewer:viewport-state' &&
+        access.current &&
+        event.data.sessionId === access.current.sessionId &&
+        typeof event.data.at === 'string' &&
+        Number.isFinite(Date.parse(event.data.at))
+      ) {
+        const eventAt = Date.parse(event.data.at);
+        const previousViewportEvent = viewportStateAt.current;
+        if (
+          previousViewportEvent?.sessionId === access.current.sessionId &&
+          eventAt <= previousViewportEvent.at
+        )
+          return;
+        viewportStateAt.current = { sessionId: access.current.sessionId, at: eventAt };
+        if (event.data.state === 'live') {
+          viewportCaptureErrorSessionId.current = undefined;
+          setViewportCaptureError(false);
+          setStreamDisconnected(false);
+        } else if (
+          event.data.state === 'error' &&
+          event.data.error_code === 'BROWSER_VIEWPORT_CAPTURE_FAILED'
+        ) {
+          viewportCaptureErrorSessionId.current = access.current.sessionId;
+          setViewportCaptureError(true);
+          setStreamDisconnected(true);
+        }
+      } else if (
         access.current &&
         event.data?.sessionId === access.current.sessionId &&
         (event.data.type === 'leaf-browser-viewer:stream-disconnected' ||
@@ -459,6 +518,7 @@ export function BrowserViewerPanel({
           setUrl(location);
           setPageUrl(location);
           setFormError('');
+          setEndError(false);
           setBookmarkStatus('idle');
         } catch {
           /* Ignore invalid remote locations. */
@@ -563,7 +623,17 @@ export function BrowserViewerPanel({
       window.removeEventListener('message', onMessage);
       connectViewer.current = () => undefined;
     };
-  }, [config.isLoading, browserRunId, conversationId, viewerCreatedAt, retry, viewer, bookmarkKey]);
+  }, [
+    config.isLoading,
+    browserRunId,
+    conversationId,
+    viewerCreatedAt,
+    retry,
+    viewer,
+    bookmarkKey,
+    queryClient,
+    runStatusQueryKey,
+  ]);
 
   const statusCopy = localize(statusCopyKeys[status]);
   const controlCopy = localize(controlCopyKeys[controlStatus]);
@@ -577,24 +647,68 @@ export function BrowserViewerPanel({
     !streamRecoveryExpired
   )
     indicatorStatus = 'working';
+  const serverLifecycle = serverRunStatus.data?.status;
+  if (
+    serverLifecycle === 'session-open' &&
+    ['idle', 'loading', 'connecting', 'session-open'].includes(indicatorStatus) &&
+    !streamDisconnected &&
+    !streamRecoveryExpired
+  ) {
+    indicatorStatus = 'session-open';
+  } else if (serverLifecycle === 'ending') {
+    indicatorStatus = 'ending';
+  } else if (serverLifecycle === 'error') {
+    indicatorStatus = 'error';
+  } else if (serverLifecycle === 'ended') {
+    indicatorStatus = 'ended';
+  }
   if (ending) indicatorStatus = 'ending';
   if (endError) indicatorStatus = 'error';
+  if (viewportCaptureError && !ending && !endError && indicatorStatus !== 'ended')
+    indicatorStatus = 'error';
   let indicatorCopy = statusCopy;
   if (indicatorStatus === 'working') {
     indicatorCopy = localize(controlCopyKeys.working);
   } else if (indicatorStatus === 'ending') {
     indicatorCopy = localize('com_ui_browser_viewer_ending_session');
+  } else if (indicatorStatus === 'session-open') {
+    indicatorCopy = localize('com_ui_browser_viewer_session_open');
+  } else if (indicatorStatus === 'error') {
+    indicatorCopy = localize('com_ui_browser_viewer_error');
+  } else if (indicatorStatus === 'ended') {
+    indicatorCopy = localize('com_ui_browser_viewer_session_ended');
   } else {
     indicatorCopy = localize(statusCopyKeys[indicatorStatus]);
   }
   if (endError) indicatorCopy = localize('com_ui_browser_viewer_end_error');
+  else if (viewportCaptureError && indicatorStatus === 'error')
+    indicatorCopy = localize('com_ui_browser_viewer_capture_error');
   const indicatorDotClass = getBrowserIndicatorDotClass(indicatorStatus);
+
+  useEffect(() => {
+    if (serverLifecycle !== 'ended' || status !== 'connected') return;
+    access.current = undefined;
+    setStreamDisconnected(true);
+    setStatus('ended');
+    if (
+      !closeRequested.current &&
+      !startOnOpenRef.current &&
+      !replaceEndedRunAfterInitialOpen.current
+    )
+      setEndedNoticeOpen(true);
+  }, [serverLifecycle, status]);
 
   useLayoutEffect(() => {
     onStatusChange?.(indicatorStatus);
   }, [indicatorStatus, onStatusChange]);
 
   useEffect(() => {
+    if (previousBrowserRunId.current && !browserRunId) autoStarted.current = false;
+    previousBrowserRunId.current = browserRunId;
+  }, [browserRunId]);
+
+  useEffect(() => {
+    if (ending || closeInFlight.current || serverRunStatus.data?.status === 'ending') return;
     if (status === 'ended' && replaceEndedRunAfterInitialOpen.current) {
       if (startInFlight) return;
       replaceEndedRunAfterInitialOpen.current = false;
@@ -679,10 +793,20 @@ export function BrowserViewerPanel({
     openFailed,
     initialNavigationFailed,
     startInFlight,
+    ending,
+    serverRunStatus.data?.status,
   ]);
 
   useEffect(() => {
-    if (!queuedUrl || startInFlight || !browserRunId) return;
+    if (
+      !queuedUrl ||
+      startInFlight ||
+      ending ||
+      closeInFlight.current ||
+      serverRunStatus.data?.status === 'ending' ||
+      !browserRunId
+    )
+      return;
     const target = queuedUrl;
     setQueuedUrl(undefined);
     starting.current = true;
@@ -698,10 +822,11 @@ export function BrowserViewerPanel({
         starting.current = false;
         setStartInFlight(false);
       });
-  }, [queuedUrl, startInFlight, browserRunId, localize]);
+  }, [queuedUrl, startInFlight, ending, browserRunId, localize, serverRunStatus.data?.status]);
 
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (ending || closeInFlight.current || serverRunStatus.data?.status === 'ending') return;
     setFormError('');
     let target: string;
     try {
@@ -738,6 +863,7 @@ export function BrowserViewerPanel({
     starting.current = true;
     setStartInFlight(true);
     try {
+      await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
       const opened = await (status === 'ended'
         ? onStartBrowser(target, true)
         : onStartBrowser(target));
@@ -745,7 +871,9 @@ export function BrowserViewerPanel({
         setFormError(localize('com_ui_browser_viewer_error'));
         return;
       }
+      setEndError(false);
       setUrl(target);
+      queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
       if (!browserRunId && createdAt == null) setStatus('loading');
     } catch {
       setFormError(localize('com_ui_browser_viewer_error'));
@@ -768,7 +896,16 @@ export function BrowserViewerPanel({
   };
 
   const requestControl = () => {
-    if (!viewer || !access.current || status !== 'connected' || pendingControl.current) return;
+    if (
+      ending ||
+      serverRunStatus.data?.status === 'ending' ||
+      !viewer ||
+      !access.current ||
+      status !== 'connected' ||
+      streamDisconnected ||
+      pendingControl.current
+    )
+      return;
     const action = controlStatus === 'human' ? 'return-control' : 'takeover';
     const requestId = crypto.randomUUID();
     pendingControl.current = { action, requestId };
@@ -786,7 +923,16 @@ export function BrowserViewerPanel({
   };
 
   const navigateControl = (action: 'back' | 'forward' | 'reload' | 'home') => {
-    if (!viewer || !access.current || status !== 'connected' || controlStatus !== 'human') return;
+    if (
+      ending ||
+      serverRunStatus.data?.status === 'ending' ||
+      !viewer ||
+      !access.current ||
+      status !== 'connected' ||
+      streamDisconnected ||
+      controlStatus !== 'human'
+    )
+      return;
     frame.current?.contentWindow?.postMessage(
       { type: 'leaf-browser-viewer:navigate-control', sessionId: access.current.sessionId, action },
       viewer.origin,
@@ -798,6 +944,7 @@ export function BrowserViewerPanel({
       !access.current ||
       !bookmarkKey ||
       status !== 'connected' ||
+      streamDisconnected ||
       bookmarkRequest.current
     )
       return;
@@ -872,7 +1019,13 @@ export function BrowserViewerPanel({
             type="button"
             aria-label={localize(label)}
             title={localize(label)}
-            disabled={status !== 'connected' || controlStatus !== 'human' || streamDisconnected}
+            disabled={
+              ending ||
+              serverLifecycle === 'ending' ||
+              status !== 'connected' ||
+              controlStatus !== 'human' ||
+              streamDisconnected
+            }
             onClick={() => navigateControl(action)}
             className="text-text-primary rounded p-1 disabled:cursor-not-allowed"
           >
@@ -888,6 +1041,7 @@ export function BrowserViewerPanel({
             type="text"
             required
             value={url}
+            disabled={ending || serverLifecycle === 'ending' || startInFlight}
             onChange={(event) => {
               setUrl(event.target.value);
               setFormError('');
@@ -901,7 +1055,12 @@ export function BrowserViewerPanel({
           type="button"
           aria-label={localize('com_ui_browser_bookmark_add')}
           title={localize('com_ui_browser_bookmark_add')}
-          disabled={!bookmarkKey || status !== 'connected' || bookmarkStatus === 'saving'}
+          disabled={
+            !bookmarkKey ||
+            status !== 'connected' ||
+            streamDisconnected ||
+            bookmarkStatus === 'saving'
+          }
           onClick={saveBookmark}
           aria-pressed={isBookmarked}
           className={
@@ -1039,16 +1198,22 @@ export function BrowserViewerPanel({
         <div className="grid w-full grid-cols-[auto_1fr] items-center gap-2 sm:grid-cols-3 sm:gap-4">
           <div
             className={
-              status === 'connected' ? 'hidden sm:block' : 'col-span-2 min-w-0 sm:col-span-1'
+              status === 'connected' && !viewportCaptureError
+                ? 'hidden sm:block'
+                : 'col-span-2 min-w-0 sm:col-span-1'
             }
           >
-            {status !== 'connected' && (
+            {(status !== 'connected' || viewportCaptureError) && (
               <div
-                className="text-text-secondary flex min-w-0 flex-wrap items-center gap-2 text-left text-xs"
-                role={status === 'error' ? 'alert' : 'status'}
+                className={`${viewportCaptureError ? 'text-status-warning-strong' : 'text-text-secondary'} flex min-w-0 flex-wrap items-center gap-2 text-left text-xs`}
+                role={status === 'error' || viewportCaptureError ? 'alert' : 'status'}
               >
-                <p>{statusCopy}</p>
-                {status === 'error' && (
+                <p>
+                  {viewportCaptureError
+                    ? localize('com_ui_browser_viewer_capture_error')
+                    : statusCopy}
+                </p>
+                {(status === 'error' || viewportCaptureError) && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -1082,7 +1247,13 @@ export function BrowserViewerPanel({
           <Button
             variant="outline"
             size="compact"
-            disabled={status !== 'connected' || controlStatus === 'requesting'}
+            disabled={
+              ending ||
+              serverLifecycle === 'ending' ||
+              status !== 'connected' ||
+              streamDisconnected ||
+              controlStatus === 'requesting'
+            }
             onClick={requestControl}
             data-testid="browser-takeover-button"
             className="relative h-9 min-h-9 justify-self-start before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] sm:h-auto sm:min-h-11 sm:justify-self-center sm:before:inset-y-0"
@@ -1172,9 +1343,15 @@ export function BrowserViewerPanel({
                     setEnding(true);
                     setEndError(false);
                     try {
+                      await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
+                      queryClient.setQueryData(runStatusQueryKey, { status: 'ending' });
                       await onEndSession();
+                      if (conversationId !== Constants.NEW_CONVO) {
+                        queryClient.setQueryData(runStatusQueryKey, { status: 'ended' });
+                      }
                     } catch {
                       setEndError(true);
+                      void queryClient.invalidateQueries({ queryKey: runStatusQueryKey });
                     } finally {
                       closeInFlight.current = false;
                       setEnding(false);
