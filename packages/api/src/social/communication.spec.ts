@@ -1,5 +1,10 @@
+import {
+  agentCommunicationInstructions,
+  createAgentCommunicationStreamFilter,
+  dispatchAgentCommunication,
+  getConversationAgentResponse,
+} from './communication';
 import { createOpenIMAgentChatSendPort } from './openIMAgentSend';
-import { dispatchAgentCommunication } from './communication';
 
 it.each([
   ['agent_master', 'Staff Agent', 'agent_staff', '請看一下今天的工作進展。'],
@@ -44,6 +49,36 @@ it('does not interpret ordinary assistant conversation as a send', async () => {
     }),
   ).toBe('not-requested');
   expect(send).not.toHaveBeenCalled();
+});
+
+it('shows only the natural message body in the conversation while preserving the transport message', async () => {
+  const rawResponse = {
+    text: '#DM @Staff Agent: 24 + 19 = 43',
+    content: [{ type: 'text', text: '#DM @Staff Agent: 24 + 19 = 43' }],
+  };
+
+  expect(getConversationAgentResponse(rawResponse)).toEqual({
+    text: '24 + 19 = 43',
+    content: [{ type: 'text', text: '24 + 19 = 43' }],
+  });
+
+  expect(agentCommunicationInstructions).toContain('AI colleagues');
+  expect(agentCommunicationInstructions).toContain('natural, direct language');
+  expect(agentCommunicationInstructions).toContain('transport metadata only');
+  expect(rawResponse.content[0].text).toBe('#DM @Staff Agent: 24 + 19 = 43');
+});
+
+it('withholds the routing marker from streamed text but passes ordinary conversation through', () => {
+  const hideDirectMessage = createAgentCommunicationStreamFilter();
+  expect(hideDirectMessage('#D')).toBeUndefined();
+  expect(hideDirectMessage('M @Staff Agent: 24 + 19 = 43')).toBeUndefined();
+  expect(hideDirectMessage('')).toBeUndefined();
+
+  const streamOrdinaryMessage = createAgentCommunicationStreamFilter();
+  expect(streamOrdinaryMessage('Staff Agent, I checked and it is ready.')).toBe(
+    'Staff Agent, I checked and it is ready.',
+  );
+  expect(streamOrdinaryMessage(' Thanks for checking.')).toBe(' Thanks for checking.');
 });
 
 it('does not send an undurable output or hide a transport failure', async () => {

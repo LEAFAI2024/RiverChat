@@ -36,6 +36,7 @@ const {
   getAttachmentOwnership,
   collectToolCallIds,
   createToolTimingAdapter,
+  createAgentCommunicationStreamFilter,
   stampCommandExecutor,
 } = require('@librechat/api');
 const { processFileCitations } = require('~/server/services/Files/Citations');
@@ -482,6 +483,43 @@ function getDefaultHandlers({
     publishEventChildActivity(eventData);
     return emitEvent(res, streamId, eventData, jobCreatedAt);
   };
+  const hasAgentCommunication = typeof res.locals?.agentCommunicationSend === 'function';
+  const agentCommunicationStreamFilters = hasAgentCommunication ? new Map() : undefined;
+  const filterAgentCommunicationDelta = (data) => {
+    if (!agentCommunicationStreamFilters) return data;
+    const delta = data?.delta;
+    const content = Array.isArray(delta?.content) ? delta.content : data?.content;
+    if (!Array.isArray(content)) return data;
+    const messageId = typeof data?.id === 'string' ? data.id : '__default__';
+    let filterAgentCommunicationText = agentCommunicationStreamFilters.get(messageId);
+    if (!filterAgentCommunicationText) {
+      filterAgentCommunicationText = createAgentCommunicationStreamFilter();
+      agentCommunicationStreamFilters.set(messageId, filterAgentCommunicationText);
+    }
+
+    let changed = false;
+    const visibleContent = [];
+    for (const part of content) {
+      if (part?.type !== 'text' || typeof part.text !== 'string' || part.text.length === 0) {
+        visibleContent.push(part);
+        continue;
+      }
+      const visibleText = filterAgentCommunicationText(part.text);
+      if (visibleText === undefined) {
+        changed = true;
+        continue;
+      }
+      if (visibleText !== part.text) changed = true;
+      visibleContent.push(visibleText === part.text ? part : { ...part, text: visibleText });
+    }
+
+    if (!changed) return data;
+    if (visibleContent.length === 0) return null;
+    if (Array.isArray(delta?.content)) {
+      return { ...data, delta: { ...delta, content: visibleContent } };
+    }
+    return { ...data, content: visibleContent };
+  };
   /**
    * Emit a token-usage event, attaching the authoritative per-event USD cost
    * when cost display is enabled. The backend is the single source of truth
@@ -705,7 +743,8 @@ function getDefaultHandlers({
       handle: async (event, data, metadata) => {
         aggregateContent({ event, data });
         if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
-          await emitForJob({ event, data });
+          const visibleData = filterAgentCommunicationDelta(data);
+          if (visibleData != null) await emitForJob({ event, data: visibleData });
         } else if (!metadata?.hide_sequential_outputs) {
           await emitForJob({ event, data });
         }
