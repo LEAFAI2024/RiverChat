@@ -133,6 +133,8 @@ export interface LeafFailureDiagnostic {
   subsystem: string;
   phase?: string;
   request_id?: string;
+  request_method?: string;
+  request_path?: string;
   duration_ms?: number;
   error_type?: string;
   upstream_status?: number;
