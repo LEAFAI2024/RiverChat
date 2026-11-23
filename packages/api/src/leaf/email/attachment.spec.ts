@@ -42,9 +42,9 @@ const value = {
   uidValidity: '12',
 };
 
-function setup() {
+function setup(diagnostic?: jest.Mock) {
   const read = jest.fn().mockResolvedValue({ ok: true, source, value });
-  const service = createPrivateEmailAttachmentService({ key: Buffer.alloc(32, 9), read });
+  const service = createPrivateEmailAttachmentService({ key: Buffer.alloc(32, 9), read, diagnostic });
   const guard = {
     mailboxId: 'mailbox',
     canAttach: jest.fn().mockResolvedValue(true),
@@ -217,6 +217,49 @@ it.each(['epoch', 'revision', 'content'])('rejects a stale detail %s', async (ki
     ok: false,
     code: 'EMAIL_SOURCE_STALE',
   });
+});
+
+it('records only the mismatched field names for a stale signed source', async () => {
+  const diagnostic = jest.fn();
+  const service = setup(diagnostic);
+  const { handle } = await issue(service);
+  diagnostic.mockClear();
+  service.read.mockResolvedValue({
+    ok: true,
+    source: { ...source, mailboxRevision: 2 },
+    value: { ...value, body: 'private body must not enter diagnostics' },
+  });
+
+  await expect(service.detail(actor, 'mailbox', handle)).resolves.toEqual({
+    ok: false,
+    code: 'EMAIL_SOURCE_STALE',
+  });
+  expect(diagnostic).toHaveBeenCalledWith({
+    stage: 'reference_detail',
+    code: 'EMAIL_SOURCE_STALE',
+    reason: 'signed_source_mismatch',
+    fields: ['mailboxRevision', 'messageRevision'],
+  });
+  expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private body');
+  expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('owner@example.test');
+});
+
+it('records the issue-stage UIDVALIDITY mismatch without source values', async () => {
+  const diagnostic = jest.fn();
+  const service = setup(diagnostic);
+  service.read.mockResolvedValue({ ok: true, source, value: { ...value, uidValidity: '13' } });
+
+  await expect(service.issue(actor, 'mailbox', selection)).resolves.toEqual({
+    ok: false,
+    code: 'EMAIL_SOURCE_STALE',
+  });
+  expect(diagnostic).toHaveBeenCalledWith({
+    stage: 'reference_issue',
+    code: 'EMAIL_SOURCE_STALE',
+    reason: 'uid_validity_changed',
+    fields: ['uidValidity'],
+  });
+  expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('owner@example.test');
 });
 
 it('refuses revoked detail access and refuses the human endpoint for AI actors', async () => {

@@ -49,6 +49,13 @@ export type PrivateEmailChatResolution =
 type Dependencies = {
   key: Buffer;
   read: ReturnType<typeof createPrivateEmailService>;
+  /** Receives fixed codes and field names only; never source values or provider errors. */
+  diagnostic?: (event: {
+    stage: 'reference_issue' | 'reference_detail';
+    code: AttachmentFailure['code'];
+    reason: string;
+    fields?: string[];
+  }) => void;
 };
 
 const denied: AttachmentFailure = { ok: false, code: 'EMAIL_SOURCE_DENIED' };
@@ -65,37 +72,75 @@ function sameSource(expected: PrivateEmailSource, actual: PrivateEmailSource) {
 }
 
 export function createPrivateEmailAttachmentService(deps: Dependencies) {
+  const diagnose = (event: Parameters<NonNullable<Dependencies['diagnostic']>>[0]) => {
+    try {
+      deps.diagnostic?.(event);
+    } catch {
+      // Diagnostics must not alter source authorization or reads.
+    }
+  };
+
   async function snapshot(
     actor: PrivateEmailActor,
     mailboxId: string,
     folder: string,
     uid: string,
     expectedValidity: string,
+    stage: 'reference_issue' | 'reference_detail',
   ): Promise<Snapshot | AttachmentFailure> {
     const result = await deps
       .read(actor, mailboxId, { operation: 'source', folder, uid, uidValidity: expectedValidity })
       .catch((error: unknown) => {
         if (error instanceof RoundcubeSourceStaleError) return null;
+        diagnose({ stage, code: unavailable.code, reason: 'provider_read_failed' });
         throw error;
       });
-    if (!result) return stale;
-    if (!result.ok) return denied;
-    if (
-      result.source.classification !== 'private_personal' ||
-      result.source.tenantId !== actor.tenantId ||
-      result.source.ownerUserId !== actor.userId ||
-      result.source.mailboxId !== mailboxId
-    ) {
+    if (!result) {
+      diagnose({ stage, code: stale.code, reason: 'uid_validity_changed', fields: ['uidValidity'] });
+      return stale;
+    }
+    if (!result.ok) {
+      diagnose({ stage, code: denied.code, reason: 'read_authorization_denied' });
+      return denied;
+    }
+
+    const scopeFields = [
+      ...(result.source.classification !== 'private_personal' ? ['classification'] : []),
+      ...(result.source.tenantId !== actor.tenantId ? ['tenantId'] : []),
+      ...(result.source.ownerUserId !== actor.userId ? ['ownerUserId'] : []),
+      ...(result.source.mailboxId !== mailboxId ? ['mailboxId'] : []),
+    ];
+    if (scopeFields.length > 0) {
+      diagnose({ stage, code: denied.code, reason: 'source_scope_mismatch', fields: scopeFields });
       return denied;
     }
 
     const parsed = privateEmailSourceResponse.safeParse(result.value);
-    if (!parsed.success || parsed.data.message.uid !== uid || parsed.data.bodyUnavailable) {
+    if (!parsed.success) {
+      const safeFields = new Set([
+        'uid', 'subject', 'from', 'to', 'cc', 'date', 'size', 'flags', 'message', 'body',
+        'bodyTruncated', 'bodyUnavailable', 'attachments', 'attachmentsTruncated', 'uidValidity',
+      ]);
+      const fields = [...new Set(parsed.error.issues.flatMap((issue) => issue.path.map(String)))].filter(
+        (field) => safeFields.has(field),
+      );
+      diagnose({ stage, code: unavailable.code, reason: 'provider_response_invalid', fields });
+      return unavailable;
+    }
+    if (parsed.data.message.uid !== uid) {
+      diagnose({ stage, code: stale.code, reason: 'message_uid_mismatch', fields: ['message.uid'] });
+      return stale;
+    }
+    if (parsed.data.bodyUnavailable) {
+      diagnose({ stage, code: unavailable.code, reason: 'message_body_unavailable', fields: ['bodyUnavailable'] });
       return unavailable;
     }
     const { message, body, bodyTruncated, attachments, attachmentsTruncated, uidValidity } =
       parsed.data;
-    if (uidValidity !== expectedValidity) return stale;
+    if (uidValidity !== expectedValidity) {
+      diagnose({ stage, code: stale.code, reason: 'uid_validity_changed', fields: ['uidValidity'] });
+      return stale;
+    }
     const content = {
       subject: message.subject,
       from: message.from,
@@ -156,12 +201,21 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
           source.folder,
           source.uid,
           source.uidValidity,
+          'reference_detail',
         );
         if ('ok' in current) {
           if (current.code === denied.code) return 'denied';
           return current.code === stale.code ? 'stale' : 'unavailable';
         }
-        if (!sameSource(source, current.source)) return 'stale';
+        const fields = [
+          ...(source.mailboxRevision !== current.source.mailboxRevision ? ['mailboxRevision'] : []),
+          ...(source.uidValidity !== current.source.uidValidity ? ['uidValidity'] : []),
+          ...(source.messageRevision !== current.source.messageRevision ? ['messageRevision'] : []),
+        ];
+        if (fields.length > 0) {
+          diagnose({ stage: 'reference_detail', code: stale.code, reason: 'signed_source_mismatch', fields });
+          return 'stale';
+        }
         verified = current;
         return 'allowed';
       },
@@ -188,7 +242,10 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
       if (typeof handle !== 'string' || Buffer.byteLength(handle, 'utf8') > maxHandleBytes)
         return invalid;
       const result = await resolveSnapshot(actor, handle, mailboxId);
-      if (!result.ok) return result;
+      if (!result.ok) {
+        diagnose({ stage: 'reference_detail', code: result.code, reason: 'reference_resolution_failed' });
+        return result;
+      }
       return {
         ok: true as const,
         data: result.snapshot.data,
@@ -285,6 +342,7 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
         source.folder,
         source.uid,
         source.uidValidity,
+        'reference_detail',
       );
       if (
         'ok' in current ||
@@ -311,10 +369,15 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
       const parsed = privateEmailSourceSelection.safeParse(selection);
       if (!parsed.success) return invalid;
       const { folder, uid, uidValidity, mailboxRevision } = parsed.data;
-      const current = await snapshot(actor, mailboxId, folder, uid, uidValidity);
-      if ('ok' in current) return current;
-      if (mailboxRevision !== undefined && current.source.mailboxRevision !== mailboxRevision)
+      const current = await snapshot(actor, mailboxId, folder, uid, uidValidity, 'reference_issue');
+      if ('ok' in current) {
+        diagnose({ stage: 'reference_issue', code: current.code, reason: 'source_snapshot_failed' });
+        return current;
+      }
+      if (mailboxRevision !== undefined && current.source.mailboxRevision !== mailboxRevision) {
+        diagnose({ stage: 'reference_issue', code: stale.code, reason: 'mailbox_revision_mismatch', fields: ['mailboxRevision'] });
         return stale;
+      }
       const refs = createPrivateEmailSourceReferences({
         key: deps.key,
         maxHandleBytes,

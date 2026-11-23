@@ -3,6 +3,7 @@ import type {
   PrivateEmailConversationCreateResult,
   PrivateMailboxIdentity,
 } from '@librechat/data-schemas';
+import { logger } from '@librechat/data-schemas';
 import type { PrivateEmailDraftPreview, PrivateEmailSentPreview } from 'librechat-data-provider';
 import type { Request, RequestHandler, Router } from 'express';
 import type {
@@ -239,6 +240,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   const sourceReferences = createPrivateEmailAttachmentService({
     key: deps.sourceReferenceKey,
     read,
+    diagnostic: (event) => logger.warn('[PrivateEmailShare] source verification failed', event),
   });
   const createAssistantPort = (
     request: Request,

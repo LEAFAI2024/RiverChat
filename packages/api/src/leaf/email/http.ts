@@ -1,4 +1,5 @@
 import express from 'express';
+import { logger } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Router } from 'express';
 import type { PrivateEmailActor, PrivateEmailReadResult } from './private';
 import type { createPrivateEmailAttachmentService } from './attachment';
@@ -118,6 +119,7 @@ export function createPrivateEmailReadRouter(deps: Dependencies): Router {
         requireCsrf,
         express.json({ limit: deps.maxBodyBytes }),
         async (req, res) => {
+          const stage = route.detail ? 'source_detail' : 'source_reference';
           try {
             const parsed = route.detail
               ? privateEmailSourceDetailRequest.safeParse(req.body)
@@ -155,20 +157,45 @@ export function createPrivateEmailReadRouter(deps: Dependencies): Router {
               EMAIL_SOURCE_STALE: 409,
               EMAIL_SOURCE_UNAVAILABLE: 503,
             };
+            logger.warn('[PrivateEmailShare] source request rejected', {
+              stage,
+              code: result.code,
+              reason: 'source_verification_rejected',
+            });
             res.status(statuses[result.code]).json({ code: result.code });
           } catch (error) {
             if (error instanceof FoundationError && error.code === 'SESSION_INVALID') {
+              logger.warn('[PrivateEmailShare] source request rejected', {
+                stage,
+                code: 'EMAIL_SESSION_REQUIRED',
+                reason: 'session_invalid',
+              });
               res.status(401).json({ code: 'EMAIL_SESSION_REQUIRED' });
               return;
             }
             if (error instanceof LeafFeatureError && error.status === 403) {
+              logger.warn('[PrivateEmailShare] source request rejected', {
+                stage,
+                code: 'EMAIL_ACCESS_DENIED',
+                reason: 'feature_authorization_denied',
+              });
               res.status(403).json({ code: 'EMAIL_ACCESS_DENIED' });
               return;
             }
             if (error instanceof Error && error.message === 'EMAIL_MAILBOX_SELECTION_REQUIRED') {
+              logger.warn('[PrivateEmailShare] source request rejected', {
+                stage,
+                code: 'EMAIL_MAILBOX_SELECTION_REQUIRED',
+                reason: 'mailbox_selection_required',
+              });
               res.status(400).json({ code: 'EMAIL_MAILBOX_SELECTION_REQUIRED' });
               return;
             }
+            logger.warn('[PrivateEmailShare] source request failed', {
+              stage,
+              code: 'EMAIL_SOURCE_UNAVAILABLE',
+              reason: 'context_or_service_exception',
+            });
             res.status(503).json({ code: 'EMAIL_SOURCE_UNAVAILABLE' });
           }
         },
