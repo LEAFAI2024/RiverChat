@@ -53,6 +53,7 @@ import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { composerLiftFamily } from './Input/Composer/state';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { useAuthContext } from '~/hooks/AuthContext';
+import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { BrowserViewerPanel } from './browser/Panel';
 import { useLatestMessage } from '~/hooks/Messages';
 import { AskAnswerHostProvider } from './ask/state';
@@ -151,6 +152,9 @@ function ChatView({
   const openBrowserConversation = useAtomValue(browserViewerConversationAtom);
   const browserViewerState = useAtomValue(browserViewerStateAtom);
   const browserStore = useStore();
+  const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
+  const { setSidebarOpen } = useSidebarToggle();
+  const sidebarBeforeBrowserOpen = useRef<boolean | null>(null);
   const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
   const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
   const setBrowserWorkspaceOpen = useSetAtom(browserWorkspaceOpenAtom);
@@ -351,6 +355,18 @@ function ChatView({
   );
   const browserViewerOpen =
     index === 0 && openBrowserConversation === (conversationId ?? Constants.NEW_CONVO);
+  useEffect(() => {
+    if (browserViewerOpen) {
+      if (!isWideBrowserLayout || sidebarBeforeBrowserOpen.current !== null) return;
+      sidebarBeforeBrowserOpen.current = sidebarExpanded;
+      if (sidebarExpanded) setSidebarOpen(false);
+      return;
+    }
+
+    const restoreSidebar = sidebarBeforeBrowserOpen.current;
+    sidebarBeforeBrowserOpen.current = null;
+    if (isWideBrowserLayout && restoreSidebar && !sidebarExpanded) setSidebarOpen(true);
+  }, [browserViewerOpen, isWideBrowserLayout, setSidebarOpen, sidebarExpanded]);
   useEffect(() => {
     const activeConversation = conversationId ?? Constants.NEW_CONVO;
     const explicitlyOpenedForConversation = openBrowserConversation === activeConversation;

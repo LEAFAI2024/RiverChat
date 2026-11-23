@@ -2,6 +2,7 @@ import React from 'react';
 import '@testing-library/jest-dom';
 import { dataService } from 'librechat-data-provider';
 import { Provider as JotaiProvider, createStore, useSetAtom } from 'jotai';
+import { RecoilRoot, useRecoilValue } from 'recoil';
 import type { TMessage } from 'librechat-data-provider';
 import {
   browserViewerOpenRevisionAtom,
@@ -12,6 +13,7 @@ import {
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { act, fireEvent, render, screen, waitFor } from 'test/layout-test-utils';
 import { useResumeOnLoad } from '~/hooks';
+import appStore from '~/store';
 import ChatView from '../ChatView';
 
 const mockParams = jest.fn();
@@ -186,6 +188,11 @@ function SeedBrowserViewer({
   return null;
 }
 
+function SidebarExpandedStatus() {
+  const expanded = useRecoilValue(appStore.sidebarExpanded);
+  return <div data-testid="sidebar-expanded">{String(expanded)}</div>;
+}
+
 describe('ChatView Browser panel workspace', () => {
   beforeEach(() => {
     mockParams.mockReturnValue({ conversationId: 'new' });
@@ -227,6 +234,42 @@ describe('ChatView Browser panel workspace', () => {
       expect(
         composer.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
+    } finally {
+      view.unmount();
+      window.matchMedia = previous;
+    }
+  });
+
+  test('collapses the chat sidebar while Browser is open and restores it after close on desktop', async () => {
+    const previous = window.matchMedia;
+    const listeners = new Set<() => void>();
+    window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+      matches: query === '(min-width: 1024px)',
+      addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+      removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    }));
+    const store = createStore();
+    const view = render(
+      <RecoilRoot initializeState={({ set }) => set(appStore.sidebarExpanded, true)}>
+        <JotaiProvider store={store}>
+          <ChatViewHarness />
+          <SidebarExpandedStatus />
+        </JotaiProvider>
+      </RecoilRoot>,
+    );
+    try {
+      expect(screen.getByTestId('sidebar-expanded')).toHaveTextContent('true');
+      act(() =>
+        store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'run-1' }),
+      );
+      expect(await screen.findByTestId('browser-panel')).toBeInTheDocument();
+      await waitFor(() =>
+        expect(screen.getByTestId('sidebar-expanded')).toHaveTextContent('false'),
+      );
+
+      fireEvent.click(screen.getByTestId('close-browser'));
+      await waitFor(() => expect(screen.queryByTestId('browser-panel')).not.toBeInTheDocument());
+      await waitFor(() => expect(screen.getByTestId('sidebar-expanded')).toHaveTextContent('true'));
     } finally {
       view.unmount();
       window.matchMedia = previous;
