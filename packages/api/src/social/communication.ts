@@ -45,14 +45,23 @@ export function getConversationAgentResponse(response: unknown): unknown {
   };
 }
 
-/** Buffers only a possible leading #DM marker so it never flashes in live chat. */
-export function createAgentCommunicationStreamFilter(): (text: string) => string | undefined {
+export type AgentCommunicationStreamFilter = ((text: string) => string | undefined) & {
+  flush: () => string | undefined;
+};
+
+/** Buffers a possible leading #DM command until it can be shown without routing syntax. */
+export function createAgentCommunicationStreamFilter(): AgentCommunicationStreamFilter {
   let state: 'probing' | 'hidden' | 'pass' = 'probing';
   let prefix = '';
+  let routedMessage = '';
 
-  return (text: string): string | undefined => {
+  const filter = ((text: string): string | undefined => {
     if (state === 'pass') return text;
-    if (state === 'hidden' || text.length === 0) return undefined;
+    if (text.length === 0) return undefined;
+    if (state === 'hidden') {
+      routedMessage += text;
+      return undefined;
+    }
 
     const candidate = prefix + text;
     const leadingWhitespace = candidate.match(/^\s*/u)?.[0] ?? '';
@@ -63,6 +72,7 @@ export function createAgentCommunicationStreamFilter(): (text: string) => string
     }
     if (possibleMarker.startsWith('#DM')) {
       state = 'hidden';
+      routedMessage = candidate;
       prefix = '';
       return undefined;
     }
@@ -71,7 +81,26 @@ export function createAgentCommunicationStreamFilter(): (text: string) => string
     const visibleText = candidate;
     prefix = '';
     return visibleText;
+  }) as AgentCommunicationStreamFilter;
+
+  filter.flush = (): string | undefined => {
+    if (state === 'probing') {
+      state = 'pass';
+      const visibleText = prefix;
+      prefix = '';
+      return visibleText || undefined;
+    }
+    if (state === 'hidden') {
+      state = 'pass';
+      const command = resolveAgentCommunicationCommand(routedMessage);
+      const visibleText = command.kind === 'dm' ? command.text : routedMessage;
+      routedMessage = '';
+      return visibleText || undefined;
+    }
+    return undefined;
   };
+
+  return filter;
 }
 
 /** Runs only after the model output and its conversation reference are durable. */

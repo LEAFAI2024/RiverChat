@@ -288,7 +288,9 @@ jest.mock('@librechat/api', () => ({
   isAnnounceableReply: jest.requireActual('@librechat/api').isAnnounceableReply,
   announceReply: jest.requireActual('@librechat/api').announceReply,
   announceErrorTurn: jest.requireActual('@librechat/api').announceErrorTurn,
-  captureCompletedTencentTurn: jest.fn().mockResolvedValue(undefined),
+  getConversationAgentResponse: jest.requireActual(
+    '../../../../../packages/api/src/social/communication.ts',
+  ).getConversationAgentResponse,
   persistedReasoningOverrideFields:
     jest.requireActual('@librechat/api').persistedReasoningOverrideFields,
   logAgentMemorySnapshot: jest.fn(),
@@ -6773,6 +6775,7 @@ describe('ResumableAgentController resume metadata', () => {
       clientOverrides,
       databaseResult,
       responseContent = [{ type: 'text', text: 'Truncated answer' }],
+      resLocals,
     } = {}) => {
       let signalFinished;
       const finished = new Promise((resolve) => {
@@ -6826,19 +6829,55 @@ describe('ResumableAgentController resume metadata', () => {
         config: {},
       };
 
-      await AgentController(
-        req,
-        createResumableResponse(),
-        jest.fn(),
-        jest.fn().mockResolvedValue({ client }),
-        addTitle,
-      );
+      const res = createResumableResponse();
+      if (resLocals) {
+        res.locals = resLocals;
+      }
+      await AgentController(req, res, jest.fn(), jest.fn().mockResolvedValue({ client }), addTitle);
       await finished;
       await nextTick();
       await nextTick();
 
       return { addTitle, getTitleSignal: () => titleSignal };
     };
+
+    it.each([
+      ['Master Agent', 'master-agent', 'Staff Agent'],
+      ['Staff Agent', 'staff-agent', 'Master Agent'],
+    ])(
+      'persists and publishes only the natural message body for %s while dispatch keeps its route',
+      async (_label, senderAgentId, recipientName) => {
+        const body = 'Could you check the latest update?';
+        const rawText = `#DM @${recipientName}: ${body}`;
+        mockSaveMessage.mockImplementation(async (_ctx, message) => ({
+          ...message,
+          _id: message.messageId === 'response-msg' ? 'response-row-id' : 'user-row-id',
+        }));
+
+        await runFirstTurn({
+          responseContent: [{ type: 'text', text: rawText }],
+          resLocals: {
+            agentCommunicationSend: jest.fn(),
+            agentCommunicationSenderId: senderAgentId,
+          },
+        });
+
+        const savedResponse = mockSaveMessage.mock.calls
+          .map(([, message]) => message)
+          .find((message) => message?.messageId === 'response-msg');
+        const terminal = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1)?.[1];
+        expect(savedResponse.content).toEqual([{ type: 'text', text: body }]);
+        expect(terminal.responseMessage.content).toEqual([{ type: 'text', text: body }]);
+        expect(mockDispatchAgentCommunication).toHaveBeenCalledWith(
+          expect.objectContaining({
+            response: expect.objectContaining({
+              content: [{ type: 'text', text: rawText }],
+            }),
+            senderAgentId,
+          }),
+        );
+      },
+    );
 
     it('skips deferred title generation when an empty preempt boundary truncates the first turn', async () => {
       resolveTitleTiming.mockReturnValueOnce('final');

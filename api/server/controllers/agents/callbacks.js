@@ -483,7 +483,9 @@ function getDefaultHandlers({
     publishEventChildActivity(eventData);
     return emitEvent(res, streamId, eventData, jobCreatedAt);
   };
-  const hasAgentCommunication = typeof res.locals?.agentCommunicationSend === 'function';
+  const hasAgentCommunication =
+    typeof res.locals?.agentCommunicationSend === 'function' &&
+    typeof res.locals?.agentCommunicationSenderId === 'string';
   const agentCommunicationStreamFilters = hasAgentCommunication ? new Map() : undefined;
   const filterAgentCommunicationDelta = (data) => {
     if (!agentCommunicationStreamFilters) return data;
@@ -491,11 +493,12 @@ function getDefaultHandlers({
     const content = Array.isArray(delta?.content) ? delta.content : data?.content;
     if (!Array.isArray(content)) return data;
     const messageId = typeof data?.id === 'string' ? data.id : '__default__';
-    let filterAgentCommunicationText = agentCommunicationStreamFilters.get(messageId);
-    if (!filterAgentCommunicationText) {
-      filterAgentCommunicationText = createAgentCommunicationStreamFilter();
-      agentCommunicationStreamFilters.set(messageId, filterAgentCommunicationText);
+    let entry = agentCommunicationStreamFilters.get(messageId);
+    if (!entry) {
+      entry = { filter: createAgentCommunicationStreamFilter(), lastData: data };
+      agentCommunicationStreamFilters.set(messageId, entry);
     }
+    entry.lastData = data;
 
     let changed = false;
     const visibleContent = [];
@@ -504,7 +507,7 @@ function getDefaultHandlers({
         visibleContent.push(part);
         continue;
       }
-      const visibleText = filterAgentCommunicationText(part.text);
+      const visibleText = entry.filter(part.text);
       if (visibleText === undefined) {
         changed = true;
         continue;
@@ -519,6 +522,26 @@ function getDefaultHandlers({
       return { ...data, delta: { ...delta, content: visibleContent } };
     }
     return { ...data, content: visibleContent };
+  };
+  const flushAgentCommunicationDelta = (messageId) => {
+    if (!agentCommunicationStreamFilters) return null;
+    const entry = agentCommunicationStreamFilters.get(messageId);
+    if (!entry) return null;
+    agentCommunicationStreamFilters.delete(messageId);
+    const visibleText = entry.filter.flush();
+    if (visibleText === undefined) return null;
+
+    const data = entry.lastData;
+    const delta = data?.delta;
+    const content = Array.isArray(delta?.content) ? delta.content : data?.content;
+    const lastTextPart = Array.isArray(content)
+      ? [...content].reverse().find((part) => part?.type === 'text')
+      : undefined;
+    const visiblePart = { ...(lastTextPart ?? { type: 'text' }), text: visibleText };
+    if (Array.isArray(delta?.content)) {
+      return { ...data, delta: { ...delta, content: [visiblePart] } };
+    }
+    return { ...data, content: [visiblePart] };
   };
   /**
    * Emit a token-usage event, attaching the authoritative per-event USD cost
@@ -633,6 +656,13 @@ function getDefaultHandlers({
        * @param {RunStepClosedEvent} data - The event data.
        */
       handle: async (event, data) => {
+        if (typeof data?.id === 'string') {
+          const visibleData = flushAgentCommunicationDelta(data.id);
+          if (visibleData != null) {
+            aggregateContent({ event: GraphEvents.ON_MESSAGE_DELTA, data: visibleData });
+            await emitForJob({ event: GraphEvents.ON_MESSAGE_DELTA, data: visibleData });
+          }
+        }
         const stepId = data?.id;
         if (typeof stepId === 'string' && contentParts) {
           /**
@@ -741,12 +771,17 @@ function getDefaultHandlers({
        * @param {GraphRunnableConfig['configurable']} [metadata] The runnable metadata.
        */
       handle: async (event, data, metadata) => {
-        aggregateContent({ event, data });
         if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
           const visibleData = filterAgentCommunicationDelta(data);
-          if (visibleData != null) await emitForJob({ event, data: visibleData });
+          if (visibleData != null) {
+            aggregateContent({ event, data: visibleData });
+            await emitForJob({ event, data: visibleData });
+          }
         } else if (!metadata?.hide_sequential_outputs) {
+          aggregateContent({ event, data });
           await emitForJob({ event, data });
+        } else {
+          aggregateContent({ event, data });
         }
       },
     },
