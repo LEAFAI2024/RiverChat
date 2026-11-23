@@ -22,6 +22,18 @@ type AttachmentFailure = {
     | 'EMAIL_SOURCE_STALE'
     | 'EMAIL_SOURCE_UNAVAILABLE';
 };
+type PrivateEmailAttachmentDownload =
+  | {
+      ok: true;
+      data: {
+        partId: string;
+        filename: string;
+        mimeType: string;
+        size: number;
+        contentBase64: string;
+      };
+    }
+  | AttachmentFailure;
 type Snapshot = {
   source: PrivateEmailSource;
   content: { subject: string; from: string; date: string; body: string; bodyTruncated: boolean };
@@ -188,7 +200,7 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
       mailboxId: string,
       handle: unknown,
       partId: unknown,
-    ) {
+    ): Promise<PrivateEmailAttachmentDownload> {
       if (
         actor.surface !== 'human' ||
         typeof handle !== 'string' ||

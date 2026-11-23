@@ -100,11 +100,22 @@ export const privateEmailSourceSelection: z.ZodType<
 export const privateEmailSourceDetailRequest: z.ZodType<{ handle: string }> = z.strictObject({
   handle: z.string().min(1).max(4096),
 });
-export const privateEmailSourceAttachmentRequest = z.strictObject({
+export const privateEmailSourceAttachmentRequest: z.ZodType<{
+  handle: string;
+  partId: string;
+}> = z.strictObject({
   handle: z.string().min(1).max(4096),
   partId: z.string().min(1).max(64).regex(/^(?:[1-9]\d{0,3}(?:\.[1-9]\d{0,3})*|winmail\.[1-9]\d{0,3})$/),
 });
-export const privateEmailSourceAttachmentResponse = z.strictObject({
+export const privateEmailSourceAttachmentResponse: z.ZodType<{
+  uid: string;
+  uidValidity: string;
+  partId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  contentBase64: string;
+}> = z.strictObject({
   uid: imapIdentity,
   uidValidity: imapIdentity,
   partId: z.string().min(1).max(64),
