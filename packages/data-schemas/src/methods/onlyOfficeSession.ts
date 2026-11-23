@@ -18,7 +18,8 @@ import type {
 
 const MAX_TTL_SECONDS = 60 * 60;
 const MAX_SAVE_RECEIPTS = 64;
-const OFFICE_EXTENSION = /\.(docx|xlsx|pptx)$/i;
+const ATTACHMENT_OFFICE_EXTENSION = /\.(docx|xlsx|pptx)$/i;
+const FILEX_OFFICE_EXTENSION = /\.(docx|xlsx|pptx|csv)$/i;
 
 function sessionPredicate(scope: OnlyOfficeSessionScope) {
   return {
@@ -121,7 +122,8 @@ export function createOnlyOfficeSessionMethods(mongoose: typeof import('mongoose
       input.tenantId,
     );
     if (!file) throw new Error('ONLYOFFICE_SOURCE_FILE_NOT_FOUND');
-    if (!OFFICE_EXTENSION.test(file.filename)) throw new Error('ONLYOFFICE_FILE_TYPE_UNSUPPORTED');
+    if (!ATTACHMENT_OFFICE_EXTENSION.test(file.filename))
+      throw new Error('ONLYOFFICE_FILE_TYPE_UNSUPPORTED');
     if (file.bytes > input.maxFileBytes) throw new Error('ONLYOFFICE_SOURCE_FILE_TOO_LARGE');
     if (!file.updatedAt) throw new Error('ONLYOFFICE_SOURCE_REVISION_UNAVAILABLE');
 
@@ -163,7 +165,7 @@ export function createOnlyOfficeSessionMethods(mongoose: typeof import('mongoose
       input.filexPath.startsWith('/') ||
       input.filexPath.split('/').some((part) => !part || part === '.' || part === '..') ||
       !(
-        OFFICE_EXTENSION.test(input.sourceFilename) ||
+        FILEX_OFFICE_EXTENSION.test(input.sourceFilename) ||
         (input.mode === 'view' && /\.pdf$/i.test(input.sourceFilename))
       ) ||
       !Number.isSafeInteger(input.sourceBytes) ||

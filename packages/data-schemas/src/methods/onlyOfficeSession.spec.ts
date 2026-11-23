@@ -210,6 +210,34 @@ it('creates an edit-mode FileX session only when edit mode is explicitly request
   expect(session).toMatchObject({ sourceKind: 'filex', mode: 'edit' });
 });
 
+it('accepts a CSV source for a FileX edit session', async () => {
+  const content = Buffer.from('item,quantity\r\nalpha,1\r\nbeta,2\r\n');
+  const session = await methods.createFilexOnlyOfficeSession({
+    userId,
+    filexTenantId: 'leaf-tenant',
+    accessScopeId: 'scope-1',
+    conversationId: 'filex-764',
+    filexProjectId: '764',
+    filexResourceId: 'resource-a:revision-7',
+    filexPath: 'synthetic.csv',
+    leafSessionHash: 'b'.repeat(64),
+    sourceFilename: 'synthetic.csv',
+    sourceBytes: content.length,
+    sourceSha256: createHash('sha256').update(content).digest('hex'),
+    mode: 'edit',
+    ttlSeconds: 600,
+    maxFileBytes: 10_000,
+  });
+
+  expect(session).toMatchObject({
+    sourceKind: 'filex',
+    sourceFilename: 'synthetic.csv',
+    filexPath: 'synthetic.csv',
+    sourceBytes: content.length,
+    mode: 'edit',
+  });
+});
+
 it('rejects FileX session paths that escape the project root or incomplete source evidence', async () => {
   const validInput = {
     userId,
