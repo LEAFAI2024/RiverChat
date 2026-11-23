@@ -235,6 +235,7 @@ export function createSocialRoomHandler(deps: {
       if (error instanceof SocialRoomError) {
         let status = 503;
         if (error.code === 'SOCIAL_ROOM_CONFLICT') status = 409;
+        if (error.code === 'SOCIAL_ROOM_RECONCILIATION_REQUIRED') status = 409;
         if (error.code === 'SOCIAL_SCOPE_REVOKED') status = 403;
         res.status(status).json({ code: error.code });
         return;

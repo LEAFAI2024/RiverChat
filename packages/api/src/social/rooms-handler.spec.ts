@@ -138,6 +138,66 @@ it('denies room creation when the host cannot authorize the selected scope', asy
   expect(reserveSocialRoom).not.toHaveBeenCalled();
 });
 
+it('returns a reconciliation conflict for an older provisioning reservation', async () => {
+  const scope = { kind: 'standalone' as const, tenantId: 'tenant-a' };
+  const db = {
+    getSocialIdentity: jest.fn().mockResolvedValue({
+      userId: 'user-a',
+      openIMUserId: 'rc_user',
+      state: 'active',
+    }),
+    reserveSocialRoom: jest.fn().mockResolvedValue({
+      status: 'existing',
+      room: {
+        roomId: 'rc_room',
+        openIMGroupId: 'rcg_group',
+        createdBy: 'user-a',
+        idempotencyKey: 'key',
+        scope,
+        scopeRevision: 1,
+        state: 'provisioning',
+        title: 'Room',
+      },
+    }),
+    bindSocialRoomOpenIMGroup: jest.fn(),
+    beginScopedGroupProvisioning: jest.fn(),
+    activateScopedSocialRoom: jest.fn(),
+    createSocialRoomMember: jest.fn(),
+  };
+  const logError = jest.fn();
+  const handler = createSocialRoomHandler({
+    db,
+    getConversation: jest.fn(),
+    getOpenIMConfig: () => ({
+      apiUrl: 'http://openim.test',
+      apiAddr: 'http://openim.test',
+      wsAddr: 'ws://openim.test',
+      adminUserId: 'admin',
+      secret: 'test-only',
+      timeoutMs: 1000,
+    }),
+    resolveRoomScope: async () => ({ scope, userId: 'user-a', sessionId: 'session-a' }),
+    logError,
+  });
+  const app = express();
+  app.use(express.json());
+  app.post('/rooms', (req, res) => {
+    Object.assign(req, { user: { id: 'user-a' } });
+    void handler(req as Parameters<typeof handler>[0], res);
+  });
+
+  const response = await request(app)
+    .post('/rooms')
+    .send({ idempotencyKey: 'key', title: 'Room', scopeKind: 'standalone' })
+    .expect(409);
+
+  expect(response.body).toEqual({ code: 'SOCIAL_ROOM_RECONCILIATION_REQUIRED' });
+  expect(db.beginScopedGroupProvisioning).not.toHaveBeenCalled();
+  expect(db.createSocialRoomMember).not.toHaveBeenCalled();
+  expect(db.activateScopedSocialRoom).not.toHaveBeenCalled();
+  expect(logError).not.toHaveBeenCalled();
+});
+
 it('does not copy a private conversation title into a shared room', async () => {
   const reserveSocialRoom = jest.fn();
   const handler = createSocialRoomHandler({
