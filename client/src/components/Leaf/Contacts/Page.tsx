@@ -36,6 +36,9 @@ import PersonalContacts from './Personal';
 import Community from './Community';
 import Detail from './Detail';
 
+const selectedNavigationClass =
+  'aria-pressed:border-accent-primary aria-pressed:bg-accent-primary/10 aria-pressed:font-semibold aria-pressed:text-accent-primary aria-pressed:hover:bg-accent-primary/10';
+
 function ReadStatus({
   loading,
   error,
@@ -123,10 +126,7 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
             </Button>
           )}
         </div>
-        <div
-          className="min-h-0 flex-1 overflow-y-auto"
-          aria-busy={searching || contacts.isFetching}
-        >
+        <div aria-busy={searching || contacts.isFetching}>
           {searching && (
             <p role="status" className="text-text-secondary p-4 text-sm">
               {localize('com_ui_contacts_searching')}
@@ -413,7 +413,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
         >
           <Button
             variant="chip-toggle"
-            className="shrink-0 snap-start"
+            className={`shrink-0 snap-start ${selectedNavigationClass}`}
             aria-pressed={scope === 'personal'}
             onClick={() => setScope('personal')}
           >
@@ -421,7 +421,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
           </Button>
           <Button
             variant="chip-toggle"
-            className="shrink-0 snap-start"
+            className={`shrink-0 snap-start ${selectedNavigationClass}`}
             aria-pressed={scope === 'riverchat'}
             onClick={() => setScope('riverchat')}
           >
@@ -429,7 +429,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
           </Button>
           <Button
             variant="chip-toggle"
-            className="shrink-0 snap-start"
+            className={`shrink-0 snap-start ${selectedNavigationClass}`}
             aria-pressed={scope === 'community'}
             onClick={() => setScope('community')}
           >
@@ -457,7 +457,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
     >
       <Button
         variant="chip-toggle"
-        className="shrink-0 snap-start"
+        className={`shrink-0 snap-start ${selectedNavigationClass}`}
         aria-pressed={personalSource === 'saved'}
         onClick={() => setPersonalSource('saved')}
       >
@@ -465,7 +465,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
       </Button>
       <Button
         variant="chip-toggle"
-        className="shrink-0 snap-start"
+        className={`shrink-0 snap-start ${selectedNavigationClass}`}
         aria-pressed={personalSource === 'whatsapp'}
         onClick={() => setPersonalSource('whatsapp')}
       >
@@ -480,7 +480,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
     >
       <Button
         variant="chip-toggle"
-        className="shrink-0 snap-start"
+        className={`shrink-0 snap-start ${selectedNavigationClass}`}
         aria-pressed={riverChatSource === 'assistants'}
         onClick={() => setRiverChatSource('assistants')}
       >
@@ -488,7 +488,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
       </Button>
       <Button
         variant="chip-toggle"
-        className="shrink-0 snap-start"
+        className={`shrink-0 snap-start ${selectedNavigationClass}`}
         aria-pressed={riverChatSource === 'whatsapp'}
         onClick={() => setRiverChatSource('whatsapp')}
       >

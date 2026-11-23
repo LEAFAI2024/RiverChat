@@ -371,6 +371,18 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
+test('selected contact scope and source buttons expose visible selected styling', () => {
+  serve();
+  mount({ source: 'saved' });
+
+  const personalScope = screen.getByRole('button', { name: 'Personal' });
+  const savedSource = screen.getByRole('button', { name: 'My contacts' });
+  expect(personalScope).toHaveAttribute('aria-pressed', 'true');
+  expect(personalScope).toHaveClass('aria-pressed:bg-accent-primary/10');
+  expect(savedSource).toHaveAttribute('aria-pressed', 'true');
+  expect(savedSource).toHaveClass('aria-pressed:bg-accent-primary/10');
+});
+
 test('personal contacts save only after explicit confirmation and keep source separate from relationship role', async () => {
   serve();
   const user = userEvent.setup();
