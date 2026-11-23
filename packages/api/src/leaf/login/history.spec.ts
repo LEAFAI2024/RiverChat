@@ -35,6 +35,7 @@ describe('native history authorization and late publication', () => {
   let reportFailure: jest.Mock;
   let nativeUserId: string;
   let app: express.Express;
+  let history: ReturnType<typeof createLeafHistory>;
 
   it('derives fixed identity from server bindings and clears a forged ordinary marker', async () => {
     const result = await request(app).get('/presentation');
@@ -72,7 +73,7 @@ describe('native history authorization and late publication', () => {
       scopeKey: 'test-rc',
       mode: 'include' as const,
     }));
-    const history = implementation.createLeafHistory({
+    history = implementation.createLeafHistory({
       ready: Promise.resolve(),
       bridge: { context },
       conversations: {
@@ -373,6 +374,44 @@ describe('native history authorization and late publication', () => {
     expect(nativeRead).not.toHaveBeenCalled();
   });
 
+  it('returns an auth status for a reauthentication rejection from conversation history', async () => {
+    context.mockRejectedValueOnce(new implementation.FoundationError('AUTH_REAUTH_REQUIRED'));
+    const response = await request(app).get('/');
+    expect(response.status).toBe(401);
+    expect(response.body.error_code).toBe('AUTH_REAUTH_REQUIRED');
+  });
+
+  it('reports only an allowlisted router mount and never a dynamic conversation id', async () => {
+    failure = true;
+    const scopedApp = express();
+    scopedApp.use((req, _res, next) => {
+      req.cookies = { [LEAF_SESSION_COOKIE]: 'fixture-session' };
+      next();
+    });
+    const router = express.Router();
+    router.use(history.prepare);
+    router.get('/:conversationId', (_req, res) => {
+      res.json({ ok: true });
+    });
+    scopedApp.use('/api/messages', router);
+
+    const response = await request(scopedApp).get(
+      '/api/messages/private-conversation-id?secret=value',
+    );
+    expect(response.status).toBe(503);
+    expect(reportFailure).toHaveBeenCalledWith(
+      'LEAF_HISTORY_FAILED',
+      expect.objectContaining({
+        subsystem: 'conversation_history',
+        phase: 'session_validation',
+        request_method: 'GET',
+        request_path: '/api/messages',
+      }),
+    );
+    expect(JSON.stringify(reportFailure.mock.calls)).not.toContain('private-conversation-id');
+    expect(JSON.stringify(reportFailure.mock.calls)).not.toContain('secret=value');
+  });
+
   it('preserves the history failure response when the diagnostic reporter throws', async () => {
     failure = true;
     reportFailure.mockImplementation(() => {
@@ -388,7 +427,10 @@ describe('native history authorization and late publication', () => {
         error_code: 'LEAF_HISTORY_FAILED',
         write_allowed: false,
       });
-      expect(reportFailure).toHaveBeenCalledWith('LEAF_HISTORY_FAILED');
+      expect(reportFailure).toHaveBeenCalledWith(
+        'LEAF_HISTORY_FAILED',
+        expect.objectContaining({ request_path: 'unknown' }),
+      );
       expect(diagnostic).toHaveBeenCalledWith(
         '[leaf-integration-diagnostic]',
         JSON.stringify({ kind: 'Error' }),

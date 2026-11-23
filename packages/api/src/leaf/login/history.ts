@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { getRequestId } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Response } from 'express';
 import type { LeafConversationStore } from './conversations';
 import type { AuthContext } from '../foundation/types';
@@ -60,14 +62,23 @@ interface HistoryOptions {
   }>;
   getNativeUserId: (req: Request) => string;
   isLeafUser: (req: Request) => boolean;
-  reportFailure: (code: string) => void;
+  reportFailure: (
+    code: string,
+    diagnostic?: {
+      subsystem: string;
+      phase: string;
+      request_id: string;
+      request_method: string;
+      request_path: string;
+    },
+  ) => void;
 }
 
 const leases = new WeakMap<Response, HistoryLease>();
 
 function reject(res: Response, code: string): false {
   let status = 403;
-  if (code === 'SESSION_INVALID') status = 401;
+  if (code === 'SESSION_INVALID' || code === 'AUTH_REAUTH_REQUIRED') status = 401;
   else if (code === 'LEAF_HISTORY_FAILED') status = 503;
   res.status(status).json({
     success: false,
@@ -77,9 +88,18 @@ function reject(res: Response, code: string): false {
   return false;
 }
 
-function reportFailureSafely(options: HistoryOptions, code: string): void {
+function reportFailureSafely(options: HistoryOptions, code: string, req: Request): void {
   try {
-    options.reportFailure(code);
+    const requestPath =
+      req.baseUrl === '/api/convos' || req.baseUrl === '/api/messages' ? req.baseUrl : 'unknown';
+    options.reportFailure(code, {
+      subsystem: 'conversation_history',
+      phase: 'session_validation',
+      request_id: getRequestId() ?? randomUUID(),
+      request_method: req.method === 'GET' ? 'GET' : 'OTHER',
+      // Allow only the fixed router mounts; never include dynamic route segments or query values.
+      request_path: requestPath,
+    });
   } catch (error) {
     try {
       console.error(
@@ -150,9 +170,9 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
       storageBindings,
     };
   };
-  const failure = (res: Response, error: Error): false => {
+  const failure = (req: Request, res: Response, error: Error): false => {
     const code = error instanceof FoundationError ? error.code : 'LEAF_HISTORY_FAILED';
-    reportFailureSafely(options, code);
+    reportFailureSafely(options, code, req);
     return reject(res, code);
   };
   return {
@@ -175,7 +195,7 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
         leases.set(res, await read(req));
         next();
       } catch (error) {
-        failure(res, error instanceof Error ? error : new Error('LEAF_HISTORY_FAILED'));
+        failure(req, res, error instanceof Error ? error : new Error('LEAF_HISTORY_FAILED'));
       }
     },
     ids: (res) => leases.get(res)?.conversationIds,
@@ -192,7 +212,7 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
         const scoped = new Set(readable);
         return lease.conversationIds.filter((id) => scoped.has(id) && !lease.fixedIds.has(id));
       } catch (error) {
-        failure(res, error instanceof Error ? error : new Error('LEAF_HISTORY_FAILED'));
+        failure(req, res, error instanceof Error ? error : new Error('LEAF_HISTORY_FAILED'));
         return null;
       }
     },
@@ -230,7 +250,7 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
         }
         return true;
       } catch (error) {
-        return failure(res, error instanceof Error ? error : new Error('LEAF_HISTORY_FAILED'));
+        return failure(req, res, error instanceof Error ? error : new Error('LEAF_HISTORY_FAILED'));
       }
     },
   };

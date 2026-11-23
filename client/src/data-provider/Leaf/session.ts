@@ -91,6 +91,11 @@ export const captureLeafSession = (id: string): LeafSessionLifetime => ({
   generation,
 });
 
+export function captureActiveLeafSession(): LeafSessionLifetime | undefined {
+  if (state !== 'active' || !accountId) return undefined;
+  return captureLeafSession(accountId);
+}
+
 export const isLeafSessionCurrent = (session: LeafSessionLifetime): boolean =>
   state === 'active' && session.accountId === accountId && session.generation === generation;
 

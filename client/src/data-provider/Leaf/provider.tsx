@@ -3,6 +3,7 @@ import { Button } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { LeafComposerProvider, NativeComposerBoundary } from './composer-provider';
 import { canRecheckRemoteLeafLogin, getLeafSessionState } from './session';
+import { setLeafRequestProviderActive } from './requestLifetime';
 import RcSelectionBootstrap from './RcSelectionBootstrap';
 import { useLeafContext, useLeafRefresh } from './hooks';
 import RcAutoSetup from '~/components/Leaf/RcAutoSetup';
@@ -74,6 +75,11 @@ function AccountLifecycle({ accountId, children }: { accountId: string; children
 
 export function LeafLifecycleProvider({ children }: { children: ReactNode }) {
   const { user, isAuthenticated } = useAuthContext();
+  useEffect(() => {
+    const active = isAuthenticated && user?.provider === 'leaf';
+    setLeafRequestProviderActive(active);
+    return () => setLeafRequestProviderActive(false);
+  }, [isAuthenticated, user?.id, user?.provider]);
   if (!isAuthenticated || user?.provider !== 'leaf')
     return <NativeComposerBoundary>{children}</NativeComposerBoundary>;
   return (

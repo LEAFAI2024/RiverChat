@@ -6,6 +6,11 @@ import * as RadixToast from '@radix-ui/react-toast';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import { Toast, ToastViewport, ToastProvider, useInputModality } from '@librechat/client';
 import { QueryClient, QueryClientProvider, QueryCache, MutationCache } from '@tanstack/react-query';
+import {
+  isLeafAuthTerminalError,
+  installLeafRequestLifetimeInterceptor,
+  lockForLeafReauthenticationFailure,
+} from '~/data-provider/Leaf/requestLifetime';
 import { useApiErrorBoundary } from './hooks/ApiErrorBoundaryContext';
 import WakeLockManager from '~/components/System/WakeLockManager';
 import QueryDevtoolsGate from '~/components/QueryDevtoolsGate';
@@ -18,6 +23,8 @@ import { ScreenshotProvider } from './hooks';
 import { LiveAnnouncer } from '~/a11y';
 import { router } from './routes';
 
+installLeafRequestLifetimeInterceptor();
+
 const App = () => {
   const { setError } = useApiErrorBoundary();
   useInputModality();
@@ -29,6 +36,7 @@ const App = () => {
           // Always attempt network requests, even when navigator.onLine is false
           // This is needed because localhost is reachable without WiFi
           networkMode: 'always',
+          retry: (failureCount, error) => !isLeafAuthTerminalError(error) && failureCount < 3,
         },
         mutations: {
           networkMode: 'always',
@@ -36,6 +44,7 @@ const App = () => {
       },
       queryCache: new QueryCache({
         onError: (error) => {
+          lockForLeafReauthenticationFailure(error);
           if (error?.response?.status === 401) {
             setError(error);
           }
@@ -43,6 +52,7 @@ const App = () => {
       }),
       mutationCache: new MutationCache({
         onError: (error) => {
+          lockForLeafReauthenticationFailure(error);
           reopenTermsOnRefusal(client, error?.response?.data);
         },
       }),
