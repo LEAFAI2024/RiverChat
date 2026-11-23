@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
@@ -27,6 +27,7 @@ import {
 } from '@librechat/client';
 import type { BrowserViewerIndicatorStatus } from './state';
 import type { TranslationKeys } from '~/hooks/useLocalize';
+import { getBrowserIndicatorDotClass } from './indicator';
 import { useLocalize } from '~/hooks';
 
 type ViewerAccess = {
@@ -39,6 +40,7 @@ type PanelStatus = 'idle' | 'loading' | 'connecting' | 'connected' | 'error' | '
 type ControlStatus = 'waiting' | 'assistant' | 'working' | 'needs_user' | 'human' | 'requesting';
 type MenuPage = 'menu' | 'bookmarks' | 'history' | 'passwords' | 'settings';
 type SavedBookmark = { url: string; title: string };
+const STREAM_RECOVERY_GRACE_MS = 10_000;
 const statusCopyKeys: Record<PanelStatus, TranslationKeys> = {
   idle: 'com_ui_browser_viewer_idle',
   loading: 'com_ui_browser_viewer_loading',
@@ -191,6 +193,7 @@ export function BrowserViewerPanel({
   const pendingControl = useRef<{ action: 'takeover' | 'return-control'; requestId: string }>();
   const [controlError, setControlError] = useState(false);
   const [streamDisconnected, setStreamDisconnected] = useState(false);
+  const [streamRecoveryExpired, setStreamRecoveryExpired] = useState(false);
   const [ending, setEnding] = useState(false);
   const [endError, setEndError] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
@@ -303,12 +306,17 @@ export function BrowserViewerPanel({
     let finished = false;
     let exchanging = false;
     let retryTimer: number | undefined;
+    let connectionTimeout: number | undefined;
+    let streamRecoveryTimer: number | undefined;
     setStatus('loading');
+    setStreamRecoveryExpired(false);
 
     const fail = (nextStatus: 'error' | 'ended' = 'error') => {
       if (finished) return;
       finished = true;
       controller.abort();
+      window.clearTimeout(connectionTimeout);
+      window.clearTimeout(streamRecoveryTimer);
       access.current = undefined;
       pendingControl.current = undefined;
       window.clearTimeout(controlTimeout.current);
@@ -323,6 +331,10 @@ export function BrowserViewerPanel({
         !replaceEndedRunAfterInitialOpen.current
       )
         setEndedNoticeOpen(true);
+    };
+    const resetConnectionTimeout = () => {
+      window.clearTimeout(connectionTimeout);
+      connectionTimeout = window.setTimeout(() => fail(), 30_000);
     };
     const connect = () => {
       if (finished) return;
@@ -364,7 +376,7 @@ export function BrowserViewerPanel({
         });
     };
     connectViewer.current = connect;
-    const timeout = window.setTimeout(() => fail(), 30_000);
+    resetConnectionTimeout();
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== viewer.origin || event.source !== frame.current?.contentWindow) return;
       if (event.data?.type === 'leaf-browser-viewer:ready') {
@@ -374,6 +386,7 @@ export function BrowserViewerPanel({
         event.data?.sessionId === access.current.sessionId &&
         event.data.type === 'leaf-browser-viewer:credential-required'
       ) {
+        resetConnectionTimeout();
         setStatus('connecting');
         setRetry((value) => value + 1);
       } else if (
@@ -394,9 +407,12 @@ export function BrowserViewerPanel({
         access.current &&
         event.data.sessionId === access.current.sessionId
       ) {
-        window.clearTimeout(timeout);
+        window.clearTimeout(connectionTimeout);
+        connectionTimeout = undefined;
         replaceEndedRunOnRetry.current = false;
         replaceEndedRunAfterInitialOpen.current = false;
+        setStreamDisconnected(false);
+        setStreamRecoveryExpired(false);
         setStatus('connected');
       } else if (
         event.data?.type === 'leaf-browser-viewer:status' &&
@@ -420,7 +436,19 @@ export function BrowserViewerPanel({
         (event.data.type === 'leaf-browser-viewer:stream-disconnected' ||
           event.data.type === 'leaf-browser-viewer:stream-live')
       ) {
-        setStreamDisconnected(event.data.type === 'leaf-browser-viewer:stream-disconnected');
+        const disconnected = event.data.type === 'leaf-browser-viewer:stream-disconnected';
+        window.clearTimeout(streamRecoveryTimer);
+        setStreamDisconnected(disconnected);
+        if (disconnected) {
+          streamRecoveryTimer = window.setTimeout(() => {
+            if (finished) return;
+            setStreamRecoveryExpired(true);
+            setStatus('error');
+          }, STREAM_RECOVERY_GRACE_MS);
+        } else {
+          setStreamRecoveryExpired(false);
+          setStatus('connected');
+        }
       } else if (
         event.data?.type === 'leaf-browser-viewer:location' &&
         access.current &&
@@ -526,8 +554,9 @@ export function BrowserViewerPanel({
     return () => {
       finished = true;
       controller.abort();
-      window.clearTimeout(timeout);
+      window.clearTimeout(connectionTimeout);
       window.clearTimeout(retryTimer);
+      window.clearTimeout(streamRecoveryTimer);
       window.clearTimeout(controlTimeout.current);
       window.clearTimeout(bookmarkTimeout.current);
       bookmarkRequest.current = undefined;
@@ -540,7 +569,14 @@ export function BrowserViewerPanel({
   const controlCopy = localize(controlCopyKeys[controlStatus]);
   let indicatorStatus: BrowserViewerIndicatorStatus = status;
   if (status === 'connected' && streamDisconnected) indicatorStatus = 'connecting';
-  if (status === 'connected' && controlStatus === 'working') indicatorStatus = 'working';
+  if (streamRecoveryExpired) indicatorStatus = 'error';
+  if (
+    status === 'connected' &&
+    controlStatus === 'working' &&
+    !streamDisconnected &&
+    !streamRecoveryExpired
+  )
+    indicatorStatus = 'working';
   if (ending) indicatorStatus = 'ending';
   if (endError) indicatorStatus = 'error';
   let indicatorCopy = statusCopy;
@@ -552,15 +588,9 @@ export function BrowserViewerPanel({
     indicatorCopy = localize(statusCopyKeys[indicatorStatus]);
   }
   if (endError) indicatorCopy = localize('com_ui_browser_viewer_end_error');
-  let indicatorDotClass = 'bg-status-info motion-safe:animate-pulse';
-  if (indicatorStatus === 'connected') indicatorDotClass = 'bg-status-success';
-  if (indicatorStatus === 'working') indicatorDotClass = 'bg-status-info motion-safe:animate-pulse';
-  if (indicatorStatus === 'error' || indicatorStatus === 'ended') {
-    indicatorDotClass = 'bg-status-warning';
-  }
-  if (indicatorStatus === 'idle') indicatorDotClass = 'bg-text-secondary';
+  const indicatorDotClass = getBrowserIndicatorDotClass(indicatorStatus);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onStatusChange?.(indicatorStatus);
   }, [indicatorStatus, onStatusChange]);
 
@@ -822,16 +852,11 @@ export function BrowserViewerPanel({
           <h2 className="text-text-primary text-sm font-semibold">
             {localize('com_ui_browser_viewer_title')}
           </h2>
-          <span
-            className="text-text-secondary inline-flex min-w-0 items-center gap-1.5 truncate text-xs"
-            role="status"
-            aria-label={indicatorCopy}
-          >
+          <span className="inline-flex items-center" role="status" aria-label={indicatorCopy}>
             <span
-              className={`h-2 w-2 shrink-0 rounded-full ${indicatorDotClass}`}
+              className={`h-2.5 w-2.5 shrink-0 rounded-full ${indicatorDotClass}`}
               aria-hidden="true"
             />
-            <span className="truncate">{indicatorCopy}</span>
           </span>
         </div>
         {(

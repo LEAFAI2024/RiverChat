@@ -21,6 +21,7 @@ function renderPanel(
   onStartIntentConsumed = jest.fn(),
   initialNavigationFailed = false,
   openFailed = false,
+  onStatusChange = jest.fn(),
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -37,6 +38,7 @@ function renderPanel(
         onStartBrowser={onStartBrowser}
         startOnOpen={startOnOpen}
         onStartIntentConsumed={onStartIntentConsumed}
+        onStatusChange={onStatusChange}
         initialNavigationFailed={initialNavigationFailed}
         openFailed={openFailed}
         onReplyToAssistant={onReplyToAssistant}
@@ -487,8 +489,104 @@ describe('BrowserViewerPanel', () => {
     expect(screen.getByTestId('browser-viewer-frame')).toBe(frame);
   });
 
+  it('marks a stream that does not recover as an error and returns to connected when it recovers', async () => {
+    const onStatusChange = jest.fn();
+    renderPanel(
+      null,
+      undefined,
+      undefined,
+      'browser-run-1',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      false,
+      false,
+      onStatusChange,
+    );
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    fireEvent.load(frame);
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
+    const sessionId = '9be132f1-9543-4978-87b2-4a34ca6c3f75';
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: { type: 'leaf-browser-viewer:connected', sessionId },
+        }),
+      );
+    });
+    await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('connected'));
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: { type: 'leaf-browser-viewer:status', status: 'working', sessionId },
+        }),
+      );
+    });
+    expect(onStatusChange).toHaveBeenLastCalledWith('working');
+    expect(
+      screen.getByRole('status', { name: 'com_ui_browser_viewer_control_working' })
+        .firstElementChild,
+    ).toHaveClass('bg-status-success-strong');
+
+    jest.useFakeTimers();
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: { type: 'leaf-browser-viewer:stream-disconnected', sessionId },
+        }),
+      );
+    });
+    expect(onStatusChange).toHaveBeenLastCalledWith('connecting');
+
+    act(() => jest.advanceTimersByTime(10_000));
+    expect(onStatusChange).toHaveBeenLastCalledWith('error');
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: { type: 'leaf-browser-viewer:stream-live', sessionId },
+        }),
+      );
+    });
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: { type: 'leaf-browser-viewer:status', status: 'waiting', sessionId },
+        }),
+      );
+    });
+    expect(onStatusChange).toHaveBeenLastCalledWith('connected');
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: { type: 'leaf-browser-viewer:credential-required', sessionId },
+        }),
+      );
+    });
+    expect(onStatusChange).toHaveBeenLastCalledWith('connecting');
+
+    act(() => jest.advanceTimersByTime(30_000));
+    expect(onStatusChange).toHaveBeenLastCalledWith('error');
+  });
+
   afterEach(() => {
     cleanup();
+    jest.useRealTimers();
     jest.restoreAllMocks();
   });
 

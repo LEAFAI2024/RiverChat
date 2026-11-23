@@ -37,6 +37,7 @@ import {
 } from '~/components/Chat/browser/state';
 import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
+import { getBrowserIndicatorDotClass } from '~/components/Chat/browser/indicator';
 import { getActiveRouteLinkId } from '~/components/UnifiedSidebar/route';
 import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
@@ -53,17 +54,7 @@ function BrowserStatusIcon(props: LucideProps) {
   if (browserState) {
     status = browserState.indicatorStatus ?? (browserState.startOnOpen ? 'loading' : 'idle');
   }
-  let dotClass = 'bg-text-secondary';
-  if (status === 'connected') dotClass = 'bg-status-success-strong';
-  if (
-    status === 'working' ||
-    status === 'loading' ||
-    status === 'connecting' ||
-    status === 'ending'
-  ) {
-    dotClass = 'bg-status-info';
-  }
-  if (status === 'error' || status === 'ended') dotClass = 'bg-status-warning-strong';
+  const dotClass = getBrowserIndicatorDotClass(status);
 
   return createElement(
     'span',
@@ -73,7 +64,7 @@ function BrowserStatusIcon(props: LucideProps) {
     },
     createElement(Globe, { className: 'h-full w-full' }),
     createElement('span', {
-      className: `border-surface-primary absolute right-0 bottom-0 size-2 rounded-full border ring-1 ring-surface-primary ${dotClass}`,
+      className: `border-surface-primary absolute right-0 bottom-0 size-2.5 rounded-full border ring-1 ring-surface-primary ${dotClass}`,
     }),
   );
 }
