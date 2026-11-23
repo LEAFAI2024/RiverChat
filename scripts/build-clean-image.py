@@ -232,8 +232,13 @@ def main():
     parser.add_argument("--receipt-dir", help="Directory for this run's build receipt")
     parser.add_argument("--max-seconds", type=int, default=1800)
     parser.add_argument("--staged-export", action="store_true", help="Use D: temporary archive only when specifically approved")
+    parser.add_argument("--staged-export-dir", help="Existing directory for the bounded temporary export")
     parser.add_argument("--build", action="store_true", help="Actually build; otherwise preflight only")
     args = parser.parse_args()
+    if args.staged_export != bool(args.staged_export_dir):
+        raise ValueError("staged export requires an explicit existing export directory")
+    if args.staged_export and not Path(args.staged_export_dir).is_dir():
+        raise ValueError("staged export directory does not exist")
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         raise ValueError("commit must be a full lowercase SHA")
     if args.build and (not re.fullmatch(r"[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}", args.buildkit_image or "") or not args.receipt_dir):
@@ -311,7 +316,7 @@ def main():
     build_succeeded = False
     export_succeeded = False
     load_error = None
-    export_directory = Path(tempfile.mkdtemp(prefix='riverchat-export-', dir=r'D:\LIN_RD\_tmp\LibreChat')) if args.staged_export else None
+    export_directory = Path(tempfile.mkdtemp(prefix='riverchat-export-', dir=args.staged_export_dir)) if args.staged_export else None
     export_path = export_directory / 'candidate.tar.gz' if export_directory else None
     deadline = time.monotonic() + args.max_seconds
     try:

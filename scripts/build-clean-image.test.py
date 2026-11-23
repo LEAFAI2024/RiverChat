@@ -180,7 +180,7 @@ class BuildLifecycleTests(unittest.TestCase):
                     '--buildkit-image', 'moby/buildkit@' + DIGEST,
                     '--receipt-dir', directory, '--build']
             if staged:
-                argv.append('--staged-export')
+                argv.extend(['--staged-export', '--staged-export-dir', directory])
             if with_go:
                 argv.extend(['--go-digest', DIGEST, '--go-image-id', IMAGE])
             with patch.object(sys, 'argv', argv), patch.object(module, 'output', side_effect=fake_output), \
