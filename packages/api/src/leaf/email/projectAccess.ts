@@ -13,6 +13,7 @@ const privateEmailRoutes = new Set([
   'POST /email/private/read',
   'POST /email/private/source-references',
   'POST /email/private/source-detail',
+  'POST /email/private/source-attachments',
   'POST /email/private/session-tickets',
   'POST /email/private/drafts/preview',
   'POST /email/private/drafts/preview/review',

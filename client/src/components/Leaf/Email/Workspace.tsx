@@ -13,6 +13,8 @@ import SettingsDialog from '~/components/Nav/Settings/Dialog';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { getResponseStatus } from '~/utils';
+import ShareWithAgentDialog from './ShareWithAgentDialog';
+import type { EmailShareSelection } from './ShareWithAgentDialog';
 
 type RoundcubeFrameState =
   | { status: 'loading' }
@@ -175,6 +177,7 @@ export default function EmailWorkspace() {
   ]);
   const [frameState, setFrameState] = useState<RoundcubeFrameState>({ status: 'loading' });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shareSelection, setShareSelection] = useState<EmailShareSelection>();
   useEffect(() => {
     setFrameState({ status: 'loading' });
     const frame = roundcubeFrame.current;
@@ -212,6 +215,9 @@ export default function EmailWorkspace() {
         task?: unknown;
         username?: unknown;
         code?: unknown;
+        folder?: unknown;
+        uidValidity?: unknown;
+        uids?: unknown;
       };
       if (message.type === 'riverchat:roundcube:session-changed') {
         fail('com_ui_email_roundcube_session_changed');
@@ -219,6 +225,29 @@ export default function EmailWorkspace() {
       }
       if (message.type === 'riverchat:roundcube:signin-failed') {
         fail(getSignInFailureMessage(message.code));
+        return;
+      }
+      if (message.type === 'riverchat:email:share') {
+        if (
+          message.task !== undefined ||
+          typeof message.folder !== 'string' ||
+          !message.folder.trim() ||
+          /[\u0000-\u001f\u007f]/.test(message.folder) ||
+          typeof message.uidValidity !== 'string' ||
+          !/^[1-9]\d{0,9}$/.test(message.uidValidity) ||
+          !Array.isArray(message.uids) ||
+          message.uids.length < 1 ||
+          message.uids.length > 3 ||
+          message.uids.some((uid) => typeof uid !== 'string' || !/^[1-9]\d{0,9}$/.test(uid)) ||
+          new Set(message.uids).size !== message.uids.length
+        ) {
+          return;
+        }
+        setShareSelection({
+          folder: message.folder,
+          uidValidity: message.uidValidity,
+          uids: message.uids as string[],
+        });
         return;
       }
       if (message.type !== 'riverchat:roundcube:ready') return;
@@ -421,6 +450,15 @@ export default function EmailWorkspace() {
       {content}
       {settingsOpen && (
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} initialTab="email" />
+      )}
+      {shareSelection && mailbox && userId && (
+        <ShareWithAgentDialog
+          accountId={userId}
+          mailboxId={mailbox.id}
+          mailboxRevision={mailbox.revision}
+          source={shareSelection}
+          close={() => setShareSelection(undefined)}
+        />
       )}
     </main>
   );

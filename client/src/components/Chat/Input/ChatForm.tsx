@@ -501,8 +501,10 @@ const ChatForm = memo(function ChatForm({
       if (isSubmitting || !submissionReady || !canSubmit()) return;
       if (!claimWhatsAppAgentShareAction(agentShare.id, agentShare.index, 'submit')) return;
       const submitted = submitMessage({
-        text: 'Please read the attached WhatsApp file and summarize its contents and key points.',
-        overrideFiles: [target.file],
+        text:
+          target.prompt ??
+          'Please read the attached WhatsApp file and summarize its contents and key points.',
+        overrideFiles: [target.file, ...(target.additionalFiles ?? [])],
         preserveComposer: true,
       });
       if (submitted === false) {
@@ -537,6 +539,10 @@ const ChatForm = memo(function ChatForm({
     if (chatStatus === 'error') {
       clearWhatsAppAgentShareActions(agentShare.id);
       setAgentShare(null);
+      if (agentShare.origin === 'email') {
+        navigate(agentShare.returnTo);
+        return;
+      }
       setAgentShareCompletion({
         accountId: agentShare.accountId,
         chatId: agentShare.chatId,
@@ -555,6 +561,10 @@ const ChatForm = memo(function ChatForm({
     if (nextIndex >= agentShare.targets.length) {
       clearWhatsAppAgentShareActions(agentShare.id);
       setAgentShare(null);
+      if (agentShare.origin === 'email') {
+        navigate(agentShare.returnTo);
+        return;
+      }
       setAgentShareCompletion({
         accountId: agentShare.accountId,
         chatId: agentShare.chatId,

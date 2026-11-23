@@ -100,14 +100,41 @@ export const privateEmailSourceSelection: z.ZodType<
 export const privateEmailSourceDetailRequest: z.ZodType<{ handle: string }> = z.strictObject({
   handle: z.string().min(1).max(4096),
 });
+export const privateEmailSourceAttachmentRequest = z.strictObject({
+  handle: z.string().min(1).max(4096),
+  partId: z.string().min(1).max(64).regex(/^(?:[1-9]\d{0,3}(?:\.[1-9]\d{0,3})*|winmail\.[1-9]\d{0,3})$/),
+});
+export const privateEmailSourceAttachmentResponse = z.strictObject({
+  uid: imapIdentity,
+  uidValidity: imapIdentity,
+  partId: z.string().min(1).max(64),
+  filename: z.string().min(1).max(255),
+  mimeType: z.string().min(1).max(127),
+  size: z.number().int().nonnegative(),
+  contentBase64: z.string().min(1).max(700_000),
+});
 
 export type PrivateEmailProviderInput =
   | PrivateEmailToolInput
+  | {
+      operation: 'source_attachment';
+      folder: string;
+      uid: string;
+      uidValidity: string;
+      partId: string;
+    }
   | (SourceSelection & {
       operation: 'source';
     });
 export const privateEmailProviderInput: z.ZodType<PrivateEmailProviderInput> = z.union([
   privateEmailReadSchema,
+  z.strictObject({
+    operation: z.literal('source_attachment'),
+    folder: sourceSelectionFields.folder,
+    uid: sourceSelectionFields.uid,
+    uidValidity: sourceSelectionFields.uidValidity,
+    partId: z.string().min(1).max(64).regex(/^(?:[1-9]\d{0,3}(?:\.[1-9]\d{0,3})*|winmail\.[1-9]\d{0,3})$/),
+  }),
   z.strictObject({ ...sourceSelectionFields, operation: z.literal('source') }),
 ]);
 
@@ -131,6 +158,7 @@ const messageBody = z.strictObject({
   bodyUnavailable: z.boolean(),
   attachments: z.array(
     z.strictObject({
+      partId: z.string().min(1).max(64).optional(),
       filename: z.string(),
       mimeType: z.string(),
       size: z.number().int().nonnegative().nullable(),
@@ -154,7 +182,7 @@ type SourceResponse = {
   body: string;
   bodyTruncated: boolean;
   bodyUnavailable: boolean;
-  attachments: { filename: string; mimeType: string; size: number | null }[];
+  attachments: { partId?: string; filename: string; mimeType: string; size: number | null }[];
   attachmentsTruncated: boolean;
   uidValidity: string;
   messageId?: string;

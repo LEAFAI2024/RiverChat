@@ -176,6 +176,7 @@ export function leafFeatureAction(method: string, path: string): LeafFeatureActi
   if (
     route === '/email/private/source-references' ||
     route === '/email/private/source-detail' ||
+    route === '/email/private/source-attachments' ||
     route === '/email/private/drafts/manual/receipts'
   )
     return 'READ';

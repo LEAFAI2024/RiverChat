@@ -501,6 +501,7 @@ it('classifies every tool in the actual checked-in PMS catalog without guessed t
 it.each([
   '/email/private/source-references',
   '/email/private/source-detail',
+  '/email/private/source-attachments',
   '/email/private/drafts/manual/receipts',
 ])('authorizes read-only private preview POST %s through outer and feature gates', async (path) => {
   for (const permission of ['allowed', 'no-use', 'no-read']) {

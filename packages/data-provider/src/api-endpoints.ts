@@ -38,6 +38,8 @@ export const leafPrivateEmailSignInTicket = (): string =>
   `${BASE_URL}/api/auth/leaf/email/private/session-tickets`;
 export const leafPrivateEmailSourceDetail = (): string =>
   `${BASE_URL}/api/auth/leaf/email/private/source-detail`;
+export const leafPrivateEmailSourceAttachments = (): string =>
+  `${BASE_URL}/api/auth/leaf/email/private/source-attachments`;
 export const leafPrivateEmailDraftPreview = (): string =>
   `${BASE_URL}/api/auth/leaf/email/private/drafts/preview`;
 

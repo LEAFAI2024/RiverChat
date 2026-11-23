@@ -560,6 +560,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
       requireCsrf: deps.requireCsrf,
       issueSourceReference: sourceReferences.issue,
       readSourceDetail: sourceReferences.detail,
+      readSourceAttachment: sourceReferences.downloadAttachment,
       maxBodyBytes: deps.maxBodyBytes,
       maxResponseBytes: deps.maxResponseBytes,
       resolveContext: async (request) => {

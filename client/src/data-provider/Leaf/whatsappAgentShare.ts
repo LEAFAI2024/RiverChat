@@ -5,6 +5,8 @@ export type WhatsAppAgentShareTarget = {
   agentId: string;
   name: string;
   file: TFileUpload;
+  additionalFiles?: TFileUpload[];
+  prompt?: string;
 };
 
 export type WhatsAppAgentShareQueue = {
@@ -13,6 +15,7 @@ export type WhatsAppAgentShareQueue = {
   accountId: string;
   chatId: string;
   returnTo: string;
+  origin?: 'whatsapp' | 'email';
   targets: WhatsAppAgentShareTarget[];
   index: number;
   phase: 'ready' | 'starting' | 'running' | 'opening' | 'error';

@@ -4,7 +4,11 @@ import type { z } from 'zod';
 import type { createPrivateEmailService } from './service';
 import type { PrivateEmailSource } from './sourceRef';
 import type { PrivateEmailActor } from './private';
-import { privateEmailSourceResponse, privateEmailSourceSelection } from './input';
+import {
+  privateEmailSourceAttachmentResponse,
+  privateEmailSourceResponse,
+  privateEmailSourceSelection,
+} from './input';
 import { createPrivateEmailSourceReferences } from './sourceRef';
 import { RoundcubeSourceStaleError } from './readTransport';
 
@@ -177,6 +181,79 @@ export function createPrivateEmailAttachmentService(deps: Dependencies) {
         ok: true as const,
         data: result.snapshot.data,
         source: { sourceId: result.sourceId, sourceRevision: result.sourceRevision },
+      };
+    },
+    async downloadAttachment(
+      actor: PrivateEmailActor,
+      mailboxId: string,
+      handle: unknown,
+      partId: unknown,
+    ) {
+      if (
+        actor.surface !== 'human' ||
+        typeof handle !== 'string' ||
+        Buffer.byteLength(handle, 'utf8') > maxHandleBytes ||
+        typeof partId !== 'string' ||
+        !/^(?:[1-9]\d{0,3}(?:\.[1-9]\d{0,3})*|winmail\.[1-9]\d{0,3})$/.test(partId)
+      ) {
+        return invalid;
+      }
+      const before = await resolveSnapshot(actor, handle, mailboxId);
+      if (!before.ok) return before;
+      const expectedAttachment = before.snapshot.data.attachments.find(
+        (item) => item.partId === partId,
+      );
+      if (!expectedAttachment) return denied;
+      const result = await deps.read(actor, mailboxId, {
+        operation: 'source_attachment',
+        folder: before.snapshot.source.folder,
+        uid: before.snapshot.source.uid,
+        uidValidity: before.snapshot.source.uidValidity,
+        partId,
+      });
+      if (!result.ok) return denied;
+      if (
+        result.source.classification !== 'private_personal' ||
+        result.source.tenantId !== actor.tenantId ||
+        result.source.ownerUserId !== actor.userId ||
+        result.source.mailboxId !== mailboxId ||
+        result.source.mailboxRevision !== before.snapshot.source.mailboxRevision
+      ) {
+        return denied;
+      }
+      const downloaded = privateEmailSourceAttachmentResponse.safeParse(result.value);
+      if (
+        !downloaded.success ||
+        downloaded.data.uid !== before.snapshot.source.uid ||
+        downloaded.data.uidValidity !== before.snapshot.source.uidValidity ||
+        downloaded.data.partId !== partId ||
+        downloaded.data.filename !== expectedAttachment.filename ||
+        downloaded.data.mimeType !== expectedAttachment.mimeType ||
+        (expectedAttachment.size !== null && downloaded.data.size !== expectedAttachment.size)
+      ) {
+        return stale;
+      }
+      const bytes = Buffer.from(downloaded.data.contentBase64, 'base64');
+      if (
+        bytes.length === 0 ||
+        bytes.length > 512_000 ||
+        bytes.length !== downloaded.data.size ||
+        bytes.toString('base64') !== downloaded.data.contentBase64
+      ) {
+        return unavailable;
+      }
+      const after = await resolveSnapshot(actor, handle, mailboxId);
+      if (!after.ok) return after;
+      if (!sameSource(before.snapshot.source, after.snapshot.source)) return stale;
+      return {
+        ok: true as const,
+        data: {
+          partId,
+          filename: downloaded.data.filename,
+          mimeType: downloaded.data.mimeType,
+          size: downloaded.data.size,
+          contentBase64: downloaded.data.contentBase64,
+        },
       };
     },
     /** Re-read and independently reconstruct the provider-backed source identity for Memory. */

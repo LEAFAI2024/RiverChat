@@ -59,6 +59,32 @@ async function issue(service: ReturnType<typeof setup>) {
   return result;
 }
 
+function setupWithAttachment() {
+  const bytes = Buffer.from('synthetic attachment');
+  const attachment = {
+    partId: '2.1',
+    filename: 'quote.pdf',
+    mimeType: 'application/pdf',
+    size: bytes.length,
+  };
+  const read = jest.fn(async (_actor: PrivateEmailActor, _mailboxId: string, input: { operation: string }) =>
+    input.operation === 'source_attachment'
+      ? {
+          ok: true,
+          source,
+          value: {
+            uid: selection.uid,
+            uidValidity: selection.uidValidity,
+            ...attachment,
+            contentBase64: bytes.toString('base64'),
+          },
+        }
+      : { ok: true, source, value: { ...value, attachments: [attachment] } },
+  );
+  const service = createPrivateEmailAttachmentService({ key: Buffer.alloc(32, 9), read });
+  return { ...service, read, attachment, bytes };
+}
+
 it('issues an opaque reference and exposes no message content to the composer', async () => {
   const service = setup();
   const result = await issue(service);
@@ -81,6 +107,72 @@ it('previews only the signed version and returns its opaque source identity', as
   expect(service.read).toHaveBeenLastCalledWith(actor, 'mailbox', {
     ...selection,
     operation: 'source',
+  });
+});
+
+it('downloads only a listed attachment from the exact signed email version', async () => {
+  const service = setupWithAttachment();
+  const { handle } = await service.issue(actor, 'mailbox', selection);
+  await expect(service.downloadAttachment(actor, 'mailbox', handle, '2.1')).resolves.toMatchObject({
+    ok: true,
+    data: {
+      partId: '2.1',
+      filename: service.attachment.filename,
+      mimeType: service.attachment.mimeType,
+      size: service.bytes.length,
+      contentBase64: service.bytes.toString('base64'),
+    },
+  });
+  expect(service.read.mock.calls.map(([, , input]) => input.operation)).toEqual([
+    'source',
+    'source',
+    'source_attachment',
+    'source',
+  ]);
+});
+
+it('rejects an attachment part that is not listed by the signed email', async () => {
+  const service = setupWithAttachment();
+  const { handle } = await service.issue(actor, 'mailbox', selection);
+  service.read.mockClear();
+  await expect(service.downloadAttachment(actor, 'mailbox', handle, '3')).resolves.toEqual({
+    ok: false,
+    code: 'EMAIL_SOURCE_DENIED',
+  });
+  expect(service.read).toHaveBeenCalledTimes(1);
+  expect(service.read.mock.calls[0][2].operation).toBe('source');
+});
+
+it('rejects a changed email while an attachment is being downloaded', async () => {
+  const service = setupWithAttachment();
+  const { handle } = await service.issue(actor, 'mailbox', selection);
+  service.read.mockImplementation(async (_actor, _mailboxId, input) => {
+    if (input.operation === 'source_attachment') {
+      return {
+        ok: true,
+        source,
+        value: {
+          uid: selection.uid,
+          uidValidity: selection.uidValidity,
+          ...service.attachment,
+          contentBase64: service.bytes.toString('base64'),
+        },
+      };
+    }
+    const sourceReads = service.read.mock.calls.filter(([, , call]) => call.operation === 'source');
+    return {
+      ok: true,
+      source,
+      value: {
+        ...value,
+        body: sourceReads.length > 2 ? 'changed after attachment read' : value.body,
+        attachments: [service.attachment],
+      },
+    };
+  });
+  await expect(service.downloadAttachment(actor, 'mailbox', handle, '2.1')).resolves.toEqual({
+    ok: false,
+    code: 'EMAIL_SOURCE_STALE',
   });
 });
 

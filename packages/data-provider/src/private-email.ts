@@ -9,6 +9,7 @@ import {
   leafPrivateEmailManualReceipts,
   leafPrivateEmailReviewMode,
   leafPrivateEmailSourceDetail,
+  leafPrivateEmailSourceAttachments,
 } from './api-endpoints';
 import { Time } from './config';
 import request from './request';
@@ -279,6 +280,7 @@ export const privateEmailSourceDetailResponseSchema: z.ZodType<PrivateEmailSourc
       bodyUnavailable: z.boolean(),
       attachments: z.array(
         z.strictObject({
+          partId: z.string().min(1).max(64).optional(),
           filename: z.string(),
           mimeType: z.string(),
           size: z.number().int().nonnegative().nullable(),
@@ -303,6 +305,29 @@ export async function getPrivateEmailSourceDetail(
   const parsed = privateEmailSourceDetailResponseSchema.safeParse(response);
   if (!parsed.success) throw new Error('EMAIL_RESPONSE_INVALID');
   return parsed.data;
+}
+
+const privateEmailSourceAttachmentResponse = z.strictObject({
+  data: z.strictObject({
+    partId: z.string().min(1).max(64),
+    filename: z.string().min(1).max(255),
+    mimeType: z.string().min(1).max(127),
+    size: z.number().int().nonnegative().max(512_000),
+    contentBase64: z.string().min(1).max(700_000),
+  }),
+});
+
+export async function getPrivateEmailSourceAttachment(
+  input: { handle: string; partId: string },
+  mailboxId: string,
+  signal?: AbortSignal,
+) {
+  const response: unknown = await request.post(leafPrivateEmailSourceAttachments(), input, {
+    signal,
+    timeout: Time.THIRTY_SECONDS,
+    headers: { 'X-Leaf-Private-Mailbox-Id': mailboxId },
+  });
+  return privateEmailSourceAttachmentResponse.parse(response).data;
 }
 
 export type PrivateEmailMailboxSummary = {

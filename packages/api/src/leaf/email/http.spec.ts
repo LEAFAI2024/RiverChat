@@ -27,6 +27,16 @@ function setup() {
       revision: 1,
     }),
     readMailbox: jest.fn().mockResolvedValue({ folders: ['private content'] }),
+    readSourceAttachment: jest.fn().mockResolvedValue({
+      ok: true,
+      data: {
+        partId: '2.1',
+        filename: 'quote.pdf',
+        mimeType: 'application/pdf',
+        size: 7,
+        contentBase64: 'cGRmZGF0YQ==',
+      },
+    }),
   };
   const app = express();
   app.use(
@@ -42,6 +52,14 @@ function setup() {
       },
       resolveContext: async () => ({ actor, mailboxId: 'mailbox' }),
       read: createPrivateEmailReader(deps),
+      requireCsrf: (req, res, next) => {
+        if (req.header('x-test-csrf') !== 'allowed') {
+          res.sendStatus(403);
+          return;
+        }
+        next();
+      },
+      readSourceAttachment: deps.readSourceAttachment,
       maxBodyBytes: 1024,
       maxResponseBytes: 1024,
     }),
@@ -240,4 +258,51 @@ it('returns server-calculated search counts through the authenticated HTTP bound
     .send({ operation: 'search', folder: 'INBOX', query: '中文' })
     .expect(200);
   expect(response.body.searchSummary).toEqual({ returnedCount: 0, hasMore: true });
+});
+
+it('authenticates, checks CSRF, and returns only the authorized source attachment', async () => {
+  const { app, deps } = setup();
+  const payload = { handle: 'opaque-reference', partId: '2.1' };
+  await request(app).post('/email/source-attachments').send(payload).expect(401);
+  await request(app)
+    .post('/email/source-attachments')
+    .set('x-test-auth', 'allowed')
+    .send(payload)
+    .expect(403);
+  expect(deps.readSourceAttachment).not.toHaveBeenCalled();
+
+  const response = await request(app)
+    .post('/email/source-attachments')
+    .set('x-test-auth', 'allowed')
+    .set('x-test-csrf', 'allowed')
+    .send(payload)
+    .expect(200);
+  expect(response.headers['cache-control']).toBe('no-store');
+  expect(response.body).toEqual({ data: expect.objectContaining({ partId: '2.1' }) });
+  expect(deps.readSourceAttachment).toHaveBeenCalledWith(
+    expect.objectContaining({ userId: 'owner', tenantId: 'tenant' }),
+    'mailbox',
+    'opaque-reference',
+    '2.1',
+  );
+  expect(deps.authorizeResponse).toHaveBeenCalledTimes(1);
+});
+
+it('rejects malformed source attachment requests and preserves stale-source status', async () => {
+  const { app, deps } = setup();
+  const headers = { 'x-test-auth': 'allowed', 'x-test-csrf': 'allowed' };
+  await request(app)
+    .post('/email/source-attachments')
+    .set(headers)
+    .send({ handle: 'opaque-reference', partId: '../2.1' })
+    .expect(400);
+  expect(deps.readSourceAttachment).not.toHaveBeenCalled();
+
+  deps.readSourceAttachment.mockResolvedValueOnce({ ok: false, code: 'EMAIL_SOURCE_STALE' });
+  const response = await request(app)
+    .post('/email/source-attachments')
+    .set(headers)
+    .send({ handle: 'opaque-reference', partId: '2.1' })
+    .expect(409);
+  expect(response.body).toEqual({ code: 'EMAIL_SOURCE_STALE' });
 });
