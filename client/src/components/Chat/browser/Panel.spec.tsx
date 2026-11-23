@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -207,6 +208,104 @@ describe('BrowserViewerPanel', () => {
       expect(onStartBrowser).toHaveBeenNthCalledWith(2, 'https://duckduckgo.com/', true),
     );
     expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1);
+  });
+
+  it('replaces an ended run returned by the first explicit open after a refresh', async () => {
+    jest.mocked(dataService.exchangeBrowserViewer).mockRejectedValueOnce({
+      response: { status: 410, data: { code: 'BROWSER_SESSION_ENDED' } },
+    });
+    let resolveInitialStart!: (started: boolean) => void;
+    const initialStart = new Promise<boolean>((resolve) => {
+      resolveInitialStart = resolve;
+    });
+    const onStartBrowser = jest.fn().mockReturnValueOnce(initialStart).mockResolvedValueOnce(true);
+    const onClose = jest.fn();
+    const onReplyToAssistant = jest.fn(() => true);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const Harness = () => {
+      const [browserRunId, setBrowserRunId] = useState<string>();
+      const [startOnOpen, setStartOnOpen] = useState(true);
+      const startBrowser = (url: string, replaceEndedRun?: boolean) => {
+        const started = onStartBrowser(url, replaceEndedRun);
+        setBrowserRunId(replaceEndedRun ? 'browser-run-replacement' : 'browser-run-stale');
+        return started;
+      };
+      return (
+        <QueryClientProvider client={queryClient}>
+          <BrowserViewerPanel
+            conversationId="conversation-1"
+            browserRunId={browserRunId}
+            userId="test-user"
+            createdAt={null}
+            onClose={onClose}
+            onStartBrowser={startBrowser}
+            startOnOpen={startOnOpen}
+            onStartIntentConsumed={() => setStartOnOpen(false)}
+            onReplyToAssistant={onReplyToAssistant}
+          />
+        </QueryClientProvider>
+      );
+    };
+
+    render(<Harness />);
+    await waitFor(() =>
+      expect(onStartBrowser).toHaveBeenNthCalledWith(1, 'https://duckduckgo.com/', undefined),
+    );
+    const staleFrame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    fireEvent.load(staleFrame);
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
+    expect(onStartBrowser).toHaveBeenCalledTimes(1);
+    await act(async () => resolveInitialStart(true));
+
+    await waitFor(() =>
+      expect(onStartBrowser).toHaveBeenNthCalledWith(2, 'https://duckduckgo.com/', true),
+    );
+    let replacementFrame!: HTMLElement;
+    await waitFor(() => {
+      replacementFrame = screen.getByTestId('browser-viewer-frame');
+      expect(replacementFrame).not.toBe(staleFrame);
+    });
+    const postMessage = jest.spyOn(
+      (replacementFrame as HTMLIFrameElement).contentWindow!,
+      'postMessage',
+    );
+    fireEvent.load(replacementFrame);
+    await waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'leaf-browser-viewer:connect' }),
+        new URL(viewerUrl).origin,
+      ),
+    );
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: (replacementFrame as HTMLIFrameElement).contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:connected',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          },
+        }),
+      ),
+    );
+
+    expect(screen.queryByText('com_ui_browser_ended_title')).not.toBeInTheDocument();
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: (replacementFrame as HTMLIFrameElement).contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:ended',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          },
+        }),
+      ),
+    );
+    expect(await screen.findByText('com_ui_browser_ended_title')).toBeInTheDocument();
+    expect(onStartBrowser).toHaveBeenCalledTimes(2);
   });
 
   it('saves the actual page reported by the viewer for the signed-in user', async () => {

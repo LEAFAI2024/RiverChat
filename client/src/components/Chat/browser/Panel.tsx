@@ -154,6 +154,7 @@ export function BrowserViewerPanel({
   const [queuedUrl, setQueuedUrl] = useState<string>();
   const autoStarted = useRef(false);
   const replaceEndedRunOnRetry = useRef(false);
+  const replaceEndedRunAfterInitialOpen = useRef(false);
   const startOnOpenRef = useRef(startOnOpen);
   startOnOpenRef.current = startOnOpen;
   const startRef = useRef(onStartBrowser);
@@ -315,7 +316,12 @@ export function BrowserViewerPanel({
       setControlStatus('waiting');
       setStreamDisconnected(true);
       setStatus(nextStatus);
-      if (nextStatus === 'ended' && !closeRequested.current && !startOnOpenRef.current)
+      if (
+        nextStatus === 'ended' &&
+        !closeRequested.current &&
+        !startOnOpenRef.current &&
+        !replaceEndedRunAfterInitialOpen.current
+      )
         setEndedNoticeOpen(true);
     };
     const connect = () => {
@@ -390,6 +396,7 @@ export function BrowserViewerPanel({
       ) {
         window.clearTimeout(timeout);
         replaceEndedRunOnRetry.current = false;
+        replaceEndedRunAfterInitialOpen.current = false;
         setStatus('connected');
       } else if (
         event.data?.type === 'leaf-browser-viewer:status' &&
@@ -558,6 +565,16 @@ export function BrowserViewerPanel({
   }, [indicatorStatus, onStatusChange]);
 
   useEffect(() => {
+    if (status === 'ended' && replaceEndedRunAfterInitialOpen.current) {
+      if (startInFlight) return;
+      replaceEndedRunAfterInitialOpen.current = false;
+      replaceEndedRunOnRetry.current = true;
+      setEndedNoticeOpen(false);
+      setEndError(false);
+      startRequestedBrowser({ replaceFailedRun: true });
+      return;
+    }
+
     if (!startOnOpen) {
       autoStarted.current = false;
       return;
@@ -573,6 +590,7 @@ export function BrowserViewerPanel({
       } else if (createdAt == null && status === 'idle') {
         autoStarted.current = true;
         onStartIntentConsumed?.();
+        replaceEndedRunAfterInitialOpen.current = true;
         startRequestedBrowser();
       } else if (status === 'ended') {
         autoStarted.current = true;
@@ -630,6 +648,7 @@ export function BrowserViewerPanel({
     startRequestedBrowser,
     openFailed,
     initialNavigationFailed,
+    startInFlight,
   ]);
 
   useEffect(() => {
