@@ -851,7 +851,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       if (!enabled && (!context || nativeBusy)) return;
       if (enabled) {
         setEnabled(false);
-        if (session.current) void end();
+        if (session.current || handoffOpen) void end();
       } else {
         setEnabled(true);
         if (handoffUrl) setHandoffOpen(true);
@@ -859,7 +859,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       }
     },
     toggleConversation: () => {
-      if (session.current) void end();
+      if (session.current || handoffOpen) void end();
       else if (context) {
         setEnabled(true);
         if (handoffUrl) setHandoffOpen(true);

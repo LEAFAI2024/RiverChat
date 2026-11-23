@@ -1878,6 +1878,20 @@ describe('local handoff provider', () => {
     jest.restoreAllMocks();
   });
 
+  it('closes the handoff panel when toggled off before the child requests admission', async () => {
+    process.env.VITE_LEAF_VOICE_HANDOFF_VERIFIED_URL = 'http://localhost:33090/voice-engine/';
+    const gate = { cancel: jest.fn(), dispose: jest.fn() };
+    jest.spyOn(handoff, 'createVoiceHandoffStartGate').mockReturnValue(gate);
+    const view = render(<NaturalVoiceProvider index={44}><Controls /></NaturalVoiceProvider>);
+    fireEvent.click(screen.getByText('Toggle'));
+    expect(screen.getByTitle('Start voice conversation')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Toggle'));
+    await waitFor(() => expect(screen.queryByTitle('Start voice conversation')).not.toBeInTheDocument());
+    expect(gate.cancel).toHaveBeenCalled();
+    expect(mockCreate).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
   it('passes a ready child turn to native ask and waits for the matching close receipt', async () => {
     process.env.VITE_LEAF_VOICE_HANDOFF_VERIFIED_URL = 'http://localhost:33090/voice-engine/';
     const sessionId = '22222222-2222-4222-8222-222222222222';
