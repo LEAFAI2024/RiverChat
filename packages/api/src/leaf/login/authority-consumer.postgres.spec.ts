@@ -383,7 +383,7 @@ integration('authority consumer bridge, real PostgreSQL and two deployment keys'
     expect(after.rows[0].revoked_at).toBeNull();
   });
 
-  it('does not retry an unmigrated active session on every daily scheduler tick', async () => {
+  it('skips an unmigrated active session in daily refresh and leaves it for reauthentication', async () => {
     const tenantId = `consumer-daily-${randomUUID()}`;
     const legacy = bridge(tenantId, undefined, true);
     await legacy.bootstrap();
@@ -396,10 +396,26 @@ integration('authority consumer bridge, real PostgreSQL and two deployment keys'
       [tenantId, old.riverUserId, hash(old.sessionId)],
     );
 
-    await expect(consumer.daily()).resolves.toEqual({
-      attempted: 1,
-      failures: ['AUTH_REAUTH_REQUIRED'],
-    });
     await expect(consumer.daily()).resolves.toEqual({ attempted: 0, failures: [] });
+    await expect(consumer.daily()).resolves.toEqual({ attempted: 0, failures: [] });
+    await expect(consumer.context(old.riverUserId, old.sessionId)).rejects.toMatchObject({
+      code: 'AUTH_REAUTH_REQUIRED',
+    });
+  });
+
+  it('still runs daily refresh for a new authority login with no migration column', async () => {
+    const tenantId = `consumer-daily-authority-${randomUUID()}`;
+    const client = bridge(tenantId, localClient);
+    await client.bootstrap();
+    const login = await client.login(email, 'password');
+    await pool.query(
+      `UPDATE leaf_foundation.bridge_sessions SET last_attempt_at=clock_timestamp()-interval '25 hours'
+       WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3`,
+      [tenantId, login.riverUserId, hash(login.sessionId)],
+    );
+
+    const result = await client.daily();
+    expect(result.attempted).toBe(1);
+    expect(result.failures).not.toContain('AUTH_REAUTH_REQUIRED');
   });
 });

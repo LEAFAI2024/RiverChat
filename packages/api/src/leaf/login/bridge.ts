@@ -1179,8 +1179,12 @@ export class LeafLoginBridge {
             [row.tenant_id, row.river_user_id, row.session_hash],
           );
           if (claimed.rowCount !== 1) continue;
-          attempted++;
           const credentials = this.sessionCredential(row);
+          // A legacy direct-login token cannot be refreshed in authority mode.
+          // Keep it available for the normal re-authentication response when used,
+          // but do not report the same known-unrefreshable row as a daily failure.
+          if (!('authorityProof' in credentials)) continue;
+          attempted++;
           const result = await this.refresh(
             {
               tenantId: row.tenant_id,

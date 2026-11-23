@@ -45,8 +45,9 @@ function AccountLifecycle({ accountId, children }: { accountId: string; children
     content = (
       <div role="alert" className="text-text-primary p-2 text-sm">
         {localize('com_ui_leaf_session_locked')}
-        <Button variant="outline" onClick={() => logout()}>
-          {localize('com_nav_log_out')}
+        <p>{localize('com_ui_leaf_reauth_draft_warning')}</p>
+        <Button variant="outline" onClick={() => void logout('/login')}>
+          {localize('com_ui_leaf_reauth_action')}
         </Button>
       </div>
     );

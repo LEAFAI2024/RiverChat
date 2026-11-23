@@ -593,6 +593,8 @@
   "com_nav_language": "語言",
   "com_nav_latex_parsing": "解析訊息中的 LaTeX 內容（可能影響效能）",
   "com_nav_log_out": "登出",
+  "com_ui_leaf_reauth_action": "重新登入",
+  "com_ui_leaf_reauth_draft_warning": "登出會清除這個瀏覽器中尚未送出的草稿。請先儲存或複製草稿，再重新登入。",
   "com_nav_long_audio_warning": "較長的文字需要較多處理時間",
   "com_nav_maximize_chat_space": "最大化聊天視窗",
   "com_nav_mcp_access_revoked": "已成功撤銷 MCP 伺服器存取權。",

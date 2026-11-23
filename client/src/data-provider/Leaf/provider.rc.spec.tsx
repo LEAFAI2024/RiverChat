@@ -1,14 +1,21 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { LeafLifecycleProvider } from './provider';
 
 const mockContext = jest.fn();
 const testContent = 'content';
 const mockAuth = jest.fn();
+const mockLogout = jest.fn();
 const mockSetup = jest.fn();
 const mockSessionState = jest.fn();
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => mockAuth() }));
 jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
-jest.mock('@librechat/client', () => ({ Button: () => null }));
+jest.mock('@librechat/client', () => ({
+  Button: ({ children, onClick, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+    <button onClick={onClick} {...props}>
+      {children}
+    </button>
+  ),
+}));
 jest.mock('./hooks', () => ({ useLeafContext: () => mockContext(), useLeafRefresh: () => ({}) }));
 jest.mock('./session', () => ({
   canRecheckRemoteLeafLogin: () => false,
@@ -95,7 +102,12 @@ it('shows progress instead of a lock while the LEAF session is restoring', () =>
 });
 
 it('shows the lock message only after the LEAF session is explicitly locked', () => {
-  mockAuth.mockReturnValue({ isAuthenticated: true, user: { provider: 'leaf', id: 'B' } });
+  mockLogout.mockClear();
+  mockAuth.mockReturnValue({
+    isAuthenticated: true,
+    user: { provider: 'leaf', id: 'B' },
+    logout: mockLogout,
+  });
   mockSessionState.mockReturnValue('locked');
   mockContext.mockReturnValue({ locked: true });
 
@@ -106,5 +118,9 @@ it('shows the lock message only after the LEAF session is explicitly locked', ()
   );
 
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_session_locked');
+  expect(screen.getByText('com_ui_leaf_reauth_draft_warning')).toBeTruthy();
+  const signInAgain = screen.getByRole('button', { name: 'com_ui_leaf_reauth_action' });
+  fireEvent.click(signInAgain);
+  expect(mockLogout).toHaveBeenCalledWith('/login');
   expect(screen.queryByRole('progressbar')).toBeNull();
 });

@@ -4556,6 +4556,8 @@
   "com_ui_todo_status_completed": "Completed",
   "com_ui_todo_status_cancelled": "Cancelled",
   "com_ui_leaf_session_locked": "LEAF access is locked. Sign in again to restore authorized access.",
+  "com_ui_leaf_reauth_action": "Sign in again",
+  "com_ui_leaf_reauth_draft_warning": "Signing out clears unsent drafts stored in this browser. Save or copy any draft before signing in again.",
   "com_ui_rc_selection_title": "Active RC",
   "com_ui_rc_selection_description": "Choose which project to use for new chats. Project access is checked for every request.",
   "com_ui_rc_selection_choice": "Choose a project",

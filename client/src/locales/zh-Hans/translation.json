@@ -599,6 +599,8 @@
   "com_nav_language": "语言",
   "com_nav_latex_parsing": "解析消息中的 LaTeX（可能会影响性能）",
   "com_nav_log_out": "注销",
+  "com_ui_leaf_reauth_action": "重新登录",
+  "com_ui_leaf_reauth_draft_warning": "注销会清除此浏览器中尚未发送的草稿。请先保存或复制草稿，再重新登录。",
   "com_nav_long_audio_warning": "较长的文本将需要更长时间来处理。",
   "com_nav_maximize_chat_space": "最大化对话窗口",
   "com_nav_mcp_access_revoked": "MCP 服务器访问权限已成功撤销。",
