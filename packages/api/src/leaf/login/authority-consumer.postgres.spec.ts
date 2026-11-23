@@ -1,13 +1,13 @@
+import { Pool } from 'pg';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
-import { Pool } from 'pg';
-import { LeafLoginBridge } from './bridge';
-import { LeafLoginAuthority } from './authority';
-import { createLeafAuthorityApp } from './authority-http';
-import { HttpLeafLoginAuthorityClient } from './authority-client';
-import { LeafLoginClient } from './client';
-import { LeafFoundation, hash } from '../foundation/service';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
+import { HttpLeafLoginAuthorityClient } from './authority-client';
+import { LeafFoundation, hash } from '../foundation/service';
+import { createLeafAuthorityApp } from './authority-http';
+import { LeafLoginAuthority } from './authority';
+import { LeafLoginBridge } from './bridge';
+import { LeafLoginClient } from './client';
 
 const databaseURL = getIsolatedPostgresTestDatabaseURL(process.env.LEAF_TEST_DATABASE_URL);
 const integration = databaseURL ? describe : describe.skip;
@@ -381,5 +381,25 @@ integration('authority consumer bridge, real PostgreSQL and two deployment keys'
     );
     expect(after.rows[0].protected_session).toBe(before.rows[0].protected_session);
     expect(after.rows[0].revoked_at).toBeNull();
+  });
+
+  it('does not retry an unmigrated active session on every daily scheduler tick', async () => {
+    const tenantId = `consumer-daily-${randomUUID()}`;
+    const legacy = bridge(tenantId, undefined, true);
+    await legacy.bootstrap();
+    const old = await legacy.login(email, 'password');
+    const consumer = bridge(tenantId, localClient);
+    await consumer.bootstrap();
+    await pool.query(
+      `UPDATE leaf_foundation.bridge_sessions SET last_attempt_at=clock_timestamp()-interval '25 hours'
+       WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3`,
+      [tenantId, old.riverUserId, hash(old.sessionId)],
+    );
+
+    await expect(consumer.daily()).resolves.toEqual({
+      attempted: 1,
+      failures: ['AUTH_REAUTH_REQUIRED'],
+    });
+    await expect(consumer.daily()).resolves.toEqual({ attempted: 0, failures: [] });
   });
 });

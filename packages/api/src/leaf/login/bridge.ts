@@ -8,8 +8,8 @@ import type {
   MembershipVerifiedIdentity,
   IdentityFence,
 } from '../foundation/types';
-import type { RefreshResult } from '../foundation/service';
 import type { LeafLoginAuthorityPort } from './authority-client';
+import type { RefreshResult } from '../foundation/service';
 import { FoundationError, requireId } from '../foundation/types';
 import { LeafFoundation, hash } from '../foundation/service';
 import { LeafLoginClient } from './client';
@@ -1159,16 +1159,27 @@ export class LeafLoginBridge {
       );
       locked = lock.rows[0].locked;
       if (!locked) return { attempted: 0, failures: [] };
-      const due = await leader.query<BridgeRow>(
-        `SELECT tenant_id,river_user_id,leaf_user_id,protected_session,authority_protected_session,expires_at
+      const due = await leader.query<BridgeRow & { session_hash: string }>(
+        `SELECT tenant_id,river_user_id,leaf_user_id,session_hash,protected_session,authority_protected_session,expires_at
         FROM leaf_foundation.bridge_sessions WHERE tenant_id=$1 AND revoked_at IS NULL
         AND expires_at>clock_timestamp() AND last_attempt_at<=clock_timestamp()-interval '24 hours'
         ORDER BY last_attempt_at LIMIT 100`,
         [this.options.tenantId],
       );
       const failures: string[] = [];
+      let attempted = 0;
       for (const row of due.rows) {
         try {
+          const claimed = await leader.query(
+            `UPDATE leaf_foundation.bridge_sessions SET last_attempt_at=clock_timestamp()
+             WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3
+             AND revoked_at IS NULL AND expires_at>clock_timestamp()
+             AND last_attempt_at<=clock_timestamp()-interval '24 hours'
+             RETURNING session_hash`,
+            [row.tenant_id, row.river_user_id, row.session_hash],
+          );
+          if (claimed.rowCount !== 1) continue;
+          attempted++;
           const credentials = this.sessionCredential(row);
           const result = await this.refresh(
             {
@@ -1185,7 +1196,7 @@ export class LeafLoginBridge {
           failures.push(error instanceof FoundationError ? error.code : 'DAILY_REFRESH_FAILED');
         }
       }
-      return { attempted: due.rows.length, failures };
+      return { attempted, failures };
     } finally {
       await this.releaseLease(leader, locked, `leaf-bridge-daily:${this.options.tenantId}`);
     }
