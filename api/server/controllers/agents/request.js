@@ -76,6 +76,7 @@ const {
   dispatchAgentCommunication,
   getConversationAgentResponse,
   getVerifiedOpenIMSourceStamp,
+  logOpenIMFailure,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
@@ -3599,7 +3600,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               );
             });
           }
-          logger.error(
+          logOpenIMFailure(
+            logger,
             `[ResumableAgentController] Terminal persistence failed for ${streamId}:`,
             error,
           );

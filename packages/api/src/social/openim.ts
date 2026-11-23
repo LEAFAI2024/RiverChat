@@ -57,6 +57,9 @@ export type OpenIMClient = {
 };
 
 export class OpenIMError extends Error {
+  readonly requestStage?: 'transport' | 'http' | 'upstream';
+  readonly httpStatus?: number;
+
   constructor(
     readonly code:
       | 'OPENIM_CONFIGURATION_INVALID'
@@ -66,10 +69,41 @@ export class OpenIMError extends Error {
       | 'OPENIM_USER_ID_COLLISION'
       | 'OPENIM_RESOURCE_COLLISION',
     readonly upstreamCode?: number,
+    requestFailure?: { stage: 'transport' | 'http' | 'upstream'; httpStatus?: number },
   ) {
     super(code);
     this.name = 'OpenIMError';
+    this.requestStage = requestFailure?.stage;
+    this.httpStatus = requestFailure?.httpStatus;
   }
+}
+
+/** Safe OpenIM diagnostics for internal logs; never includes response bodies or request data. */
+export function getSafeOpenIMErrorMetadata(error: unknown):
+  | {
+      code: OpenIMError['code'];
+      requestStage?: 'transport' | 'http' | 'upstream';
+      httpStatus?: number;
+      upstreamCode?: number;
+    }
+  | undefined {
+  if (!(error instanceof OpenIMError)) return undefined;
+  return {
+    code: error.code,
+    ...(error.requestStage && { requestStage: error.requestStage }),
+    ...(Number.isInteger(error.httpStatus) && { httpStatus: error.httpStatus }),
+    ...(Number.isSafeInteger(error.upstreamCode) && { upstreamCode: error.upstreamCode }),
+  };
+}
+
+/** Logs a classified OpenIM failure without exposing response or request contents. */
+export function logOpenIMFailure(
+  logger: { error: (message: string, metadata: unknown) => void },
+  message: string,
+  error: unknown,
+): void {
+  const metadata = getSafeOpenIMErrorMetadata(error);
+  logger.error(message, metadata ? { openIMFailure: metadata } : error);
 }
 
 export function createOpenIMClient(
@@ -120,10 +154,13 @@ export function createOpenIMClient(
         signal: AbortSignal.timeout(config.timeoutMs),
       });
     } catch {
-      throw new OpenIMError('OPENIM_REQUEST_FAILED');
+      throw new OpenIMError('OPENIM_REQUEST_FAILED', undefined, { stage: 'transport' });
     }
     if (!response.ok) {
-      throw new OpenIMError('OPENIM_REQUEST_FAILED');
+      throw new OpenIMError('OPENIM_REQUEST_FAILED', undefined, {
+        stage: 'http',
+        httpStatus: response.status,
+      });
     }
     let envelope: OpenIMEnvelope<T>;
     try {
@@ -135,7 +172,7 @@ export function createOpenIMClient(
       throw new OpenIMError('OPENIM_RESPONSE_INVALID');
     }
     if (envelope.errCode !== 0) {
-      throw new OpenIMError('OPENIM_REQUEST_FAILED', envelope.errCode);
+      throw new OpenIMError('OPENIM_REQUEST_FAILED', envelope.errCode, { stage: 'upstream' });
     }
     return envelope.data as T;
   }

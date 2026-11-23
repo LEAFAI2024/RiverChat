@@ -1,5 +1,11 @@
 import { createHmac } from 'node:crypto';
-import { createOpenIMClient, OpenIMError, type OpenIMClientConfig } from './openim';
+import type { OpenIMClientConfig } from './openim';
+import {
+  createOpenIMClient,
+  getSafeOpenIMErrorMetadata,
+  logOpenIMFailure,
+  OpenIMError,
+} from './openim';
 
 const config: OpenIMClientConfig = {
   apiUrl: 'http://openim.test/api',
@@ -15,6 +21,66 @@ function response<T>(body: T, ok = true): Response {
 }
 
 describe('OpenIM platform API client', () => {
+  it.each([
+    {
+      stage: 'transport' as const,
+      sendResponse: () => Promise.reject(new Error('private response detail')),
+      metadata: { code: 'OPENIM_REQUEST_FAILED', requestStage: 'transport' },
+    },
+    {
+      stage: 'http' as const,
+      sendResponse: () => Promise.resolve({ ok: false, status: 502 } as Response),
+      metadata: { code: 'OPENIM_REQUEST_FAILED', requestStage: 'http', httpStatus: 502 },
+    },
+    {
+      stage: 'upstream' as const,
+      sendResponse: () => Promise.resolve(response({ errCode: 1004 })),
+      metadata: { code: 'OPENIM_REQUEST_FAILED', requestStage: 'upstream', upstreamCode: 1004 },
+    },
+  ])(
+    'classifies safe request diagnostics for $stage failures',
+    async ({ sendResponse, metadata }) => {
+      const fetchImpl = jest
+        .fn()
+        .mockResolvedValueOnce(
+          response({ errCode: 0, data: { token: 'fixture-admin-token', expireTimeSeconds: 3600 } }),
+        )
+        .mockImplementationOnce(sendResponse);
+      let caught: unknown;
+      try {
+        await createOpenIMClient(config, fetchImpl).sendTextMessage!({
+          sendID: `rc_${'a'.repeat(32)}`,
+          recvID: `rc_${'b'.repeat(32)}`,
+          clientMsgID: '47d66fb3-78ad-4582-bbc6-0c1f427d0240',
+          text: 'fixture only',
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(getSafeOpenIMErrorMetadata(caught)).toEqual(metadata);
+      expect(JSON.stringify(getSafeOpenIMErrorMetadata(caught))).not.toContain(
+        'private response detail',
+      );
+    },
+  );
+
+  it('logs the safe OpenIM failure fields without logging request details', () => {
+    const logger = { error: jest.fn() };
+    logOpenIMFailure(
+      logger,
+      'Agent message delivery failed',
+      new OpenIMError('OPENIM_REQUEST_FAILED', 1004, { stage: 'upstream' }),
+    );
+
+    expect(logger.error).toHaveBeenCalledWith('Agent message delivery failed', {
+      openIMFailure: {
+        code: 'OPENIM_REQUEST_FAILED',
+        requestStage: 'upstream',
+        upstreamCode: 1004,
+      },
+    });
+  });
+
   it('sends a direct OpenIM text message once as a one-way message', async () => {
     const sendID = `rc_${'a'.repeat(32)}`;
     const recvID = `rc_${'b'.repeat(32)}`;

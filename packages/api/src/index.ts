@@ -40,7 +40,7 @@ export {
   resolveOpenIMAgentSenderId,
 } from './social/openIMAgentSend';
 export { getVerifiedOpenIMSourceStamp, getOpenIMSourceMessageHeader } from './social/openIMReply';
-export { createOpenIMClient } from './social/openim';
+export { createOpenIMClient, logOpenIMFailure } from './social/openim';
 export {
   createAgentTriggerEnvelope,
   parseAgentTriggerEnvelope,
