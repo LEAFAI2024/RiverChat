@@ -5,7 +5,7 @@ import { AuthPending, useAuthContext } from '~/hooks/AuthContext';
 import Preview from '~/components/Leaf/Filex/Preview';
 import { useLocalize } from '~/hooks';
 
-const officeFile = /\.(docx|xlsx|pptx|pdf)$/i;
+const officeFile = /\.(docx|xlsx|pptx|pdf|csv)$/i;
 
 export default function FilexOpen() {
   const [params] = useSearchParams();

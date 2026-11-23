@@ -19,7 +19,6 @@ const previewTypes = new Set([
   'image/png',
   'image/webp',
   'text/plain',
-  'text/csv',
 ]);
 
 export type FileSelection = {

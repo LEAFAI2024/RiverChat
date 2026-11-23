@@ -113,3 +113,30 @@ it('persists a callback result in the authenticated Office session tenant', asyn
   );
   expect(tenantStorage.getStore()).toBeUndefined();
 });
+
+it('stores edited CSV output as a separate text/csv copy', async () => {
+  const createFile = jest.fn(async () => ({ file_id: 'stored-copy' }));
+  const saveBuffer = jest.fn(async () => '/uploads/edited.csv');
+  const storage = createOnlyOfficeStorage({
+    findFileById: jest.fn(),
+    createFile,
+    getStrategyFunctions: () => ({ saveBuffer }),
+    getFileStrategy: () => 'local',
+  });
+  const session = {
+    sourceKind: 'filex',
+    sourceFilename: 'report.csv',
+    sourceFileId: 'source-1',
+    userId: 'user-1',
+  } as OnlyOfficeSessionRecord;
+
+  await storage.saveEditedCopy({} as never, session, Buffer.from('a,b\n1,2\n'), true);
+
+  expect(saveBuffer).toHaveBeenCalledWith(
+    expect.objectContaining({ fileName: expect.stringMatching(/__Edited report\.csv$/) }),
+  );
+  expect(createFile).toHaveBeenCalledWith(
+    expect.objectContaining({ filename: 'Edited report.csv', type: 'text/csv' }),
+    true,
+  );
+});

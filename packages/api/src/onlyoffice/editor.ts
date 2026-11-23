@@ -2,6 +2,7 @@ import { signOnlyOfficeEditorConfig } from './jwt';
 
 const OFFICE_DOCUMENT_TYPES = {
   docx: 'word',
+  csv: 'cell',
   xlsx: 'cell',
   pptx: 'slide',
   pdf: 'pdf',

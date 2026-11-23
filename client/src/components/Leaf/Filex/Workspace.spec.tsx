@@ -481,6 +481,21 @@ it('opens an Office file directly in the read-only ONLYOFFICE workspace', async 
   expect(url.searchParams.get('fileName')).toBe('Checklist.xlsx');
 });
 
+it('opens a CSV file directly in the read-only ONLYOFFICE workspace', async () => {
+  mockOpenedPath = 'Documents://764/budget.csv';
+  mockOpenedName = 'budget.csv';
+  const open = jest.spyOn(window, 'open').mockImplementation(() => null);
+  mount();
+  await screen.findByTestId('native-filex');
+  fireEvent.doubleClick(screen.getByTestId('native-filex'));
+
+  expect(screen.queryByTestId('host-preview')).not.toBeInTheDocument();
+  const url = new URL(open.mock.calls[0][0] as string);
+  expect(url.pathname).toBe('/office-preview');
+  expect(url.searchParams.get('path')).toBe('budget.csv');
+  expect(url.searchParams.get('fileName')).toBe('budget.csv');
+});
+
 it('routes Office files by their confined path when FileX omits the basename extension', async () => {
   mockOpenedPath = 'Documents://764/Checklist.xlsx';
   mockOpenedName = 'Checklist';

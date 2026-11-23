@@ -14,6 +14,7 @@ describe('createOnlyOfficeEditorConfig', () => {
 
   it.each([
     ['Report.docx', 'word'],
+    ['Data.csv', 'cell'],
     ['Budget.xlsx', 'cell'],
     ['Deck.pptx', 'slide'],
   ] as const)('maps %s to the ONLYOFFICE editor', (sourceFilename, documentType) => {

@@ -286,6 +286,24 @@ it('opens FileX in view mode and only requests edit mode after the user selects 
   expect(mockPanelProps?.onSave).toBe(save);
 });
 
+it('shows the CSV format warning only after entering edit mode', () => {
+  render(
+    <MemoryRouter
+      initialEntries={[
+        '/office-preview?sourceKind=filex&projectId=764&path=Reports%2Fbudget.csv&resourceId=r1&fileName=budget.csv',
+      ]}
+    >
+      <Routes>
+        <Route path="/office-preview" element={<OnlyOfficeWorkspace />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_onlyoffice_edit' }));
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_onlyoffice_csv_edit_warning');
+});
+
 it('keeps the existing save handler for a chat attachment', () => {
   render(
     <MemoryRouter

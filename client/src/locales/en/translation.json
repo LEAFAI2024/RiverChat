@@ -2922,6 +2922,7 @@
   "com_ui_onlyoffice_failed": "ONLYOFFICE could not be opened. Check that the local Document Server is running and try again.",
   "com_ui_onlyoffice_download_copy": "Download edited copy",
   "com_ui_onlyoffice_save_to_filex": "Save copy to FileX",
+  "com_ui_onlyoffice_csv_edit_warning": "CSV contains plain text only. Formulas and formatting won’t be preserved in the saved copy. The source file stays unchanged.",
   "com_ui_onlyoffice_filex_saved": "Saved to FileX",
   "com_ui_onlyoffice_filex_save_failed": "Could not save to FileX",
   "com_ui_onlyoffice_edited_copies": "Edited copies",

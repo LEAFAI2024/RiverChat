@@ -101,6 +101,16 @@ it('hands Office documents to the existing authenticated OnlyOffice route', asyn
   expect(target.has('token')).toBe(false);
 });
 
+it('opens CSV files in the OnlyOffice spreadsheet workspace', async () => {
+  const router = renderFilexOpen(
+    '?projectId=764&resourceId=hillcrest%3A2&path=reports%2Fbudget.csv&fileName=budget.csv',
+  );
+
+  expect(await screen.findByTestId('office-preview')).toBeInTheDocument();
+  expect(router.state.location.pathname).toBe('/office-preview');
+  expect(new URLSearchParams(router.state.location.search).get('fileName')).toBe('budget.csv');
+});
+
 it('rejects malformed and traversal links before requesting content', () => {
   renderFilexOpen('?projectId=764&resourceId=r1%3A1&path=..%2Fprivate.txt&fileName=private.txt');
 

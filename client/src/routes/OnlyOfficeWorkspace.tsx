@@ -129,6 +129,7 @@ function OnlyOfficeWorkspaceContent() {
   const resourceId = params.get('resourceId') ?? '';
   const fileName = params.get('fileName') ?? '';
   const isFilex = params.get('sourceKind') === 'filex';
+  const isFilexCsv = isFilex && (/\.csv$/i.test(filexPath) || /\.csv$/i.test(fileName));
   const isLeaf = user?.provider === 'leaf';
   const userId = user?.id ?? '';
   const sessionKey = useSyncExternalStore(
@@ -403,6 +404,14 @@ function OnlyOfficeWorkspaceContent() {
           )}
         </div>
       </header>
+      {mode === 'edit' && isFilexCsv && (
+        <p
+          className="border-border-light bg-surface-secondary text-text-secondary shrink-0 border-b px-4 py-2 text-sm"
+          role="status"
+        >
+          {localize('com_ui_onlyoffice_csv_edit_warning')}
+        </p>
+      )}
       <section
         className="relative flex min-h-0 flex-1"
         aria-label={localize('com_ui_onlyoffice_workspace')}

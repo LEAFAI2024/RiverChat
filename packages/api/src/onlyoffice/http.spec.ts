@@ -207,6 +207,61 @@ describe('ONLYOFFICE durable FileX save operations', () => {
   });
 });
 
+it('serves a CSV source to Document Server with the text/csv content type', async () => {
+  const csv = Buffer.from('a,b\n1,2\n');
+  const { app, readSource } = setup({
+    getActiveSession: async () => ({
+      ...session,
+      sourceFilename: 'checklist.csv',
+      sourceBytes: csv.length,
+    }),
+  });
+  readSource.mockResolvedValueOnce(csv);
+  const url = '/sessions/session-1/document?key=document-1';
+  const token = jwt.sign(
+    { operation: 'download', payload: { url: `http://riverchat.test${url}` } },
+    'local-onlyoffice-test-secret-with-at-least-32-bytes',
+    { algorithm: 'HS256', expiresIn: 300 },
+  );
+
+  const response = await request(app).get(url).set('Authorization', `Bearer ${token}`);
+
+  expect(response.status).toBe(200);
+  expect(response.headers['content-type']).toContain('text/csv');
+  expect(response.text).toBe(csv.toString('utf8'));
+});
+
+it.each([
+  { encoding: 'UTF-8', csv: Buffer.from('name,count\nApples,2\n', 'utf8') },
+  { encoding: 'single-byte', csv: Buffer.from([0x6e, 0x61, 0x6d, 0x65, 0x2c, 0xe9, 0x0a]) },
+])('accepts a plain-text CSV callback encoded as $encoding', async ({ encoding, csv }) => {
+  const { app, fetchEditedFile, saveEditedCopy } = setup({
+    getSession: async () => ({ ...session, sourceFilename: 'checklist.csv', mode: 'edit' }),
+  });
+  fetchEditedFile.mockResolvedValueOnce(csv);
+  const claims = {
+    key: session.documentKey,
+    status: 2,
+    url: `http://onlyoffice.test/result-${encoding}.csv`,
+  };
+  const token = jwt.sign(claims, 'local-onlyoffice-test-secret-with-at-least-32-bytes', {
+    algorithm: 'HS256',
+  });
+
+  const response = await request(app)
+    .post('/sessions/session-1/callback')
+    .send({ ...claims, token });
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ error: 0 });
+  expect(saveEditedCopy).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ sourceFilename: 'checklist.csv' }),
+    csv,
+    true,
+  );
+});
+
 describe('ONLYOFFICE FileX session conversation binding', () => {
   it('keeps standalone FileX sessions scoped to their project when no chat is supplied', () => {
     expect(resolveFilexConversationId(undefined, '764')).toBe('filex-764');

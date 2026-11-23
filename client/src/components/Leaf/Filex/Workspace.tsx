@@ -421,9 +421,9 @@ export default function FilexWorkspace() {
             setFailed(true);
             return;
           }
-          const nameHasOfficeExtension = /\.(docx|xlsx|pptx|pdf)$/i.test(detail.basename);
+          const nameHasOfficeExtension = /\.(docx|xlsx|pptx|pdf|csv)$/i.test(detail.basename);
           const pathName = relative.split('/').at(-1) ?? '';
-          const officeFile = nameHasOfficeExtension || /\.(docx|xlsx|pptx|pdf)$/i.test(pathName);
+          const officeFile = nameHasOfficeExtension || /\.(docx|xlsx|pptx|pdf|csv)$/i.test(pathName);
           const fileSelection = {
             userId: user.id,
             projectId: groupId,

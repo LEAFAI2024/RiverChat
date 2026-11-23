@@ -175,6 +175,7 @@ const filexSaveOperationBody = z
 
 const OFFICE_MIME_TYPES: Record<string, string> = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  csv: 'text/csv',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   pdf: 'application/pdf',
@@ -241,6 +242,11 @@ function sessionScope(session: OnlyOfficeSessionRecord): OnlyOfficeSessionScope 
 
 function isOfficeBuffer(buffer: Buffer): boolean {
   return buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b;
+}
+
+function isEditedFileBuffer(buffer: Buffer, extension: string): boolean {
+  if (extension === 'csv') return !buffer.includes(0);
+  return isOfficeBuffer(buffer);
 }
 
 function safeDocumentOrigin(value: string): string {
@@ -744,7 +750,12 @@ export function createOnlyOfficeRouter(options: OnlyOfficeHttpOptions): ReturnTy
         config.documentServerUrl,
         config.documentServerInternalUrl,
       );
-      if (buffer.length === 0 || buffer.length > config.maxFileBytes || !isOfficeBuffer(buffer)) {
+      const extension = session.sourceFilename.split('.').pop()?.toLowerCase() ?? '';
+      if (
+        buffer.length === 0 ||
+        buffer.length > config.maxFileBytes ||
+        !isEditedFileBuffer(buffer, extension)
+      ) {
         httpError(response, 413, 'ONLYOFFICE_EDITED_FILE_INVALID');
         return;
       }
