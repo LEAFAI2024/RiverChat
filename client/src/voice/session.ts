@@ -42,6 +42,8 @@ export type SessionPorts = {
   startMicrophone: (signal: AbortSignal) => Promise<void>;
   stopNative: () => Promise<void>;
   disposeMedia: () => Promise<void>;
+  /** Start server reconciliation after media teardown starts instead of waiting for its receipt. */
+  closeServerConcurrently?: boolean;
   flushDiagnostics?: (sessionId: string) => Promise<void>;
 };
 
@@ -187,8 +189,18 @@ export function createVoiceSession(
     mediaReleased = false;
     resourcesReleased = false;
     record('session.close_start');
-    const [native] = await Promise.allSettled([stage('native.stop', stopNative)]);
-    const [media] = await Promise.allSettled([stage('media.dispose', disposeMedia)]);
+    const nativeWork = stage('native.stop', stopNative);
+    const mediaWork = ports.closeServerConcurrently
+      ? Promise.allSettled([stage('media.dispose', disposeMedia)])
+      : undefined;
+    const earlyServerWork =
+      ports.closeServerConcurrently && admission
+        ? Promise.allSettled([stage('server.close', closeServerOnce)])
+        : undefined;
+    const [native] = await Promise.allSettled([nativeWork]);
+    const [media] = mediaWork
+      ? await mediaWork
+      : await Promise.allSettled([stage('media.dispose', disposeMedia)]);
     // A late create/join/connect must settle before final cleanup and server close.
     const pendingStart = starting;
     const startup = pendingStart ? await Promise.allSettled([waitForStarting(pendingStart)]) : [];
@@ -196,6 +208,7 @@ export function createVoiceSession(
     mediaReleased = media.status === 'fulfilled' && finalMedia[0].status === 'fulfilled';
     record('journal.flush_start');
     const diagnostics = await Promise.allSettled([flushDiagnostics()]);
+    if (earlyServerWork) await earlyServerWork;
     const server = await Promise.allSettled([closeServerOnce()]);
     resourcesReleased =
       native.status === 'fulfilled' &&
@@ -284,8 +297,7 @@ export function createVoiceSession(
     })();
     // Cleanup is outside starting to avoid awaiting our own unresolved promise.
     return starting.catch(async (error: Error) => {
-      const cancelled =
-        error.message === 'VOICE_SESSION_ENDED' || closing || abort.signal.aborted;
+      const cancelled = error.message === 'VOICE_SESSION_ENDED' || closing || abort.signal.aborted;
       if (!cancelled) onStartFailure?.(error);
       if (!closing) {
         try {

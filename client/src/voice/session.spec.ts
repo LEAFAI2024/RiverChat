@@ -36,6 +36,218 @@ function setup() {
   return { ports, session: createVoiceSession(context, ports, 1000) };
 }
 
+describe('concurrent admission close', () => {
+  it('starts native stop and media teardown before closing the server while both remain blocked', async () => {
+    const { session, ports } = setup();
+    ports.closeServerConcurrently = true;
+    await session.start();
+    const order: string[] = [];
+    let releaseNative!: () => void;
+    let releaseMedia!: () => void;
+    let serverStarted!: () => void;
+    const serverStart = new Promise<void>((resolve) => {
+      serverStarted = resolve;
+    });
+    ports.stopNative = jest.fn(() => {
+      order.push('native');
+      return new Promise<void>((resolve) => {
+        releaseNative = resolve;
+      });
+    });
+    ports.disposeMedia = jest.fn(() => {
+      order.push('media');
+      return new Promise<void>((resolve) => {
+        releaseMedia = resolve;
+      });
+    });
+    ports.close = jest.fn(async () => {
+      order.push('server');
+      serverStarted();
+    });
+    const closing = session.close();
+    await serverStart;
+    expect(order).toEqual(['native', 'media', 'server']);
+    expect(ports.close).toHaveBeenCalledWith('sid');
+    expect(session.getState()).toBe('closing');
+    releaseNative();
+    releaseMedia();
+    // Final media pass represents a second idempotent local cleanup.
+    ports.disposeMedia = jest.fn().mockResolvedValue(undefined);
+    await closing;
+    expect(session.isReleased()).toBe(true);
+  });
+
+  it('reports unreleased local media when server close succeeds but the receipt never arrives', async () => {
+    const { session, ports } = setup();
+    ports.closeServerConcurrently = true;
+    await session.start();
+    ports.disposeMedia = jest.fn(() => new Promise<void>(() => {}));
+    jest.useFakeTimers();
+    try {
+      const result = session.close().then(
+        () => undefined,
+        (error: AggregateError) => error,
+      );
+      await jest.advanceTimersByTimeAsync(2000);
+      await expect(result).resolves.toMatchObject({
+        message: 'VOICE_SESSION_CLEANUP_FAILED',
+        errors: expect.arrayContaining([
+          expect.objectContaining({ message: 'VOICE_MEDIA_CLEANUP_TIMEOUT' }),
+        ]),
+      });
+      expect(ports.close).toHaveBeenCalledTimes(1);
+      expect(ports.close).toHaveBeenCalledWith('sid');
+      expect(session.isMediaReleased()).toBe(false);
+      expect(session.isReleased()).toBe(false);
+      expect(session.getState()).toBe('failed');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('fails cleanup when server close cannot be confirmed', async () => {
+    const { session, ports } = setup();
+    ports.closeServerConcurrently = true;
+    await session.start();
+    const unconfirmed = new Error('VOICE_SERVER_CLOSE_UNCONFIRMED');
+    ports.close = jest.fn().mockRejectedValue(unconfirmed);
+    await expect(session.close()).rejects.toMatchObject({
+      message: 'VOICE_SESSION_CLEANUP_FAILED',
+      errors: expect.arrayContaining([unconfirmed]),
+    });
+    expect(ports.close).toHaveBeenCalledWith('sid');
+    expect(session.isMediaReleased()).toBe(true);
+    expect(session.isReleased()).toBe(false);
+    expect(session.getState()).toBe('failed');
+  });
+
+  it('fails cleanup when the server close never returns confirmation', async () => {
+    const { session, ports } = setup();
+    ports.closeServerConcurrently = true;
+    await session.start();
+    ports.close = jest.fn(() => new Promise<void>(() => {}));
+    jest.useFakeTimers();
+    try {
+      const result = session.close().then(
+        () => undefined,
+        (error: AggregateError) => error,
+      );
+      await jest.advanceTimersByTimeAsync(2000);
+      await expect(result).resolves.toMatchObject({
+        message: 'VOICE_SESSION_CLEANUP_FAILED',
+        errors: expect.arrayContaining([
+          expect.objectContaining({ message: 'VOICE_SERVER_CLEANUP_TIMEOUT' }),
+        ]),
+      });
+      expect(ports.close).toHaveBeenCalledTimes(1);
+      expect(session.isMediaReleased()).toBe(true);
+      expect(session.isReleased()).toBe(false);
+      expect(session.getState()).toBe('failed');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('closes a late admission when create completes after shutdown begins', async () => {
+    const { session, ports } = setup();
+    ports.closeServerConcurrently = true;
+    let finishCreate!: (value: Awaited<ReturnType<SessionPorts['create']>>) => void;
+    let requestId = '';
+    ports.create = jest.fn((_context, _signal, id) => {
+      requestId = id;
+      return new Promise((resolve) => {
+        finishCreate = resolve;
+      });
+    });
+    const starting = session.start().catch((error: Error) => error.message);
+    const closing = session.close();
+    finishCreate({
+      sessionId: 'late',
+      requestId,
+      contextRef: 'conversation',
+      expiresAt: Date.now() + 60000,
+    });
+    await closing;
+    expect(await starting).toBe('VOICE_SESSION_ENDED');
+    expect(ports.close).toHaveBeenCalledTimes(1);
+    expect(ports.close).toHaveBeenCalledWith('late');
+    expect(ports.join).not.toHaveBeenCalled();
+    expect(session.isReleased()).toBe(true);
+  });
+
+  it('closes the admission while join is pending and never connects its late result', async () => {
+    const { session, ports } = setup();
+    ports.closeServerConcurrently = true;
+    let finishJoin!: (value: Awaited<ReturnType<SessionPorts['join']>>) => void;
+    let joinStarted!: () => void;
+    const joined = new Promise<void>((resolve) => {
+      joinStarted = resolve;
+    });
+    ports.join = jest.fn(() => {
+      joinStarted();
+      return new Promise((resolve) => {
+        finishJoin = resolve;
+      });
+    });
+    let serverStarted!: () => void;
+    const serverStart = new Promise<void>((resolve) => {
+      serverStarted = resolve;
+    });
+    ports.close = jest.fn(async () => serverStarted());
+    const starting = session.start().catch((error: Error) => error.message);
+    await joined;
+    const closing = session.close();
+    await serverStart;
+    expect(ports.close).toHaveBeenCalledWith('sid');
+    expect(ports.connect).not.toHaveBeenCalled();
+    finishJoin({
+      sessionId: 'sid',
+      contextRef: 'conversation',
+      serverUrl: 'ws://127.0.0.1:17884',
+      token: 'test-only',
+    });
+    await closing;
+    expect(await starting).toBe('VOICE_SESSION_ENDED');
+    expect(ports.close).toHaveBeenCalledTimes(1);
+    expect(ports.close).toHaveBeenCalledWith('sid');
+    expect(ports.connect).not.toHaveBeenCalled();
+    expect(session.isReleased()).toBe(true);
+  });
+
+  it('retains the native sequential close order when the option is omitted', async () => {
+    const { session, ports } = setup();
+    await session.start();
+    const order: string[] = [];
+    let releaseNative!: () => void;
+    let nativeStarted!: () => void;
+    const nativeStart = new Promise<void>((resolve) => {
+      nativeStarted = resolve;
+    });
+    ports.stopNative = jest.fn(() => {
+      order.push('native');
+      nativeStarted();
+      return new Promise<void>((resolve) => {
+        releaseNative = resolve;
+      });
+    });
+    ports.disposeMedia = jest.fn(async () => {
+      order.push('media');
+    });
+    ports.close = jest.fn(async () => {
+      order.push('server');
+    });
+    const closing = session.close();
+    await nativeStart;
+    expect(order).toEqual(['native']);
+    expect(ports.disposeMedia).not.toHaveBeenCalled();
+    expect(ports.close).not.toHaveBeenCalled();
+    releaseNative();
+    await closing;
+    expect(order).toEqual(['native', 'media', 'media', 'server']);
+    expect(session.isReleased()).toBe(true);
+  });
+});
+
 it('does not mislabel the admission request as a turn failure request', async () => {
   const events: VoiceSessionEvent[] = [];
   const ports: SessionPorts = {

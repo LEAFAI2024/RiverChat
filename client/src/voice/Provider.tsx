@@ -609,6 +609,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
               }
             : api.create,
           ...ports,
+          ...(handoff ? { closeServerConcurrently: true } : {}),
           ready: async (signal) => {
             try {
               await ports.ready(signal);
