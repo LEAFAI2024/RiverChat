@@ -46,6 +46,10 @@ export enum QueryKeys {
   todos = 'todos',
   calendar = 'calendar',
   leafContext = 'leafContext',
+  socialRooms = 'socialRooms',
+  socialRoomInvitees = 'socialRoomInvitees',
+  socialIMSession = 'socialIMSession',
+  socialRoomHistory = 'socialRoomHistory',
   leafConversationRoom = 'leafConversationRoom',
   leafMasterConversation = 'leafMasterConversation',
   leafDrafts = 'leafDrafts',
@@ -204,11 +208,23 @@ export const DynamicQueryKeys = {
     [QueryKeys.leafPersonalContact, userId, generation, contactId] as const,
   leafPersonalContactSourceImage: (userId: string, generation: number, contactId: string) =>
     [QueryKeys.leafPersonalContactSourceImage, userId, generation, contactId] as const,
+  socialRooms: (userId: string) => [QueryKeys.socialRooms, userId] as const,
+  socialRoomInviteesPrefix: (userId: string, groupId: string) =>
+    [QueryKeys.socialRoomInvitees, userId, groupId] as const,
+  socialRoomInvitees: (userId: string, groupId: string, search: string) =>
+    [QueryKeys.socialRoomInvitees, userId, groupId, search] as const,
+  socialIMSession: (userId: string) => [QueryKeys.socialIMSession, userId] as const,
+  socialRoomHistory: (userId: string, roomId: string, groupId: string) =>
+    [QueryKeys.socialRoomHistory, userId, roomId, groupId] as const,
   codeEnvironmentStatus: (id: string) => [QueryKeys.codeEnvironments, id, 'status'] as const,
 } as const;
 
 export enum MutationKeys {
   socialAgentHubMessageOpen = 'socialAgentHubMessageOpen',
+  socialRoomCreate = 'socialRoomCreate',
+  socialRoomInvite = 'socialRoomInvite',
+  socialRoomLoadOlder = 'socialRoomLoadOlder',
+  socialRoomSendMessage = 'socialRoomSendMessage',
   browserViewer = 'browserViewer',
   browserPasswordCredentialSave = 'browserPasswordCredentialSave',
   browserPasswordCredentialDelete = 'browserPasswordCredentialDelete',

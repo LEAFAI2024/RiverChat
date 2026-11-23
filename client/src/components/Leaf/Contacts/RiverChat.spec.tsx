@@ -63,7 +63,9 @@ test('shows only VIEW-authorized assistants and opens the selected assistant cha
   fireEvent.click(screen.getByRole('button', { name: /Staff assistant/ }));
   expect(screen.getByRole('heading', { name: 'Staff assistant' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Open assistant' }));
-  expect(screen.getByTestId('location')).toHaveTextContent('/c/new?agent_id=assistant%2Fa');
+  expect(screen.getByTestId('location')).toHaveTextContent(
+    '/c/new?endpoint=agents&agent_id=assistant%2Fa',
+  );
 });
 
 test('search filters the current accessible assistant list', () => {

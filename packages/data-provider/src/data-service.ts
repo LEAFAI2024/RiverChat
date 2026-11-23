@@ -2692,4 +2692,11 @@ export function getFilexFileContent(
   });
 }
 
-export { openSocialAgentHubMessage } from './social';
+export {
+  createSocialRoom,
+  getSocialIMSession,
+  inviteSocialRoomMembers,
+  listSocialRooms,
+  openSocialAgentHubMessage,
+  searchSocialRoomInvitees,
+} from './social';
