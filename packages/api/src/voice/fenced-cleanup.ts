@@ -123,7 +123,7 @@ export async function closeFencedClaim(options: {
         purpose: 'close',
       });
     }
-    if (!status.media_close_confirmed && !status.server_close_accepted) {
+    if (!status.media_close_confirmed) {
       await requireClaim();
       try {
         status = await engine.close(tenantId, sessionId, status.owner_epoch, requestId);

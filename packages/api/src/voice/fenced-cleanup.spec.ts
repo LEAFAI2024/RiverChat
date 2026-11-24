@@ -335,11 +335,11 @@ it('defers finalization after an accepted deletion while replay protection is pe
   expect(s.admissions.markClosedForTenant).not.toHaveBeenCalled();
 });
 
-it('rechecks accepted pending closure across three rounds without creating another Engine owner', async () => {
+it('retries an existing close owner without a new claim until the third round confirms cleanup', async () => {
   const s = setup();
   const deferAcceptedClose = jest.fn(async () => undefined);
   Object.assign(s.admissions, { deferAcceptedClose });
-  s.engine.status.mockResolvedValue({
+  const pendingStatus = {
     owner_epoch: 3,
     owner_claim_id: 'original-owner',
     owner_purpose: 'close',
@@ -347,15 +347,25 @@ it('rechecks accepted pending closure across three rounds without creating anoth
     media_close_confirmed: false,
     server_close_accepted: true,
     media_room_delete_accepted_at: '2026-11-22T11:30:00Z',
-  } as never);
+  };
+  s.engine.status.mockResolvedValue(pendingStatus as never);
+  s.engine.close
+    .mockResolvedValueOnce(pendingStatus as never)
+    .mockResolvedValueOnce(pendingStatus as never)
+    .mockResolvedValueOnce(safeConfirmation as never);
   await cleanupFencedAdmissions(s as never);
+  expect(s.admissions.markClosedForTenant).not.toHaveBeenCalled();
   await cleanupFencedAdmissions(s as never);
+  expect(s.admissions.markClosedForTenant).not.toHaveBeenCalled();
   await cleanupFencedAdmissions(s as never);
   expect(s.engine.status).toHaveBeenCalledTimes(3);
   expect(s.engine.claim).not.toHaveBeenCalled();
-  expect(s.engine.close).not.toHaveBeenCalled();
-  expect(deferAcceptedClose).toHaveBeenCalledTimes(3);
-  expect(s.admissions.markClosedForTenant).not.toHaveBeenCalled();
+  expect(s.engine.close).toHaveBeenCalledTimes(3);
+  expect(s.engine.close).toHaveBeenNthCalledWith(1, 'tenant-a', 'session-a', 3, 'request-a');
+  expect(s.engine.close).toHaveBeenNthCalledWith(2, 'tenant-a', 'session-a', 3, 'request-a');
+  expect(s.engine.close).toHaveBeenNthCalledWith(3, 'tenant-a', 'session-a', 3, 'request-a');
+  expect(deferAcceptedClose).toHaveBeenCalledTimes(2);
+  expect(s.admissions.markClosedForTenant).toHaveBeenCalledTimes(1);
 });
 
 it('retains pending cleanup when a close response fails after Engine persisted its delete receipt', async () => {
