@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { EModelEndpoint } from 'librechat-data-provider';
-import type { Agent } from 'librechat-data-provider';
+import type { Agent, TMessage } from 'librechat-data-provider';
 import type { TMessageIcon } from '~/common';
 import { useAuthContext } from '~/hooks/AuthContext';
 
@@ -15,15 +15,30 @@ jest.mock('~/data-provider', () => ({
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: jest.fn(() => ({ user: { provider: 'local' } })),
 }));
+jest.mock('~/components/Agents/Appearance', () => ({
+  __esModule: true,
+  default: (props: Record<string, unknown>) => {
+    mockIconRenderCount.current += 1;
+    const agent = props.agent as { id: string; name: string };
+    return (
+      <div
+        data-testid="agent-appearance"
+        data-agent-id={agent.id}
+        data-agent-name={agent.name}
+        data-size={props.size as string}
+      />
+    );
+  },
+}));
 jest.mock('~/utils', () => ({
   getIconEndpoint: jest.fn(() => 'agents'),
 }));
 
-const iconRenderCount = { current: 0 };
+const mockIconRenderCount = { current: 0 };
 
 jest.mock('~/components/Endpoints/ConvoIconURL', () => {
   const ConvoIconURL = (props: Record<string, unknown>) => {
-    iconRenderCount.current += 1;
+    mockIconRenderCount.current += 1;
     return <div data-testid="convo-icon-url" data-icon-url={props.iconURL as string} />;
   };
   ConvoIconURL.displayName = 'ConvoIconURL';
@@ -31,7 +46,7 @@ jest.mock('~/components/Endpoints/ConvoIconURL', () => {
 });
 jest.mock('~/components/Endpoints/Icon', () => {
   const Icon = (props: Record<string, unknown>) => {
-    iconRenderCount.current += 1;
+    mockIconRenderCount.current += 1;
     return <div data-testid="icon" data-icon-url={props.iconURL as string} />;
   };
   Icon.displayName = 'Icon';
@@ -58,14 +73,24 @@ const baseIconData: TMessageIcon = {
 
 describe('MessageIcon render cycles', () => {
   beforeEach(() => {
-    iconRenderCount.current = 0;
+    mockIconRenderCount.current = 0;
     (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'local' } });
   });
 
   it('uses the LEAF assistant face for messages in a LEAF session', () => {
     (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'leaf' } });
-    const { container } = render(<MessageIcon iconData={baseIconData} agent={makeAgent()} />);
+    const { container } = render(<MessageIcon iconData={baseIconData} />);
     expect(container.querySelector('svg[data-mood="neutral"]')).toBeInTheDocument();
+  });
+
+  it('uses the active Master Agent appearance for agent-authored messages', () => {
+    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'local' } });
+    const master = makeAgent({ id: 'master-id', name: 'LEAF Assistant' });
+
+    render(<MessageIcon iconData={baseIconData} agent={master} />);
+
+    expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-agent-id', 'master-id');
+    expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-size', 'icon');
   });
 
   it('does not replace the user avatar with the LEAF brand', () => {
@@ -75,20 +100,79 @@ describe('MessageIcon render cycles', () => {
     expect(screen.getByTestId('icon')).toBeInTheDocument();
   });
 
-  it('shows the saved Agent avatar for an incoming Agent message in a LEAF session', () => {
-    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'leaf' } });
+  it('shows the saved sender appearance instead of the active Agent appearance', () => {
+    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'local' } });
+    const staff = makeAgent({ id: 'staff-id', name: 'Staff Agent' });
     render(
       <MessageIcon
         iconData={{ ...baseIconData, isCreatedByUser: false }}
-        socialAgent={makeAgent({ avatar: { filepath: '/images/staff.png', source: 'local' } })}
+        agent={makeAgent({ id: 'master-id', name: 'LEAF Assistant' })}
+        socialAgent={staff}
+        socialSource={
+          {
+            kind: 'openim',
+            agentId: 'staff-id',
+            agentName: 'Staff Agent',
+          } as TMessage['socialSource']
+        }
       />,
     );
-    expect(screen.getByTestId('icon')).toHaveAttribute('data-icon-url', '/images/staff.png');
+
+    expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-agent-id', 'staff-id');
+    expect(screen.getByTestId('agent-appearance')).toHaveAttribute(
+      'data-agent-name',
+      'Staff Agent',
+    );
+  });
+
+  it('falls back to a neutral face when the social Agent is not in the permitted map', () => {
+    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'local' } });
+
+    const { container } = render(
+      <MessageIcon
+        iconData={{ ...baseIconData, isCreatedByUser: false }}
+        agent={makeAgent({ id: 'master-id', name: 'LEAF Assistant' })}
+        socialSource={
+          {
+            kind: 'openim',
+            agentId: 'staff-id',
+            agentName: 'Staff Agent',
+          } as TMessage['socialSource']
+        }
+      />,
+    );
+
+    expect(container.querySelector('svg[data-mood="neutral"]')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-appearance')).not.toBeInTheDocument();
+  });
+
+  it('updates the sender appearance after the permitted Agent catalog loads', () => {
+    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'local' } });
+    const socialSource = {
+      kind: 'openim',
+      agentId: 'staff-id',
+      agentName: 'Staff Agent',
+    } as TMessage['socialSource'];
+    const iconData = { ...baseIconData, isCreatedByUser: false };
+    const { rerender, container } = render(
+      <MessageIcon iconData={iconData} socialSource={socialSource} />,
+    );
+    expect(container.querySelector('svg[data-mood="neutral"]')).toBeInTheDocument();
+
+    rerender(
+      <MessageIcon
+        iconData={iconData}
+        socialAgent={makeAgent({ id: 'staff-id', name: 'Staff Agent' })}
+        socialSource={socialSource}
+      />,
+    );
+
+    expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-agent-id', 'staff-id');
   });
 
   it('renders once on initial mount', () => {
     render(<MessageIcon iconData={baseIconData} agent={makeAgent()} />);
-    expect(iconRenderCount.current).toBe(1);
+    expect(mockIconRenderCount.current).toBe(1);
   });
 
   it('renders same-origin absolute model spec icon URLs directly', () => {
@@ -110,42 +194,42 @@ describe('MessageIcon render cycles', () => {
   it('does not re-render when parent re-renders with same field values but new object references', () => {
     const agent = makeAgent();
     const { rerender } = render(<MessageIcon iconData={baseIconData} agent={agent} />);
-    iconRenderCount.current = 0;
+    mockIconRenderCount.current = 0;
 
     rerender(<MessageIcon iconData={{ ...baseIconData }} agent={makeAgent()} />);
 
-    expect(iconRenderCount.current).toBe(0);
+    expect(mockIconRenderCount.current).toBe(0);
   });
 
-  it('does not re-render when agent object reference changes but name and avatar are the same', () => {
+  it('re-renders when the Agent ID changes because its appearance may differ', () => {
     const agent1 = makeAgent();
     const { rerender } = render(<MessageIcon iconData={baseIconData} agent={agent1} />);
-    iconRenderCount.current = 0;
+    mockIconRenderCount.current = 0;
 
     const agent2 = makeAgent({ id: 'agent_456' });
     rerender(<MessageIcon iconData={baseIconData} agent={agent2} />);
 
-    expect(iconRenderCount.current).toBe(0);
+    expect(mockIconRenderCount.current).toBe(1);
   });
 
   it('re-renders when agent avatar filepath changes', () => {
     const agent1 = makeAgent();
     const { rerender } = render(<MessageIcon iconData={baseIconData} agent={agent1} />);
-    iconRenderCount.current = 0;
+    mockIconRenderCount.current = 0;
 
     const agent2 = makeAgent({ avatar: { filepath: '/images/new-avatar.png', source: 'local' } });
     rerender(<MessageIcon iconData={baseIconData} agent={agent2} />);
 
-    expect(iconRenderCount.current).toBe(1);
+    expect(mockIconRenderCount.current).toBe(1);
   });
 
   it('re-renders when agent goes from undefined to defined (name changes from undefined to string)', () => {
     const { rerender } = render(<MessageIcon iconData={baseIconData} agent={undefined} />);
-    iconRenderCount.current = 0;
+    mockIconRenderCount.current = 0;
 
     rerender(<MessageIcon iconData={baseIconData} agent={makeAgent()} />);
 
-    expect(iconRenderCount.current).toBe(1);
+    expect(mockIconRenderCount.current).toBe(1);
   });
 
   describe('simulates message lifecycle', () => {
@@ -168,7 +252,7 @@ describe('MessageIcon render cycles', () => {
 
       rerender(<MessageIcon iconData={streamingIconData} agent={agent} />);
 
-      expect(iconRenderCount.current).toBe(2);
+      expect(mockIconRenderCount.current).toBe(2);
     });
 
     it('does NOT re-render on subsequent streaming chunks (content changes, isSubmitting stays true)', () => {
@@ -182,13 +266,13 @@ describe('MessageIcon render cycles', () => {
       const agent = makeAgent();
 
       const { rerender } = render(<MessageIcon iconData={iconData} agent={agent} />);
-      iconRenderCount.current = 0;
+      mockIconRenderCount.current = 0;
 
       for (let i = 0; i < 5; i++) {
         rerender(<MessageIcon iconData={{ ...iconData }} agent={makeAgent()} />);
       }
 
-      expect(iconRenderCount.current).toBe(0);
+      expect(mockIconRenderCount.current).toBe(0);
     });
 
     it('does NOT re-render when agentsMap context updates with same agent data', () => {
@@ -202,13 +286,13 @@ describe('MessageIcon render cycles', () => {
 
       const agent1 = makeAgent();
       const { rerender } = render(<MessageIcon iconData={iconData} agent={agent1} />);
-      iconRenderCount.current = 0;
+      mockIconRenderCount.current = 0;
 
       const agent2 = makeAgent();
       expect(agent1).not.toBe(agent2);
       rerender(<MessageIcon iconData={iconData} agent={agent2} />);
 
-      expect(iconRenderCount.current).toBe(0);
+      expect(mockIconRenderCount.current).toBe(0);
     });
   });
 });

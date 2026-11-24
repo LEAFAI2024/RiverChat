@@ -219,6 +219,7 @@ const MessageRender = memo(function MessageRender({
           assistant={assistant}
           agent={agent}
           socialAgent={socialAgent}
+          socialSource={msg.socialSource}
         />
       }
       label={messageLabel ?? ''}

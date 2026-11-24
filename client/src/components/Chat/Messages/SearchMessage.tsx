@@ -120,7 +120,13 @@ function SearchMessage({ message }: Pick<TMessageProps, 'message'>) {
     () =>
       isCurrentUser ? undefined : (
         <AuthorHeader
-          icon={<Icon iconData={iconData} socialAgent={socialAgent} />}
+          icon={
+            <Icon
+              iconData={iconData}
+              socialAgent={socialAgent}
+              socialSource={message?.socialSource}
+            />
+          }
           label={messageLabel}
         />
       ),
@@ -141,7 +147,13 @@ function SearchMessage({ message }: Pick<TMessageProps, 'message'>) {
       >
         <MessageRow
           id={message.messageId}
-          icon={<Icon iconData={iconData} socialAgent={socialAgent} />}
+          icon={
+            <Icon
+              iconData={iconData}
+              socialAgent={socialAgent}
+              socialSource={message?.socialSource}
+            />
+          }
           label={messageLabel}
           hoverLabel={getHeaderModelName(socialAgent?.model ?? message.model)}
           timestamp={message.createdAt ?? message.clientTimestamp}

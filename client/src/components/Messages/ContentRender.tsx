@@ -111,6 +111,7 @@ const ContentRender = memo(function ContentRender({
     edit,
     index,
     agent,
+    socialAgent,
     assistant,
     enterEdit,
     conversation,
@@ -162,10 +163,18 @@ const ContentRender = memo(function ContentRender({
 
   const author = useMemo(
     () => ({
-      icon: <MessageIcon iconData={iconData} assistant={assistant} agent={agent} />,
+      icon: (
+        <MessageIcon
+          iconData={iconData}
+          assistant={assistant}
+          agent={agent}
+          socialAgent={socialAgent}
+          socialSource={msg?.socialSource}
+        />
+      ),
       label: messageLabel ?? '',
     }),
-    [iconData, assistant, agent, messageLabel],
+    [iconData, assistant, agent, socialAgent, messageLabel, msg?.socialSource],
   );
 
   const { hasParallelContent } = useContentMetadata(msg);

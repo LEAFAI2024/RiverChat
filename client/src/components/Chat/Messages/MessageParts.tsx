@@ -123,6 +123,7 @@ function MessageParts(props: TMessageProps) {
           assistant={assistant}
           agent={agent}
           socialAgent={socialAgent}
+          socialSource={message?.socialSource}
         />
       ),
       label: name,

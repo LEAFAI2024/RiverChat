@@ -10,6 +10,7 @@ jest.mock('~/components/Endpoints/ConvoIconURL', () => jest.fn());
 jest.mock('~/data-provider', () => ({ useGetEndpointsQuery: jest.fn(() => ({ data: {} })) }));
 jest.mock('~/utils', () => ({ getIconEndpoint: jest.fn(), logger: { log: jest.fn() } }));
 jest.mock('~/components/Endpoints/Icon', () => jest.fn());
+jest.mock('~/components/Agents/Appearance', () => jest.fn());
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: jest.fn() }));
 
 import { arePropsEqual } from '../MessageIcon';
@@ -60,6 +61,15 @@ describe('MessageIcon arePropsEqual', () => {
     ).toBe(false);
   });
 
+  it('returns false when the Agent ID changes because appearance is Agent-specific', () => {
+    expect(
+      arePropsEqual(
+        { iconData: baseIconData, agent: makeAgent({ id: 'master-id', name: 'LEAF Assistant' }) },
+        { iconData: baseIconData, agent: makeAgent({ id: 'staff-id', name: 'Staff Agent' }) },
+      ),
+    ).toBe(false);
+  });
+
   it('returns false when agent avatar filepath changes', () => {
     expect(
       arePropsEqual(
@@ -71,6 +81,15 @@ describe('MessageIcon arePropsEqual', () => {
           iconData: baseIconData,
           agent: makeAgent({ avatar: { filepath: '/b.png', source: 'local' } }),
         },
+      ),
+    ).toBe(false);
+  });
+
+  it('returns false when the social Agent ID changes with identical display fields', () => {
+    expect(
+      arePropsEqual(
+        { iconData: baseIconData, socialAgent: makeAgent({ id: 'staff-one' }) },
+        { iconData: baseIconData, socialAgent: makeAgent({ id: 'staff-two' }) },
       ),
     ).toBe(false);
   });
@@ -138,16 +157,14 @@ describe('MessageIcon arePropsEqual', () => {
     expect(arePropsEqual({ iconData: baseIconData }, { iconData: baseIconData })).toBe(true);
   });
 
-  // avatarURL and display strings both remain '' in both states — nothing renders differently,
-  // so suppressing the re-render is correct even though the agent prop went from undefined to defined.
-  it('returns true when agent transitions from undefined to object with undefined display fields', () => {
+  it('returns false when an Agent ID becomes available for appearance lookup', () => {
     const agentNoFields = makeAgent({ name: undefined, avatar: undefined });
     expect(
       arePropsEqual(
         { iconData: baseIconData, agent: undefined },
         { iconData: baseIconData, agent: agentNoFields },
       ),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('returns false when agent transitions from defined to undefined', () => {
