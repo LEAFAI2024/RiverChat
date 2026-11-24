@@ -361,12 +361,19 @@ export class VoiceAdmissionsStore {
   /** Revisit failed compensation and abandoned explicit close attempts. */
   async listCleanupDue(tenantId: string): Promise<string[]> {
     const result = await this.pool.query<{ session_id: string }>(
-      `SELECT session_id FROM leaf_foundation.voice_admissions
-       WHERE tenant_id=$1 AND closed_at IS NULL
-         AND (cleanup_pending_at IS NOT NULL
-           OR close_claimed_at < clock_timestamp()-interval '2 minutes')
-         AND (close_claim_token IS NULL OR close_claimed_at < clock_timestamp()-interval '2 minutes')
-       ORDER BY COALESCE(close_claimed_at, created_at) LIMIT 50`,
+      `WITH due AS (
+         SELECT tenant_id,session_id FROM leaf_foundation.voice_admissions
+         WHERE tenant_id=$1 AND closed_at IS NULL
+           AND (cleanup_pending_at IS NOT NULL
+             OR close_claimed_at < clock_timestamp()-interval '2 minutes')
+           AND (close_claim_token IS NULL OR close_claimed_at < clock_timestamp()-interval '2 minutes')
+         ORDER BY reconciliation_checked_at ASC NULLS FIRST,session_id
+         LIMIT 50 FOR UPDATE SKIP LOCKED
+       )
+       UPDATE leaf_foundation.voice_admissions AS admission
+       SET reconciliation_checked_at=clock_timestamp()
+       FROM due WHERE admission.tenant_id=due.tenant_id AND admission.session_id=due.session_id
+       RETURNING admission.session_id`,
       [tenantId],
     );
     return result.rows.map((row) => row.session_id);

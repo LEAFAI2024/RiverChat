@@ -36,7 +36,11 @@ function setup() {
   };
   const engine = {
     status: jest.fn(async () => ({ owner_epoch: 2, media_close_confirmed: false })),
-    claim: jest.fn(async () => ({ owner_epoch: 3, media_close_confirmed: false })),
+    claim: jest.fn(async () => ({
+      owner_epoch: 3,
+      owner_claim_id: 'claim-a',
+      media_close_confirmed: false,
+    })),
     close: jest.fn(async () => safeConfirmation),
   };
   return { tenantId: 'tenant-a', admissions, engine, reportFailure: jest.fn() };
@@ -328,6 +332,29 @@ it('defers finalization after an accepted deletion while replay protection is pe
   await cleanupFencedAdmissions(s as never);
   expect(deferAcceptedClose).toHaveBeenCalledWith('tenant-a', 'session-a', 'claim-a');
   expect(s.admissions.markEngineClosedForTenant).not.toHaveBeenCalled();
+  expect(s.admissions.markClosedForTenant).not.toHaveBeenCalled();
+});
+
+it('rechecks accepted pending closure across three rounds without creating another Engine owner', async () => {
+  const s = setup();
+  const deferAcceptedClose = jest.fn(async () => undefined);
+  Object.assign(s.admissions, { deferAcceptedClose });
+  s.engine.status.mockResolvedValue({
+    owner_epoch: 3,
+    owner_claim_id: 'original-owner',
+    owner_purpose: 'close',
+    state: 'closed',
+    media_close_confirmed: false,
+    server_close_accepted: true,
+    media_room_delete_accepted_at: '2026-11-22T11:30:00Z',
+  } as never);
+  await cleanupFencedAdmissions(s as never);
+  await cleanupFencedAdmissions(s as never);
+  await cleanupFencedAdmissions(s as never);
+  expect(s.engine.status).toHaveBeenCalledTimes(3);
+  expect(s.engine.claim).not.toHaveBeenCalled();
+  expect(s.engine.close).not.toHaveBeenCalled();
+  expect(deferAcceptedClose).toHaveBeenCalledTimes(3);
   expect(s.admissions.markClosedForTenant).not.toHaveBeenCalled();
 });
 

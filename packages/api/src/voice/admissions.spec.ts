@@ -84,6 +84,11 @@ describe('VoiceAdmissionsStore', () => {
     expect(String(query.mock.calls[1][0])).toContain(
       "close_claimed_at < clock_timestamp()-interval '2 minutes'",
     );
+    expect(String(query.mock.calls[0][0])).toContain('reconciliation_checked_at ASC NULLS FIRST');
+    expect(String(query.mock.calls[0][0])).toContain('FOR UPDATE SKIP LOCKED');
+    expect(String(query.mock.calls[0][0])).toContain(
+      'SET reconciliation_checked_at=clock_timestamp()',
+    );
     query.mockRestore();
   });
 

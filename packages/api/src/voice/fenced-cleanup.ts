@@ -93,7 +93,7 @@ export async function reconcileExpiredAdmissions(options: {
   }
 }
 
-/** Close one locally claimed session. A confirmed Engine receipt is required. */
+/** Keep an accepted close pending until replay-safe Engine evidence is confirmed. */
 export async function closeFencedClaim(options: {
   tenantId: string;
   sessionId: string;
@@ -112,17 +112,19 @@ export async function closeFencedClaim(options: {
   let status = await engine.status(tenantId, sessionId, requestId);
   if (!isReplaySafeConfirmation(status)) {
     if (status.media_close_confirmed) throw new Error('VOICE_ENGINE_CLOSE_UNCONFIRMED');
-    await requireClaim();
-    status = await engine.claim({
-      tenantId,
-      sessionId,
-      requestId,
-      claimId: token,
-      expectedEpoch: status.owner_epoch,
-      purpose: 'close',
-    });
-    await requireClaim();
-    if (!status.media_close_confirmed) {
+    if (!(status.state === 'closed' && status.owner_purpose === 'close' && status.owner_claim_id)) {
+      await requireClaim();
+      status = await engine.claim({
+        tenantId,
+        sessionId,
+        requestId,
+        claimId: token,
+        expectedEpoch: status.owner_epoch,
+        purpose: 'close',
+      });
+    }
+    if (!status.media_close_confirmed && !status.server_close_accepted) {
+      await requireClaim();
       try {
         status = await engine.close(tenantId, sessionId, status.owner_epoch, requestId);
       } catch (error) {
@@ -130,7 +132,7 @@ export async function closeFencedClaim(options: {
         const observed = await engine.status(tenantId, sessionId, requestId);
         if (
           observed.owner_epoch !== status.owner_epoch ||
-          observed.owner_claim_id !== token ||
+          observed.owner_claim_id !== status.owner_claim_id ||
           observed.owner_purpose !== 'close' ||
           observed.state !== 'closed' ||
           observed.server_close_accepted !== true ||
