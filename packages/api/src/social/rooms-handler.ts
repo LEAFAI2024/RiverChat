@@ -83,7 +83,7 @@ export function createSocialRoomsListHandler(deps: {
       });
     } catch (error) {
       const code = getSafeRoomListErrorCode(error);
-      deps.logError(`[Social] Room listing failed stage=${stage} code=${code}`);
+      deps.logError(`[Social] Room listing failed stage=${stage} reason=${code}`);
       res.status(500).json({ code: 'SOCIAL_ROOMS_UNAVAILABLE' });
     }
   };

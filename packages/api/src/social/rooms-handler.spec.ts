@@ -1,5 +1,6 @@
 import express from 'express';
 import request from 'supertest';
+import { redactMessage } from '@librechat/data-schemas';
 import { createSocialRoomHandler, createSocialRoomsListHandler } from './rooms-handler';
 
 it('returns a clear unavailable response when the trusted scope host is not wired', async () => {
@@ -94,11 +95,14 @@ it('logs only the safe stage and code when loading or authorizing rooms fails', 
   await request(app).get('/rooms').expect(500, { code: 'SOCIAL_ROOMS_UNAVAILABLE' });
 
   expect(logError.mock.calls).toEqual([
-    ['[Social] Room listing failed stage=load-memberships code=UNEXPECTED'],
+    ['[Social] Room listing failed stage=load-memberships reason=UNEXPECTED'],
     [
-      '[Social] Room listing failed stage=authorize-memberships code=SOCIAL_ROOM_SESSION_UNAVAILABLE',
+      '[Social] Room listing failed stage=authorize-memberships reason=SOCIAL_ROOM_SESSION_UNAVAILABLE',
     ],
   ]);
+  expect(redactMessage(logError.mock.calls[1][0])).toBe(
+    '[Social] Room listing failed stage=authorize-memberships reason=SOCIAL_ROOM_SESSION_UNAVAILABLE',
+  );
   expect(JSON.stringify(logError.mock.calls)).not.toContain('private credentials');
 });
 
