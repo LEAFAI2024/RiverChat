@@ -177,6 +177,7 @@
   "com_ui_email_share_loading_agents": "Loading Agents…",
   "com_ui_email_share_agents_failed": "Could not load available Agents.",
   "com_ui_email_share_failed": "Could not share the selected email. Check that it is still available, then try again.",
+  "com_ui_email_share_room_required": "Select an available room before sharing with this Agent. No files were uploaded.",
   "com_ui_email_share_too_large": "The selected emails are too large to share in one request.",
   "com_ui_email_share_sending": "Sharing…",
   "com_ui_email_share_submit": "Share email",

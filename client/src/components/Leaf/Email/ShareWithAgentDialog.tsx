@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSetAtom } from 'jotai';
+import { useQueryClient } from '@tanstack/react-query';
 import { PermissionBits } from 'librechat-data-provider';
 import type { TFileUpload } from 'librechat-data-provider';
 import {
@@ -20,7 +21,9 @@ import { useLeafContext } from '~/data-provider/Leaf/hooks';
 import { whatsappAgentShareAtom } from '~/data-provider/Leaf/whatsappAgentShare';
 import { useListAgentsQuery } from '~/data-provider/Agents/queries';
 import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
+import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
 import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/session';
+import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
 
 export type EmailShareSelection = {
@@ -50,6 +53,8 @@ export default function ShareWithAgentDialog({
   const agents = useListAgentsQuery({ requiredPermission: PermissionBits.VIEW });
   const upload = useUploadFileMutation();
   const openSpecialAgent = useSpecialAgent();
+  const queryClient = useQueryClient();
+  const { user } = useAuthContext();
   const setShareQueue = useSetAtom(whatsappAgentShareAtom);
   const [selectedAgent, setSelectedAgent] = useState('');
   const [selectedAttachments, setSelectedAttachments] = useState<string[]>([]);
@@ -121,6 +126,12 @@ export default function ShareWithAgentDialog({
     setSending(true);
     setError(undefined);
     try {
+      const choice = agentChoices.find((agent) => agent.id === selectedAgent);
+      if (!choice) throw new Error('EMAIL_SHARE_AGENT_UNAVAILABLE');
+      if (choice.id !== masterAgentId && !getLeafRequestRoom(queryClient, user)) {
+        throw new Error('ROOM_SELECTION_REQUIRED');
+      }
+
       const contents = await Promise.all(
         emailContents.map(async ({ uid, handle }) => {
           assertCurrent();
@@ -214,8 +225,6 @@ export default function ShareWithAgentDialog({
         uploadedFiles.push(uploaded);
       }
 
-      const choice = agentChoices.find((agent) => agent.id === selectedAgent);
-      if (!choice) throw new Error('EMAIL_SHARE_AGENT_UNAVAILABLE');
       const shareId = crypto.randomUUID();
       setShareQueue({
         id: shareId,
@@ -244,11 +253,14 @@ export default function ShareWithAgentDialog({
       close();
     } catch (caught) {
       setShareQueue(null);
-      setError(
-        caught instanceof Error && caught.message === 'EMAIL_SHARE_TOO_LARGE'
-          ? localize('com_ui_email_share_too_large')
-          : localize('com_ui_email_share_failed'),
-      );
+      const errorCode = caught instanceof Error ? caught.message : '';
+      const messageKey =
+        errorCode === 'EMAIL_SHARE_TOO_LARGE'
+          ? 'com_ui_email_share_too_large'
+          : errorCode === 'ROOM_SELECTION_REQUIRED'
+            ? 'com_ui_email_share_room_required'
+            : 'com_ui_email_share_failed';
+      setError(localize(messageKey));
     } finally {
       setSending(false);
     }

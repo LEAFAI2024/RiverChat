@@ -5,6 +5,7 @@
   "com_ui_email_share_loading_agents": "正在載入 Agent…",
   "com_ui_email_share_agents_failed": "無法載入可用的 Agent。",
   "com_ui_email_share_failed": "無法分享所選郵件。請確認郵件仍可讀取，再試一次。",
+  "com_ui_email_share_room_required": "請先選擇可用的 room，再分享給這個 Agent。尚未上傳任何檔案。",
   "com_ui_email_share_too_large": "所選郵件太大，無法在同一次分享中傳送。",
   "com_ui_email_share_sending": "分享中…",
   "com_ui_email_share_submit": "分享郵件",
