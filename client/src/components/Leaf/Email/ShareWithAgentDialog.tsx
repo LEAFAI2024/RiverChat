@@ -368,7 +368,6 @@ export default function ShareWithAgentDialog({
                 sending ||
                 !selectedAgent ||
                 sourceLoading ||
-                !!error ||
                 emailContents.length !== source.uids.length ||
                 context.isLoading ||
                 agents.isLoading ||
