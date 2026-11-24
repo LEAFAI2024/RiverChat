@@ -2,13 +2,12 @@ jest.mock('@librechat/data-schemas', () => ({
   logger: { error: jest.fn(), debug: jest.fn(), info: jest.fn() },
 }));
 jest.mock('@librechat/api', () => {
-  const { getModelRefusalInfo } = jest.requireActual('@librechat/api');
   return {
     sendEvent: jest.fn(),
     emitEvent: jest.fn(),
     createToolExecuteHandler: jest.fn(),
     markSummarizationUsage: (usage) => usage,
-    getModelRefusalInfo,
+    getModelRefusalInfo: jest.fn(() => null),
   };
 });
 jest.mock('~/server/services/Files/Citations', () => ({
@@ -217,6 +216,43 @@ describe('ModelEndHandler — Vertex thoughtSignature capture (issue #13006 foll
     expect(collectedUsage[0].provider).toBe('openai');
     expect(collectedUsage[0].model).toBe('gpt-4');
     expect(emitUsage).toHaveBeenCalledWith(expect.objectContaining({ agentId: 'agent_sub' }));
+  });
+
+  it('persists the trusted graph model-call identity on collected usage', async () => {
+    const collectedUsage = [];
+    const emitUsage = jest.fn();
+    const handler = new ModelEndHandler(collectedUsage, null, emitUsage);
+
+    await handler.handle(
+      'on_chat_model_end',
+      { output: { usage_metadata: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } },
+      { ls_model_name: 'gpt-4', run_id: 'trusted-run-id', user_id: 'u1' },
+      buildGraph(),
+    );
+
+    expect(collectedUsage[0]).toMatchObject({ runId: 'trusted-run-id', seq: 1 });
+    expect(emitUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: 'trusted-run-id', seq: collectedUsage[0].seq }),
+    );
+  });
+
+  it('does not fabricate a model-call identity when graph run_id is absent', async () => {
+    const collectedUsage = [];
+    const emitUsage = jest.fn();
+    const handler = new ModelEndHandler(collectedUsage, null, emitUsage);
+
+    await handler.handle(
+      'on_chat_model_end',
+      { output: { usage_metadata: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } },
+      { ls_model_name: 'gpt-4', user_id: 'u1' },
+      buildGraph(),
+    );
+
+    expect(collectedUsage[0]).not.toHaveProperty('runId');
+    expect(collectedUsage[0]).not.toHaveProperty('seq');
+    expect(emitUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: undefined, seq: undefined }),
+    );
   });
 
   it('leaves usage untagged when the graph context has no agentId (single-endpoint)', async () => {

@@ -158,6 +158,17 @@ class ModelEndHandler {
         return;
       }
       let taggedUsage = contextualizeModelUsage(usage, metadata, agentContext);
+      /** Persist the same trusted graph identity that is streamed to clients.
+       *  recordCollectedUsage consumes collectedUsage, so attaching these only
+       *  to emitUsage leaves the Mongo transaction without model-call IDs. */
+      const modelCallRunId =
+        typeof metadata.run_id === 'string' && metadata.run_id.trim().length > 0
+          ? metadata.run_id
+          : undefined;
+      const modelCallSeq = this.collectedUsage.length + 1;
+      if (modelCallRunId !== undefined) {
+        taggedUsage = { ...taggedUsage, runId: modelCallRunId, seq: modelCallSeq };
+      }
       /** Hidden intermediate sequential-agent calls are billed but never shown.
        *  Tag them non-primary on the COLLECTED usage too (not just the emit) so
        *  recordCollectedUsage excludes their output from the parent's tokenCount
@@ -198,10 +209,10 @@ class ModelEndHandler {
             /** Producing agent for per-endpoint pricing; consumed by the emit
              *  cost resolver and not included in the emitted/persisted payload. */
             agentId: taggedUsage.agentId,
-            runId: metadata?.run_id,
+            runId: taggedUsage.runId,
             /** Per-run sequence so identical payloads from distinct calls
              *  stay distinguishable during resume dedupe */
-            seq: this.collectedUsage.length,
+            seq: taggedUsage.seq,
           });
         } catch (err) {
           /** Best-effort telemetry: a failed emit (closed SSE, Redis publish
