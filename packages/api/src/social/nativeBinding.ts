@@ -68,6 +68,9 @@ export function createNativeBindingVerifier(
   options: Parameters<typeof createNativeBindingAssessor>[0],
 ) {
   const assess = createNativeBindingAssessor(options);
-  return async (request: Pick<Request, 'cookies'>, userId: string, leafSessionId: string) =>
-    (await assess(request, userId, leafSessionId)).valid;
+  return async (
+    request: Pick<Request, 'cookies'>,
+    userId: string,
+    leafSessionId: string,
+  ): Promise<boolean> => (await assess(request, userId, leafSessionId)).valid;
 }
