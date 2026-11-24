@@ -1,5 +1,5 @@
 const express = require('express');
-const { logger } = require('@librechat/data-schemas');
+const { logger, tenantStorage } = require('@librechat/data-schemas');
 const {
   createMessageFilterPii,
   getPreinspectedPrivateText,
@@ -154,6 +154,10 @@ router.use(
     logCommunicationContextUnavailable: () =>
       logger.warn(
         '[agents/chat] Could not load authorized Agent colleague context; continuing without colleague names.',
+      ),
+    logSocialCommunicationBinding: (state) =>
+      tenantStorage.run({}, () =>
+        logger.info(`[agents/chat] Social communication binding ${JSON.stringify(state)}`),
       ),
     findAgentsByName: (name) =>
       getAgents(

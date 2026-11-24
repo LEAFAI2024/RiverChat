@@ -64,6 +64,7 @@ function setup() {
       ),
     );
   const logCommunicationContextUnavailable = jest.fn();
+  const logSocialCommunicationBinding = jest.fn();
   const claim = jest.fn().mockResolvedValue({ claimed: true });
   const initializeModel = jest.fn((_req, res) => res.sendStatus(204));
   const app = express();
@@ -86,6 +87,7 @@ function setup() {
       getAccessibleAgentIds,
       listAgents,
       logCommunicationContextUnavailable,
+      logSocialCommunicationBinding,
       findAgentsByName,
       getAgentTenantId,
       authorize,
@@ -110,6 +112,7 @@ function setup() {
     getAccessibleAgentIds,
     listAgents,
     logCommunicationContextUnavailable,
+    logSocialCommunicationBinding,
     claim,
     initializeModel,
   };
@@ -120,6 +123,39 @@ const body = {
   messageId: 'user-message-1',
   conversationId,
 };
+it('reports only safe binding state for an incoming Agent turn', async () => {
+  const s = setup();
+  await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .set('x-test-social', '1')
+    .send({ ...body, text: 'private content' })
+    .expect(204);
+  expect(s.logSocialCommunicationBinding).toHaveBeenCalledWith({
+    enabled: true,
+    principal: true,
+    senderBound: true,
+    tenantMatches: true,
+    freshTurn: true,
+    turnIdPresent: true,
+    channelBound: true,
+  });
+  expect(JSON.stringify(s.logSocialCommunicationBinding.mock.calls)).not.toContain(
+    'private content',
+  );
+});
+it('reports a replay turn without claiming a send channel was bound', async () => {
+  const s = setup();
+  await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .set('x-test-social', '1')
+    .send({ ...body, isContinued: true })
+    .expect(204);
+  expect(s.logSocialCommunicationBinding).toHaveBeenCalledWith(
+    expect.objectContaining({ freshTurn: false, channelBound: false }),
+  );
+});
 it('records resolver rejection as failed instead of unknown and exposes only a fixed code', async () => {
   const s = setup();
   const rawSend = jest.fn();

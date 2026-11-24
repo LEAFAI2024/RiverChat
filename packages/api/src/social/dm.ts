@@ -257,6 +257,15 @@ export function createDirectMessageHandler(deps: {
     accessibleAgentIds: string[] | null,
   ) => Promise<Array<{ id?: string; name?: string; tenantId?: string | null }>>;
   logCommunicationContextUnavailable?: () => void;
+  logSocialCommunicationBinding?: (state: {
+    enabled: boolean;
+    principal: boolean;
+    senderBound: boolean;
+    tenantMatches: boolean;
+    freshTurn: boolean;
+    turnIdPresent: boolean;
+    channelBound: boolean;
+  }) => void;
   findAgentsByName: SendDependencies['findAgentsByName'];
   getAgentTenantId: SendDependencies['getAgentTenantId'];
   authorize: (
@@ -353,6 +362,19 @@ export function createDirectMessageHandler(deps: {
     }
     // Incoming Agent text is content, even when it starts with the direct-send keyword.
     if ('_isSocialAgentTrigger' in req && req._isSocialAgentTrigger === true) {
+      deps.logSocialCommunicationBinding?.({
+        enabled: deps.enabled,
+        principal: hasDirectPrincipal(req),
+        senderBound: Boolean(currentSenderId),
+        tenantMatches: Boolean(deps.tenantId && res.locals.leafMasterTenantId === deps.tenantId),
+        freshTurn:
+          req.path !== '/resume' &&
+          !req.body?.isRegenerate &&
+          !req.body?.isContinued &&
+          req.body?.editedContent == null,
+        turnIdPresent: Boolean(req.body?.messageId ?? req.body?.overrideUserMessageId),
+        channelBound: typeof res.locals.agentCommunicationSend === 'function',
+      });
       next();
       return;
     }
