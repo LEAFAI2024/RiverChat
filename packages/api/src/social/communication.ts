@@ -41,6 +41,28 @@ export function agentCommunicationClientOptions(
   return { modelKwargs: { response_format: agentCommunicationResponseFormat } };
 }
 
+export function mergeAgentCommunicationModelKwargs(
+  current: Record<string, unknown> | undefined,
+  communication: Record<string, unknown>,
+): Record<string, unknown> {
+  const currentText = current?.text;
+  const communicationText = communication.text;
+  return {
+    ...(current ?? {}),
+    ...communication,
+    ...(communicationText != null &&
+      typeof communicationText === 'object' &&
+      !Array.isArray(communicationText) && {
+        text: {
+          ...(currentText != null && typeof currentText === 'object' && !Array.isArray(currentText)
+            ? currentText
+            : {}),
+          ...communicationText,
+        },
+      }),
+  };
+}
+
 export type AgentCommunicationContext = {
   role: 'Master Agent' | 'Special Agent';
   userName?: string;

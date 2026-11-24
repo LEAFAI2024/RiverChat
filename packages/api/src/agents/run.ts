@@ -104,6 +104,10 @@ import {
   isSteerTerminalContinuationSupported,
 } from '~/agents/steering/runtime';
 import {
+  agentCommunicationClientOptions,
+  mergeAgentCommunicationModelKwargs,
+} from '../social/communication';
+import {
   ASK_USER_QUESTION_TOOL_NAME,
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
@@ -123,7 +127,6 @@ import { extractDefaultParams, resolveReasoningParams } from '~/endpoints/openai
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { createScheduledMCPRunPolicy } from '~/schedules/authorization/run';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
-import { agentCommunicationClientOptions } from '../social/communication';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { PERSONAL_CONTACT_CARD_TOOL_NAME } from './personalContactTools';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
@@ -2491,20 +2494,13 @@ export async function createRun({
       llmConfig.useResponsesApi === true,
     );
     if ('modelKwargs' in communicationOptions) {
-      const communicationModelKwargs = communicationOptions.modelKwargs;
-      const communicationText = communicationModelKwargs.text as
-        | Record<string, unknown>
-        | undefined;
-      llmConfig.modelKwargs = {
-        ...(llmConfig.modelKwargs ?? {}),
-        ...communicationModelKwargs,
-        ...(communicationText && {
-          text: {
-            ...((llmConfig.modelKwargs?.text as Record<string, unknown> | undefined) ?? {}),
-            ...communicationText,
-          },
-        }),
+      const communicationConfig = llmConfig as t.RunLLMConfig & {
+        modelKwargs?: Record<string, unknown>;
       };
+      communicationConfig.modelKwargs = mergeAgentCommunicationModelKwargs(
+        communicationConfig.modelKwargs,
+        communicationOptions.modelKwargs,
+      );
     }
 
     const joinInstructionMap = (map?: Record<string, unknown>) =>

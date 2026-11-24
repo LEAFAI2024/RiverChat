@@ -5,6 +5,7 @@ import {
   createAgentCommunicationStreamFilter,
   dispatchAgentCommunication,
   getConversationAgentResponse,
+  mergeAgentCommunicationModelKwargs,
   parseAgentCommunicationOutput,
 } from './communication';
 import { createOpenIMAgentChatSendPort } from './openIMAgentSend';
@@ -167,6 +168,24 @@ it('keeps ordinary JSON replies as natural text and validates the envelope shape
           schema: agentCommunicationResponseFormat.json_schema.schema,
           strict: true,
         },
+      },
+    },
+  });
+  expect(
+    mergeAgentCommunicationModelKwargs(
+      { temperature: 0.3, response_format: { type: 'json_object' }, text: { verbosity: 'high' } },
+      agentCommunicationClientOptions(true, true).modelKwargs,
+    ),
+  ).toEqual({
+    temperature: 0.3,
+    response_format: { type: 'json_object' },
+    text: {
+      verbosity: 'high',
+      format: {
+        type: 'json_schema',
+        name: 'agent_communication_output',
+        schema: agentCommunicationResponseFormat.json_schema.schema,
+        strict: true,
       },
     },
   });
