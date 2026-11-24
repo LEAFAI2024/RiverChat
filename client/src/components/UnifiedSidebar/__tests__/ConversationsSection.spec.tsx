@@ -46,6 +46,11 @@ const mockUseProjectsInfiniteQuery = jest.fn(
 );
 /** What the chats list asks the server for, captured per render. */
 const mockListParams = jest.fn();
+const mockConversationsOptions = jest.fn();
+const mockAuthContext = jest.fn(() => ({
+  isAuthenticated: true,
+  user: undefined as { provider: string } | undefined,
+}));
 const mockSetChatsExpanded = jest.fn();
 const mockMoveToTop = jest.fn();
 const mockUseTitleGeneration = jest.fn(() => {
@@ -91,7 +96,7 @@ jest.mock('~/hooks', () => ({
   __esModule: true,
   useLocalize: () => (key: string) => key,
   useHasAccess: () => true,
-  useAuthContext: () => ({ isAuthenticated: true }),
+  useAuthContext: () => mockAuthContext(),
   useLocalStorage: () => [true, mockSetChatsExpanded],
   useNavScrolling: () => ({ moveToTop: mockMoveToTop }),
   useScrollFade: () => ({ attach: jest.fn(), hasMore: false }),
@@ -103,8 +108,12 @@ jest.mock('~/hooks', () => ({
 
 jest.mock('~/data-provider', () => ({
   __esModule: true,
-  useConversationsInfiniteQuery: (params: Record<string, unknown>) => {
+  useConversationsInfiniteQuery: (
+    params: Record<string, unknown>,
+    options: Record<string, unknown>,
+  ) => {
     mockListParams(params);
+    mockConversationsOptions(options);
     return mockConversationsResult;
   },
   usePinnedConversationsQuery: () => mockPinnedResult,
@@ -213,6 +222,18 @@ const createQueryClient = () => new QueryClient({ defaultOptions: { queries: { r
 
 const renderCount = () =>
   mockUseFavorites.mock.calls.length + mockUseTitleGeneration.mock.calls.length;
+
+describe('ConversationsSection LEAF conversation loading', () => {
+  it('does not retry a failed LEAF sidebar list automatically', () => {
+    mockConversationsOptions.mockClear();
+    mockAuthContext.mockReturnValueOnce({ isAuthenticated: true, user: { provider: 'leaf' } });
+    renderSection();
+
+    expect(mockConversationsOptions).toHaveBeenCalledWith(
+      expect.objectContaining({ retry: false }),
+    );
+  });
+});
 
 /**
  * Yield a full event-loop turn inside act, so follow-up work that lands in the real

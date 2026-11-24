@@ -124,3 +124,20 @@ it('shows the lock message only after the LEAF session is explicitly locked', ()
   expect(mockLogout).toHaveBeenCalledWith('/login');
   expect(screen.queryByRole('progressbar')).toBeNull();
 });
+
+it('shows the LEAF context failure with a working retry and does not mount the workspace', () => {
+  const refetch = jest.fn();
+  mockAuth.mockReturnValue({ isAuthenticated: true, user: { provider: 'leaf', id: 'B' } });
+  mockContext.mockReturnValue({ locked: false, data: undefined, isError: true, refetch });
+
+  render(
+    <LeafLifecycleProvider>
+      <div data-testid="workspace" />
+    </LeafLifecycleProvider>,
+  );
+
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_leaf_context_failed');
+  expect(screen.queryByTestId('workspace')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
+  expect(refetch).toHaveBeenCalledTimes(1);
+});

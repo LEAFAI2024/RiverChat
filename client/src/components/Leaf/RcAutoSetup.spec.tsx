@@ -41,19 +41,21 @@ beforeEach(() => {
   mockSessionCurrent = true;
 });
 it('automatically requests setup for one selected site', async () => {
-  request.mockResolvedValueOnce({
-    status: 200,
-    body: { ok: true, value: { status: 'ready', projectId: 'site' } },
-  }).mockResolvedValueOnce({
-    status: 200,
-    body: {
-      ok: true,
-      value: {
-        state: 'auto',
-        selection: { id: 'rc-site', projectId: 'site', version: 1 },
+  request
+    .mockResolvedValueOnce({
+      status: 200,
+      body: { ok: true, value: { status: 'ready', projectId: 'site' } },
+    })
+    .mockResolvedValueOnce({
+      status: 200,
+      body: {
+        ok: true,
+        value: {
+          state: 'auto',
+          selection: { id: 'rc-site', projectId: 'site', version: 1 },
+        },
       },
-    },
-  });
+    });
   renderSetup(oneSite);
   await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   expect(request.mock.calls[0][0]).toBe('/api/auth/leaf/rc/accounts/auto');
@@ -93,7 +95,10 @@ it.each([
 ])('does not request setup without one ready selected site: %j', (room, label) => {
   renderSetup(room);
   expect(request).not.toHaveBeenCalled();
-  expect(screen.getByRole('status').textContent).toBe(label);
+  expect(screen.getByRole('status').textContent).toContain(label);
+  if (!room) {
+    expect(screen.getByRole('status').textContent).toContain('com_ui_rc_auto_onboarding_services');
+  }
 });
 it('shows a retryable failure and retries without leaking a token into mutation variables', async () => {
   let resolve!: (value: { status: number; body: unknown }) => void;
@@ -129,12 +134,14 @@ it('shows a retryable failure and retries without leaking a token into mutation 
   expect(screen.getByRole('alert')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
   await waitFor(() =>
-    expect(request.mock.calls.filter((call) => call[0] === '/api/auth/leaf/rc/accounts/auto'))
-      .toHaveLength(2),
+    expect(
+      request.mock.calls.filter((call) => call[0] === '/api/auth/leaf/rc/accounts/auto'),
+    ).toHaveLength(2),
   );
   await waitFor(() =>
-    expect(request.mock.calls.filter((call) => call[0] === '/api/auth/leaf/rc/accounts/selection'))
-      .toHaveLength(1),
+    expect(
+      request.mock.calls.filter((call) => call[0] === '/api/auth/leaf/rc/accounts/selection'),
+    ).toHaveLength(1),
   );
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 });
@@ -160,19 +167,21 @@ it('ignores a late failure after switching to another site', async () => {
       finishOld = resolve;
     }),
   );
-  request.mockResolvedValueOnce({
-    status: 200,
-    body: { ok: true, value: { status: 'ready', projectId: 'other' } },
-  }).mockResolvedValueOnce({
-    status: 200,
-    body: {
-      ok: true,
-      value: {
-        state: 'auto',
-        selection: { id: 'rc-other', projectId: 'other', version: 1 },
+  request
+    .mockResolvedValueOnce({
+      status: 200,
+      body: { ok: true, value: { status: 'ready', projectId: 'other' } },
+    })
+    .mockResolvedValueOnce({
+      status: 200,
+      body: {
+        ok: true,
+        value: {
+          state: 'auto',
+          selection: { id: 'rc-other', projectId: 'other', version: 1 },
+        },
       },
-    },
-  });
+    });
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   const view = renderSetup(oneSite, client);
   await waitFor(() => expect(request).toHaveBeenCalledTimes(1));

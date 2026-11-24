@@ -213,22 +213,25 @@ export const useConversationsInfiniteQuery = (
         sharedOnly,
       },
     ],
-    queryFn: async ({ pageParam }) => {
-      const page = await dataService.listConversations({
-        isArchived,
-        sortBy,
-        sortDirection,
-        tags,
-        search,
-        projectId,
-        leafGroupId,
-        updatedAfter,
-        createdAfter,
-        endpoints,
-        hasFiles,
-        sharedOnly,
-        cursor: pageParam?.toString(),
-      });
+    queryFn: async ({ pageParam, signal }) => {
+      const page = await dataService.listConversations(
+        {
+          isArchived,
+          sortBy,
+          sortDirection,
+          tags,
+          search,
+          projectId,
+          leafGroupId,
+          updatedAfter,
+          createdAfter,
+          endpoints,
+          hasFiles,
+          sharedOnly,
+          cursor: pageParam?.toString(),
+        },
+        signal,
+      );
       /* A row's own `isArchived` decides what its menu offers, so a backend that predates
          that field in the list projection would make archived rows offer Archive and submit
          a no-op. What the variant asked for is the answer for any row that omits it. */
@@ -281,12 +284,15 @@ export const usePinnedConversationsQuery = (
       do {
         let page: ConversationListResponse;
         try {
-          page = await dataService.listConversations({
-            pinned: true,
-            limit: pinnedConversationsPageSize,
-            cursor,
-            leafGroupId,
-          });
+          page = await dataService.listConversations(
+            {
+              pinned: true,
+              limit: pinnedConversationsPageSize,
+              cursor,
+              leafGroupId,
+            },
+            signal,
+          );
         } catch (error) {
           signal?.throwIfAborted();
           /** A page failing partway through the drain must not throw away the pins

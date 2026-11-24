@@ -1,4 +1,3 @@
-import { supersedeNavigation } from '~/hooks/Conversations/useNavigateToConvo';
 import { useEffect, useId, useState } from 'react';
 import { Ellipsis } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
@@ -17,12 +16,13 @@ import {
 import type { LeafGroup } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { useLeafLifecycle, useSelectLeafRoom, useLeafConversationRoom } from '~/data-provider/Leaf';
+import { supersedeNavigation } from '~/hooks/Conversations/useNavigateToConvo';
 import { currentContext } from '~/data-provider/Leaf/context';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
-import { cn } from '~/utils';
 import { sortLeafGroups } from './groupSort';
+import { cn } from '~/utils';
 
 function AccountGroupSwitch({
   accountId,
@@ -34,7 +34,7 @@ function AccountGroupSwitch({
   const localize = useLocalize();
   const navigate = useNavigate();
   const { conversationId } = useParams();
-  const { context } = useLeafLifecycle(accountId);
+  const { context, refresh } = useLeafLifecycle(accountId);
   const selectRoom = useSelectLeafRoom(accountId);
   const boundRoom = useLeafConversationRoom(
     accountId,
@@ -69,13 +69,17 @@ function AccountGroupSwitch({
   const groups = view?.groups ?? [];
   const usable = (group: LeafGroup) =>
     !!group.snapshot && ['FRESH', 'CACHED'].includes(group.state);
-  const missingSelected = selected.filter((id) => !groups.some((group) => group.groupId === id));
-  const selectionUsable =
-    selected.length > 0 &&
-    selected.every((id) => groups.some((group) => group.groupId === id && usable(group)));
   const name = (group: LeafGroup) =>
     group.name || localize('com_ui_leaf_group_id', { id: group.groupId });
   const sortedGroups = sortLeafGroups(groups, name);
+  const availableGroups = sortedGroups.filter(usable);
+  const unavailableGroupCount = groups.length - availableGroups.length;
+  const missingSelected = selected.filter(
+    (id) => !availableGroups.some((group) => group.groupId === id),
+  );
+  const selectionUsable =
+    selected.length > 0 &&
+    selected.every((id) => availableGroups.some((group) => group.groupId === id));
   const choose = async (type: 'single' | 'all-group', groupIds: string[]) => {
     supersedeNavigation();
     if (bindingPending) return;
@@ -116,6 +120,7 @@ function AccountGroupSwitch({
   else if (room) selectedValue = 'all';
   const error = selectRoom.error || context.error || boundRoom.error;
   const showDesktopControls =
+    !room ||
     room?.type === 'all-group' ||
     choosingAll ||
     bindingPending ||
@@ -149,22 +154,22 @@ function AccountGroupSwitch({
         <div className="md:hidden">
           <OpenSidebar testId="leaf-open-sidebar-button" />
         </div>
-        <div className="flex items-center gap-2 md:hidden">
+        <div className="flex items-center gap-2">
           <Label
             htmlFor="leaf-group-switch"
-            className={headerAction ? 'w-auto shrink-0 max-sm:sr-only' : 'w-auto shrink-0'}
+            className={cn('w-auto shrink-0', headerAction && room && 'max-sm:sr-only')}
           >
-            {localize('com_ui_leaf_group')}
+            {localize(!room ? 'com_ui_rc_auto_workspace_label' : 'com_ui_leaf_group')}
           </Label>
           <Select
             value={selectedValue}
-            disabled={selectRoom.isLoading || bindingPending}
+            disabled={selectRoom.isLoading || bindingPending || availableGroups.length === 0}
             onValueChange={(value) => {
               if (value === 'all') {
                 setSelected(
                   room?.type === 'all-group'
                     ? room.groupIds
-                    : groups.filter(usable).map((group) => group.groupId),
+                    : availableGroups.map((group) => group.groupId),
                 );
                 setChoosingAll(true);
               } else void choose('single', [value.slice('group:'.length)]);
@@ -177,26 +182,66 @@ function AccountGroupSwitch({
                   ? 'w-48 max-w-full min-w-0 max-md:flex-1 max-md:basis-0'
                   : 'w-48 max-w-full min-w-0'
               }
-              aria-label={localize('com_ui_leaf_group')}
+              aria-label={localize(!room ? 'com_ui_rc_auto_workspace_label' : 'com_ui_leaf_group')}
             >
               <SelectValue placeholder={localize('com_ui_leaf_choose_group')} />
             </SelectTrigger>
             <SelectContent>
-              {sortedGroups.map((group) => (
-                <SelectItem
-                  key={group.groupId}
-                  value={`group:${group.groupId}`}
-                  disabled={!usable(group)}
-                >
+              {availableGroups.map((group) => (
+                <SelectItem key={group.groupId} value={`group:${group.groupId}`}>
                   {name(group)}
                 </SelectItem>
               ))}
-              <SelectItem value="all" disabled={!groups.some(usable)}>
+              <SelectItem value="all" disabled={availableGroups.length === 0}>
                 {localize('com_ui_leaf_all_groups')}
               </SelectItem>
             </SelectContent>
           </Select>
         </div>
+        {!room && availableGroups.length === 0 && refresh.isRefreshing && (
+          <p role="status" className="text-text-secondary basis-full text-xs">
+            {localize('com_ui_leaf_first_access_checking')}
+          </p>
+        )}
+        {!room && availableGroups.length === 0 && refresh.error && !refresh.isRefreshing && (
+          <div
+            role="alert"
+            className="text-text-primary flex basis-full flex-wrap items-center gap-2 text-xs"
+          >
+            <span>{localize('com_ui_leaf_first_access_failed')}</span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!online || refresh.isRefreshing}
+              onClick={() =>
+                void refresh.refresh('manual').catch(() => {
+                  /* The lifecycle state exposes the retry result here. */
+                })
+              }
+            >
+              {localize(refresh.isRefreshing ? 'com_ui_leaf_refreshing' : 'com_ui_leaf_retry')}
+            </Button>
+          </div>
+        )}
+        {!room &&
+          availableGroups.length === 0 &&
+          !refresh.isRefreshing &&
+          !refresh.error &&
+          unavailableGroupCount > 0 && (
+            <p role="status" className="text-text-secondary basis-full text-xs">
+              {localize('com_ui_leaf_unavailable_groups_hidden')}
+            </p>
+          )}
+        {!room && availableGroups.length > 0 && unavailableGroupCount > 0 && (
+          <p role="status" className="text-text-secondary basis-full text-xs">
+            {localize('com_ui_leaf_unavailable_groups_hidden')}
+          </p>
+        )}
+        {!room && groups.length === 0 && !refresh.isRefreshing && !refresh.error && (
+          <p role="status" className="text-text-secondary basis-full text-xs">
+            {localize('com_ui_leaf_access_no_group')}
+          </p>
+        )}
         {room?.type === 'all-group' && (
           <DropdownPopup
             portal={true}
@@ -252,20 +297,18 @@ function AccountGroupSwitch({
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setSelected(groups.filter(usable).map((group) => group.groupId))}
+              onClick={() => setSelected(availableGroups.map((group) => group.groupId))}
             >
               {localize('com_ui_leaf_select_available')}
             </Button>
           </div>
           <div className="grid max-h-48 grid-cols-1 gap-2 overflow-y-auto overscroll-contain py-2 sm:grid-cols-2">
-            {sortedGroups.map((group) => (
+            {availableGroups.map((group) => (
               <label key={group.groupId} className="flex min-w-0 items-center gap-2">
                 <Checkbox
                   aria-label={name(group)}
                   checked={selected.includes(group.groupId)}
-                  disabled={
-                    selectRoom.isLoading || (!usable(group) && !selected.includes(group.groupId))
-                  }
+                  disabled={selectRoom.isLoading}
                   onCheckedChange={(checked) =>
                     setSelected((current) =>
                       checked === true

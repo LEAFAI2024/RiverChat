@@ -1585,5 +1585,10 @@
   "com_ui_zoom_in": "放大",
   "com_ui_zoom_level": "缩放级别",
   "com_ui_zoom_out": "缩小",
+  "com_ui_leaf_choose_workspace_for_chats": "请先在上方选择工作区，再加载该工作区的对话。",
+  "com_ui_leaf_access_no_group": "目前没有可用工作区。请联系 LEAF 管理员确认你的群组权限和 RiverChat 服务是否已开通。",
+  "com_ui_leaf_first_access_checking": "正在确认你的 LEAF 群组权限。确认完成后，可用工作区会显示在这里。",
+  "com_ui_leaf_first_access_failed": "无法确认你的群组权限。请在此重试；若仍失败，请管理员检查 LEAF 权限和 RiverChat 是否已开通。",
+  "com_ui_leaf_unavailable_groups_hidden": "系统已隐藏无法确认权限的群组。请联系管理员检查 LEAF 权限。",
   "com_user_message": "您"
 }

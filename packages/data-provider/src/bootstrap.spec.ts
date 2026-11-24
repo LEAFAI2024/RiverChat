@@ -10,6 +10,7 @@ import {
   getModels,
   getRole,
   listAgents,
+  listConversations,
 } from './data-service';
 import { PermissionBits } from './accessPermissions';
 
@@ -53,9 +54,10 @@ describe('bootstrap reads against a stalled HTTP server', () => {
       () => getConversationById('fixture-chat'),
       () => getProjectById('fixture-project'),
       () => listAgents({ requiredPermission: PermissionBits.VIEW }),
+      () => listConversations({ limit: 1 }),
     ];
     const results = await Promise.allSettled(reads.map((read) => read()));
-    expect(received.size).toBe(7);
+    expect(received.size).toBe(8);
     for (const result of results) {
       expect(result.status).toBe('rejected');
       if (result.status === 'rejected') {
@@ -70,15 +72,19 @@ describe('bootstrap reads against a stalled HTTP server', () => {
     );
   }, 45_000);
 
-  it('still honors caller cancellation of a history lookup before its deadline', async () => {
+  it('honors caller cancellation of a history lookup and conversation list before deadline', async () => {
     respond = false;
-    const controller = new AbortController();
-    const arrived = new Promise<void>((resolve) => server.once('request', () => resolve()));
-    const result = getConversationById('cancelled-chat', controller.signal).catch(
-      (error: Error) => error,
-    );
-    await arrived;
-    controller.abort();
-    expect(axios.isCancel(await result)).toBe(true);
+    const reads = [
+      (signal?: AbortSignal) => getConversationById('cancelled-chat', signal),
+      (signal?: AbortSignal) => listConversations({ limit: 1 }, signal),
+    ];
+    for (const read of reads) {
+      const controller = new AbortController();
+      const arrived = new Promise<void>((resolve) => server.once('request', () => resolve()));
+      const result = read(controller.signal).catch((error: Error) => error);
+      await arrived;
+      controller.abort();
+      expect(axios.isCancel(await result)).toBe(true);
+    }
   });
 });

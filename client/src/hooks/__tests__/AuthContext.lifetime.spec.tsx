@@ -1659,7 +1659,7 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
   );
   test.each([
     ['/login?redirect_to=%2Ftasks%2FT%3Ftab%3Dhistory%23detail', '/tasks/T?tab=history#detail'],
-    ['/login?redirect_to=https%3A%2F%2Fevil.invalid', '/c/new'],
+    ['/login?redirect_to=https%3A%2F%2Fevil.invalid', '/assistant'],
     ['/login', '/tasks/stored'],
   ])('explicit login preserves validated deep-link handling on %s', async (path, target) => {
     window.history.replaceState({}, '', path);
@@ -1676,6 +1676,31 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
       expect(mockNavigate).toHaveBeenCalledWith(target, { replace: true });
       expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
       expect(hook.result.current.auth.isAuthenticated).toBe(true);
+    } finally {
+      hook.unmount();
+      client.clear();
+    }
+  });
+  test.each([
+    ['missing user', { token: 'synthetic-token' }],
+    ['missing token', { user }],
+    ['missing 2FA token', { twoFAPending: true }],
+    ['missing 2FA setup token', { twoFASetupRequired: true }],
+  ] as const)('rejects a successful login response with %s', async (_case, response) => {
+    mockLogin.mockResolvedValueOnce(response);
+    const { hook, client } = setup();
+    try {
+      await act(async () => {
+        hook.result.current.auth.login(credentials);
+        await drain();
+      });
+      act(() => jest.advanceTimersByTime(500));
+
+      expect(hook.result.current.auth.isAuthenticated).toBe(false);
+      expect(hook.result.current.auth.user).toBeUndefined();
+      expect(hook.result.current.auth.token).toBeUndefined();
+      expect(hook.result.current.auth.error).toBe('com_auth_error_login_unknown');
+      expect(mockNavigate).not.toHaveBeenCalled();
     } finally {
       hook.unmount();
       client.clear();

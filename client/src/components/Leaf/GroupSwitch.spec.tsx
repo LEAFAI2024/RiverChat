@@ -215,6 +215,54 @@ describe('GroupSwitch shell', () => {
     render(<GroupSwitch />);
     expect(screen.queryByRole('button', { name: 'com_ui_leaf_related_title' })).toBeNull();
   });
+  test('shows the workspace picker before a new user selects a group', async () => {
+    render(<GroupSwitch />);
+    expect(screen.getByText('com_ui_rc_auto_workspace_label')).toBeInTheDocument();
+    const picker = screen.getByLabelText('group-select');
+    expect(picker.parentElement).not.toHaveClass('md:hidden');
+
+    fireEvent.change(picker, { target: { value: 'group:1' } });
+
+    await waitFor(() =>
+      expect(mockSelect).toHaveBeenCalledWith({ type: 'single', groupIds: ['1'] }),
+    );
+  });
+  test('explains first-login access setup when no workspace is available', () => {
+    const value = context();
+    value.groups = [];
+    mockContext.mockReturnValue({ data: value, locked: false, error: null });
+    render(<GroupSwitch />);
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_leaf_access_no_group');
+    expect(screen.getByLabelText('group-select')).toBeDisabled();
+  });
+  test('shows an in-progress check instead of declaring no workspace on first login', () => {
+    const value = context();
+    value.groups = [];
+    mockContext.mockReturnValue({ data: value, locked: false, error: null });
+    mockRefreshHook.mockReturnValue({ refresh: mockRefresh, error: null, isRefreshing: true });
+
+    render(<GroupSwitch />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_leaf_first_access_checking');
+    expect(screen.queryByText('com_ui_leaf_access_no_group')).toBeNull();
+    expect(screen.getByLabelText('group-select')).toBeDisabled();
+  });
+  test('offers a retry in the first-login workspace picker when access verification fails', async () => {
+    const value = context();
+    value.groups = [];
+    mockContext.mockReturnValue({ data: value, locked: false, error: null });
+    mockRefreshHook.mockReturnValue({
+      refresh: mockRefresh,
+      error: new Error('sync failed'),
+      isRefreshing: false,
+    });
+
+    render(<GroupSwitch />);
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_first_access_failed');
+    expect(screen.queryByText('com_ui_leaf_access_no_group')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalledWith('manual'));
+  });
   test('places the mobile assistant alongside the group and workspace menu', () => {
     render(<GroupSwitchComponent headerAction={<button type="button" aria-label="Assistant" />} />);
     const assistant = screen.getByRole('button', { name: 'Assistant' });
@@ -229,7 +277,7 @@ describe('GroupSwitch shell', () => {
     render(<GroupSwitch />);
     expect(screen.queryByRole('button', { name: 'com_ui_leaf_related_title' })).toBeNull();
   });
-  test('lists groups in natural English order and preserves availability and selected IDs', async () => {
+  test('lists only verified groups in natural English order and preserves selected IDs', async () => {
     const value = context();
     value.groups = [
       { ...value.groups[0], groupId: 'z', name: 'zeta' },
@@ -246,13 +294,12 @@ describe('GroupSwitch shell', () => {
       '',
       'alpha',
       'Alpha',
-      'Beta',
       'Villa 2',
       'villa 10',
       'zeta',
       'com_ui_leaf_all_groups',
     ]);
-    expect(options[3]).toBeDisabled();
+    expect(screen.queryByRole('option', { name: 'Beta' })).toBeNull();
 
     fireEvent.change(screen.getByLabelText('group-select'), { target: { value: 'group:g10' } });
     await waitFor(() =>
@@ -487,7 +534,7 @@ describe('GroupSwitch shell', () => {
     expect(mockSelect).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_select_available' }));
     expect(screen.getByRole('checkbox', { name: 'KL' })).toBeChecked();
-    expect(screen.getByRole('checkbox', { name: 'Penang' })).toBeDisabled();
+    expect(screen.queryByRole('checkbox', { name: 'Penang' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_apply' }));
     await waitFor(() =>
       expect(mockSelect).toHaveBeenCalledWith({ type: 'all-group', groupIds: ['1'] }),
@@ -506,7 +553,7 @@ describe('GroupSwitch shell', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(screen.getByRole('alert').textContent).toBe('com_ui_leaf_operation_failed');
   });
-  test('an unavailable selected Group can be removed but cannot be newly selected', async () => {
+  test('an unavailable selected Group is hidden and can be removed from the saved scope', async () => {
     const value = context();
     value.groups[0].state = 'INVALID';
     value.room = {
@@ -519,12 +566,8 @@ describe('GroupSwitch shell', () => {
     render(<GroupSwitch />);
     openWorkspaceMenu();
     fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_leaf_edit_scope' }));
-    const invalidGroup = screen.getByRole('checkbox', { name: 'KL' }) as HTMLInputElement;
-    expect(invalidGroup.checked).toBe(true);
-    expect(invalidGroup.disabled).toBe(false);
-    fireEvent.click(invalidGroup);
-    expect(invalidGroup.checked).toBe(false);
-    expect(invalidGroup.disabled).toBe(true);
+    expect(screen.queryByRole('checkbox', { name: 'KL' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_remove_unavailable_group' }));
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_apply' }));
     await waitFor(() =>
       expect(mockSelect).toHaveBeenCalledWith({ type: 'all-group', groupIds: ['2'] }),
@@ -609,7 +652,7 @@ describe('GroupSwitch shell', () => {
     expect(screen.queryByText('com_ui_leaf_groups_sync_failed')).toBeNull();
     expect(screen.queryByText(/com_ui_leaf_access_no_group/)).toBeNull();
     expect(screen.queryByText(/com_ui_leaf_access_transport/)).toBeNull();
-    expect(screen.getByRole('option', { name: 'Penang' })).toBeDisabled();
+    expect(screen.queryByRole('option', { name: 'Penang' })).toBeNull();
     expect(screen.getByRole('option', { name: 'KL' })).not.toBeDisabled();
   });
   test('unknown Group failure details stay out of the chat controls', () => {

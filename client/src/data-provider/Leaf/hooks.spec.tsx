@@ -33,7 +33,7 @@ jest.mock('librechat-data-provider', () => ({
     workOrders: 'workOrders',
   },
   dataService: {
-    getLeafContext: () => mockGetContext(),
+    getLeafContext: (signal?: AbortSignal) => mockGetContext(signal),
     selectLeafRoom: (room: object) => mockSelectRoom(room),
     refreshLeafAccess: (request: object) => mockRefreshAccess(request),
     getLeafConversationRoom: (id: string) => mockGetConversationRoom(id),
@@ -146,6 +146,15 @@ describe('real React Query cache lifecycle', () => {
   afterEach(() => {
     lockRefresh('A');
     leafCache.lock();
+  });
+  test('passes React Query cancellation to the LEAF context request', async () => {
+    mockGetContext.mockResolvedValue(source());
+    const { client, wrapper } = setup();
+    const hook = renderHook(() => useLeafContext('A'), { wrapper });
+    await waitFor(() => expect(hook.result.current.data?.accountId).toBe('A'));
+    expect(mockGetContext).toHaveBeenCalledWith(expect.objectContaining({ aborted: false }));
+    hook.unmount();
+    client.clear();
   });
   test('a genuine session lock during key import still rejects pending context after another consumer mounts', async () => {
     const started = deferred<void>();

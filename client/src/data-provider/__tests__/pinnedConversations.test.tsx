@@ -147,12 +147,14 @@ describe('usePinnedConversationsQuery', () => {
     await waitFor(() =>
       expect(listConversations).toHaveBeenCalledWith(
         expect.objectContaining({ leafGroupId: ['1'] }),
+        expect.any(Object),
       ),
     );
     rerender({ group: '2' });
     await waitFor(() =>
       expect(listConversations).toHaveBeenCalledWith(
         expect.objectContaining({ leafGroupId: ['2'] }),
+        expect.any(Object),
       ),
     );
     expect(
@@ -172,11 +174,14 @@ describe('usePinnedConversationsQuery', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(listConversations).toHaveBeenCalledTimes(1);
-    expect(listConversations).toHaveBeenCalledWith({
-      pinned: true,
-      limit: pinnedConversationsPageSize,
-      cursor: undefined,
-    });
+    expect(listConversations).toHaveBeenCalledWith(
+      {
+        pinned: true,
+        limit: pinnedConversationsPageSize,
+        cursor: undefined,
+      },
+      expect.any(Object),
+    );
     expect(result.current.data?.conversations).toEqual([pinnedConvo]);
   });
 
@@ -238,6 +243,7 @@ describe('usePinnedConversationsQuery', () => {
     expect(listConversations).toHaveBeenCalledTimes(2);
     expect(listConversations).toHaveBeenLastCalledWith(
       expect.objectContaining({ cursor: 'cursor-2' }),
+      expect.any(Object),
     );
     expect(result.current.data?.conversations).toEqual([pinnedConvo, second]);
     expect(result.current.data?.nextCursor).toBeNull();
@@ -286,9 +292,11 @@ describe('usePinnedConversationsQuery', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(listConversations).toHaveBeenCalledWith(
       expect.not.objectContaining({ tags: expect.anything() }),
+      expect.anything(),
     );
     expect(listConversations).toHaveBeenCalledWith(
       expect.not.objectContaining({ isArchived: expect.anything() }),
+      expect.anything(),
     );
     expect(queryClient.getQueryData([QueryKeys.pinnedConversations])).toBeDefined();
   });

@@ -336,6 +336,10 @@ const AuthContextProvider = ({
        */
       clearTwoFactorSetupToken();
       if (twoFASetupRequired) {
+        if (!tempToken) {
+          doSetError('com_auth_error_login_unknown');
+          return;
+        }
         const redirectTo = new URLSearchParams(window.location.search).get('redirect_to');
         if (redirectTo) {
           persistRedirectToSession(redirectTo);
@@ -345,7 +349,15 @@ const AuthContextProvider = ({
         return;
       }
       if (twoFAPending) {
+        if (!tempToken) {
+          doSetError('com_auth_error_login_unknown');
+          return;
+        }
         navigate(`/login/2fa?tempToken=${tempToken}`, { replace: true });
+        return;
+      }
+      if (!user || !token) {
+        doSetError('com_auth_error_login_unknown');
         return;
       }
       setError(undefined);
@@ -756,7 +768,12 @@ const AuthContextProvider = ({
     };
   }, [clearAuthenticationForRedirect]);
 
-  const roleLoadRequestId = accessReadRequestId([userQuery.error, userRoleQuery.error, adminRoleQuery.error, customRoleQuery.error]);
+  const roleLoadRequestId = accessReadRequestId([
+    userQuery.error,
+    userRoleQuery.error,
+    adminRoleQuery.error,
+    customRoleQuery.error,
+  ]);
   const rolesUnavailable =
     roleLoadFailed ||
     userQuery.isError ||

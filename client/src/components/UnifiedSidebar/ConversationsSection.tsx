@@ -146,6 +146,7 @@ const ConversationsSection = memo(() => {
     },
     {
       enabled: isAuthenticated && scopeReady,
+      retry: user?.provider === 'leaf' ? false : undefined,
       keepPreviousData: false,
       staleTime: 30000,
       cacheTime: 300000,
@@ -347,25 +348,31 @@ const ConversationsSection = memo(() => {
               {!search.query && (
                 <ProjectsSection toggleNav={toggleNav} isAuthenticated={isAuthenticated} />
               )}
-              <Conversations
-                conversations={conversations}
-                excludedConversationId={masterId}
-                moveToTop={moveToTop}
-                toggleNav={toggleNav}
-                containerRef={conversationsRef}
-                loadMoreConversations={loadMoreConversations}
-                isLoading={isFetchingNextPage || isLoading}
-                isSearchLoading={isSearchLoading || isPreviousData}
-                isChatsExpanded={isChatsExpanded}
-                setIsChatsExpanded={setIsChatsExpanded}
-                hasNextPage={computedHasNextPage}
-                isError={isError}
-                onRetry={retryConversations}
-                chatsHeaderTrailing={chatsHeaderTrailing}
-                accountHasProjects={scopeToUnassigned && hasProjects}
-                scrollViewport={scrollViewport}
-                scrollContent={scrollContent}
-              />
+              {scopeReady ? (
+                <Conversations
+                  conversations={conversations}
+                  excludedConversationId={masterId}
+                  moveToTop={moveToTop}
+                  toggleNav={toggleNav}
+                  containerRef={conversationsRef}
+                  loadMoreConversations={loadMoreConversations}
+                  isLoading={isFetchingNextPage || isLoading}
+                  isSearchLoading={isSearchLoading || isPreviousData}
+                  isChatsExpanded={isChatsExpanded}
+                  setIsChatsExpanded={setIsChatsExpanded}
+                  hasNextPage={computedHasNextPage}
+                  isError={isError}
+                  onRetry={retryConversations}
+                  chatsHeaderTrailing={chatsHeaderTrailing}
+                  accountHasProjects={scopeToUnassigned && hasProjects}
+                  scrollViewport={scrollViewport}
+                  scrollContent={scrollContent}
+                />
+              ) : (
+                <p role="status" className="text-text-secondary px-3 py-3 text-sm">
+                  {localize('com_ui_leaf_choose_workspace_for_chats')}
+                </p>
+              )}
             </div>
           </div>
           {/* The last row fades rather than being cut off, so a list that continues

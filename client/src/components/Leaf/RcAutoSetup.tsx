@@ -88,13 +88,25 @@ export default function RcAutoSetup({ accountId, room }: { accountId: string; ro
   }, [accountId, generation, projectId, attempt, mutateAsync, client]);
   if (!projectId)
     return (
-      <p role="status" className="text-text-secondary px-3 py-1 text-sm">
-        {localize(
-          room?.type === 'single' && room.groupIds.length === 1
-            ? 'com_ui_rc_auto_site_unavailable'
-            : 'com_ui_rc_auto_select_site',
+      <section
+        role="status"
+        aria-label={localize('com_ui_rc_auto_onboarding_title')}
+        className="border-border-medium bg-surface-primary text-text-primary mx-3 my-2 rounded-lg border px-4 py-3 text-sm"
+      >
+        <p className="font-semibold">{localize('com_ui_rc_auto_onboarding_title')}</p>
+        <p className="text-text-secondary mt-1">
+          {localize(
+            room?.type === 'single' && room.groupIds.length === 1
+              ? 'com_ui_rc_auto_site_unavailable'
+              : 'com_ui_rc_auto_select_site',
+          )}
+        </p>
+        {!room && (
+          <p className="text-text-secondary mt-1">
+            {localize('com_ui_rc_auto_onboarding_services')}
+          </p>
         )}
-      </p>
+      </section>
     );
   if (!failure) return null;
   return (

@@ -118,7 +118,12 @@ import * as endpoints from './api-endpoints';
 export const getBrowserViewerConfig = (signal?: AbortSignal) =>
   request.get<{ viewerUrl: string }>(endpoints.browserViewer(), { signal });
 export type BrowserRunStatus =
-  'idle' | 'connecting' | 'session-open' | 'ending' | 'error' | 'ended';
+  | 'idle'
+  | 'connecting'
+  | 'session-open'
+  | 'ending'
+  | 'error'
+  | 'ended';
 export const getBrowserRunStatus = (conversationId: string, signal?: AbortSignal) =>
   request.get<{ status: BrowserRunStatus }>(endpoints.browserRunStatus(conversationId), { signal });
 export const exchangeBrowserViewer = (
@@ -628,7 +633,8 @@ export const login = (payload: t.TLoginUser): Promise<t.TLoginResponse> => {
   return request.post(provider === 'leaf' ? endpoints.leafLogin() : endpoints.login(), credentials);
 };
 
-export const getLeafContext = (): Promise<LeafContext> => request.get(endpoints.leafContext());
+export const getLeafContext = (signal?: AbortSignal): Promise<LeafContext> =>
+  request.get(endpoints.leafContext(), { ...bootstrapReadOptions, signal });
 export const getLeafConversationRoom = (id: string): Promise<LeafRoom | null> =>
   request.get(endpoints.leafConversationRoom(id));
 export const selectLeafRoom = (payload: LeafRoomRequest): Promise<LeafRoom> =>
@@ -1533,8 +1539,9 @@ export function clearAllConversations(): Promise<unknown> {
 
 export const listConversations = (
   params?: q.ConversationListParams,
+  signal?: AbortSignal,
 ): Promise<q.ConversationListResponse> => {
-  return request.get(endpoints.conversations(params ?? {}));
+  return request.get(endpoints.conversations(params ?? {}), { ...bootstrapReadOptions, signal });
 };
 
 export function getConversationById(id: string, signal?: AbortSignal): Promise<s.TConversation> {

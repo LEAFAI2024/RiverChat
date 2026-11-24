@@ -126,7 +126,7 @@ export function useLeafContext(accountId: string) {
       };
       assertSession();
       try {
-        const context = await dataService.getLeafContext();
+        const context = await dataService.getLeafContext(signal);
         assertSession();
         if (context.accountId !== accountId) throw new Error('LEAF_ACCOUNT_MISMATCH');
         const previous = queryClient.getQueryData<LeafViewContext>(leafContextKey(accountId));
