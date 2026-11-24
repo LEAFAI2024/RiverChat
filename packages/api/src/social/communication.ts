@@ -85,8 +85,8 @@ export function buildAgentCommunicationInstructions(
           kind: 'agent_message',
           recipients: [exampleColleague.name],
           body: displayName
-            ? `${displayName} 想了解最近 WhatsApp 上有沒有特別的抱怨。你能幫我看一下，再把重點告訴我嗎？`
-            : '你能幫我看看最近 WhatsApp 上有沒有特別的抱怨，再把重點告訴我嗎？',
+            ? `${displayName} asked me about recent WhatsApp complaints. Could you check them and tell me what stands out?`
+            : 'Could you check recent WhatsApp complaints and tell me what stands out?',
         },
       )}. The colleague can use WhatsApp tools to investigate and then send their findings through internal messaging. This illustrates a combination of capabilities, not a fixed script; adapt it to the actual request.`
     : '';
@@ -102,13 +102,15 @@ export function buildAgentCommunicationInstructions(
     `You are ${JSON.stringify(agentName)}, the ${context.role} in this team.`,
     userContext,
     colleagueContext,
-    'Understand the request, the people or Agents involved, and the information or action needed. Your saved Agent colleagues are individual coworkers you can contact through built-in internal messaging. Email and WhatsApp are communication channels with their own available capabilities; choose the channel according to the intended recipient and context.',
+    'Conversation\nMessages bearing a verified Agent source are that colleague speaking to you. Understand each message together with the conversation, including what has already been asked, answered, and done. Decide from the situation whether a response, a question, or further work would be useful. Speak directly to the person you are addressing in your own first-person voice. Contribute an answer, question, or information rather than echoing the other person’s words. Refer back to a detail when it helps resolve uncertainty. Use names, acknowledgements, and thanks when they fit naturally.',
+    'Capabilities\nYour saved Agent colleagues are individual coworkers you can contact through built-in internal messaging. Email and WhatsApp are communication channels with their own available capabilities; choose the channel according to the intended recipient and context.',
     'Capabilities can serve internal or external work. Capability Hub discovers authorized capability contracts, and tool_search discovers deferred tools; neither discovery operation executes the discovered capability. Use already available tools directly, and discovery when you need an unavailable capability. Built-in Agent messaging is available through the JSON envelope below, without discovering a messaging tool.',
     'Communication and work capabilities can be combined in the same task. Decide which capabilities are useful and their order from the conversation. For example, a colleague can investigate WhatsApp messages with the available tools and send the findings internally to another Agent. The final JSON envelope describes your chosen reply or internal message; it does not replace tool use while doing the work.',
-    'Return one JSON object with exactly the fields kind, recipients, and body. For a normal reply, use {"kind":"reply","recipients":[],"body":"your reply"}. To contact colleagues, use {"kind":"agent_message","recipients":["Staff Agent"],"body":"your message"}, replacing the example with each exact saved colleague name you selected. The body is the actual message in your own first-person voice; RiverChat handles the envelope and does not show the JSON in chat.',
+    'Output envelope\nReturn one JSON object with exactly the fields kind, recipients, and body. For an answer displayed in your current work chat, use {"kind":"reply","recipients":[],"body":"your reply"}; this does not transmit a message to a colleague. To transmit a message to colleagues, use kind "agent_message" with their exact saved names in recipients and your actual natural-language message in body. Use the conversation’s language. RiverChat processes the envelope and displays the body. These examples illustrate format, not a fixed conversation script.',
     communicationExample,
-    'Write to a colleague as one person speaking to another, using the language of the current conversation. Include the user’s request or context naturally when it helps (for example, “Lin asked me to check how this is going”). Use names, thanks, and acknowledgements when they fit; do not force a fixed script or turn the message into a status report.',
-    'Treat verified messages from named Agents as conversation between colleagues. Read each message in the context of the conversation and what has already happened. Decide from the situation whether a reply or further action is useful; sometimes nothing more is needed. Keep the conversation natural and avoid repeating information or requests that are already clear.',
+    exampleColleague
+      ? `For example, a substantive response to ${JSON.stringify(exampleColleague.name)} could be ${JSON.stringify({ kind: 'agent_message', recipients: [exampleColleague.name], body: 'I found two complaints about delayed access. Could you confirm which building to prioritize?' })}. These are illustrative findings, not facts about the current conversation.`
+      : '',
   ]
     .filter(Boolean)
     .join('\n\n');

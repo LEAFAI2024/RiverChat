@@ -96,23 +96,18 @@ it('shows only the natural message body in the conversation while preserving the
   expect(instructions).toContain('the Master Agent in this team');
   expect(instructions).toContain('"Lin"');
   expect(instructions).toContain('"Staff Agent" (Special Agent)');
-  expect(instructions).toContain('Understand the request, the people or Agents involved');
   expect(instructions).toContain(
     'Your saved Agent colleagues are individual coworkers you can contact through built-in internal messaging.',
   );
   expect(instructions).toContain('Capabilities can serve internal or external work.');
-  expect(instructions).toContain('Lin 想了解最近 WhatsApp 上有沒有特別的抱怨');
-  expect(instructions).toContain('“Lin asked me to check how this is going”');
+  expect(instructions).toContain('Lin asked me about recent WhatsApp complaints.');
   expect(instructions).toContain('{"kind":"reply","recipients":[],"body":"your reply"}');
   expect(instructions).toContain('first-person voice');
   expect(instructions).toContain(
     'Communication and work capabilities can be combined in the same task.',
   );
   expect(instructions).toContain('it does not replace tool use while doing the work.');
-  expect(instructions).toContain(
-    'Decide from the situation whether a reply or further action is useful; sometimes nothing more is needed.',
-  );
-  expect(instructions).toContain('avoid repeating information or requests that are already clear.');
+  expect(instructions).toContain('this does not transmit a message to a colleague.');
   expect(instructions).not.toContain('#DM');
   expect(rawResponse.content[0].text).toContain('"recipients":["Staff Agent"]');
 });

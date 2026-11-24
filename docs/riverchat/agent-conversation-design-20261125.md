@@ -150,3 +150,25 @@ model responses or exact wording matches.
 These sources motivate separation of identity, conversation, capabilities and
 transport. They do not establish the root cause of the observed repetition or
 guarantee conversational quality. Repository links follow `main` and may change.
+
+## Implementation and ownership follow-up
+
+Read-only inspection of the running API's Agent collection found one matching
+LEAF Assistant with empty instructions and one matching Staff Agent with only
+an English office/staff role sentence. Neither returned a linked instruction
+reference or additional instructions. Name matching alone is not canonical
+binding verification; that remains part of the live acceptance preparation.
+
+The user assigned K ownership of identity, personality, responsibilities and
+basic Agent awareness. K acknowledged that assignment. The communication owner
+maintains the shared conversation, capability and transport-envelope guidance.
+Review the composed result before deployment; neither owner should duplicate the
+other block. Examples in the common block are now English, and local `reply`
+versus transmitted `agent_message` is explicit. Agent-generated bodies still use
+the actual conversation language.
+
+On the e99 runtime source base, the communication/source/direct-delivery/receiver
+suites passed 62 tests. The focused initialize prompt-assembly case passed 1 test
+(246 unselected). These checks cover wiring and transport behavior, not model
+conversation quality. Runtime remains unchanged; K's base prompts, controlled
+deployment and three normal-dialogue live cases are still pending.
