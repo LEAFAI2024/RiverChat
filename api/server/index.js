@@ -71,7 +71,6 @@ const {
   createCodeApiUploadRegistry,
   createLeafNativeNamespaceAuthority,
   readLeafNativeNamespaceAuthorityFile,
-  createVoiceHandoffStaticMiddleware,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -435,10 +434,6 @@ const startServer = async () => {
     res.set('Content-Security-Policy', `frame-ancestors 'self' ${allowedOrigins.join(' ')}`);
     return next();
   });
-  app.use(
-    '/voice-handoff',
-    createVoiceHandoffStaticMiddleware(path.join(appConfig.paths.dist, 'voice-handoff')),
-  );
   app.use(staticCache(appConfig.paths.dist));
   app.use(staticCache(appConfig.paths.fonts));
   app.use(staticCache(appConfig.paths.assets));

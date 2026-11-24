@@ -30,10 +30,6 @@ VHDX_TARGET_BYTES = 60 * 1024**3
 BUILD_GROWTH_LIMIT_BYTES = 8 * 1024**3
 MIN_HOST_FREE_BYTES = 20 * 1024**3
 EXPORT_LIMIT_BYTES = 4 * 1024**3
-VOICE_CHILD_SOURCE_COMMIT = "20abb4211b1c01459bcfad630920ffb1193ea423"
-VOICE_CHILD_MANIFEST_SHA256 = "52a553c90ec68aa61ab43e4a43163ef2cea629941dfcb2baea150216142b51f4"
-VOICE_CHILD_FILE_COUNT = 451
-VOICE_CHILD_TOTAL_BYTES = 17889094
 
 
 def drain_archive_tail(stream):
@@ -52,117 +48,6 @@ def camera_picker_source(source):
     if first >= last or b"import CameraCaptureDialog from '~/components/Chat/Input/Composer/CameraCaptureDialog';" not in source:
         raise ValueError('camera picker or capture dialog import missing')
     return source[first:last]
-
-
-def validate_voice_child_context(context, expected_manifest_sha=VOICE_CHILD_MANIFEST_SHA256,
-                                 expected_commit=VOICE_CHILD_SOURCE_COMMIT,
-                                 expected_count=VOICE_CHILD_FILE_COUNT,
-                                 expected_bytes=VOICE_CHILD_TOTAL_BYTES,
-                                 allowed_root=None):
-    unresolved_root = Path(context).absolute()
-    ancestor = unresolved_root
-    while ancestor != ancestor.parent:
-        if ancestor.exists():
-            reject_metadata = ancestor.lstat()
-            if ancestor.is_symlink() or getattr(reject_metadata, "st_file_attributes", 0) & 0x400:
-                raise ValueError("voice child context path contains a link")
-        ancestor = ancestor.parent
-    root = unresolved_root.resolve(strict=True)
-    if allowed_root is not None:
-        allowed = Path(allowed_root).resolve(strict=True)
-        if root != allowed and allowed not in root.parents:
-            raise ValueError("voice child context must be inside the approved artifact root")
-
-    def reject_link(path):
-        metadata = path.lstat()
-        reparse = getattr(metadata, "st_file_attributes", 0) & 0x400
-        if path.is_symlink() or reparse:
-            raise ValueError("voice child context contains a link")
-
-    for path in [root, *root.iterdir()]:
-        reject_link(path)
-    required = {"www", "asset-manifest.json", "source-manifest.txt", "www.sha256", "Dockerfile", "voice.conf", "build-receipt.json"}
-    if {path.name for path in root.iterdir()} != required:
-        raise ValueError("voice child context contains unexpected or missing top-level files")
-
-    source_manifest = root / "source-manifest.txt"
-    source_manifest_bytes = source_manifest.read_bytes()
-    source_manifest_sha = hashlib.sha256(source_manifest_bytes).hexdigest()
-    if source_manifest_sha != expected_manifest_sha:
-        raise ValueError("voice child source manifest SHA256 mismatch")
-
-    manifest_path = root / "asset-manifest.json"
-    manifest_bytes = manifest_path.read_bytes()
-    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
-    try:
-        manifest = json.loads(manifest_bytes)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError("voice child asset manifest is invalid") from exc
-    if (manifest.get("schemaVersion") != 1 or manifest.get("engineSourceCommit") != expected_commit or
-            manifest.get("fileCount") != expected_count or manifest.get("totalBytes") != expected_bytes):
-        raise ValueError("voice child manifest identity or totals mismatch")
-
-    listed = {}
-    for entry in manifest.get("files", []):
-        relative = entry.get("path")
-        if not isinstance(relative, str) or "\\" in relative:
-            raise ValueError("voice child manifest path is invalid")
-        parts = Path(relative).parts
-        if Path(relative).is_absolute() or not parts or any(part in ("", ".", "..") for part in parts):
-            raise ValueError("voice child manifest path escapes the asset root")
-        digest = entry.get("sha256")
-        size = entry.get("bytes")
-        if (not re.fullmatch(r"[0-9a-f]{64}", digest or "") or
-                not isinstance(size, int) or size < 0 or relative in listed):
-            raise ValueError("voice child manifest entry is invalid or duplicated")
-        listed[relative] = (digest, size)
-    if len(listed) != expected_count or sum(size for _, size in listed.values()) != expected_bytes:
-        raise ValueError("voice child asset totals do not match the pinned manifest")
-
-    source_entries = {}
-    for line in source_manifest_bytes.decode("utf-8").splitlines():
-        match = re.fullmatch(r"([0-9a-f]{64})  ([^\\]+?)  <- .+", line)
-        if not match or match.group(2) in source_entries:
-            raise ValueError("voice child source manifest entry is invalid")
-        source_entries[match.group(2)] = match.group(1)
-    if source_entries != {path: digest for path, (digest, _) in listed.items()}:
-        raise ValueError("voice child source and packaged manifests differ")
-
-    actual = {}
-    for directory, subdirs, files in os.walk(root / "www", followlinks=False):
-        for name in [*subdirs, *files]:
-            path = Path(directory) / name
-            reject_link(path)
-        for name in files:
-            path = Path(directory) / name
-            relative = path.relative_to(root / "www").as_posix()
-            actual[relative] = path
-    if set(actual) != set(listed):
-        raise ValueError("voice child files differ from the pinned manifest")
-
-    for relative, path in actual.items():
-        digest, size = listed[relative]
-        if path.stat().st_size != size or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise ValueError("voice child asset SHA256 or size mismatch: " + relative)
-
-    checksum_entries = {}
-    try:
-        checksum_lines = (root / "www.sha256").read_text(encoding="utf-8").splitlines()
-    except UnicodeDecodeError as exc:
-        raise ValueError("voice child checksum file is invalid") from exc
-    for line in checksum_lines:
-        match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
-        if not match or match.group(2) in checksum_entries:
-            raise ValueError("voice child checksum entry is invalid or duplicated")
-        checksum_entries[match.group(2)] = match.group(1)
-    if checksum_entries != {path: digest for path, (digest, _) in listed.items()}:
-        raise ValueError("voice child checksum file differs from the pinned manifest")
-    index = (root / "www" / "voice-engine" / "index.html").read_bytes()
-    if b"http://localhost:33090" not in index or b"33091" in index:
-        raise ValueError("voice child index does not use the trusted localhost:33090 origin")
-
-    return {"engineSourceCommit": expected_commit, "sourceManifestSha256": source_manifest_sha,
-            "assetManifestSha256": manifest_sha, "fileCount": len(listed), "totalBytes": expected_bytes}
 
 
 class ExportLimitExceeded(OSError):
@@ -347,8 +232,6 @@ def main():
     parser.add_argument("--uv-image-id", required=True, help="Expected local uv image ID")
     parser.add_argument("--go-digest", help="Pinned Go registry sha256 digest when the Go builder is used")
     parser.add_argument("--go-image-id", help="Expected local Go image ID")
-    parser.add_argument("--voice-handoff-url", help="Optional exact verified Voice Engine child URL")
-    parser.add_argument("--voice-child-context", help="Manifest-verified Voice Engine static build context")
     parser.add_argument("--buildkit-image", help="Locally available BuildKit image pinned by digest")
     parser.add_argument("--receipt-dir", help="Directory for this run's build receipt")
     parser.add_argument("--max-seconds", type=int, default=1800)
@@ -368,13 +251,6 @@ def main():
         raise ValueError("candidate tag must be unique to this release")
     if args.max_seconds < 1 or args.max_seconds > 1800:
         raise ValueError("build time limit must be 1 to 1800 seconds")
-    if args.voice_handoff_url not in (None, "http://localhost:33090/voice-engine/"):
-        raise ValueError("voice handoff URL must be the verified localhost child route")
-    if bool(args.voice_handoff_url) != bool(args.voice_child_context):
-        raise ValueError("voice handoff URL and static asset context must be provided together")
-    voice_child = None
-    if args.voice_child_context:
-        voice_child = validate_voice_child_context(args.voice_child_context, allowed_root="D:/worktrees/XYZ")
     git = ["git", "-C", args.repo]
     actual = output(*git, "rev-parse", args.commit + "^{commit}").decode().strip()
     if actual != args.commit:
@@ -383,12 +259,12 @@ def main():
     froms = re.findall(r"(?im)^\s*FROM\s+(\S+)", dockerfile)
     stages = re.findall(r"(?im)^\s*FROM\s+\S+\s+AS\s+(\S+)\s*$", dockerfile)
     externals = re.findall(r"(?im)^\s*COPY\s+--from=(\S+)", dockerfile)
-    legacy = (froms == [NODE, NODE, "runtime-base", "runtime-base"] and
-              stages == ["voice-assets", "runtime-base", "build", "runtime"] and
-              externals == [UV, "voice-assets", "build"])
-    with_go = (froms == [GO, NODE, NODE, "runtime-base", "runtime-base"] and
-               stages == ["openim-agent-receiver-build", "voice-assets", "runtime-base", "build", "runtime"] and
-               externals == [UV, "voice-assets", "build", "openim-agent-receiver-build"])
+    legacy = (froms == [NODE, "runtime-base", "runtime-base"] and
+              stages == ["runtime-base", "build", "runtime"] and
+              externals == [UV, "build"])
+    with_go = (froms == [GO, NODE, "runtime-base", "runtime-base"] and
+               stages == ["openim-agent-receiver-build", "runtime-base", "build", "runtime"] and
+               externals == [UV, "build", "openim-agent-receiver-build"])
     if not (legacy or with_go):
         raise ValueError("Dockerfile build inputs differ from the approved clean-base recipe")
     if with_go and (not args.go_digest or not args.go_image_id):
@@ -414,8 +290,7 @@ def main():
         actual_id = output("docker", "image", "inspect", tag, "--format", "{{.Id}}").decode().strip()
         if actual_id != expected:
             raise ValueError("local build input differs from expected ID: " + tag)
-    print("PRECHECK_OK commit=" + args.commit + " node=" + args.node_image_id + " uv=" + args.uv_image_id +
-          (" voice_manifest=" + voice_child["sourceManifestSha256"] if voice_child else ""), flush=True)
+    print("PRECHECK_OK commit=" + args.commit + " node=" + args.node_image_id + " uv=" + args.uv_image_id, flush=True)
     if not args.build:
         print("NO_BUILD_EXECUTED")
         return
@@ -433,8 +308,6 @@ def main():
     initial_vhdx, host_free, build_limit = measure_build_budget()
     receipt = {"schemaVersion": 1, "builderName": builder, "candidateTag": args.tag,
                "commit": args.commit, "shutdownSourceSha256": shutdown_sha256,
-               "voiceHandoffUrl": args.voice_handoff_url,
-               "voiceChild": voice_child,
                "buildInputs": [{"reference": tag, "imageId": image_id} for tag, image_id in inputs],
                "status": "failed", "cacheCleanup": "pending",
                "maxSeconds": args.max_seconds, "vhdxTargetBytes": VHDX_TARGET_BYTES,
@@ -532,14 +405,6 @@ def main():
                                          '{{index .Config.Labels "org.leaf.runtime.shutdown-git-blob-sha256"}}', args.tag)
                 if revision != args.commit or shutdown != shutdown_sha256:
                     raise RuntimeError('candidate image labels do not match source')
-                if voice_child:
-                    voice_source = docker_output("image", "inspect", "--format",
-                                                 '{{index .Config.Labels "org.leaf.voice.source"}}', args.tag)
-                    voice_manifest = docker_output("image", "inspect", "--format",
-                                                   '{{index .Config.Labels "org.leaf.voice.manifest.sha256"}}', args.tag)
-                    if (voice_source != voice_child["engineSourceCommit"] or
-                            voice_manifest != voice_child["sourceManifestSha256"]):
-                        raise RuntimeError('candidate image voice asset labels do not match verified context')
                 build_succeeded = True
                 receipt['status'] = 'built'
                 receipt['stage'] = 'build-complete'
@@ -582,12 +447,6 @@ def make_build_command(args, builder, output_args, shutdown_sha256):
         "--label", "org.leaf.release.builder=" + builder,
         "--label", "org.leaf.release.whatsapp-camera=" + CAMERA_COMMIT,
     ]
-    if args.voice_handoff_url:
-        command.extend(["--build-arg", "VITE_LEAF_VOICE_HANDOFF_VERIFIED_URL=" + args.voice_handoff_url])
-    if getattr(args, "voice_child_context", None):
-        command.extend(["--label", "org.leaf.voice.source=" + VOICE_CHILD_SOURCE_COMMIT,
-                        "--label", "org.leaf.voice.manifest.sha256=" + VOICE_CHILD_MANIFEST_SHA256])
-        command.extend(["--build-context", "voice-assets=" + str(Path(args.voice_child_context).resolve(strict=True))])
     command.append("-")
     return command
 
@@ -599,7 +458,6 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
     if args.go_digest:
         pinned_dockerfile = pinned_dockerfile.replace("FROM " + GO, "FROM " + GO + "@" + args.go_digest, 1)
     pinned_dockerfile = pinned_dockerfile.replace("--from=" + UV, "--from=" + pinned_uv, 1).encode()
-    voice_context_before = validate_voice_child_context(args.voice_child_context) if args.voice_child_context else None
     archive = None
     build = None
     completed = False
@@ -654,10 +512,6 @@ def build_candidate(args, git, dockerfile, pinned_node, pinned_uv, builder, rece
             raise RuntimeError('build stopped: ' + receipt['reason'])
         if build_status or archive_status:
             raise RuntimeError(f"build failed (docker={build_status}, archive={archive_status})")
-        if args.voice_child_context:
-            voice_context_after = validate_voice_child_context(args.voice_child_context)
-            if voice_context_after != voice_context_before:
-                raise RuntimeError("voice child context changed during build")
         completed = True
     finally:
         stop_monitor.set()

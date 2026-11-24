@@ -13,7 +13,6 @@ export {
 } from './social/communication';
 export type { AgentCommunicationContext } from './social/communication';
 export * from './app';
-export { createVoiceHandoffStaticMiddleware } from './voice/static';
 export * from './acl/accessControlService';
 export * from './acl/insightsPermissions';
 export * from './acl/audit';

@@ -65,15 +65,9 @@ test('one API owns the web and administration paths', () => {
   assert.match(gateway, /resolver 127\.0\.0\.11 ipv6=off valid=5s;/);
   assert.match(gateway, /set \$api_upstream api:33080;/);
   assert.match(gateway, /proxy_pass http:\/\/\$api_upstream;/);
-  assert.match(gateway, /server_name localhost;[\s\S]*location = \/voice-engine\//);
-  assert.match(gateway, /proxy_pass http:\/\/\$api_upstream\/voice-handoff\/voice-engine\/index\.html;/);
-  assert.match(gateway, /rewrite \^\/_next\/static\/\(\.\*\)\$ \/voice-handoff\/_next\/static\/\$1 break;/);
-  assert.match(gateway, /proxy_hide_header X-Frame-Options;/);
-  assert.match(gateway, /add_header Content-Security-Policy .*frame-ancestors http:\/\/127\.0\.0\.1:33090/);
-  assert.match(gateway, /add_header Permissions-Policy .*microphone=.*autoplay=.*camera=\(\)/);
   assert.match(gateway, /server_name _;[\s\S]*location \/ \{\s+set \$api_upstream api:33080;/);
   assert.match(gateway, /server_name localhost;[\s\S]*location \/ \{\s+return 404;/);
-  assert.doesNotMatch(gateway, /voice-handoff:80/);
+  assert.doesNotMatch(gateway, /voice-handoff|voice-engine\//);
   assert.match(gateway, /location \/ \{\s+return 404;/);
   assert.doesNotMatch(gateway, /\b(?:root|alias)\s+[^;]+;/);
   assert.doesNotMatch(text, /vite\s+preview|frontend-dist|leaf-workorder-tasklinks/);

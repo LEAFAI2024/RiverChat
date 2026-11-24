@@ -9,9 +9,6 @@ COPY packages/api/scripts/openim-agent-receiver/ ./
 RUN CGO_ENABLED=1 go build -trimpath -tags sqlite_omit_load_extension -o /out/openim-agent-receiver .
 
 # Base node image
-FROM node:24.16.0-alpine AS voice-assets
-RUN mkdir -p /www
-
 FROM node:24.16.0-alpine AS runtime-base
 
 RUN apk upgrade --no-cache
@@ -83,15 +80,11 @@ USER node
 
 ARG VITE_MCP_SANDBOX_URL=
 ARG VITE_LEAF_ENGLISH_ONLY=false
-ARG VITE_LEAF_VOICE_HANDOFF_VERIFIED_URL=
 ENV VITE_LEAF_ENGLISH_ONLY=${VITE_LEAF_ENGLISH_ONLY}
-ENV VITE_LEAF_VOICE_HANDOFF_VERIFIED_URL=${VITE_LEAF_VOICE_HANDOFF_VERIFIED_URL}
 
 RUN set -eu; \
     # React client build with configurable memory
     NODE_OPTIONS="--max-old-space-size=${NODE_MAX_OLD_SPACE_SIZE}" npm run frontend
-
-COPY --from=voice-assets /www/ /app/client/dist/voice-handoff/
 
 RUN npm prune --production
 

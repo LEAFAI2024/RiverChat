@@ -96,92 +96,36 @@ class CandidateCleanupTests(unittest.TestCase):
 
 
 class BuildLifecycleTests(unittest.TestCase):
-    def test_handoff_url_is_opt_in_and_exact(self):
-        args = SimpleNamespace(commit=SHA, tag=TAG, voice_handoff_url='http://localhost:33090/voice-engine/',
-                               voice_child_context=None)
+    def test_build_command_does_not_include_voice_child_context(self):
+        args = SimpleNamespace(commit=SHA, tag=TAG)
         command = module.make_build_command(args, 'builder-1', ['--load'], 'a' * 64)
-        self.assertIn('VITE_LEAF_VOICE_HANDOFF_VERIFIED_URL=http://localhost:33090/voice-engine/', command)
-        with tempfile.TemporaryDirectory() as context:
-            args.voice_child_context = context
-            command = module.make_build_command(args, 'builder-1', ['--load'], 'a' * 64)
-            self.assertIn('voice-assets=' + str(Path(context).resolve()), command)
-            self.assertIn('org.leaf.voice.source=' + module.VOICE_CHILD_SOURCE_COMMIT, command)
-            self.assertIn('org.leaf.voice.manifest.sha256=' + module.VOICE_CHILD_MANIFEST_SHA256, command)
-        args.voice_handoff_url = None
-        args.voice_child_context = None
-        command = module.make_build_command(args, 'builder-1', ['--load'], 'a' * 64)
-        self.assertFalse(any(value.startswith('VITE_LEAF_VOICE_HANDOFF_VERIFIED_URL=') for value in command))
-        self.assertFalse(any(value.startswith('voice-assets=') for value in command))
+        self.assertFalse(any('voice-assets' in value or 'VOICE_HANDOFF' in value for value in command))
 
-    def make_voice_context(self, root, relative='voice-engine/index.html', content=b'<html>http://localhost:33090</html>'):
-        (root / 'www' / 'voice-engine').mkdir(parents=True)
-        (root / 'www' / relative).write_bytes(content)
-        digest = hashlib.sha256(content).hexdigest()
-        source_manifest = f'{digest}  {relative}  <- .next/{relative}\n'.encode()
-        (root / 'source-manifest.txt').write_bytes(source_manifest)
-        manifest = {'schemaVersion': 1, 'engineSourceCommit': 'e' * 40, 'fileCount': 1,
-                    'totalBytes': len(content), 'files': [{'path': relative, 'bytes': len(content), 'sha256': digest}]}
-        (root / 'asset-manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
-        (root / 'www.sha256').write_bytes(f'{digest}  {relative}\n'.encode())
-        for name in ('Dockerfile', 'voice.conf', 'build-receipt.json'):
-            (root / name).write_text('metadata', encoding='utf-8')
-        return hashlib.sha256(source_manifest).hexdigest(), len(content)
-
-    def test_voice_context_checks_identity_hashes_and_exact_file_set(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source_sha, size = self.make_voice_context(root)
-            result = module.validate_voice_child_context(root, expected_manifest_sha=source_sha,
-                                                         expected_commit='e' * 40, expected_count=1,
-                                                         expected_bytes=size, allowed_root=root.parent)
-            self.assertEqual(result['fileCount'], 1)
-            self.assertEqual(result['sourceManifestSha256'], source_sha)
-            checksum = root / 'www.sha256'
-            checksum.write_text(checksum.read_text(encoding='utf-8').splitlines()[0] + '\n', encoding='utf-8')
-            self.assertEqual(
-                module.validate_voice_child_context(root, expected_manifest_sha=source_sha,
-                                                   expected_commit='e' * 40, expected_count=1,
-                                                   expected_bytes=size, allowed_root=root.parent)['fileCount'],
-                1,
-            )
-            checksum.write_text(checksum.read_text(encoding='utf-8') * 2, encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'duplicated'):
-                module.validate_voice_child_context(root, expected_manifest_sha=source_sha,
-                                                    expected_commit='e' * 40, expected_count=1,
-                                                    expected_bytes=size, allowed_root=root.parent)
-            (root / 'www' / 'unexpected.js').write_text('extra', encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'files differ'):
-                module.validate_voice_child_context(root, expected_manifest_sha=source_sha,
-                                                    expected_commit='e' * 40, expected_count=1,
-                                                    expected_bytes=size, allowed_root=root.parent)
-
-    def test_voice_context_rejects_path_traversal_and_bad_index_origin(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source_sha, size = self.make_voice_context(root)
-            manifest_path = root / 'asset-manifest.json'
-            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-            manifest['files'][0]['path'] = '../escape.js'
-            manifest_path.write_text(json.dumps(manifest), encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'escapes'):
-                module.validate_voice_child_context(root, expected_manifest_sha=source_sha,
-                                                    expected_commit='e' * 40, expected_count=1,
-                                                    expected_bytes=size, allowed_root=root.parent)
-
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source_sha, size = self.make_voice_context(root, content=b'<html>http://localhost:33091</html>')
-            with self.assertRaisesRegex(ValueError, 'trusted localhost:33090 origin'):
-                module.validate_voice_child_context(root, expected_manifest_sha=source_sha,
-                                                    expected_commit='e' * 40, expected_count=1,
-                                                    expected_bytes=size, allowed_root=root.parent)
-
-    def test_go_builder_rejects_missing_pin_before_image_inspection(self):
+    def test_rejects_old_voice_child_stage(self):
         dockerfile = (f'FROM {module.GO} AS openim-agent-receiver-build\n'
-                      f'FROM {module.NODE} AS voice-assets\nRUN mkdir /www\n'
+                      f'FROM {module.NODE} AS voice-assets\n'
                       f'FROM {module.NODE} AS runtime-base\nCOPY --from={module.UV} /a /b\n'
                       'FROM runtime-base AS build\nFROM runtime-base AS runtime\n'
                       'COPY --from=voice-assets /www /assets\nCOPY --from=build /app /app\n'
+                      'COPY --from=openim-agent-receiver-build /a /b\n')
+        def fake_output(*args):
+            if 'rev-parse' in args:
+                return SHA.encode()
+            if args[-1].endswith(':Dockerfile'):
+                return dockerfile.encode()
+            raise AssertionError('unexpected command: ' + repr(args))
+        argv = ['build', '--repo', '.', '--commit', SHA, '--tag', TAG,
+                '--node-digest', DIGEST, '--uv-digest', DIGEST,
+                '--node-image-id', IMAGE, '--uv-image-id', IMAGE]
+        with patch.object(sys, 'argv', argv), patch.object(module, 'output', side_effect=fake_output):
+            with self.assertRaisesRegex(ValueError, 'approved clean-base recipe'):
+                module.main()
+
+    def test_go_builder_rejects_missing_pin_before_image_inspection(self):
+        dockerfile = (f'FROM {module.GO} AS openim-agent-receiver-build\n'
+                      f'FROM {module.NODE} AS runtime-base\nCOPY --from={module.UV} /a /b\n'
+                      'FROM runtime-base AS build\nFROM runtime-base AS runtime\n'
+                      'COPY --from=build /app /app\n'
                       'COPY --from=openim-agent-receiver-build /a /b\n')
         def fake_output(*args):
             if 'rev-parse' in args:
@@ -207,10 +151,9 @@ class BuildLifecycleTests(unittest.TestCase):
             if 'show' in args and args[-1].endswith(':Dockerfile'):
                 prefix = f'FROM {module.GO} AS openim-agent-receiver-build\n' if with_go else ''
                 suffix = 'COPY --from=openim-agent-receiver-build /a /b\n' if with_go else ''
-                return (prefix + f'FROM {module.NODE} AS voice-assets\nRUN mkdir /www\n'
-                        f'FROM {module.NODE} AS runtime-base\nCOPY --from={module.UV} /a /b\n'
+                return (prefix + f'FROM {module.NODE} AS runtime-base\nCOPY --from={module.UV} /a /b\n'
                         'FROM runtime-base AS build\nFROM runtime-base AS runtime\n'
-                        'COPY --from=voice-assets /www /assets\nCOPY --from=build /app /app\n' + suffix).encode()
+                        'COPY --from=build /app /app\n' + suffix).encode()
             if 'show' in args and args[-1].endswith(':' + module.CAMERA_PATH):
                 return CAMERA_SOURCE
             if 'show' in args:
