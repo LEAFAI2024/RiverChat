@@ -916,6 +916,17 @@ export function createWhatsAppCompanyLineAdminRouter(
           const assistant = await feature.resolveAssistant(context.tenantId, assistantId.data);
           if (!assistant || assistant.assistantId !== assistantId.data)
             throw new AdminHttpError(404, 'PROJECT_ASSISTANT_NOT_FOUND');
+          if (input.enabled) {
+            const permission = await feature.getPermissions({
+              tenantId: context.tenantId,
+              riverUserId: riverUserId.data,
+              assistantId: assistantId.data,
+            });
+            if (!permission.assistantAvailable)
+              throw new AdminHttpError(404, 'PROJECT_ASSISTANT_NOT_FOUND');
+            if (!permission.view || !permission.use)
+              throw new AdminHttpError(403, 'PROJECT_ASSISTANT_USER_PERMISSION_REQUIRED');
+          }
         }
         const assignment = await feature.assignments.setAssignment({
           tenantId: context.tenantId,

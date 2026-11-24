@@ -12,6 +12,13 @@ const leafUserId = 'leaf-user-a';
 const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
 const assistantOne = 'assistant-one';
 const assistantTwo = 'assistant-two';
+const rejectedEnableCases: Array<
+  [string, { view: boolean; use: boolean; assistantAvailable: boolean }]
+> = [
+  ['VIEW is missing', { view: false, use: true, assistantAvailable: true }],
+  ['USE is missing', { view: true, use: false, assistantAvailable: true }],
+  ['assistant is unavailable', { view: true, use: true, assistantAvailable: false }],
+];
 
 const assignment = (input: {
   tenantId: string;
@@ -27,7 +34,13 @@ const assignment = (input: {
   updatedAt: '2026-11-25T00:00:00.000Z',
 });
 
-function setup(input: { allowed?: boolean; tenantId?: string } = {}) {
+function setup(
+  input: {
+    allowed?: boolean;
+    tenantId?: string;
+    permissions?: { view: boolean; use: boolean; assistantAvailable: boolean };
+  } = {},
+) {
   const tenantId = input.tenantId ?? tenantA;
   const members = new Map([
     [
@@ -107,6 +120,7 @@ function setup(input: { allowed?: boolean; tenantId?: string } = {}) {
   );
   const getProjectAssistantPermissions = jest.fn(
     async ({ assistantId }: { assistantId: string }) => {
+      if (input.permissions) return input.permissions;
       if (assistantId === 'deleted-assistant') {
         return { view: false, use: false, assistantAvailable: false };
       }
@@ -242,12 +256,12 @@ describe('Project × User × Assistant admin API', () => {
     ]);
   });
 
-  it('writes an enabled/assigned state only after member verification and leaves ACL checks independent', async () => {
+  it('writes an enabled assignment only after member verification and target-user VIEW/USE checks', async () => {
     const { app, store, verifyProjectAssistantMembership, getProjectAssistantPermissions } =
       setup();
 
     const response = await request(app)
-      .put(`/projects/${projectA}/users/${userId}/assistants/${assistantOne}`)
+      .put(`/projects/${projectA}/users/${userId}/assistants/${assistantTwo}`)
       .send({
         assigned: true,
         enabled: true,
@@ -267,7 +281,7 @@ describe('Project × User × Assistant admin API', () => {
         tenantId: tenantA,
         groupId: projectA,
         riverUserId: userId,
-        assistantId: assistantOne,
+        assistantId: assistantTwo,
         assigned: true,
         enabled: true,
         expectedRevision: 0,
@@ -279,6 +293,54 @@ describe('Project × User × Assistant admin API', () => {
       auditRecorded: true,
       assignment: { assigned: true, enabled: true },
     });
+    expect(getProjectAssistantPermissions).toHaveBeenCalledWith({
+      tenantId: tenantA,
+      riverUserId: userId,
+      assistantId: assistantTwo,
+    });
+  });
+
+  it.each(rejectedEnableCases)(
+    'rejects enabled assignments when %s without writing assignment or audit',
+    async (_case, permissions) => {
+      const { app, store } = setup({ permissions });
+
+      const response = await request(app)
+        .put(`/projects/${projectA}/users/${userId}/assistants/${assistantOne}`)
+        .send({
+          assigned: true,
+          enabled: true,
+          expectedRevision: 0,
+          reason: 'Approved by project owner',
+        })
+        .expect(permissions.assistantAvailable ? 403 : 404);
+
+      expect(response.body).toMatchObject({ success: false, write_allowed: false });
+      expect(response.body.error_code).toBe(
+        permissions.assistantAvailable
+          ? 'PROJECT_ASSISTANT_USER_PERMISSION_REQUIRED'
+          : 'PROJECT_ASSISTANT_NOT_FOUND',
+      );
+      expect(store.setAssignment).not.toHaveBeenCalled();
+    },
+  );
+
+  it('allows assigned-but-disabled state while target-user assistant permissions are missing', async () => {
+    const { app, store, getProjectAssistantPermissions } = setup();
+
+    await request(app)
+      .put(`/projects/${projectA}/users/${userId}/assistants/${assistantOne}`)
+      .send({
+        assigned: true,
+        enabled: false,
+        expectedRevision: 0,
+        reason: 'Pending assistant access grant',
+      })
+      .expect(200);
+
+    expect(store.setAssignment).toHaveBeenCalledWith(
+      expect.objectContaining({ assigned: true, enabled: false }),
+    );
     expect(getProjectAssistantPermissions).not.toHaveBeenCalled();
   });
 
