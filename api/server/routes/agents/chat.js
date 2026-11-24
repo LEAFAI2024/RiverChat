@@ -9,11 +9,17 @@ const {
   applyResumeRequest,
   GenerationJobManager,
   getSafeErrorMetadata,
+  hasManageAgentsCapability,
   createDirectMessageHandler,
   savePrivateTextMessage,
   getConfiguredSocialTenantId,
 } = require('@librechat/api');
-const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
+const {
+  PermissionTypes,
+  Permissions,
+  PermissionBits,
+  ResourceType,
+} = require('librechat-data-provider');
 const {
   moderateText,
   // validateModel,
@@ -37,6 +43,8 @@ const {
   saveDirectMessageDeliveryStatus,
 } = require('~/models');
 const socialAgents = require('~/server/services/socialAgents');
+const { findAccessibleResources } = require('~/server/services/PermissionService');
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
 
 const router = express.Router();
 
@@ -123,6 +131,30 @@ router.use(
   createDirectMessageHandler({
     enabled: process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true',
     tenantId: getConfiguredSocialTenantId(process.env),
+    getAccessibleAgentIds: async (req) => {
+      const canManageAgents = await hasManageAgentsCapability(req.user, { hasCapability });
+      if (canManageAgents) return null;
+      const accessibleAgentIds = await findAccessibleResources({
+        userId: req.user.id,
+        role: req.user.role,
+        idOnTheSource: req.user.idOnTheSource,
+        resourceType: ResourceType.AGENT,
+        requiredPermissions: PermissionBits.VIEW,
+      });
+      return accessibleAgentIds.map(String);
+    },
+    listAgents: (accessibleAgentIds) =>
+      getAgents(
+        {
+          tenantId: getConfiguredSocialTenantId(process.env),
+          ...(accessibleAgentIds == null ? {} : { _id: { $in: accessibleAgentIds } }),
+        },
+        { id: 1, name: 1, tenantId: 1 },
+      ),
+    logCommunicationContextUnavailable: () =>
+      logger.warn(
+        '[agents/chat] Could not load authorized Agent colleague context; continuing without colleague names.',
+      ),
     findAgentsByName: (name) =>
       getAgents(
         {

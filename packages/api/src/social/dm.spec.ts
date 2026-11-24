@@ -47,18 +47,29 @@ function setup() {
     { id: 'agent_tony', name: 'Tony', tenantId: 'tenant-1' },
     { id: 'agent_tommy', name: 'Tommy', tenantId: 'tenant-1' },
     { id: 'agent_toby', name: 'Toby', tenantId: 'tenant-1' },
-  ];
+  ].map((agent) => ({ ...agent, resourceId: `resource-${agent.id}` }));
   const findAgentsByName = jest
     .fn()
     .mockImplementation(async (name) =>
       agents.filter((agent) => agent.name.toLowerCase() === name.toLowerCase()),
     );
+  const getAccessibleAgentIds = jest
+    .fn()
+    .mockResolvedValue(agents.map((agent) => agent.resourceId));
+  const listAgents = jest
+    .fn()
+    .mockImplementation(async (accessibleAgentIds) =>
+      agents.filter(
+        (agent) => accessibleAgentIds == null || accessibleAgentIds.includes(agent.resourceId),
+      ),
+    );
+  const logCommunicationContextUnavailable = jest.fn();
   const claim = jest.fn().mockResolvedValue({ claimed: true });
   const initializeModel = jest.fn((_req, res) => res.sendStatus(204));
   const app = express();
   app.use(express.json());
   app.use((req, res, next) => {
-    Object.assign(req, { user: { id: 'user-1', provider: 'leaf' } });
+    Object.assign(req, { user: { id: 'user-1', provider: 'leaf', name: 'Lin' } });
     if (req.headers['x-test-social'] === '1') Object.assign(req, { _isSocialAgentTrigger: true });
     Object.assign(res.locals, {
       leafMasterConversation: req.headers['x-test-special'] !== '1',
@@ -72,6 +83,9 @@ function setup() {
     createDirectMessageHandler({
       enabled: true,
       tenantId: 'tenant-1',
+      getAccessibleAgentIds,
+      listAgents,
+      logCommunicationContextUnavailable,
       findAgentsByName,
       getAgentTenantId,
       authorize,
@@ -93,6 +107,9 @@ function setup() {
     authorize,
     getAgentTenantId,
     findAgentsByName,
+    getAccessibleAgentIds,
+    listAgents,
+    logCommunicationContextUnavailable,
     claim,
     initializeModel,
   };
@@ -159,6 +176,81 @@ it.each([
     );
   },
 );
+it('provides the model with the sender role and only authorized colleague names', async () => {
+  const s = setup();
+  s.getAccessibleAgentIds.mockResolvedValue(['resource-agent_master', 'resource-agent_staff']);
+
+  await request(s.app)
+    .post('/')
+    .send({ ...body, text: 'Ask Staff Agent to check this.' })
+    .expect(204);
+
+  const context = s.initializeModel.mock.calls[0][1].locals.agentCommunicationContext;
+  expect(context).toEqual({
+    role: 'Master Agent',
+    userName: 'Lin',
+    colleagues: [{ name: 'Staff Agent', role: 'Special Agent' }],
+  });
+  expect(JSON.stringify(context)).not.toContain('agent_staff');
+  expect(JSON.stringify(context)).not.toContain('agent_operations');
+  expect(s.authorize).not.toHaveBeenCalled();
+  expect(s.listAgents).toHaveBeenCalledWith(['resource-agent_master', 'resource-agent_staff']);
+});
+it('identifies a Special Agent and includes an authorized Master colleague', async () => {
+  const s = setup();
+  s.getAccessibleAgentIds.mockResolvedValue(['resource-agent_master', 'resource-agent_staff']);
+
+  await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .send({ ...body, text: 'Hello.' })
+    .expect(204);
+
+  expect(s.initializeModel.mock.calls[0][1].locals.agentCommunicationContext).toEqual({
+    role: 'Special Agent',
+    userName: 'Lin',
+    colleagues: [{ name: 'Master Agent', role: 'Master Agent' }],
+  });
+});
+it('does not advertise names that are ambiguous across saved Agents', async () => {
+  const s = setup();
+  s.listAgents.mockResolvedValue([
+    {
+      id: 'agent_master',
+      name: 'Master Agent',
+      tenantId: 'tenant-1',
+    },
+    { id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' },
+    { id: 'agent_staff_duplicate', name: 'staff agent', tenantId: 'tenant-1' },
+  ]);
+
+  await request(s.app)
+    .post('/')
+    .send({ ...body, text: 'Hello.' })
+    .expect(204);
+
+  expect(s.initializeModel.mock.calls[0][1].locals.agentCommunicationContext.colleagues).toEqual(
+    [],
+  );
+  expect(s.send).not.toHaveBeenCalled();
+});
+it('continues ordinary chat without colleague names when directory loading fails', async () => {
+  const s = setup();
+  s.getAccessibleAgentIds.mockRejectedValue(new Error('ACL unavailable'));
+
+  await request(s.app)
+    .post('/')
+    .send({ ...body, text: 'Hello.' })
+    .expect(204);
+
+  expect(s.initializeModel.mock.calls[0][1].locals.agentCommunicationContext).toEqual({
+    role: 'Master Agent',
+    userName: 'Lin',
+    colleagues: [],
+  });
+  expect(s.logCommunicationContextUnavailable).toHaveBeenCalledTimes(1);
+  expect(s.send).not.toHaveBeenCalled();
+});
 
 it.each([{ isRegenerate: true }, { isContinued: true }, { editedContent: 'edited' }])(
   'does not install a new send channel for replay mode %j',

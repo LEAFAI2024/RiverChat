@@ -1323,7 +1323,7 @@ it('gives a saved Master the shared LEAF capability hub', async () => {
   expect(catalogPort).toHaveBeenCalledWith('764', undefined);
 });
 
-it('places direct Agent communication after workspace and deferred-tool guidance', async () => {
+it('places Agent identity and colleague guidance after workspace and deferred-tool guidance', async () => {
   const deferredTool = tool(async () => 'ok', {
     name: 'leaf_test_deferred_lookup',
     description: 'A deferred LEAF lookup used to verify prompt assembly order.',
@@ -1348,6 +1348,11 @@ it('places direct Agent communication after workspace and deferred-tool guidance
   } as ServerRequest['config'];
   res.locals = {
     agentCommunicationSend: jest.fn(),
+    agentCommunicationContext: {
+      role: 'Master Agent',
+      userName: 'Lin',
+      colleagues: [{ name: 'Staff Agent', role: 'Special Agent' }],
+    },
     workspacePort: jest.fn().mockResolvedValue({ rows: [] }),
   };
 
@@ -1367,21 +1372,23 @@ it('places direct Agent communication after workspace and deferred-tool guidance
 
   const instructions = result.additional_instructions ?? '';
   const deferredDiscoveryIndex = instructions.indexOf(
-    'When a LEAF tool you need is not available, use tool_search',
+    'When a LEAF service tool you need is not available, use tool_search',
   );
   const workspaceIndex = instructions.indexOf('leaf_workspace discovers those windows');
   const directCommunicationIndex = instructions.indexOf(
-    'Your saved Agent name is "Master Agent".',
+    'You are "Master Agent", the Master Agent in this team.',
   );
   expect(deferredDiscoveryIndex).toBeGreaterThanOrEqual(0);
   expect(workspaceIndex).toBeGreaterThanOrEqual(0);
   expect(directCommunicationIndex).toBeGreaterThan(deferredDiscoveryIndex);
   expect(directCommunicationIndex).toBeGreaterThan(workspaceIndex);
   expect(instructions.slice(directCommunicationIndex)).toContain(
-    'This built-in internal communication is delivered directly through OpenIM',
+    'This route is direct internal messaging; it does not use LEAF service tools or Capability Hub.',
   );
-  expect(instructions.slice(directCommunicationIndex)).toContain(
-    'those windows are not Agent colleagues',
+  expect(instructions.slice(directCommunicationIndex)).toContain('"Lin"');
+  expect(instructions.slice(directCommunicationIndex)).toContain('"Staff Agent" (Special Agent)');
+  expect(instructions.slice(deferredDiscoveryIndex, directCommunicationIndex)).toContain(
+    'Saved Agent colleagues are reached through the built-in internal messaging context',
   );
   const installedTools: readonly GenericTool[] = result.tools;
   expect(installedTools.some((entry) => entry.name === 'tool_search')).toBe(true);

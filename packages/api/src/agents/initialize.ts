@@ -72,6 +72,7 @@ import type { CalendarCapabilityAction } from '../leaf/capabilities/catalog';
 import type { SkillContentInput } from '../protection/adapters/submissions';
 import type { PersonalContactAssistantPort } from './personalContactTools';
 import type { LeafCapabilityHubPort } from '../leaf/capabilities/catalog';
+import type { AgentCommunicationContext } from '../social/communication';
 import type { WhatsAppActionPort } from '../leaf/whatsapp/action-tools';
 import type { RepositoryInstructionSource } from '../code/instructions';
 import type { CommunityToolPort } from '../leaf/work/community-tools';
@@ -159,11 +160,11 @@ import { createWorkspaceTools, masterWorkspaceInstructions } from '../workspace/
 import { createWhatsAppCrsScorer } from '../actionGovernance/whatsappCrsScoring';
 import { createCalendarAssistantTools } from '../leaf/calendar/assistant-tools';
 import { todoReminderCreateCapabilityId } from '../leaf/capabilities/catalog';
+import { buildAgentCommunicationInstructions } from '../social/communication';
 import { requireRequestCapabilityScope } from '../leaf/capabilities/request';
 import { createPrivateEmailCapabilities } from '../leaf/email/capabilities';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
-import { agentCommunicationInstructions } from '../social/communication';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { hasConsumedActionApproval } from '../actionGovernance/approval';
 import { ASK_USER_QUESTION_TOOL_NAME } from './hitl/askUserQuestionTool';
@@ -3008,7 +3009,7 @@ export async function initializeAgent(
     if (discovery.deferred) {
       appendAdditionalInstructions(
         agent,
-        'Use available tools directly. When a LEAF tool you need is not available, use tool_search with English search terms to discover it. Ordinary conversation needs no tools. Discovery does not execute an action or grant permission.',
+        'Use available LEAF service tools directly. When a LEAF service tool you need is not available, use tool_search with English search terms to discover it. Saved Agent colleagues are reached through the built-in internal messaging context, not through LEAF service tools. Ordinary conversation needs no tools. Discovery does not execute an action or grant permission.',
       );
     }
   }
@@ -3387,9 +3388,39 @@ export async function initializeAgent(
     isInitialAgent &&
     typeof res?.locals?.agentCommunicationSend === 'function'
   ) {
+    const communicationContext = res.locals.agentCommunicationContext;
+    let role: AgentCommunicationContext['role'];
+    if (communicationContext?.role === 'Master Agent') {
+      role = 'Master Agent';
+    } else if (communicationContext?.role === 'Special Agent') {
+      role = 'Special Agent';
+    } else {
+      role = res.locals.leafMasterConversation === true ? 'Master Agent' : 'Special Agent';
+    }
+    const colleagues: AgentCommunicationContext['colleagues'] = [];
+    const rawColleagues: unknown[] = Array.isArray(communicationContext?.colleagues)
+      ? communicationContext.colleagues
+      : [];
+    for (const colleague of rawColleagues) {
+      if (colleague == null || typeof colleague !== 'object') continue;
+      const candidate = colleague as { name?: unknown; role?: unknown };
+      if (
+        typeof candidate.name !== 'string' ||
+        (candidate.role !== 'Master Agent' && candidate.role !== 'Special Agent')
+      ) {
+        continue;
+      }
+      colleagues.push({ name: candidate.name, role: candidate.role });
+    }
     appendAdditionalInstructions(
       agent,
-      `Your saved Agent name is ${JSON.stringify(agent.name)}. ${agentCommunicationInstructions}`,
+      buildAgentCommunicationInstructions(agent.name ?? 'Agent', {
+        role,
+        ...(typeof communicationContext?.userName === 'string'
+          ? { userName: communicationContext.userName }
+          : {}),
+        colleagues,
+      }),
     );
   }
 

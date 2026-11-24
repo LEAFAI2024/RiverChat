@@ -6,10 +6,12 @@ export {
 export { createDirectMessageHandler } from './social/dm';
 export {
   agentCommunicationInstructions,
+  buildAgentCommunicationInstructions,
   createAgentCommunicationStreamFilter,
   dispatchAgentCommunication,
   getConversationAgentResponse,
 } from './social/communication';
+export type { AgentCommunicationContext } from './social/communication';
 export * from './app';
 export * from './acl/accessControlService';
 export * from './acl/insightsPermissions';

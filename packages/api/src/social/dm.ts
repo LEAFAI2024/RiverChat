@@ -1,9 +1,18 @@
 import { createHash } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
+import type { AgentCommunicationContext } from './communication';
 import { createOpenIMAgentChatSendPort, resolveOpenIMAgentSenderId } from './openIMAgentSend';
 import { isDirectSendNotSentError } from './directDelivery';
 
-type DirectMessageRequest = Request & { user: { id: string; provider?: string } };
+type DirectMessageRequest = Request & {
+  user: {
+    id: string;
+    provider?: string;
+    name?: string;
+    role?: string;
+    idOnTheSource?: string;
+  };
+};
 
 function hasDirectPrincipal(req: Request): req is DirectMessageRequest {
   return (
@@ -267,6 +276,11 @@ export function parseDirectMessage(text: unknown):
 export function createDirectMessageHandler(deps: {
   enabled: boolean;
   tenantId: string | undefined;
+  getAccessibleAgentIds: (req: DirectMessageRequest) => Promise<string[] | null>;
+  listAgents: (
+    accessibleAgentIds: string[] | null,
+  ) => Promise<Array<{ id?: string; name?: string; tenantId?: string | null }>>;
+  logCommunicationContextUnavailable?: () => void;
   findAgentsByName: SendDependencies['findAgentsByName'];
   getAgentTenantId: SendDependencies['getAgentTenantId'];
   authorize: (
@@ -328,6 +342,38 @@ export function createDirectMessageHandler(deps: {
         authorizeAgentResource: (id, permission) => deps.authorize(req, id, permission),
         send: (message) => deps.send(req, message),
       });
+      const currentMasterAgentId = res.locals.leafMasterAgentId;
+      const communicationContext: AgentCommunicationContext = {
+        role: currentSenderId === currentMasterAgentId ? 'Master Agent' : 'Special Agent',
+        ...(typeof req.user.name === 'string' && req.user.name.trim() !== ''
+          ? { userName: req.user.name.trim() }
+          : {}),
+        colleagues: [],
+      };
+      res.locals.agentCommunicationContext = communicationContext;
+      try {
+        const accessibleAgentIds = await deps.getAccessibleAgentIds(req);
+        const agentRecords = await deps.listAgents(accessibleAgentIds);
+        const nameCounts = new Map<string, number>();
+        const tenantAgentRecords = agentRecords.flatMap((agent) => {
+          const name = agent.name?.trim();
+          if (typeof agent.id !== 'string' || !name || agent.tenantId !== deps.tenantId) {
+            return [];
+          }
+          const nameKey = name.toLocaleLowerCase('en-US');
+          nameCounts.set(nameKey, (nameCounts.get(nameKey) ?? 0) + 1);
+          return [{ id: agent.id, name, nameKey }];
+        });
+        communicationContext.colleagues = tenantAgentRecords
+          .filter((agent) => agent.id !== currentSenderId && nameCounts.get(agent.nameKey) === 1)
+          .map(({ id, name }) => ({
+            name,
+            role:
+              id === currentMasterAgentId ? ('Master Agent' as const) : ('Special Agent' as const),
+          }));
+      } catch {
+        deps.logCommunicationContextUnavailable?.();
+      }
     }
     // Incoming Agent text is content, even when it starts with the direct-send keyword.
     if ('_isSocialAgentTrigger' in req && req._isSocialAgentTrigger === true) {

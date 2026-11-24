@@ -1,5 +1,5 @@
 import {
-  agentCommunicationInstructions,
+  buildAgentCommunicationInstructions,
   createAgentCommunicationStreamFilter,
   dispatchAgentCommunication,
   getConversationAgentResponse,
@@ -62,9 +62,19 @@ it('shows only the natural message body in the conversation while preserving the
     content: [{ type: 'text', text: '24 + 19 = 43' }],
   });
 
-  expect(agentCommunicationInstructions).toContain('AI colleagues');
-  expect(agentCommunicationInstructions).toContain('compose a natural message');
-  expect(agentCommunicationInstructions).toContain('RiverChat removes the marker');
+  const instructions = buildAgentCommunicationInstructions('Master Agent', {
+    role: 'Master Agent',
+    userName: 'Lin',
+    colleagues: [{ name: 'Staff Agent', role: 'Special Agent' }],
+  });
+  expect(instructions).toContain('the Master Agent in this team');
+  expect(instructions).toContain('"Lin"');
+  expect(instructions).toContain('"Staff Agent" (Special Agent)');
+  expect(instructions).toContain('ordinary requests');
+  expect(instructions).toContain('built-in part of your work');
+  expect(instructions).toContain('not to find or contact Agent colleagues');
+  expect(instructions).toContain('“Lin asked me to check how this is going”');
+  expect(instructions).toContain('RiverChat hides that route');
   expect(rawResponse.content[0].text).toBe('#DM @Staff Agent: 24 + 19 = 43');
 });
 
