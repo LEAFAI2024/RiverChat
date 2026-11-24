@@ -47,6 +47,22 @@ export type SessionPorts = {
   flushDiagnostics?: (sessionId: string) => Promise<void>;
 };
 
+const cleanupStageCodes = new Set([
+  'VOICE_JOURNAL_FLUSH_INCOMPLETE',
+  'VOICE_JOURNAL_FLUSH_TIMEOUT',
+  'VOICE_SERVER_CLEANUP_TIMEOUT',
+  'VOICE_CLOSE_RESPONSE_INVALID',
+  'VOICE_NATIVE_CLEANUP_TIMEOUT',
+  'VOICE_MEDIA_CLEANUP_TIMEOUT',
+]);
+const cleanupStages = new Set([
+  'native.stop',
+  'media.dispose',
+  'media.final_dispose',
+  'journal.flush',
+  'server.close',
+]);
+
 function withTimeout<T>(operation: () => Promise<T>, timeoutMs: number, code: string) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<T>((_resolve, reject) => {
@@ -121,21 +137,32 @@ export function createVoiceSession(
       }
     }
   };
-  const stage = async <T>(name: string, operation: () => Promise<T>): Promise<T> => {
+  const stage = async <T>(
+    name: string,
+    operation: () => Promise<T>,
+    persist = true,
+  ): Promise<T> => {
     const began = performance.now();
-    record(`${name}.start`);
+    record(`${name}.start`, {}, persist);
     try {
       const value = await operation();
-      record(`${name}.complete`, { duration_ms: performance.now() - began });
+      record(`${name}.complete`, { duration_ms: performance.now() - began }, persist);
       return value;
     } catch (error) {
-      record(`${name}.failed`, {
-        duration_ms: performance.now() - began,
-        error_code:
-          error instanceof Error && /^VOICE_[A-Z0-9_]{1,74}$/.test(error.message)
-            ? error.message
-            : 'VOICE_UNCLASSIFIED_ERROR',
-      });
+      record(
+        `${name}.failed`,
+        {
+          duration_ms: performance.now() - began,
+          error_code:
+            error instanceof Error &&
+            (cleanupStages.has(name)
+              ? cleanupStageCodes.has(error.message)
+              : /^VOICE_[A-Z0-9_]{1,74}$/.test(error.message))
+              ? error.message
+              : 'VOICE_UNCLASSIFIED_ERROR',
+        },
+        persist,
+      );
       throw error;
     }
   };
@@ -195,7 +222,7 @@ export function createVoiceSession(
       : undefined;
     const earlyServerWork =
       ports.closeServerConcurrently && admission
-        ? Promise.allSettled([stage('server.close', closeServerOnce)])
+        ? Promise.allSettled([stage('server.close', closeServerOnce, false)])
         : undefined;
     const [native] = await Promise.allSettled([nativeWork]);
     const [media] = mediaWork
@@ -206,10 +233,13 @@ export function createVoiceSession(
     const startup = pendingStart ? await Promise.allSettled([waitForStarting(pendingStart)]) : [];
     const finalMedia = await Promise.allSettled([stage('media.final_dispose', disposeMedia)]);
     mediaReleased = media.status === 'fulfilled' && finalMedia[0].status === 'fulfilled';
-    record('journal.flush_start');
-    const diagnostics = await Promise.allSettled([flushDiagnostics()]);
+    const diagnostics = await Promise.allSettled([stage('journal.flush', flushDiagnostics, false)]);
     if (earlyServerWork) await earlyServerWork;
-    const server = await Promise.allSettled([closeServerOnce()]);
+    const server = await Promise.allSettled([
+      !admission || serverClosed
+        ? Promise.resolve()
+        : stage('server.close', closeServerOnce, false),
+    ]);
     resourcesReleased =
       native.status === 'fulfilled' &&
       mediaReleased &&

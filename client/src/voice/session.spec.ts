@@ -36,6 +36,78 @@ function setup() {
   return { ports, session: createVoiceSession(context, ports, 1000) };
 }
 
+it.each([
+  ['journal', 'journal.flush.failed', 'private journal detail'],
+  ['server', 'server.close.failed', 'VOICE_PRIVATE_SECRET'],
+  ['native', 'native.stop.failed', 'VOICE_PRIVATE_SECRET'],
+  ['media', 'media.dispose.failed', 'VOICE_PRIVATE_SECRET'],
+])(
+  'records a sanitized %s close-stage failure without adding it to the journal',
+  async (kind, event, detail) => {
+    const { ports } = setup();
+    const persisted: VoiceSessionEvent[] = [];
+    const session = createVoiceSession(context, ports, 1000, (entry) => persisted.push(entry));
+    const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+    try {
+      await session.start();
+      if (kind === 'journal')
+        ports.flushDiagnostics = jest.fn().mockRejectedValue(new Error(detail));
+      else if (kind === 'server') ports.close = jest.fn().mockRejectedValue(new Error(detail));
+      else if (kind === 'native') ports.stopNative = jest.fn().mockRejectedValue(new Error(detail));
+      else ports.disposeMedia = jest.fn().mockRejectedValue(new Error(detail));
+      await expect(session.close()).rejects.toThrow('VOICE_SESSION_CLEANUP_FAILED');
+      const output = info.mock.calls
+        .filter(([label]) => label === '[NaturalVoice] Session event')
+        .map(([, payload]) => JSON.parse(String(payload)) as VoiceSessionEvent);
+      expect(output).toContainEqual(
+        expect.objectContaining({ event, error_code: 'VOICE_UNCLASSIFIED_ERROR' }),
+      );
+      if (kind === 'journal' || kind === 'server')
+        expect(persisted.some((entry) => entry.event === event)).toBe(false);
+      expect(JSON.stringify(persisted)).not.toContain(detail);
+      expect(JSON.stringify(output)).not.toContain(detail);
+    } finally {
+      info.mockRestore();
+    }
+  },
+);
+
+it('does not report server close when admission was never created', async () => {
+  const { ports } = setup();
+  ports.create = jest.fn().mockRejectedValue(new Error('create failed'));
+  const session = createVoiceSession(context, ports, 1000);
+  const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+  try {
+    await expect(session.start()).rejects.toThrow('create failed');
+    const output = info.mock.calls
+      .filter(([label]) => label === '[NaturalVoice] Session event')
+      .map(([, payload]) => JSON.parse(String(payload)) as VoiceSessionEvent);
+    expect(output.some((entry) => entry.event === 'server.close.complete')).toBe(false);
+    expect(ports.close).not.toHaveBeenCalled();
+  } finally {
+    info.mockRestore();
+  }
+});
+
+it('records one server close completion for a successful concurrent close', async () => {
+  const { ports } = setup();
+  ports.closeServerConcurrently = true;
+  const session = createVoiceSession(context, ports, 1000);
+  const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+  try {
+    await session.start();
+    await session.close();
+    const output = info.mock.calls
+      .filter(([label]) => label === '[NaturalVoice] Session event')
+      .map(([, payload]) => JSON.parse(String(payload)) as VoiceSessionEvent);
+    expect(output.filter((entry) => entry.event === 'server.close.complete')).toHaveLength(1);
+    expect(output.filter((entry) => entry.event === 'journal.flush.complete')).toHaveLength(1);
+    expect(ports.close).toHaveBeenCalledTimes(1);
+  } finally {
+    info.mockRestore();
+  }
+});
+
 describe('concurrent admission close', () => {
   it('starts native stop and media teardown before closing the server while both remain blocked', async () => {
     const { session, ports } = setup();
