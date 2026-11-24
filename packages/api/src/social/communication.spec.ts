@@ -51,6 +51,17 @@ it.each([
   expect(log).toHaveBeenCalledWith({ channelBound: false, terminal, toolCallPresent: false });
 });
 
+it('does not interrupt a social terminal response if diagnostic logging fails', () => {
+  expect(() =>
+    logSocialCommunicationTerminal(
+      { isSocialAgentTrigger: true, response: { text: 'private' }, unfinished: false },
+      () => {
+        throw new Error('diagnostic failure');
+      },
+    ),
+  ).not.toThrow();
+});
+
 it.each([
   ['agent_master', 'Staff Agent', 'agent_staff', '請看一下今天的工作進展。'],
   ['agent_staff', 'Master Agent', 'agent_master', '今天的工作已經整理好了。'],

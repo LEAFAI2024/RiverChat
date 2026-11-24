@@ -156,6 +156,20 @@ it('reports a replay turn without claiming a send channel was bound', async () =
     expect.objectContaining({ freshTurn: false, channelBound: false }),
   );
 });
+it('continues an incoming Agent turn when diagnostic logging fails', async () => {
+  const s = setup();
+  s.logSocialCommunicationBinding.mockImplementation(() => {
+    throw new Error('diagnostic failure');
+  });
+  await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .set('x-test-social', '1')
+    .send({ ...body, text: 'Please check this.' })
+    .expect(204);
+  expect(s.initializeModel).toHaveBeenCalledTimes(1);
+  expect(s.initializeModel.mock.calls[0][1].locals.agentCommunicationSend).toBeInstanceOf(Function);
+});
 it('binds an incoming continuation using its server-assigned user message ID', async () => {
   const s = setup();
   await request(s.app)

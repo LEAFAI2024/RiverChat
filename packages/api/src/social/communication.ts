@@ -181,19 +181,23 @@ export function logSocialCommunicationTerminal(
   const text = getTerminalResponseText(input.response);
   const output = text === undefined ? undefined : parseAgentCommunicationOutput(text);
   const content = (input.response as { content?: unknown } | null)?.content;
-  log({
-    channelBound:
-      typeof input.locals?.agentCommunicationSend === 'function' &&
-      typeof input.locals?.agentCommunicationSenderId === 'string',
-    terminal: input.unfinished ? 'unfinished' : (output?.kind ?? 'missing'),
-    toolCallPresent:
-      Array.isArray(content) &&
-      content.some((part: unknown) =>
-        part != null && typeof part === 'object'
-          ? (part as { type?: unknown }).type === 'tool_call'
-          : false,
-      ),
-  });
+  try {
+    log({
+      channelBound:
+        typeof input.locals?.agentCommunicationSend === 'function' &&
+        typeof input.locals?.agentCommunicationSenderId === 'string',
+      terminal: input.unfinished ? 'unfinished' : (output?.kind ?? 'missing'),
+      toolCallPresent:
+        Array.isArray(content) &&
+        content.some((part: unknown) =>
+          part != null && typeof part === 'object'
+            ? (part as { type?: unknown }).type === 'tool_call'
+            : false,
+        ),
+    });
+  } catch {
+    // Diagnostics must not prevent the terminal response or its delivery.
+  }
 }
 
 /** Replaces the model's structured output with its natural body in the saved transcript. */
