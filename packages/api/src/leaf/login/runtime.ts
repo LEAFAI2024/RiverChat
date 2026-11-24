@@ -30,6 +30,7 @@ import type {
   SystemCapability,
   IRole,
   PersonalContactSourceImageData,
+  TenantLeafDirectoryPage,
 } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { Request, RequestHandler, Response } from 'express';
@@ -334,7 +335,8 @@ function reportFailureSafely(reportFailure: (code: string) => void, code: string
   }
 }
 export interface LeafRuntimeOptions
-  extends LeafFeatureDependencies,
+  extends
+    LeafFeatureDependencies,
     Pick<
       LeafHttpOptions,
       | 'requireAuth'
@@ -378,6 +380,12 @@ export interface LeafRuntimeOptions
   ) => Promise<string | undefined>;
   canUseOpenAIModel?: (request: Request, model: string) => Promise<boolean>;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
+  listTenantLeafDirectoryAccounts?: (input: {
+    tenantId: string;
+    afterRiverUserId: string | null;
+    limit: number;
+    search: string;
+  }) => Promise<TenantLeafDirectoryPage>;
   findRolesByNames?: (names: string[], fields?: string | string[]) => Promise<IRole[]>;
   runAsSystem: <T>(operation: () => Promise<T>) => Promise<T>;
   tenantStorage: LeafTenantContextStorage;
@@ -429,6 +437,11 @@ type SocialPinnedChatSelection = {
 export function createLeafRuntime(options: LeafRuntimeOptions): {
   resolveSocialGroupScope: ReturnType<typeof createSocialGroupScopeResolver<Request>>;
   verifySocialSourceConversation: ReturnType<typeof createSocialSourceConversationCheck<Request>>;
+  verifySocialRoomInvitees: (
+    request: Request,
+    groupId: string,
+    riverUserIds: string[],
+  ) => Promise<boolean>;
   resolveSocialPinnedChat: (
     request: Request,
     input: SocialPinnedChatSelection,
@@ -457,6 +470,15 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   readMasterAgentSetting: () => Promise<string | null>;
   saveMasterAgentSetting: (agentId: string) => Promise<void>;
   matchesMasterAgentTenant: (tenantId: unknown) => boolean;
+  socialRoomRevocationQueue?: Pick<
+    LeafFoundation,
+    | 'claimSocialRoomRevocations'
+    | 'hasActiveSocialGroupMembership'
+    | 'withSocialGroupMembershipLock'
+    | 'continueSocialRoomRevocation'
+    | 'retrySocialRoomRevocation'
+    | 'completeSocialRoomRevocation'
+  >;
   agentAdminDeploymentTenant: () => string | null;
   whatsappCompanyLineAdminRouter: Router;
   loginAdminRouter: Router;
@@ -552,6 +574,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     return {
       resolveSocialGroupScope: async () => null,
       verifySocialSourceConversation: async () => false,
+      verifySocialRoomInvitees: async () => false,
       resolveSocialPinnedChat: async () => null,
       verifySocialPinnedChat: async () => false,
       withSocialRecipientSession: async () => {
@@ -1401,6 +1424,90 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     listProjects: (scopeTenantId) => leafProjectDirectory.listProjects(scopeTenantId),
     canAccessProject: rcAuthorization.canAccessProject,
   });
+  const verifySocialRoomInvitees = async (
+    request: Request,
+    groupId: string,
+    riverUserIds: string[],
+  ): Promise<boolean> => {
+    if (
+      !Array.isArray(riverUserIds) ||
+      riverUserIds.length > 50 ||
+      riverUserIds.some((id) => typeof id !== 'string' || !/^[a-f\d]{24}$/i.test(id))
+    )
+      return false;
+    const owner = await resolveSocialGroupScope(request, groupId);
+    if (!owner) return false;
+    const initialUsers = await Promise.all(riverUserIds.map((id) => options.findNativeUser(id)));
+    const candidates = initialUsers.map((user, index) => ({
+      user,
+      riverUserId: riverUserIds[index],
+    }));
+    if (
+      candidates.some(({ user, riverUserId }) => {
+        const nativeId = user?._id?.toString().toLowerCase();
+        const leafUserId = user?.idOnTheSource;
+        return (
+          !user ||
+          nativeId !== riverUserId.toLowerCase() ||
+          user.provider !== 'leaf' ||
+          typeof leafUserId !== 'string' ||
+          !leafUserId.trim() ||
+          leafUserId.trim() !== leafUserId ||
+          (typeof user.tenantId === 'string' &&
+            user.tenantId.length > 0 &&
+            user.tenantId !== owner.scope.tenantId)
+        );
+      })
+    )
+      return false;
+    const access = await Promise.all(
+      candidates.map(async ({ user, riverUserId }) => {
+        const leafUserId = user?.idOnTheSource;
+        if (!user || !leafUserId) return false;
+        try {
+          return await foundation.verifyUserGroupAccess(
+            {
+              tenantId: owner.scope.tenantId,
+              userId: riverUserId,
+              leafUserId,
+            },
+            groupId,
+            { moduleCode: 'MODULE__PMS', capability: 'read' },
+          );
+        } catch (error) {
+          if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS')
+            return false;
+          throw error;
+        }
+      }),
+    );
+    if (access.some((allowed) => !allowed)) return false;
+    const [latestOwner, latestUsers] = await Promise.all([
+      resolveSocialGroupScope(request, groupId),
+      Promise.all(riverUserIds.map((id) => options.findNativeUser(id))),
+    ]);
+    if (
+      !latestOwner ||
+      latestOwner.userId !== owner.userId ||
+      latestOwner.sessionId !== owner.sessionId ||
+      latestOwner.scope.tenantId !== owner.scope.tenantId ||
+      latestOwner.scope.groupId !== groupId
+    )
+      return false;
+    return latestUsers.every((user, index) => {
+      const initial = candidates[index].user;
+      return (
+        !!user &&
+        !!initial &&
+        user.provider === 'leaf' &&
+        user._id.toString().toLowerCase() === riverUserIds[index].toLowerCase() &&
+        user.idOnTheSource === initial.idOnTheSource &&
+        (typeof user.tenantId !== 'string' ||
+          user.tenantId.length === 0 ||
+          user.tenantId === owner.scope.tenantId)
+      );
+    });
+  };
   const verifySocialSourceConversation = createSocialSourceConversationCheck<Request>({
     resolveGroup: resolveSocialGroupScope,
     context: socialContext,
@@ -2613,8 +2720,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             await ready;
             getWorkSessionId(groupId);
             const scope = res.locals.leafScope as
-              | { type?: unknown; groupIds?: unknown }
-              | undefined;
+              { type?: unknown; groupIds?: unknown } | undefined;
             requireFilexConversationGroup(scope, groupId);
           };
           const dependencies: FilexDependencies = {
@@ -3508,6 +3614,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     router,
     resolveSocialGroupScope,
     verifySocialSourceConversation,
+    verifySocialRoomInvitees,
     resolveSocialPinnedChat: async (request, input) => {
       await ready;
       const sessionId = getLeafRequestSessionId(request);
@@ -3538,6 +3645,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     },
     matchesMasterAgentTenant: (tenantId) =>
       matchesMasterTenant(required('LEAF_TENANT_ID'), tenantId),
+    socialRoomRevocationQueue: foundation,
     agentAdminDeploymentTenant: () => required('LEAF_TENANT_ID'),
     voiceAdminRouter: createVoiceAdminRouter({
       ready: voiceReadiness.ensure,

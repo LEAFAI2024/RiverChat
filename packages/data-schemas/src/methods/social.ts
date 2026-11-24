@@ -25,8 +25,7 @@ export type SocialHubAddressRecord = {
 };
 
 export type SocialHubAddressReservation =
-  | { status: 'created' | 'existing'; record: SocialHubAddressRecord }
-  | { status: 'conflict' };
+  { status: 'created' | 'existing'; record: SocialHubAddressRecord } | { status: 'conflict' };
 
 export type SocialIdentityRecord = {
   userId: string;
@@ -69,6 +68,12 @@ export type SocialRoomMemberRecord = {
   };
 };
 
+export type SocialRoomMemberScopeRecord = {
+  member: SocialRoomMemberRecord;
+  openIMGroupId: string;
+  roomState: 'provisioning' | 'active';
+};
+
 type SocialMemberSyncInput = {
   roomId: string;
   userId: string;
@@ -80,16 +85,13 @@ type SocialMemberSyncInput = {
 };
 
 export type SocialIdentityReservation =
-  | { status: 'created' | 'existing'; identity: SocialIdentityRecord }
-  | { status: 'conflict' };
+  { status: 'created' | 'existing'; identity: SocialIdentityRecord } | { status: 'conflict' };
 
 export type SocialRoomReservation =
-  | { status: 'created' | 'existing'; room: SocialRoomRecord }
-  | { status: 'conflict' };
+  { status: 'created' | 'existing'; room: SocialRoomRecord } | { status: 'conflict' };
 
 export type SocialTransitionResult<T> =
-  | { status: 'updated' | 'already_applied'; record: T }
-  | { status: 'not_found' | 'conflict' };
+  { status: 'updated' | 'already_applied'; record: T } | { status: 'not_found' | 'conflict' };
 
 export type SocialMemberCreateResult =
   | { status: 'created' | 'existing'; member: SocialRoomMemberRecord }
@@ -102,6 +104,8 @@ export type SocialMemberRemovalResult = 'removed' | 'already_removed' | 'not_fou
 export type SocialPendingRoom = {
   roomId: string;
   createdBy: string;
+  idempotencyKey?: string;
+  title?: string;
   openIMGroupId?: string;
   scope?: SocialRoomScope;
   scopeRevision?: number;
@@ -197,6 +201,13 @@ export interface SocialMethods {
     scope: SocialRoomScope;
     scopeRevision: number;
   }): Promise<'started' | 'pending' | 'already_active' | 'conflict'>;
+  /** Disables an unfinished room after its creator's project membership was revoked. */
+  disableRevokedProvisioningSocialRoom(input: {
+    roomId: string;
+    createdBy: string;
+    tenantId: string;
+    groupId: string;
+  }): Promise<'disabled' | 'already_disabled' | 'conflict'>;
   activateScopedSocialRoom(input: {
     roomId: string;
     createdBy: string;
@@ -219,11 +230,27 @@ export interface SocialMethods {
     userId: string;
     joinedAt: Date;
   }): Promise<SocialTransitionResult<SocialRoomMemberRecord>>;
+  /** Reopens a removed project-scoped member after the host revalidates current access. */
+  reinviteSocialRoomMember(input: {
+    roomId: string;
+    userId: string;
+    tenantId: string;
+    openIMUserId: string;
+    at: Date;
+  }): Promise<SocialTransitionResult<SocialRoomMemberRecord>>;
   listSocialRoomMembers(input: {
     roomId: string;
     limit: number;
     cursor?: string;
   }): Promise<{ members: SocialRoomMemberRecord[]; nextCursor: string | null }>;
+  /** Storage only; lists one user's members in active/provisioning LEAF rooms for revocation. */
+  listSocialRoomMemberScopes(input: {
+    tenantId: string;
+    groupId: string;
+    userId: string;
+    limit: number;
+    cursor?: string;
+  }): Promise<{ members: SocialRoomMemberScopeRecord[]; nextCursor: string | null }>;
   removeSocialRoomMember(input: {
     roomId: string;
     userId: string;
@@ -242,10 +269,18 @@ export interface SocialMethods {
   beginSocialRoomMemberSync(
     input: SocialMemberSyncInput,
   ): Promise<'started' | 'conflict_or_missing'>;
+  /** Converts an in-flight invited→active marker to invited→removed after verified revocation. */
+  supersedeSocialRoomMemberInviteForRevocation(
+    input: SocialMemberSyncInput,
+  ): Promise<'started' | 'conflict_or_missing'>;
   /** Caller must verify current authority and the remote result; storage cannot prove either. */
   completeSocialRoomMemberSync(
     input: SocialMemberSyncInput,
   ): Promise<'updated' | 'conflict_or_missing'>;
+  /** Clears only the exact admission marker when the caller knows no remote request was sent. */
+  abortSocialRoomMemberSync(
+    input: SocialMemberSyncInput,
+  ): Promise<'aborted' | 'conflict_or_missing'>;
   /** Storage only; host must authorize access to the selected room. */
   listPendingSocialRoomMemberSync(input: {
     roomId: string;
@@ -812,6 +847,8 @@ export function createSocialMethods(
         const {
           roomId,
           createdBy,
+          idempotencyKey,
+          title,
           openIMGroupId,
           scope,
           scopeRevision,
@@ -820,6 +857,8 @@ export function createSocialMethods(
         return {
           roomId,
           createdBy,
+          ...(idempotencyKey ? { idempotencyKey } : {}),
+          ...(title ? { title } : {}),
           scopeStatus,
           ...(openIMGroupId ? { openIMGroupId } : {}),
           ...(scope ? { scope } : {}),
@@ -971,6 +1010,45 @@ export function createSocialMethods(
     return { status: 'conflict' };
   }
 
+  async function disableRevokedProvisioningSocialRoom(input: {
+    roomId: string;
+    createdBy: string;
+    tenantId: string;
+    groupId: string;
+  }): Promise<'disabled' | 'already_disabled' | 'conflict'> {
+    const validText = (value: unknown) =>
+      typeof value === 'string' && value.length > 0 && value.trim() === value;
+    if (
+      !validText(input.roomId) ||
+      !validText(input.createdBy) ||
+      !validText(input.tenantId) ||
+      !validText(input.groupId)
+    ) {
+      throw new Error('INVALID_SOCIAL_ROOM_REVOCATION');
+    }
+    const filter = {
+      roomId: input.roomId,
+      createdBy: input.createdBy,
+      state: 'provisioning',
+      'scope.kind': 'leaf_group',
+      'scope.tenantId': input.tenantId,
+      'scope.groupId': input.groupId,
+    };
+    const result = await roomModel()
+      .updateOne(filter, {
+        $set: { state: 'disabled' },
+        $unset: { groupProvisioningStartedAt: 1 },
+      })
+      .exec();
+    if (result.modifiedCount === 1) return 'disabled';
+    const existing = await roomModel()
+      .findOne({ ...filter, state: 'disabled' })
+      .select({ _id: 1 })
+      .lean()
+      .exec();
+    return existing ? 'already_disabled' : 'conflict';
+  }
+
   async function createSocialRoomMember(input: {
     roomId: string;
     userId: string;
@@ -1057,6 +1135,100 @@ export function createSocialMethods(
     };
   }
 
+  async function listSocialRoomMemberScopes(input: {
+    tenantId: string;
+    groupId: string;
+    userId: string;
+    limit: number;
+    cursor?: string;
+  }): Promise<{ members: SocialRoomMemberScopeRecord[]; nextCursor: string | null }> {
+    const validText = (value: unknown) =>
+      typeof value === 'string' && value.length > 0 && value.trim() === value;
+    const context = currentTenantScope();
+    if (
+      !validText(input.tenantId) ||
+      !validText(input.groupId) ||
+      !validText(input.userId) ||
+      !Number.isSafeInteger(input.limit) ||
+      input.limit < 1 ||
+      input.limit > 100 ||
+      (input.cursor !== undefined && !validText(input.cursor))
+    ) {
+      throw new Error('INVALID_SOCIAL_ROOM_MEMBER_SCOPE_QUERY');
+    }
+    if (
+      context.kind !== 'system' &&
+      (context.kind !== 'scoped' || context.tenantId !== input.tenantId)
+    ) {
+      throw new Error('SOCIAL_ROOM_MEMBER_SCOPE_REQUIRED');
+    }
+    const rows = await memberModel()
+      .find({
+        userId: input.userId,
+        state: { $in: ['active', 'invited', 'removed'] },
+        ...(input.cursor ? { roomId: { $gt: input.cursor } } : {}),
+      })
+      .sort({ roomId: 1 })
+      .limit(input.limit + 1)
+      .exec();
+    const page = rows.slice(0, input.limit);
+    const rooms = await roomModel()
+      .find({
+        roomId: { $in: page.map((member) => member.roomId) },
+        state: { $in: ['active', 'provisioning'] },
+        'scope.kind': 'leaf_group',
+        'scope.tenantId': input.tenantId,
+        'scope.groupId': input.groupId,
+        openIMGroupId: { $type: 'string', $ne: '' },
+      })
+      .select({
+        roomId: 1,
+        openIMGroupId: 1,
+        state: 1,
+        createdBy: 1,
+        idempotencyKey: 1,
+        scope: 1,
+        scopeRevision: 1,
+      })
+      .exec();
+    const groups = new Map<
+      string,
+      { openIMGroupId: string; roomState: 'provisioning' | 'active' }
+    >();
+    for (const room of rooms) {
+      try {
+        const record = toRoomRecord(room);
+        if (
+          (record.state === 'active' || record.state === 'provisioning') &&
+          record.scope?.kind === 'leaf_group' &&
+          record.scope.tenantId === input.tenantId &&
+          record.scope.groupId === input.groupId &&
+          record.openIMGroupId
+        ) {
+          groups.set(record.roomId, {
+            openIMGroupId: record.openIMGroupId,
+            roomState: record.state,
+          });
+        }
+      } catch {
+        // A malformed persisted room never grants the revocation worker authority to mutate it.
+      }
+    }
+    const members = page.flatMap((row) => {
+      const room = groups.get(row.roomId);
+      const member = toMemberRecord(row);
+      if (!room || (member.tenantId !== undefined && member.tenantId !== input.tenantId)) {
+        return [];
+      }
+      return [{ member, ...room }];
+    });
+    return {
+      members,
+      nextCursor:
+        rows.length > input.limit && page.length > 0 ? page[page.length - 1].roomId : null,
+    };
+  }
+
   async function activateSocialRoomMember(input: {
     roomId: string;
     userId: string;
@@ -1110,6 +1282,62 @@ export function createSocialMethods(
     return existing.state === 'active'
       ? { status: 'already_applied', record: toMemberRecord(existing) }
       : { status: 'conflict' };
+  }
+
+  async function reinviteSocialRoomMember(input: {
+    roomId: string;
+    userId: string;
+    tenantId: string;
+    openIMUserId: string;
+    at: Date;
+  }): Promise<SocialTransitionResult<SocialRoomMemberRecord>> {
+    const validText = (value: unknown) =>
+      typeof value === 'string' && value.length > 0 && value.trim() === value;
+    if (
+      !validText(input.roomId) ||
+      !validText(input.userId) ||
+      !validText(input.tenantId) ||
+      !validText(input.openIMUserId) ||
+      !(input.at instanceof Date) ||
+      !Number.isFinite(input.at.getTime())
+    ) {
+      throw new Error('INVALID_SOCIAL_MEMBER_REINVITE');
+    }
+    const room = await getSocialRoom(input.roomId);
+    if (
+      !room ||
+      room.state !== 'active' ||
+      room.scope?.kind !== 'leaf_group' ||
+      room.scope.tenantId !== input.tenantId ||
+      !room.openIMGroupId
+    ) {
+      return { status: 'conflict' };
+    }
+    const updated = await memberModel()
+      .findOneAndUpdate(
+        {
+          roomId: input.roomId,
+          userId: input.userId,
+          tenantId: input.tenantId,
+          openIMUserId: input.openIMUserId,
+          role: 'member',
+          state: 'removed',
+          generation: { $type: 'number' },
+          sync: { $exists: false },
+        },
+        {
+          $set: { state: 'invited' },
+          $unset: { joinedAt: 1, removedAt: 1 },
+          $inc: { generation: 1 },
+        },
+        { new: true },
+      )
+      .exec();
+    if (updated) return { status: 'updated', record: toMemberRecord(updated) };
+    const current = await memberModel()
+      .findOne({ roomId: input.roomId, userId: input.userId })
+      .exec();
+    return current ? { status: 'conflict' } : { status: 'not_found' };
   }
 
   async function removeSocialRoomMember(input: {
@@ -1230,7 +1458,7 @@ export function createSocialMethods(
         {
           roomId: input.roomId,
           userId: input.userId,
-          role: { $ne: 'owner' },
+          ...(input.to === 'active' ? { role: { $ne: 'owner' } } : {}),
           state: input.from,
           generation: input.expectedGeneration,
           sync: { $exists: false },
@@ -1241,6 +1469,41 @@ export function createSocialMethods(
               operationId: input.operationId,
               from: input.from,
               to: input.to,
+              generation: input.expectedGeneration,
+              startedAt: input.at,
+            },
+          },
+        },
+      )
+      .setOptions({ writeConcern: { w: 'majority', j: true } })
+      .exec();
+    return result.modifiedCount === 1 ? ('started' as const) : ('conflict_or_missing' as const);
+  }
+  async function supersedeSocialRoomMemberInviteForRevocation(input: SocialMemberSyncInput) {
+    validateSync(input);
+    if (input.from !== 'invited' || input.to !== 'removed')
+      throw new Error('INVALID_SOCIAL_MEMBER_REVOCATION');
+    const room = await getSocialRoom(input.roomId);
+    if (!room || room.state !== 'active' || !room.scope || !room.openIMGroupId)
+      return 'conflict_or_missing' as const;
+    const result = await memberModel()
+      .updateOne(
+        {
+          roomId: input.roomId,
+          userId: input.userId,
+          role: 'member',
+          state: 'invited',
+          generation: input.expectedGeneration,
+          'sync.from': 'invited',
+          'sync.to': 'active',
+          'sync.generation': input.expectedGeneration,
+        },
+        {
+          $set: {
+            sync: {
+              operationId: input.operationId,
+              from: 'invited',
+              to: 'removed',
               generation: input.expectedGeneration,
               startedAt: input.at,
             },
@@ -1262,7 +1525,7 @@ export function createSocialMethods(
         {
           roomId: input.roomId,
           userId: input.userId,
-          role: { $ne: 'owner' },
+          ...(input.to === 'active' ? { role: { $ne: 'owner' } } : {}),
           state: input.from,
           generation: input.expectedGeneration,
           'sync.operationId': input.operationId,
@@ -1279,6 +1542,29 @@ export function createSocialMethods(
       .setOptions({ writeConcern: { w: 'majority', j: true } })
       .exec();
     return result.modifiedCount === 1 ? ('updated' as const) : ('conflict_or_missing' as const);
+  }
+  async function abortSocialRoomMemberSync(input: SocialMemberSyncInput) {
+    validateSync(input);
+    if (input.from !== 'invited' || input.to !== 'active')
+      throw new Error('INVALID_SOCIAL_MEMBER_SYNC_ABORT');
+    const result = await memberModel()
+      .updateOne(
+        {
+          roomId: input.roomId,
+          userId: input.userId,
+          role: { $ne: 'owner' },
+          state: 'invited',
+          generation: input.expectedGeneration,
+          'sync.operationId': input.operationId,
+          'sync.from': 'invited',
+          'sync.to': 'active',
+          'sync.generation': input.expectedGeneration,
+        },
+        { $unset: { sync: 1 } },
+      )
+      .setOptions({ writeConcern: { w: 'majority', j: true } })
+      .exec();
+    return result.modifiedCount === 1 ? ('aborted' as const) : ('conflict_or_missing' as const);
   }
   async function listPendingSocialRoomMemberSync(input: {
     roomId: string;
@@ -1332,14 +1618,19 @@ export function createSocialMethods(
     bindSocialRoomOpenIMGroup,
     activateSocialRoom,
     beginScopedGroupProvisioning,
+    disableRevokedProvisioningSocialRoom,
     activateScopedSocialRoom,
     createSocialRoomMember,
     activateSocialRoomMember,
+    reinviteSocialRoomMember,
     listSocialRoomMembers,
+    listSocialRoomMemberScopes,
     removeSocialRoomMember,
     transitionSocialRoomMember,
     beginSocialRoomMemberSync,
+    supersedeSocialRoomMemberInviteForRevocation,
     completeSocialRoomMemberSync,
+    abortSocialRoomMemberSync,
     listPendingSocialRoomMemberSync,
   };
 }

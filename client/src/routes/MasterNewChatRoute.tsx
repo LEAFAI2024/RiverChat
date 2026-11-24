@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Button, Spinner } from '@librechat/client';
 import { Constants, EModelEndpoint } from 'librechat-data-provider';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -7,6 +7,8 @@ import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { useLocalize } from '~/hooks';
 import ChatRoute from './ChatRoute';
+
+const Rooms = lazy(() => import('~/components/Social/Rooms'));
 
 function OpenSpecialAgent({ agentId }: { agentId: string }) {
   const localize = useLocalize();
@@ -41,8 +43,8 @@ function OpenSpecialAgent({ agentId }: { agentId: string }) {
           <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
             {localize('com_ui_leaf_retry')}
           </Button>
-          <Button variant="outline" onClick={() => navigate('/agents')}>
-            {localize('com_agents_marketplace')}
+          <Button variant="outline" onClick={() => navigate('/social/rooms')}>
+            {localize('com_social_rooms_back')}
           </Button>
         </div>
       </main>
@@ -85,5 +87,15 @@ export default function MasterNewChatRoute() {
     return <OpenSpecialAgent agentId={selectedAgentId} />;
   }
 
-  return <Navigate to="/agents" replace />;
+  return (
+    <Suspense
+      fallback={
+        <div className="text-text-secondary flex flex-1 items-center justify-center" role="status">
+          <Spinner className="size-5" />
+        </div>
+      }
+    >
+      <Rooms />
+    </Suspense>
+  );
 }

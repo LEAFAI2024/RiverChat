@@ -93,8 +93,26 @@ CREATE TABLE IF NOT EXISTS leaf_foundation.audits (
   tenant_id text NOT NULL, river_user_id text NOT NULL, session_hash text NOT NULL,
   event text NOT NULL, group_id text, error_code text, occurred_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+CREATE TABLE IF NOT EXISTS leaf_foundation.social_room_revocations (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  tenant_id text NOT NULL, river_user_id text NOT NULL, group_id text NOT NULL,
+  revoked_at timestamptz NOT NULL,
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','processing','complete')),
+  cursor_room_id text,
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  available_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  lease_until timestamptz,
+  last_error_code text,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  completed_at timestamptz,
+  UNIQUE (tenant_id, river_user_id, group_id, revoked_at),
+  CHECK ((status = 'complete') = (completed_at IS NOT NULL))
+);
 CREATE INDEX IF NOT EXISTS leaf_foundation_sessions_expiry ON leaf_foundation.sessions (expires_at);
 CREATE INDEX IF NOT EXISTS leaf_foundation_audit_owner ON leaf_foundation.audits (tenant_id, river_user_id, occurred_at);
+CREATE INDEX IF NOT EXISTS leaf_foundation_social_room_revocations_due
+  ON leaf_foundation.social_room_revocations (available_at, lease_until, id)
+  WHERE status <> 'complete';
 INSERT INTO leaf_foundation.migrations (version) VALUES (1) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (2) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (3) ON CONFLICT DO NOTHING;
@@ -111,4 +129,10 @@ BEGIN
 END $$;
 INSERT INTO leaf_foundation.migrations (version) VALUES (7) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (8) ON CONFLICT DO NOTHING;
+INSERT INTO leaf_foundation.migrations (version) VALUES (9) ON CONFLICT DO NOTHING;
+INSERT INTO leaf_foundation.social_room_revocations (tenant_id, river_user_id, group_id, revoked_at)
+SELECT tenant_id, river_user_id, group_id, revoked_at
+FROM leaf_foundation.memberships
+WHERE revoked_at IS NOT NULL
+ON CONFLICT (tenant_id, river_user_id, group_id, revoked_at) DO NOTHING;
 `;

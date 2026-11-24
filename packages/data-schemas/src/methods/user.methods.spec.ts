@@ -3072,6 +3072,152 @@ describe('listVerifiedLeafTenantUsers', () => {
   });
 });
 
+describe('listTenantLeafDirectoryAccounts', () => {
+  it('keyset-pages only explicit tenant LEAF accounts and marks cross-tenant source collisions', async () => {
+    const tenantId = 'tenant-directory';
+    const firstId = new mongoose.Types.ObjectId('000000000000000000000001');
+    const secondId = new mongoose.Types.ObjectId('000000000000000000000004');
+    await User.collection.insertMany([
+      {
+        _id: firstId,
+        name: 'First account',
+        email: 'first@example.test',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-shared',
+        tenantId,
+      },
+      {
+        _id: new mongoose.Types.ObjectId('000000000000000000000002'),
+        name: 'Unclaimed legacy account',
+        email: 'legacy@example.test',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-legacy',
+      },
+      {
+        _id: new mongoose.Types.ObjectId('000000000000000000000003'),
+        name: 'Other tenant account',
+        email: 'other@example.test',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-other',
+        tenantId: 'tenant-other',
+      },
+      {
+        _id: new mongoose.Types.ObjectId('000000000000000000000005'),
+        name: 'Conflicting source account',
+        email: 'conflict@example.test',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-shared',
+        tenantId: 'tenant-other',
+      },
+      {
+        _id: secondId,
+        name: 'Second account',
+        email: 'second@example.test',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-second',
+        tenantId,
+      },
+    ]);
+
+    const firstPage = await methods.listTenantLeafDirectoryAccounts({
+      tenantId,
+      afterRiverUserId: null,
+      limit: 1,
+      search: '',
+    });
+    const secondPage = await methods.listTenantLeafDirectoryAccounts({
+      tenantId,
+      afterRiverUserId: firstPage.nextRiverUserId,
+      limit: 1,
+      search: '',
+    });
+
+    expect(firstPage).toMatchObject({
+      coverage: 'partial',
+      hasMore: true,
+      nextRiverUserId: firstId.toString(),
+      items: [
+        {
+          riverUserId: firstId.toString(),
+          leafUserId: 'leaf-shared',
+          tenantId,
+          displayName: 'First account',
+          email: 'first@example.test',
+          ambiguousSource: true,
+        },
+      ],
+    });
+    expect(secondPage).toMatchObject({
+      coverage: 'complete',
+      hasMore: false,
+      nextRiverUserId: null,
+      items: [{ riverUserId: secondId.toString(), leafUserId: 'leaf-second' }],
+    });
+  });
+
+  it('rejects invalid cursors and does not enumerate an unspecified tenant', async () => {
+    await expect(
+      methods.listTenantLeafDirectoryAccounts({
+        tenantId: 'tenant-directory',
+        afterRiverUserId: 'not-an-object-id',
+        limit: 20,
+        search: '',
+      }),
+    ).rejects.toThrow('LEAF_CONTACT_DIRECTORY_QUERY_INVALID');
+    await expect(
+      methods.listTenantLeafDirectoryAccounts({
+        tenantId: '__SYSTEM__',
+        afterRiverUserId: null,
+        limit: 20,
+        search: '',
+      }),
+    ).rejects.toThrow('LEAF_CONTACT_DIRECTORY_QUERY_INVALID');
+  });
+
+  it('filters by literal name or account-email substring before keyset pagination', async () => {
+    const tenantId = 'tenant-directory-search';
+    const records = Array.from({ length: 24 }, (_, index) => ({
+      _id: new mongoose.Types.ObjectId((index + 1).toString(16).padStart(24, '0')),
+      name: `Unrelated ${index + 1}`,
+      email: `unrelated${index + 1}@example.test`,
+      provider: 'leaf',
+      idOnTheSource: `leaf-unrelated-${index + 1}`,
+      tenantId,
+    }));
+    const targetId = new mongoose.Types.ObjectId('000000000000000000000100');
+    records.push({
+      _id: targetId,
+      name: 'Alex [Purchasing]',
+      email: 'alex+procurement@example.test',
+      provider: 'leaf',
+      idOnTheSource: 'leaf-search-target',
+      tenantId,
+    });
+    await User.collection.insertMany(records);
+
+    const result = await methods.listTenantLeafDirectoryAccounts({
+      tenantId,
+      afterRiverUserId: null,
+      limit: 20,
+      search: 'alex+procurement',
+    });
+
+    expect(result).toMatchObject({
+      coverage: 'complete',
+      hasMore: false,
+      nextRiverUserId: null,
+      items: [
+        {
+          riverUserId: targetId.toString(),
+          leafUserId: 'leaf-search-target',
+          displayName: 'Alex [Purchasing]',
+          email: 'alex+procurement@example.test',
+        },
+      ],
+    });
+  });
+});
+
 describe('personal grant cleanup before account deletion', () => {
   async function owner() {
     const user = await User.create({ email: 'delete-grants@example.com', provider: 'local' });

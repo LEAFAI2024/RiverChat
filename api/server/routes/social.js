@@ -12,6 +12,8 @@ const {
   createNativeBindingVerifier,
   createSocialRoomHandler,
   createSocialRoomsListHandler,
+  createSocialRoomProvisioningListHandler,
+  createSocialRoomMembersHandler,
   createSocialSessionHandler,
   createSocialTenantContextGuard,
   getLeafRequestSessionId,
@@ -23,6 +25,7 @@ const {
   canAccessAgentResource,
 } = require('~/server/middleware');
 const db = require('~/models');
+const { getOpenIMConfig } = require('~/server/services/socialOpenIM');
 
 const router = express.Router();
 const socialAgents = require('~/server/services/socialAgents');
@@ -73,27 +76,6 @@ const authorizeRooms =
     resolveGroup,
     verifyBinding,
   });
-const getOpenIMConfig = () => {
-  const {
-    OPENIM_API_URL: apiUrl,
-    OPENIM_PUBLIC_API_URL: apiAddr,
-    OPENIM_PUBLIC_WS_URL: wsAddr,
-    OPENIM_ADMIN_USER_ID: adminUserId,
-    OPENIM_SECRET: secret,
-  } = process.env;
-  const timeoutMs = Number(process.env.OPENIM_REQUEST_TIMEOUT_MS ?? '10000');
-  if (
-    !apiUrl ||
-    !apiAddr ||
-    !wsAddr ||
-    !adminUserId ||
-    !secret ||
-    !Number.isInteger(timeoutMs) ||
-    timeoutMs <= 0
-  )
-    return undefined;
-  return { apiUrl, apiAddr, wsAddr, adminUserId, secret, timeoutMs };
-};
 const logError = (message) => logger.error(message);
 agentRouter.post(
   '/agents/:agentId/openim-session',
@@ -299,11 +281,101 @@ router.post(
     getOpenIMConfig,
     resolveLeafGroupScope: resolveGroup || undefined,
     verifySourceConversation: leaf?.verifySocialSourceConversation,
+    ...(leaf?.socialRoomRevocationQueue?.withSocialGroupMembershipLock
+      ? {
+          withProjectMembershipLock(membership, operation) {
+            return leaf.socialRoomRevocationQueue.withSocialGroupMembershipLock(
+              {
+                tenantId: membership.tenantId,
+                riverUserId: membership.riverUserId,
+                groupId: membership.groupId,
+              },
+              operation,
+            );
+          },
+        }
+      : {}),
+    logError,
+  }),
+);
+router.get(
+  '/rooms/provisioning',
+  createSocialRoomProvisioningListHandler({
+    db,
+    getTenantId: (req) => getTenantId(req.user),
+    resolveLeafGroupScope: resolveGroup || undefined,
     logError,
   }),
 );
 router.get(
   '/rooms',
   createSocialRoomsListHandler({ db, authorizeRooms: authorizeRooms || undefined, logError }),
+);
+router.post(
+  '/rooms/:roomId/members',
+  requireSameOrigin,
+  createSocialRoomMembersHandler({
+    db,
+    getOpenIMConfig,
+    logError,
+    async getUserProfile(req, userId) {
+      const user = await db.findUser(
+        { _id: userId, provider: 'leaf', tenantId: getTenantId(req.user) },
+        'name avatar',
+      );
+      return user ? { name: user.name, avatar: user.avatar } : null;
+    },
+    async authorizeRoom(req, roomId, _action, expectedScope) {
+      if (!authorizeRooms) return false;
+      const room = await db.getSocialRoom(roomId);
+      if (
+        !room ||
+        room.state !== 'active' ||
+        room.scope?.kind !== 'leaf_group' ||
+        room.scope.tenantId !== getTenantId(req.user) ||
+        (expectedScope &&
+          (room.scope.tenantId !== expectedScope.tenantId ||
+            room.scope.groupId !== expectedScope.groupId ||
+            room.openIMGroupId !== expectedScope.openIMGroupId))
+      )
+        return false;
+      const actorMember = await db.getSocialRoomMember({ roomId, userId: req.user.id });
+      if (
+        !actorMember ||
+        actorMember.state !== 'active' ||
+        actorMember.sync != null ||
+        (actorMember.role !== 'owner' && actorMember.role !== 'member')
+      )
+        return false;
+      const result = await authorizeRooms(req, [roomId], [room]);
+      if (Array.isArray(result)) return result.includes(roomId);
+      return !!result && Array.isArray(result.allowedIds) && result.allowedIds.includes(roomId);
+    },
+    async authorizeInvitees(req, roomId, userIds, expectedScope) {
+      if (!leaf?.verifySocialRoomInvitees) return false;
+      const room = await db.getSocialRoom(roomId);
+      if (
+        !room ||
+        room.state !== 'active' ||
+        room.scope?.kind !== 'leaf_group' ||
+        room.scope.tenantId !== getTenantId(req.user) ||
+        room.scope.tenantId !== expectedScope.tenantId ||
+        room.scope.groupId !== expectedScope.groupId ||
+        room.openIMGroupId !== expectedScope.openIMGroupId
+      )
+        return false;
+      return leaf.verifySocialRoomInvitees(req, expectedScope.groupId, userIds);
+    },
+    ...(leaf?.socialRoomRevocationQueue?.withSocialGroupMembershipLock
+      ? {
+          withProjectMembershipLock(userId, scope, operation) {
+            return leaf.socialRoomRevocationQueue.withSocialGroupMembershipLock(
+              { tenantId: scope.tenantId, riverUserId: userId, groupId: scope.groupId },
+              operation,
+            );
+          },
+        }
+      : {}),
+  }),
 );
 module.exports = router;

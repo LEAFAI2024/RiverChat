@@ -74,6 +74,16 @@ const loadSocialAgentInbox = () =>
     Component: m.default,
   }));
 
+const loadSocialRooms = () =>
+  importWithRecovery(() => import('~/components/Social/Rooms')).then((m) => ({
+    Component: m.default,
+  }));
+
+const loadSocialRoom = () =>
+  importWithRecovery(() => import('~/components/Social/Room')).then((m) => ({
+    Component: m.default,
+  }));
+
 const loadProjectWorkspace = () =>
   importWithRecovery(() => import('~/components/Projects')).then((m) => ({
     Component: m.ProjectWorkspace,
@@ -187,6 +197,16 @@ export const router = createBrowserRouter(
                 {
                   path: 'social/agent-inbox',
                   lazy: loadSocialAgentInbox,
+                },
+                {
+                  path: 'social/rooms',
+                  lazy: loadSocialRooms,
+                  errorElement: <RouteErrorBoundary />,
+                },
+                {
+                  path: 'social/rooms/:roomId',
+                  lazy: loadSocialRoom,
+                  errorElement: <RouteErrorBoundary />,
                 },
                 {
                   path: 'workspace',

@@ -60,6 +60,7 @@ const {
   getRoleByName,
   findRolesByNames,
   listVerifiedLeafTenantUsers,
+  listTenantLeafDirectoryAccounts,
   createWorkHandoff,
   getReceivedWorkHandoff,
   listReceivedWorkHandoffs,
@@ -182,6 +183,7 @@ const socialSessionResolver = createSocialSessionResolver({
 });
 
 module.exports = createLeafRuntime({
+  listTenantLeafDirectoryAccounts,
   getNativeTenantId: resolveNativeRequestTenantId,
   resolveWorkspaceSession: createWorkspaceSessionResolver({
     store: createWorkspaceMethods(mongoose),

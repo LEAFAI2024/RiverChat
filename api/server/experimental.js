@@ -70,6 +70,7 @@ const { capabilityContextMiddleware } = require('./middleware/roles/capabilities
 const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { startExpiredFileSweep } = require('./services/Files/process');
 const { startNotebookDailyLogScheduler } = require('./services/notebookDaily');
+const { startSocialRoomRevocationWorker } = require('./services/socialRoomRevocations');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
 const { initializeAgentTriggerService } = require('./services/Agents/triggers');
@@ -856,6 +857,9 @@ if (cluster.isMaster) {
           idlePolling: baseAppConfig?.endpoints?.agents?.eventDriven?.idlePolling,
         });
         await require('./services/TodoWake').initializeTodoWake();
+        if (process.env.LEAF_LOGIN_ENABLED === 'true') {
+          startSocialRoomRevocationWorker(appConfig, require('./services/leaf'));
+        }
         serverReady = true;
         if (typeof process.send === 'function') {
           process.send({ type: 'cluster-server-ready' });

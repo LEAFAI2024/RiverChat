@@ -54,7 +54,13 @@ export {
   findSingleSocialChatHead,
 } from './social/masterReceive';
 export { createSocialSessionHandler } from './social/handler';
-export { createSocialRoomHandler, createSocialRoomsListHandler } from './social/rooms-handler';
+export {
+  createSocialRoomHandler,
+  createSocialRoomsListHandler,
+  createSocialRoomProvisioningListHandler,
+} from './social/rooms-handler';
+export { createSocialRoomMembersHandler } from './social/members-handler';
+export { createSocialRoomRevocationWorker } from './social/roomRevocations';
 export { createLeafRoomListAccess } from './social/roomListAccess';
 export {
   createSocialContinuation,

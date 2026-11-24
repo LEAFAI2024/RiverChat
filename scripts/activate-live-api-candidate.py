@@ -121,9 +121,11 @@ def assert_live_equivalent(config, live, image):
 
 
 def inventory():
-    ids = docker(["ps", "-aq"]).split()
-    return {x["Name"].lstrip("/"): (x["Id"], x["Image"], x["State"]["Status"])
-            for x in json.loads(docker(["inspect", *ids]))} if ids else {}
+    rows = docker(["ps", "-a", "--no-trunc", "--format", "{{json .}}"]).splitlines()
+    return {
+        item["Names"]: (item["ID"], item["Image"], item["State"])
+        for item in (json.loads(row) for row in rows if row.strip())
+    }
 
 
 def ready(expected, seconds=70):
@@ -183,7 +185,17 @@ def main():
     original_image = json.loads(docker(["image", "inspect", args.expected_image]))[0]
     candidate_image = json.loads(docker(["image", "inspect", args.candidate_image]))[0]
     for name in ["Env", "Entrypoint", "Cmd", "User", "WorkingDir", "ExposedPorts", "Healthcheck"]:
-        require(original_image["Config"].get(name) == candidate_image["Config"].get(name), "IMAGE_PROCESS_DRIFT")
+        original_value = original_image["Config"].get(name)
+        candidate_value = candidate_image["Config"].get(name)
+        if name == "Env":
+            original_env = env_map(original_value or [])
+            candidate_env = env_map(candidate_value or [])
+            # BUILD_COMMIT is image metadata; Compose may override it at runtime.
+            original_env.pop("BUILD_COMMIT", None)
+            candidate_env.pop("BUILD_COMMIT", None)
+            require(original_env == candidate_env, "IMAGE_PROCESS_DRIFT")
+        else:
+            require(original_value == candidate_value, "IMAGE_PROCESS_DRIFT")
     command = ["compose", "--project-name", "riverchat", "--project-directory",
                labels["com.docker.compose.project.working_dir"]]
     if labels.get("com.docker.compose.project.environment_file"):

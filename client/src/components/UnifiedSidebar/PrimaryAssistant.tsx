@@ -1,8 +1,8 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { useParams } from 'react-router-dom';
-import { Ellipsis, Mail } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Ellipsis, Mail, UsersRound } from 'lucide-react';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { DropdownPopup, Spinner, useToastContext } from '@librechat/client';
 import type { Agent } from 'librechat-data-provider';
@@ -45,6 +45,7 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
     ref,
   ) {
     const localize = useLocalize();
+    const navigate = useNavigate();
     const { handleNewChatClick } = useNewChat({ onNewChat: onNavigate });
     const { user } = useAuthContext();
     const { conversationId: activeId } = useParams();
@@ -96,9 +97,9 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
         handleNewChatClick(event);
         return;
       }
-      event.preventDefault();
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
         return;
+      event.preventDefault();
       void openMaster();
     };
 
@@ -182,6 +183,21 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
               </Ariakit.MenuButton>
             }
             items={[
+              ...(user?.provider === 'leaf'
+                ? [
+                    {
+                      label: localize('com_social_rooms_new_chat'),
+                      onClick: () => {
+                        setMenuOpen(false);
+                        navigate('/social/rooms');
+                        onNavigate();
+                      },
+                      icon: (
+                        <UsersRound className="icon-sm text-text-primary mr-2" aria-hidden="true" />
+                      ),
+                    },
+                  ]
+                : []),
               {
                 label: localize('com_ui_mark_unread'),
                 disabled:

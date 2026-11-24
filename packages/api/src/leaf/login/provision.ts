@@ -7,6 +7,8 @@ export interface NativeLeafUser {
   idOnTheSource?: string;
   role?: string;
   tenantId?: string;
+  name?: string;
+  email?: string;
   createdAt?: Date | string;
 }
 

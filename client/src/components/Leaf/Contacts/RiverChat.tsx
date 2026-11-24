@@ -1,8 +1,8 @@
 import { useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Input } from '@librechat/client';
-import { PermissionBits } from 'librechat-data-provider';
 import { ArrowLeft, Search, UserRound } from 'lucide-react';
+import { EModelEndpoint, PermissionBits } from 'librechat-data-provider';
 import { getAgentAvatarUrl, renderAgentAvatar } from '~/utils/agents';
 import { useListAgentsQuery } from '~/data-provider/Agents';
 import useLocalize from '~/hooks/useLocalize';
@@ -27,7 +27,7 @@ export default function RiverChatAssistants() {
     );
   }, [query.data, search]);
   const openAssistant = (agentId: string) =>
-    navigate(`/c/new?agent_id=${encodeURIComponent(agentId)}`);
+    navigate(`/c/new?endpoint=${EModelEndpoint.agents}&agent_id=${encodeURIComponent(agentId)}`);
   return (
     <main className="bg-surface-primary text-text-primary flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div className="border-border-light flex shrink-0 items-center gap-2 border-b p-3">

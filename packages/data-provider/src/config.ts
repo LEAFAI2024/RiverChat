@@ -141,6 +141,11 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'capabilityHub.localPoc.maxOutcomeRecords',
   'capabilityHub.localPoc.cleanupTimeoutMs',
   'capabilityHub.localPoc.sources',
+  'leafSocialRooms.revocationSweepIntervalMs',
+  'leafSocialRooms.revocationClaimLeaseMs',
+  'leafSocialRooms.revocationBatchSize',
+  'leafSocialRooms.revocationPageSize',
+  'leafSocialRooms.revocationInviteSettleMs',
 ] as const;
 
 export const defaultRetrievalModels = [
@@ -2676,10 +2681,7 @@ export const traceViewerDefaults = {
 } as const;
 
 type TraceViewerLimitField =
-  | 'maxRecords'
-  | 'maxContentLength'
-  | 'requestsPerMinute'
-  | 'requestTimeoutMs';
+  'maxRecords' | 'maxContentLength' | 'requestsPerMinute' | 'requestTimeoutMs';
 
 /** Inclusive bounds for the numeric `interface.traceViewer` fields. */
 export const traceViewerLimits: Readonly<
@@ -4326,6 +4328,23 @@ export const configSchema = z.object({
     })
     .strict()
     .default(() => ({ personalCardImageMaxBytes: MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES })),
+  /** Background reconciliation for LEAF project access removed from shared Social rooms. */
+  leafSocialRooms: z
+    .object({
+      revocationSweepIntervalMs: z.number().int().min(1_000).max(3_600_000).default(30_000),
+      revocationClaimLeaseMs: z.number().int().min(1_000).max(600_000).default(120_000),
+      revocationBatchSize: z.number().int().min(1).max(100).default(10),
+      revocationPageSize: z.number().int().min(1).max(100).default(50),
+      revocationInviteSettleMs: z.number().int().min(1_000).max(600_000).default(60_000),
+    })
+    .strict()
+    .default(() => ({
+      revocationSweepIntervalMs: 30_000,
+      revocationClaimLeaseMs: 120_000,
+      revocationBatchSize: 10,
+      revocationPageSize: 50,
+      revocationInviteSettleMs: 60_000,
+    })),
   /** Provider-side silent socket failure detection for the LEAF WhatsApp receiver. */
   leafWhatsApp: z
     .object({
@@ -6254,7 +6273,7 @@ export type TSpecialVarLabel = `com_ui_special_var_${keyof typeof specialVariabl
  * Does not infer or default any endpoint type when absent.
  */
 export function getEndpointField<
-  K extends TConfig[keyof TConfig] extends never ? never : keyof TConfig,
+  K extends (TConfig[keyof TConfig] extends never ? never : keyof TConfig),
 >(
   endpointsConfig: TEndpointsConfig | undefined | null,
   endpoint: EModelEndpoint | string | null | undefined,

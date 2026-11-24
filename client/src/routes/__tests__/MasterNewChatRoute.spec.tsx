@@ -18,6 +18,10 @@ jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ user: { id: 'test-user', provider: mockProvider } }),
 }));
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('~/components/Social/Rooms', () => ({
+  __esModule: true,
+  default: () => <div data-testid="social-rooms" />,
+}));
 jest.mock('@librechat/client', () => ({
   Button: ({ children, onClick }: { children: ReactNode; onClick?: () => void }) => (
     <button onClick={onClick}>{children}</button>
@@ -49,6 +53,7 @@ function renderRoute(entry: string) {
         <Route path="/c/:conversationId" element={<MasterNewChatRoute />} />
         <Route path="/assistant" element={<div data-testid="master-workspace" />} />
         <Route path="/agents" element={<div data-testid="agent-marketplace" />} />
+        <Route path="/social/rooms" element={<div data-testid="social-rooms-page" />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -60,18 +65,18 @@ beforeEach(() => {
   mockOpenSpecialAgent.mockReset().mockResolvedValue(true);
 });
 
-it('routes the bare Leaf new-chat URL to the Agent marketplace', async () => {
+it('routes a bare Leaf new-chat URL to the titled group-chat workspace', async () => {
   renderRoute('/c/new');
 
-  expect(await screen.findByTestId('agent-marketplace')).toBeInTheDocument();
+  expect(await screen.findByTestId('social-rooms')).toBeInTheDocument();
   expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument();
 });
 
-it('routes the configured Master Agent URL to its persistent workspace', async () => {
+it('keeps the configured Master Agent on its persistent workspace', async () => {
   renderRoute('/c/new?endpoint=agents&agent_id=master-agent');
 
   expect(await screen.findByTestId('master-workspace')).toBeInTheDocument();
-  expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('social-rooms')).not.toBeInTheDocument();
   expect(mockOpenSpecialAgent).not.toHaveBeenCalled();
 });
 
@@ -80,27 +85,26 @@ it('opens a selected Special Agent in its saved conversation', async () => {
 
   expect(screen.getByRole('status')).toHaveTextContent('com_social_special_agent_opening');
   await waitFor(() => expect(mockOpenSpecialAgent).toHaveBeenCalledWith('staff-agent'));
-  expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('social-rooms')).not.toBeInTheDocument();
 });
 
-it('shows a retryable error when a selected Special Agent cannot be opened', async () => {
+it('offers a retry when a selected Special Agent cannot be opened', async () => {
   mockOpenSpecialAgent.mockRejectedValueOnce(new Error('resolution failed'));
   renderRoute('/c/new?endpoint=agents&agent_id=staff-agent');
 
   expect(await screen.findByRole('alert')).toHaveTextContent('com_social_special_agent_open_error');
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
   await waitFor(() => expect(mockOpenSpecialAgent).toHaveBeenCalledTimes(2));
-  expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument();
 });
 
-it('routes a non-Agent endpoint to the Agent marketplace', async () => {
+it('routes Leaf new-chat URLs with another endpoint to the group-chat workspace', async () => {
   renderRoute('/c/new?endpoint=chatgpt&model=gpt-test');
 
-  expect(await screen.findByTestId('agent-marketplace')).toBeInTheDocument();
-  expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument();
+  expect(await screen.findByTestId('social-rooms')).toBeInTheDocument();
+  expect(mockOpenSpecialAgent).not.toHaveBeenCalled();
 });
 
-it('preserves non-Leaf new-chat behavior', () => {
+it('keeps non-Leaf new-chat behavior unchanged', () => {
   mockProvider = 'openai';
   const search = '?endpoint=chatgpt&prompt=unchanged';
   renderRoute(`/c/new${search}`);

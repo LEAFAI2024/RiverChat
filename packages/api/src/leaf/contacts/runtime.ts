@@ -1,7 +1,9 @@
 import { Router as createRouter } from 'express';
+import type { TenantLeafDirectoryPage } from '@librechat/data-schemas';
 import type { Request, Router } from 'express';
 import type { Pool } from 'pg';
 import type { LeafFoundation } from '../foundation/service';
+import type { NativeLeafUser } from '../login/provision';
 import type { AuthContext } from '../foundation/types';
 import type { LeafLoginBridge } from '../login/bridge';
 import type { ContactProfileReader } from './profiles';
@@ -9,6 +11,7 @@ import type { LeafHttpOptions } from '../login/http';
 import { LeafCommunityReadClient } from '../work/community-tools';
 import { createResidentLookupRouter } from './resident-http';
 import { createCommunityContactsRouter } from './directory';
+import { createProjectInviteeRouter } from './invitees';
 import { FoundationError } from '../foundation/types';
 import { LEAF_SESSION_COOKIE } from '../login/http';
 
@@ -18,6 +21,13 @@ type CommunityContactsNative = Pick<
 > & {
   env: NodeJS.ProcessEnv;
   isLeafUser: (request: Request) => boolean;
+  findNativeUser?: (riverUserId: string) => Promise<NativeLeafUser | null>;
+  listTenantLeafDirectoryAccounts?: (input: {
+    tenantId: string;
+    afterRiverUserId: string | null;
+    limit: number;
+    search: string;
+  }) => Promise<TenantLeafDirectoryPage>;
 };
 
 /** Uses the same identity and MODULE__PMS read permission as existing community tools. */
@@ -88,6 +98,48 @@ export function createCommunityContactsRuntime(options: {
         return source.call('leaf_get_group_users', { groupId, limit: 200 });
       },
       createProfileReader: options.createProfileReader,
+      reportFailure: native.reportFailure,
+    }),
+  );
+  router.use(
+    createProjectInviteeRouter({
+      requireAuth: native.requireAuth,
+      async context(req) {
+        await options.ready;
+        if (!native.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
+        const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+        if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+        return bridge.context(native.getNativeUserId(req), sessionId);
+      },
+      async authorizeActor(owner, groupId) {
+        const allowed = await foundation.verifyUserGroupAccess(
+          {
+            tenantId: owner.tenantId,
+            userId: owner.riverUserId,
+            leafUserId: owner.leafUserId,
+          },
+          groupId,
+          { moduleCode: 'MODULE__PMS', capability: 'read' },
+        );
+        if (!allowed) throw new FoundationError('PERMISSION_DENIED');
+      },
+      listIdentities: (tenantId, afterRiverUserId, limit, search) =>
+        foundation.listProjectIdentityCandidates({ tenantId, afterRiverUserId, limit, search }),
+      async listAccounts(tenantId, afterRiverUserId, limit, search) {
+        if (!native.listTenantLeafDirectoryAccounts)
+          throw new FoundationError('CONTACTS_DIRECTORY_UNAVAILABLE');
+        return native.listTenantLeafDirectoryAccounts({
+          tenantId,
+          afterRiverUserId,
+          limit,
+          search,
+        });
+      },
+      async findNativeUser(riverUserId) {
+        if (!native.findNativeUser) throw new FoundationError('CONTACTS_DIRECTORY_UNAVAILABLE');
+        return native.findNativeUser(riverUserId);
+      },
+      verifyCandidateAccess: (input) => foundation.verifyDirectoryProjectAccess(input),
       reportFailure: native.reportFailure,
     }),
   );

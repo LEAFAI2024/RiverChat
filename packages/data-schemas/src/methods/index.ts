@@ -79,6 +79,8 @@ import {
   DEFAULT_SESSION_EXPIRY,
   type UserMethods,
   type VerifiedLeafTenantUserRecord,
+  type TenantLeafDirectoryAccount,
+  type TenantLeafDirectoryPage,
 } from './user';
 import { createTokenMethods, type TokenMethods } from './token';
 import { createTokenListMethods, type TokenListMethods } from './tokenList';
@@ -789,6 +791,8 @@ export {
 export type {
   UserMethods,
   VerifiedLeafTenantUserRecord,
+  TenantLeafDirectoryAccount,
+  TenantLeafDirectoryPage,
   PasskeyMethods,
   SessionMethods,
   TokenMethods,

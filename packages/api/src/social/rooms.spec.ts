@@ -81,6 +81,7 @@ describe('RiverChat Social room provisioning', () => {
       idempotencyKey: 'request-key',
       scope: leafScope,
       authorizeScope: async () => true,
+      withProjectMembershipLock: async (_membership, operation) => operation(true),
       db,
       openIM,
     });
