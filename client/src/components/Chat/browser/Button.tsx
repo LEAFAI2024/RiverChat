@@ -1,14 +1,13 @@
 import { Button } from '@librechat/client';
 import { useAtom, useAtomValue } from 'jotai';
-import { activeGenerationCreatedAtByConvoId } from '@librechat/chat/react';
-import { browserViewerConversationAtom } from './state';
+import { browserViewerConversationAtom, browserViewerStateAtom } from './state';
 import { useLocalize } from '~/hooks';
 
 export function BrowserViewerButton({ conversationId }: { conversationId: string }) {
-  const createdAt = useAtomValue(activeGenerationCreatedAtByConvoId(conversationId));
+  const browserViewerState = useAtomValue(browserViewerStateAtom);
   const [openConversation, setOpenConversation] = useAtom(browserViewerConversationAtom);
   const localize = useLocalize();
-  if (createdAt == null) return null;
+  if (browserViewerState?.conversationId !== conversationId) return null;
   const isOpen = openConversation === conversationId;
   return (
     <Button
