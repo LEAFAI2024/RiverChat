@@ -127,6 +127,7 @@ jest.mock('~/Providers/BadgeRowContext', () => ({
 jest.mock('~/components/Leaf/GroupSwitch', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/utils', () => ({
   ...jest.requireActual('~/utils/drafts'),
+  getAllContentText: () => '',
   cn: (...values: Array<string | false | null | undefined>) => values.filter(Boolean).join(' '),
   getModelSpec: () => undefined,
   hasIncompleteFiles: () => false,

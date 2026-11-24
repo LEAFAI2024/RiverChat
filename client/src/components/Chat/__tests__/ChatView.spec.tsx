@@ -1,8 +1,8 @@
 import React from 'react';
 import '@testing-library/jest-dom';
+import { RecoilRoot, useRecoilValue } from 'recoil';
 import { dataService } from 'librechat-data-provider';
 import { Provider as JotaiProvider, createStore, useSetAtom } from 'jotai';
-import { RecoilRoot, useRecoilValue } from 'recoil';
 import type { TMessage } from 'librechat-data-provider';
 import {
   browserViewerOpenRevisionAtom,
@@ -13,8 +13,8 @@ import {
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { act, fireEvent, render, screen, waitFor } from 'test/layout-test-utils';
 import { useResumeOnLoad } from '~/hooks';
-import appStore from '~/store';
 import ChatView from '../ChatView';
+import appStore from '~/store';
 
 const mockParams = jest.fn();
 const mockConversation = jest.fn();
@@ -154,7 +154,9 @@ jest.mock('~/components/Leaf', () => ({
 }));
 jest.mock('~/components/Leaf/GroupSwitch', () => ({
   __esModule: true,
-  default: ({ headerAction }: { headerAction?: React.ReactNode }) => <header>{headerAction}</header>,
+  default: ({ headerAction }: { headerAction?: React.ReactNode }) => (
+    <header>{headerAction}</header>
+  ),
 }));
 jest.mock('../Assistant/Mobile', () => ({
   __esModule: true,
@@ -201,6 +203,7 @@ describe('ChatView Browser panel workspace', () => {
   beforeEach(() => {
     mockParams.mockReturnValue({ conversationId: 'new' });
     mockConversation.mockReturnValue(null);
+    localStorage.removeItem('unifiedSidebarExpanded');
   });
 
   test('moves the same Browser and composer between mobile and desktop layouts', async () => {

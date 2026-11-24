@@ -1,8 +1,10 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import ChatView from '../ChatView';
 
 let mockConversation: Record<string, unknown> | null;
+const queryClient = new QueryClient();
 
 jest.mock('react-router-dom', () => ({
   useParams: () => ({ conversationId: 'child-thread' }),
@@ -15,6 +17,7 @@ jest.mock('~/hooks/AuthContext', () => ({
 jest.mock('recoil', () => ({
   atomFamily: () => () => ({}),
   useRecoilValue: () => false,
+  useSetRecoilState: () => () => undefined,
   useRecoilCallback: () => () => undefined,
 }));
 
@@ -24,9 +27,11 @@ jest.mock('react-hook-form', () => ({
 
 jest.mock('@librechat/client', () => ({
   Spinner: () => <div data-testid="spinner" />,
+  useMediaQuery: () => false,
 }));
 
 jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
   Constants: { NEW_CONVO: 'new', SEARCH: 'search' },
   buildTree: ({ messages }: { messages: unknown[] }) => messages,
 }));
@@ -44,6 +49,9 @@ jest.mock('~/hooks', () => ({
     getMessages: jest.fn(),
     ask: jest.fn(),
   }),
+}));
+jest.mock('~/hooks/Messages', () => ({
+  useLatestMessage: () => null,
 }));
 
 jest.mock('~/Providers', () => {
@@ -85,6 +93,7 @@ jest.mock('../Header', () => ({ readOnly }: { readOnly?: boolean }) => (
 ));
 
 jest.mock('~/utils', () => ({
+  getAllContentText: () => '',
   cn: (...values: Array<string | false | null | undefined>) => values.filter(Boolean).join(' '),
 }));
 
@@ -98,7 +107,15 @@ jest.mock('~/store', () => ({
 describe('ChatView child-thread execution identity', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    queryClient.clear();
   });
+
+  const renderChatView = () =>
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />
+      </QueryClientProvider>,
+    );
 
   it('renders a child without a standalone identity as view-only', () => {
     mockConversation = {
@@ -109,7 +126,7 @@ describe('ChatView child-thread execution identity', () => {
       },
     };
 
-    render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
+    renderChatView();
 
     expect(screen.queryByTestId('chat-form')).not.toBeInTheDocument();
     expect(screen.getByRole('note')).toHaveTextContent('com_ui_subagent_thread_read_only');
@@ -125,7 +142,7 @@ describe('ChatView child-thread execution identity', () => {
       },
     };
 
-    render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
+    renderChatView();
 
     expect(screen.queryByTestId('chat-form')).not.toBeInTheDocument();
     expect(screen.getByRole('note')).toHaveTextContent('com_ui_subagent_thread_read_only');
