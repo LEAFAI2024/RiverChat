@@ -26,6 +26,9 @@ const {
   recordCollectedUsage,
   createAttributedMetadataAggregator,
   assertModelUsageSource,
+  invokeWithModelUsageSource,
+  createModelUsageAttributionState,
+  resolveTurnModelUsageSource,
   resolveRunUsageContext,
   resolveAgentRunUsageSource,
   getScheduleMCPExecution,
@@ -4711,6 +4714,8 @@ class AgentClient extends BaseClient {
     await this.publishRunContextMeta?.();
     /** @type {Partial<GraphRunnableConfig>} */
     let config;
+    /** @type {import('@librechat/api').ModelUsageAttributionState | undefined} */
+    let modelUsageAttribution;
     /** @type {ReturnType<createRun>} */
     let run;
     /** @type {Promise<(TAttachment | null)[] | undefined>} */
@@ -4833,6 +4838,7 @@ class AgentClient extends BaseClient {
         agents: [this.options.agent, ...(this.agentConfigs?.values() ?? [])],
       });
 
+      modelUsageAttribution = createModelUsageAttributionState();
       config = {
         runName: 'AgentRun',
         configurable: {
@@ -5360,12 +5366,16 @@ class AgentClient extends BaseClient {
         const invocationMessages = invocationMessagesResult.value;
         try {
           this.options.startupTelemetry?.mark('process_stream_entered');
-          assertModelUsageSource({ moduleCode: 'agent', actionCode: 'general' });
-          await run.processStream({ messages: invocationMessages }, config, {
-            callbacks: {
-              [Callback.TOOL_ERROR]: logToolError,
-            },
-          });
+          await invokeWithModelUsageSource(
+            { moduleCode: 'agent', actionCode: 'general' },
+            () =>
+              run.processStream({ messages: invocationMessages }, config, {
+                callbacks: {
+                  [Callback.TOOL_ERROR]: logToolError,
+                },
+              }),
+            modelUsageAttribution,
+          );
         } finally {
           reasoningLabel?.complete();
         }
@@ -5555,7 +5565,10 @@ class AgentClient extends BaseClient {
          *  A stopped turn is labelled as such on its transactions. */
         await this.recordCollectedUsage({
           context: resolveRunUsageContext(abortController?.signal?.aborted === true),
-          ...resolveAgentRunUsageSource(this.options.req?._serverFilexToolExecuted === true),
+          ...resolveTurnModelUsageSource(
+            resolveAgentRunUsageSource(this.options.req?._serverFilexToolExecuted === true),
+            modelUsageAttribution,
+          ),
           balance: balanceConfig,
           transactions: transactionsConfig,
         });
@@ -5633,6 +5646,8 @@ class AgentClient extends BaseClient {
     await this.publishRunContextMeta?.();
     /** @type {Partial<GraphRunnableConfig>} */
     let config;
+    /** @type {import('@librechat/api').ModelUsageAttributionState | undefined} */
+    let modelUsageAttribution;
     /** @type {ReturnType<createRun>} */
     let run;
     const appConfig = this.options.req.config;
@@ -5680,6 +5695,7 @@ class AgentClient extends BaseClient {
         BaseClient.prototype.getModelBoundStoredMessages.call(this, storedMessages),
       );
 
+      modelUsageAttribution = createModelUsageAttributionState();
       config = {
         runName: 'AgentRun',
         configurable: {
@@ -6164,11 +6180,16 @@ class AgentClient extends BaseClient {
         contextMeta: this.publishRunContextMeta?.() ?? Promise.resolve(),
       });
       try {
-        await run.resume(
-          resumeValue,
-          config,
-          { callbacks: { [Callback.TOOL_ERROR]: logToolError } },
-          commandOptions,
+        await invokeWithModelUsageSource(
+          { moduleCode: 'agent', actionCode: 'general' },
+          () =>
+            run.resume(
+              resumeValue,
+              config,
+              { callbacks: { [Callback.TOOL_ERROR]: logToolError } },
+              commandOptions,
+            ),
+          modelUsageAttribution,
         );
       } finally {
         reasoningLabel?.complete();
@@ -6267,7 +6288,10 @@ class AgentClient extends BaseClient {
       try {
         await this.recordCollectedUsage({
           context: resolveRunUsageContext(abortController?.signal?.aborted === true),
-          ...resolveAgentRunUsageSource(this.options.req?._serverFilexToolExecuted === true),
+          ...resolveTurnModelUsageSource(
+            resolveAgentRunUsageSource(this.options.req?._serverFilexToolExecuted === true),
+            modelUsageAttribution,
+          ),
           balance: balanceConfig,
           transactions: transactionsConfig,
         });

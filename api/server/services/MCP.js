@@ -65,6 +65,7 @@ const {
   ScheduledMCPPolicyError,
   CapabilityHubError,
   runBrowserPayloadUsageCall,
+  createBrowserToolResultRecorder,
 } = require('@librechat/api');
 const {
   Time,
@@ -1488,6 +1489,7 @@ function createToolInstance({
       };
 
       let formattedBrowserResult;
+      const recordBrowserToolResult = createBrowserToolResultRecorder();
       const result = capabilityHubBinding
         ? await callCapabilityHubMCPTool({
             runtime: capabilityHubRuntime,
@@ -1545,6 +1547,7 @@ function createToolInstance({
                   browserTransport,
                   onBrowserToolResult: (value) => {
                     rawResult = value;
+                    if (!cleanup) recordBrowserToolResult(value);
                   },
                 });
                 if (rawResult == null) throw new Error('CAPABILITY_CONTEXT_REQUIRED');

@@ -5,6 +5,8 @@ import type { BulkWriteDeps, PricingFns } from './transactions';
 import {
   computeUsageCostUSD,
   aggregateEmittedUsage,
+  createBrowserToolResultRecorder,
+  createModelUsageAttributionState,
   createDetachedSubagentUsageRecorder,
   createSubagentUsageSink,
   aggregateCollectedUsage,
@@ -20,6 +22,7 @@ import {
   buildAbortedResponseMetadata,
   computeSummaryUsedTokens,
   priorRunOutputTokens,
+  resolveTurnModelUsageSource,
   resolveRetainedToolTokens,
 } from './usage';
 import { runWithDetachedSubagentUsage } from './subagentTaskContext';
@@ -1885,6 +1888,182 @@ describe('recordCollectedUsage', () => {
 
       expect(result).toEqual({ input_tokens: 100, output_tokens: 110 });
     });
+  });
+});
+
+describe('Browser-related turn usage attribution', () => {
+  const recordPrimaryUsage = async (
+    source: { moduleCode: string; actionCode: string },
+    collectedUsage: UsageMetadata[] = [{ input_tokens: 12, output_tokens: 4, model: 'gpt-4' }],
+  ) => {
+    const spendTokens = jest.fn().mockResolvedValue(undefined);
+    await recordCollectedUsage(
+      { spendTokens, spendStructuredTokens: jest.fn().mockResolvedValue(undefined) },
+      {
+        user: 'user-1',
+        conversationId: 'conversation-1',
+        moduleCode: source.moduleCode,
+        actionCode: source.actionCode,
+        collectedUsage,
+      },
+    );
+    return spendTokens.mock.calls.map(([metadata]) => ({
+      moduleCode: metadata.moduleCode,
+      actionCode: metadata.actionCode,
+    }));
+  };
+
+  it.each<[string, object]>([
+    ['successful Browser output', { content: [{ type: 'text', text: 'page title' }] }],
+    [
+      'Browser tool error output',
+      { isError: true, content: [{ type: 'text', text: 'tool failed' }] },
+    ],
+  ])('marks usage after receiving %s', async (_label, result) => {
+    const attribution = createModelUsageAttributionState();
+    const recordBrowserToolResult = createBrowserToolResultRecorder();
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () => recordBrowserToolResult(result),
+      attribution,
+    );
+
+    const source = resolveTurnModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      attribution,
+    );
+    await expect(recordPrimaryUsage(source)).resolves.toEqual([
+      { moduleCode: 'browser', actionCode: 'browser_related_turn' },
+    ]);
+  });
+
+  it('keeps an unexecuted or merely proposed Browser tool under agent/general', async () => {
+    const attribution = createModelUsageAttributionState();
+    const source = resolveTurnModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      attribution,
+    );
+
+    await expect(recordPrimaryUsage(source)).resolves.toEqual([
+      { moduleCode: 'agent', actionCode: 'general' },
+    ]);
+  });
+
+  it('keeps non-Browser tool turns under agent/general', async () => {
+    const attribution = createModelUsageAttributionState();
+    const source = resolveTurnModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      attribution,
+    );
+
+    await expect(recordPrimaryUsage(source)).resolves.toEqual([
+      { moduleCode: 'agent', actionCode: 'general' },
+    ]);
+  });
+
+  it('keeps agent/general when the Browser transport fails before returning a result', async () => {
+    const attribution = createModelUsageAttributionState();
+    await expect(
+      invokeWithModelUsageSource(
+        { moduleCode: 'agent', actionCode: 'general' },
+        async () => {
+          throw new Error('Browser transport failed');
+        },
+        attribution,
+      ),
+    ).rejects.toThrow('Browser transport failed');
+
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
+    ).toEqual({ moduleCode: 'agent', actionCode: 'general' });
+  });
+
+  it('isolates Browser result markers between concurrent primary turns', async () => {
+    const browserAttribution = createModelUsageAttributionState();
+    const otherAttribution = createModelUsageAttributionState();
+    const recordBrowserToolResult = createBrowserToolResultRecorder();
+
+    await Promise.all([
+      invokeWithModelUsageSource(
+        { moduleCode: 'agent', actionCode: 'general' },
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          recordBrowserToolResult({ content: [{ type: 'text', text: 'executed' }] });
+        },
+        browserAttribution,
+      ),
+      invokeWithModelUsageSource(
+        { moduleCode: 'agent', actionCode: 'general' },
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        },
+        otherAttribution,
+      ),
+    ]);
+
+    expect(
+      resolveTurnModelUsageSource(
+        { moduleCode: 'agent', actionCode: 'general' },
+        browserAttribution,
+      ),
+    ).toEqual({ moduleCode: 'browser', actionCode: 'browser_related_turn' });
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, otherAttribution),
+    ).toEqual({ moduleCode: 'agent', actionCode: 'general' });
+  });
+
+  it('labels all primary model calls in a mixed turn as a whole-turn Browser estimate', async () => {
+    const attribution = createModelUsageAttributionState();
+    const recordBrowserToolResult = createBrowserToolResultRecorder();
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () => recordBrowserToolResult({ content: [{ type: 'text', text: 'search result' }] }),
+      attribution,
+    );
+    const source = resolveTurnModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      attribution,
+    );
+
+    await expect(
+      recordPrimaryUsage(source, [
+        { input_tokens: 20, output_tokens: 5, model: 'gpt-4' },
+        { input_tokens: 30, output_tokens: 6, model: 'gpt-4' },
+      ]),
+    ).resolves.toEqual([
+      { moduleCode: 'browser', actionCode: 'browser_related_turn' },
+      { moduleCode: 'browser', actionCode: 'browser_related_turn' },
+    ]);
+  });
+
+  it('keeps Browser and FileX mixed turns separate from exclusive module totals', async () => {
+    const attribution = createModelUsageAttributionState();
+    const recordBrowserToolResult = createBrowserToolResultRecorder();
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () => recordBrowserToolResult({ content: [{ type: 'text', text: 'executed' }] }),
+      attribution,
+    );
+
+    const source = resolveTurnModelUsageSource(
+      { moduleCode: 'filex', actionCode: 'filex_related_turn' },
+      attribution,
+    );
+
+    await expect(recordPrimaryUsage(source)).resolves.toEqual([
+      { moduleCode: 'multi_tool', actionCode: 'browser_filex_mixed_turn' },
+    ]);
+  });
+
+  it('does not mark the turn when no Browser result was received', () => {
+    const attribution = createModelUsageAttributionState();
+    const recordBrowserToolResult = createBrowserToolResultRecorder();
+    recordBrowserToolResult(undefined);
+    recordBrowserToolResult(null);
+
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
+    ).toEqual({ moduleCode: 'agent', actionCode: 'general' });
   });
 });
 

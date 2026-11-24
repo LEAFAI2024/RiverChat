@@ -30,6 +30,8 @@ const {
   recordCollectedUsage,
   invokeWithModelUsageSource,
   resolveAgentRunUsageSource,
+  createModelUsageAttributionState,
+  resolveTurnModelUsageSource,
   createSubagentUsageSink,
   getTransactionsConfig,
   resolveAgentTokenConfig,
@@ -1253,6 +1255,7 @@ const executeResponse = async (envelope, { req, res }) => {
 
         // Collect usage for balance tracking
         const collectedUsage = [];
+        const modelUsageAttribution = createModelUsageAttributionState();
 
         // Artifact promises for processing tool outputs
         // Use Responses API-specific callback that emits librechat:attachment events
@@ -1397,19 +1400,29 @@ const executeResponse = async (envelope, { req, res }) => {
           version: 'v2',
         };
 
-        await invokeWithModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, () =>
-          run.processStream({ messages: formattedMessages }, config, {
-            callbacks: {
-              [Callback.TOOL_ERROR]: (graph, error, toolId) => {
-                logger.error(`[Responses API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+        await invokeWithModelUsageSource(
+          { moduleCode: 'agent', actionCode: 'general' },
+          () =>
+            run.processStream({ messages: formattedMessages }, config, {
+              callbacks: {
+                [Callback.TOOL_ERROR]: (graph, error, toolId) => {
+                  logger.error(
+                    `[Responses API] Tool Error "${toolId}"`,
+                    getSafeErrorMetadata(error),
+                  );
+                },
               },
-            },
-          }),
+            }),
+          modelUsageAttribution,
         );
 
         // Record token usage against balance
         const balanceConfig = getBalanceConfig(appConfig);
         const transactionsConfig = getTransactionsConfig(appConfig);
+        const modelUsageSource = resolveTurnModelUsageSource(
+          resolveAgentRunUsageSource(req._serverFilexToolExecuted === true),
+          modelUsageAttribution,
+        );
         execution.track(
           recordCollectedUsage(
             {
@@ -1428,7 +1441,8 @@ const executeResponse = async (envelope, { req, res }) => {
               user: userId,
               conversationId,
               collectedUsage,
-              ...resolveAgentRunUsageSource(req._serverFilexToolExecuted === true),
+              moduleCode: modelUsageSource.moduleCode,
+              actionCode: modelUsageSource.actionCode,
               context: 'message',
               messageId: responseId,
               capabilityHubRunId: responseId,
@@ -1507,6 +1521,7 @@ const executeResponse = async (envelope, { req, res }) => {
 
         // Collect usage for balance tracking
         const collectedUsage = [];
+        const modelUsageAttribution = createModelUsageAttributionState();
 
         const toolEndCallback = createToolEndCallback({
           req,
@@ -1643,19 +1658,29 @@ const executeResponse = async (envelope, { req, res }) => {
           version: 'v2',
         };
 
-        await invokeWithModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, () =>
-          run.processStream({ messages: formattedMessages }, config, {
-            callbacks: {
-              [Callback.TOOL_ERROR]: (graph, error, toolId) => {
-                logger.error(`[Responses API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+        await invokeWithModelUsageSource(
+          { moduleCode: 'agent', actionCode: 'general' },
+          () =>
+            run.processStream({ messages: formattedMessages }, config, {
+              callbacks: {
+                [Callback.TOOL_ERROR]: (graph, error, toolId) => {
+                  logger.error(
+                    `[Responses API] Tool Error "${toolId}"`,
+                    getSafeErrorMetadata(error),
+                  );
+                },
               },
-            },
-          }),
+            }),
+          modelUsageAttribution,
         );
 
         // Record token usage against balance
         const balanceConfig = getBalanceConfig(appConfig);
         const transactionsConfig = getTransactionsConfig(appConfig);
+        const modelUsageSource = resolveTurnModelUsageSource(
+          resolveAgentRunUsageSource(req._serverFilexToolExecuted === true),
+          modelUsageAttribution,
+        );
         execution.track(
           recordCollectedUsage(
             {
@@ -1674,7 +1699,8 @@ const executeResponse = async (envelope, { req, res }) => {
               user: userId,
               conversationId,
               collectedUsage,
-              ...resolveAgentRunUsageSource(req._serverFilexToolExecuted === true),
+              moduleCode: modelUsageSource.moduleCode,
+              actionCode: modelUsageSource.actionCode,
               context: 'message',
               messageId: responseId,
               capabilityHubRunId: responseId,

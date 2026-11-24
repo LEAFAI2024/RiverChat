@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { inputTokensIncludesCache, reconcileContextUsageFromEvent } from 'librechat-data-provider';
 import type {
   TCustomConfig,
@@ -766,8 +767,7 @@ export function hasRecordedPrimaryUsage(
 export interface FallbackTokenUsageParams {
   /** Usage the run already recorded for this response, when it recorded any. */
   usage?:
-    | (Pick<UsageMetadata, 'input_tokens' | 'output_tokens'> & { reasoning_tokens?: number })
-    | null;
+    (Pick<UsageMetadata, 'input_tokens' | 'output_tokens'> & { reasoning_tokens?: number }) | null;
   /** Every entry the run collected; a billed call the aggregate hides still suppresses the estimate. */
   collectedUsage?: ReadonlyArray<UsageMetadata | null | undefined> | null;
   promptTokens?: number;
@@ -874,6 +874,50 @@ export function resolveAgentRunUsageSource(filexToolExecuted: boolean): ModelUsa
     : { moduleCode: 'agent', actionCode: 'general' };
 }
 
+/** Per-primary-turn signal kept in process memory, outside graph config and checkpoints. */
+export interface ModelUsageAttributionState {
+  browserToolResultReceived: boolean;
+}
+
+const modelUsageAttributionStorage = new AsyncLocalStorage<ModelUsageAttributionState>();
+
+export function createModelUsageAttributionState(): ModelUsageAttributionState {
+  return { browserToolResultReceived: false };
+}
+
+/** Called only by the server-side callback for an executed, authorized Browser result. */
+export function createBrowserToolResultRecorder(): (result: object | null | undefined) => void {
+  return (result) => {
+    if (result == null) {
+      return;
+    }
+    const attribution = modelUsageAttributionStorage.getStore();
+    if (attribution == null) {
+      return;
+    }
+    attribution.browserToolResultReceived = true;
+  };
+}
+
+/**
+ * Model usage is attributed at the turn level: once Browser returned a tool result,
+ * all primary-run model calls are grouped as Browser-related. This is not a per-action
+ * allocation and does not imply Browser was the only work performed in the turn.
+ */
+export function resolveTurnModelUsageSource(
+  fallback: ModelUsageSource,
+  attribution: ModelUsageAttributionState | undefined,
+): ModelUsageSource {
+  assertModelUsageSource(fallback);
+  if (attribution?.browserToolResultReceived !== true) {
+    return fallback;
+  }
+  if (fallback.moduleCode === 'filex' && fallback.actionCode === 'filex_related_turn') {
+    return { moduleCode: 'multi_tool', actionCode: 'browser_filex_mixed_turn' };
+  }
+  return { moduleCode: 'browser', actionCode: 'browser_related_turn' };
+}
+
 const MODEL_USAGE_SOURCE_CODE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 
 export function assertModelUsageSource(source: ModelUsageSource): ModelUsageSource {
@@ -893,9 +937,12 @@ export function assertModelUsageSource(source: ModelUsageSource): ModelUsageSour
 export async function invokeWithModelUsageSource<T>(
   source: ModelUsageSource,
   invokeProvider: () => Promise<T>,
+  attribution?: ModelUsageAttributionState,
 ): Promise<T> {
   assertModelUsageSource(source);
-  return invokeProvider();
+  return attribution == null
+    ? invokeProvider()
+    : modelUsageAttributionStorage.run(attribution, invokeProvider);
 }
 
 export interface DetachedSubagentUsageRecorderParams {

@@ -2,6 +2,7 @@
 const mockGetTenantId = jest.fn();
 const mockBrowserHub = { enabled: false, rawResults: [] };
 const mockRecordBrowserPayloadUsage = jest.fn();
+const mockRecordBrowserToolResult = jest.fn();
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -35,6 +36,7 @@ jest.mock('@librechat/api', () => {
   const actual = jest.requireActual('@librechat/api');
   return {
     ...actual,
+    createBrowserToolResultRecorder: () => mockRecordBrowserToolResult,
     runBrowserPayloadUsageCall: jest.requireActual(
       '../../../packages/api/src/mcp/browserPayloadUsage',
     ).runBrowserPayloadUsageCall,
@@ -1824,6 +1826,7 @@ describe('User parameter passing tests', () => {
         );
 
         mockRecordBrowserPayloadUsage.mockClear();
+        mockRecordBrowserToolResult.mockClear();
         const abortController = new AbortController();
         const abort = new DOMException('cancelled', 'AbortError');
         mockGetMCPManager.mockReturnValue({
@@ -1862,6 +1865,7 @@ describe('User parameter passing tests', () => {
             errorCode: 'MCP_CALL_CANCELLED',
           }),
         );
+        expect(mockRecordBrowserToolResult).not.toHaveBeenCalled();
       } finally {
         mockBrowserHub.enabled = false;
       }
@@ -1883,6 +1887,7 @@ describe('User parameter passing tests', () => {
       async (_name, raw, formatted) => {
         mockBrowserHub.enabled = true;
         mockBrowserHub.rawResults = [];
+        mockRecordBrowserToolResult.mockClear();
         try {
           const user = { id: 'browser-owner', role: 'USER', tenantId: 'tenant' };
           require('~/models').getRoleByName.mockResolvedValue({
@@ -1916,6 +1921,7 @@ describe('User parameter passing tests', () => {
           });
           expect(mockBrowserHub.rawResults).toEqual([raw]);
           expect(result).toBe(formatted);
+          expect(mockRecordBrowserToolResult).toHaveBeenCalledWith(raw);
           expect(callTool).toHaveBeenCalledWith(
             expect.objectContaining({
               onBrowserToolResult: expect.any(Function),

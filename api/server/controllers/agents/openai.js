@@ -38,6 +38,8 @@ const {
   recordCollectedUsage,
   invokeWithModelUsageSource,
   resolveAgentRunUsageSource,
+  createModelUsageAttributionState,
+  resolveTurnModelUsageSource,
   createSubagentUsageSink,
   getTransactionsConfig,
   resolveAgentTokenConfig,
@@ -874,6 +876,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         : null;
 
       const collectedUsage = [];
+      const modelUsageAttribution = createModelUsageAttributionState();
       const toolEndCallback = createToolEndCallback({
         req,
         res,
@@ -1178,19 +1181,26 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       };
 
       await completeOpenAIToolCalls(toolCallStream, async () => {
-        await invokeWithModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, () =>
-          run.processStream({ messages: formattedMessages }, config, {
-            callbacks: {
-              [Callback.TOOL_ERROR]: (graph, error, toolId) => {
-                logger.error(`[OpenAI API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+        await invokeWithModelUsageSource(
+          { moduleCode: 'agent', actionCode: 'general' },
+          () =>
+            run.processStream({ messages: formattedMessages }, config, {
+              callbacks: {
+                [Callback.TOOL_ERROR]: (graph, error, toolId) => {
+                  logger.error(`[OpenAI API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
+                },
               },
-            },
-          }),
+            }),
+          modelUsageAttribution,
         );
 
         // Record token usage against balance
         const balanceConfig = getBalanceConfig(appConfig);
         const transactionsConfig = getTransactionsConfig(appConfig);
+        const modelUsageSource = resolveTurnModelUsageSource(
+          resolveAgentRunUsageSource(req._serverFilexToolExecuted === true),
+          modelUsageAttribution,
+        );
         execution.track(
           recordCollectedUsage(
             {
@@ -1209,7 +1219,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
               user: userId,
               conversationId,
               collectedUsage,
-              ...resolveAgentRunUsageSource(req._serverFilexToolExecuted === true),
+              moduleCode: modelUsageSource.moduleCode,
+              actionCode: modelUsageSource.actionCode,
               context: 'message',
               messageId: responseId,
               capabilityHubRunId: responseId,

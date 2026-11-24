@@ -274,6 +274,13 @@ jest.mock('@librechat/api', () => ({
     filexToolExecuted === true
       ? { moduleCode: 'filex', actionCode: 'filex_related_turn' }
       : { moduleCode: 'agent', actionCode: 'general' },
+  createModelUsageAttributionState: () => ({ browserToolResultReceived: false }),
+  resolveTurnModelUsageSource: (fallback, attribution) => {
+    if (attribution?.browserToolResultReceived !== true) return fallback;
+    return fallback.moduleCode === 'filex'
+      ? { moduleCode: 'multi_tool', actionCode: 'browser_filex_mixed_turn' }
+      : { moduleCode: 'browser', actionCode: 'browser_related_turn' };
+  },
   createSubagentUsageSink: jest.fn().mockReturnValue(jest.fn()),
   resolveAgentTokenConfig: jest.fn(({ agentId, byAgentId, fallback }) =>
     agentId != null && byAgentId?.has(agentId) ? byAgentId.get(agentId) : fallback,

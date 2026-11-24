@@ -103,6 +103,50 @@ describe('Browser payload MCP call measurement', () => {
     });
   });
 
+  it('accepts Browser v1.1 metrics without trusting or persisting its turn attribution extension', async () => {
+    const { input, records } = recordCall({
+      invoke: async ({ onResult }) => {
+        onResult({
+          _meta: {
+            [BROWSER_PAYLOAD_USAGE_META_KEY]: {
+              ...validMetadata(),
+              schemaVersion: '1.1',
+              browser_related_turn: {
+                status: 'attributed',
+                turn_key: 'browser-turn-v1:untrusted-extension',
+                attribution_basis: 'verified_capability_generation_scope',
+              },
+            },
+          },
+        });
+        return 'formatted result';
+      },
+    });
+
+    await runBrowserPayloadUsageCall(input);
+
+    expect(records[0]).toMatchObject({
+      metadataStatus: 'present',
+      observationUtf8Bytes: 90,
+      tokenCount: 41,
+    });
+    expect(records[0]).not.toHaveProperty('browser_related_turn');
+    expect(records[0]).not.toHaveProperty('turn_key');
+  });
+
+  it('rejects unsupported Browser payload schema versions', () => {
+    const parsed = readBrowserPayloadMetrics({
+      _meta: {
+        [BROWSER_PAYLOAD_USAGE_META_KEY]: {
+          ...validMetadata(),
+          schemaVersion: '2.0',
+        },
+      },
+    });
+
+    expect(parsed).toEqual({ status: 'invalid', metrics: null });
+  });
+
   it('rejects internally inconsistent token metadata', () => {
     const parsed = readBrowserPayloadMetrics({
       _meta: {

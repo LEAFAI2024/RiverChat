@@ -76,6 +76,11 @@ export function readBrowserPayloadMetrics(rawResult: unknown): ParsedBrowserPayl
   if (metadata == null) return { status: 'missing', metrics: null };
   if (!isPlainObject(metadata)) return { status: 'invalid', metrics: null };
 
+  const supportedSchemaVersion =
+    metadata.schemaVersion === 1 ||
+    metadata.schemaVersion === '1.0' ||
+    metadata.schemaVersion === '1.1';
+
   const counters = [
     metadata.rawVisibleTextUtf8Bytes,
     metadata.rawDomHtmlUtf8Bytes,
@@ -95,7 +100,7 @@ export function readBrowserPayloadMetrics(rawResult: unknown): ParsedBrowserPayl
       safeCounter(metadata.tokenCount));
   const outcomeValid = ['success', 'error', 'blocked'].includes(metadata.outcome as string);
   if (
-    metadata.schemaVersion !== 1 ||
+    !supportedSchemaVersion ||
     !safeString(metadata.variant, 80) ||
     !countersValid ||
     !tokenAccuracyValid ||
@@ -174,29 +179,33 @@ export async function runBrowserPayloadUsageCall(
   const resultSize = callThrew
     ? { bytes: null, errorCode: null }
     : serializedUtf8Bytes(formattedResult);
-  const outcome: BrowserPayloadUsageRecord['outcome'] =
-    (callThrew && !cancelled) || rawError
-      ? 'failure'
-      : cancelled
-        ? 'blocked'
-        : parsed.status === 'invalid'
-          ? 'unknown'
-          : parsed.status === 'present'
-            ? parsed.metrics.outcome === 'success'
-              ? 'success'
-              : parsed.metrics.outcome === 'blocked'
-                ? 'blocked'
-                : 'failure'
-            : 'success';
-  const errorCode =
-    (parsed.status === 'present' ? parsed.metrics.errorCode : null) ??
-    (cancelled
-      ? 'MCP_CALL_CANCELLED'
-      : callThrew
-        ? 'MCP_CALL_FAILED'
-        : rawError
-          ? 'MCP_TOOL_ERROR'
-          : resultSize.errorCode);
+  let outcome: BrowserPayloadUsageRecord['outcome'];
+  if ((callThrew && !cancelled) || rawError) {
+    outcome = 'failure';
+  } else if (cancelled) {
+    outcome = 'blocked';
+  } else if (parsed.status === 'invalid') {
+    outcome = 'unknown';
+  } else if (parsed.status === 'present' && parsed.metrics.outcome === 'blocked') {
+    outcome = 'blocked';
+  } else if (parsed.status === 'present' && parsed.metrics.outcome !== 'success') {
+    outcome = 'failure';
+  } else {
+    outcome = 'success';
+  }
+
+  let errorCode = parsed.status === 'present' ? parsed.metrics.errorCode : null;
+  if (errorCode == null) {
+    if (cancelled) {
+      errorCode = 'MCP_CALL_CANCELLED';
+    } else if (callThrew) {
+      errorCode = 'MCP_CALL_FAILED';
+    } else if (rawError) {
+      errorCode = 'MCP_TOOL_ERROR';
+    } else {
+      errorCode = resultSize.errorCode;
+    }
+  }
 
   const record: BrowserPayloadUsageRecord = {
     eventId: browserCallId,
