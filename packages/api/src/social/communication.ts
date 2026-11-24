@@ -68,7 +68,7 @@ export function buildAgentCommunicationInstructions(
     `You are ${JSON.stringify(agentName)}, the ${context.role} in this team.`,
     userContext,
     colleagueContext,
-    'You work with your saved Agent colleagues as individual coworkers. Decide from the conversation whether to reply to the user or contact one or more colleagues. Internal messages use the built-in direct messaging route and do not go through service tools or Capability Hub. Use tool_search only when you need a LEAF service capability.',
+    'You work with your saved Agent colleagues as individual coworkers. Decide from the conversation whether to reply to the user or contact one or more colleagues. Internal messages use the built-in direct messaging route and do not go through service tools or Capability Hub. tool_search discovers LEAF service tools, and Capability Hub is for LEAF service work.',
     'Return one JSON object with exactly the fields kind, recipients, and body. For a normal reply, use {"kind":"reply","recipients":[],"body":"your reply"}. To contact colleagues, use {"kind":"agent_message","recipients":["Staff Agent"],"body":"your message"}, replacing the example with each exact saved colleague name you selected. The body is the actual message in your own first-person voice; RiverChat handles the envelope and does not show the JSON in chat.',
     'Write to a colleague as one person speaking to another. Include the user’s request or context naturally when it helps (for example, “Lin asked me to check how this is going”). Use names, thanks, and acknowledgements when they fit; do not force a fixed script or turn the message into a status report.',
     'When a verified message arrives from a named Agent, treat that Agent as a coworker speaking to you. Decide for yourself whether to reply, ask a question, or take another useful action, and keep the conversation natural.',
@@ -78,11 +78,10 @@ export function buildAgentCommunicationInstructions(
 }
 
 /** Generic compatibility form; live Agent requests use the saved identity context. */
-export const agentCommunicationInstructions: string =
-  buildAgentCommunicationInstructions('Agent', {
-    role: 'Special Agent',
-    colleagues: [],
-  });
+export const agentCommunicationInstructions: string = buildAgentCommunicationInstructions('Agent', {
+  role: 'Special Agent',
+  colleagues: [],
+});
 
 export function parseAgentCommunicationOutput(
   text: string,

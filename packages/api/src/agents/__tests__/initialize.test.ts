@@ -1383,7 +1383,10 @@ it('places Agent identity and colleague guidance after workspace and deferred-to
   expect(directCommunicationIndex).toBeGreaterThan(deferredDiscoveryIndex);
   expect(directCommunicationIndex).toBeGreaterThan(workspaceIndex);
   expect(instructions.slice(directCommunicationIndex)).toContain(
-    'Internal messages use the built-in direct messaging route; tool_search discovers LEAF service tools, and Capability Hub is for LEAF service work.',
+    'Internal messages use the built-in direct messaging route and do not go through service tools or Capability Hub.',
+  );
+  expect(instructions.slice(directCommunicationIndex)).toContain(
+    'tool_search discovers LEAF service tools, and Capability Hub is for LEAF service work.',
   );
   expect(instructions.slice(directCommunicationIndex)).toContain('"Lin"');
   expect(instructions.slice(directCommunicationIndex)).toContain('"Staff Agent" (Special Agent)');
