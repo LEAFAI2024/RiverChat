@@ -1323,7 +1323,7 @@ it('gives a saved Master the shared LEAF capability hub', async () => {
   expect(catalogPort).toHaveBeenCalledWith('764', undefined);
 });
 
-it('places Agent identity and colleague guidance after workspace and deferred-tool guidance', async () => {
+it('gives Agent communication one clear route alongside LEAF service discovery', async () => {
   const deferredTool = tool(async () => 'ok', {
     name: 'leaf_test_deferred_lookup',
     description: 'A deferred LEAF lookup used to verify prompt assembly order.',
@@ -1371,26 +1371,24 @@ it('places Agent identity and colleague guidance after workspace and deferred-to
   );
 
   const instructions = result.additional_instructions ?? '';
-  const deferredDiscoveryIndex = instructions.indexOf(
-    'When a LEAF service tool you need is not available, use tool_search',
-  );
   const workspaceIndex = instructions.indexOf('leaf_workspace discovers those windows');
   const directCommunicationIndex = instructions.indexOf(
     'You are "Master Agent", the Master Agent in this team.',
   );
-  expect(deferredDiscoveryIndex).toBeGreaterThanOrEqual(0);
   expect(workspaceIndex).toBeGreaterThanOrEqual(0);
-  expect(directCommunicationIndex).toBeGreaterThan(deferredDiscoveryIndex);
   expect(directCommunicationIndex).toBeGreaterThan(workspaceIndex);
   expect(instructions.slice(directCommunicationIndex)).toContain(
-    'Internal messages use the built-in direct messaging route and do not go through service tools or Capability Hub.',
+    'For actual LEAF service tasks, use available service tools, tool_search for deferred service tools, and Capability Hub for authorized capability contracts.',
   );
   expect(instructions.slice(directCommunicationIndex)).toContain(
-    'tool_search discovers LEAF service tools, and Capability Hub is for LEAF service work.',
+    'These service discovery tools cannot send or find Agent messages; do not call them to communicate with colleagues.',
+  );
+  expect(instructions.slice(directCommunicationIndex)).toContain(
+    'For example, if asked to ask "Staff Agent" to calculate 51 + 3 and leave the answer in their work chat',
   );
   expect(instructions.slice(directCommunicationIndex)).toContain('"Lin"');
   expect(instructions.slice(directCommunicationIndex)).toContain('"Staff Agent" (Special Agent)');
-  expect(instructions.slice(deferredDiscoveryIndex, directCommunicationIndex)).toContain(
+  expect(instructions).not.toContain(
     'When a LEAF service tool you need is not available, use tool_search',
   );
   expect(result.agentCommunicationEnabled).toBe(true);

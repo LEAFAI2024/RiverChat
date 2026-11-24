@@ -100,8 +100,12 @@ it('shows only the natural message body in the conversation while preserving the
     'Decide from the conversation whether to reply to the user or contact one or more colleagues',
   );
   expect(instructions).toContain(
-    'built-in direct messaging route and do not go through service tools or Capability Hub',
+    'When you contact a colleague, use the built-in direct messaging route.',
   );
+  expect(instructions).toContain(
+    'These service discovery tools cannot send or find Agent messages; do not call them to communicate with colleagues.',
+  );
+  expect(instructions).toContain('Lin 請我轉告你：可以幫忙算一下 51 + 3');
   expect(instructions).toContain('“Lin asked me to check how this is going”');
   expect(instructions).toContain('{"kind":"reply","recipients":[],"body":"your reply"}');
   expect(instructions).toContain('first-person voice');

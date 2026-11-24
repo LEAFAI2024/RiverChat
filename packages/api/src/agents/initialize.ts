@@ -1265,6 +1265,8 @@ export async function initializeAgent(
   const req = params.req;
   const res = params.res;
   const isLeafRequest = req?.user?.provider === 'leaf' && res != null && user?.id === req.user.id;
+  const agentCommunicationAvailable =
+    isLeafRequest && isInitialAgent && typeof res?.locals?.agentCommunicationSend === 'function';
   if (isLeafRequest && isInitialAgent && res != null && !hasConsumedActionApproval(res, user.id)) {
     bindActionTurn(res, {
       userId: user.id,
@@ -2748,7 +2750,7 @@ export async function initializeAgent(
           agent,
           "For Email, use the surfaced leaf_private_email tools directly; they are already registered in this request's Capability Hub scope. Do not call the Hub or tool_search to rediscover them. Each execution still checks live user, mailbox, project, and operation authorization.",
         );
-      } else {
+      } else if (!agentCommunicationAvailable) {
         appendAdditionalInstructions(
           agent,
           'For LEAF service tools, leaf_capability_hub discovers authorized capability contracts. Use an exact Group ID from the current authorized LEAF conversation scope and capabilityId "list" for available capabilities, then a returned capability ID for its contract. Invoke the matching available LEAF tool; tool_search discovers deferred tools. Discovery does not execute an action or grant permission. Report execution outcomes from the executing service.',
@@ -3008,7 +3010,7 @@ export async function initializeAgent(
     toolDefinitions = discovery.definitions;
     structuredTools = discovery.tools;
     hasDeferredTools ||= discovery.deferred;
-    if (discovery.deferred) {
+    if (discovery.deferred && !agentCommunicationAvailable) {
       appendAdditionalInstructions(
         agent,
         'Use available LEAF service tools directly. When a LEAF service tool you need is not available, use tool_search with English search terms to discover it. Ordinary conversation needs no tools. Discovery does not execute an action or grant permission.',
@@ -3385,19 +3387,15 @@ export async function initializeAgent(
 
   appendAdditionalInstructions(agent, browserOperationInstructions(toolDefinitions ?? []));
 
-  if (
-    isLeafRequest &&
-    isInitialAgent &&
-    typeof res?.locals?.agentCommunicationSend === 'function'
-  ) {
-    const communicationContext = res.locals.agentCommunicationContext;
+  if (agentCommunicationAvailable) {
+    const communicationContext = res?.locals?.agentCommunicationContext;
     let role: AgentCommunicationContext['role'];
     if (communicationContext?.role === 'Master Agent') {
       role = 'Master Agent';
     } else if (communicationContext?.role === 'Special Agent') {
       role = 'Special Agent';
     } else {
-      role = res.locals.leafMasterConversation === true ? 'Master Agent' : 'Special Agent';
+      role = res?.locals?.leafMasterConversation === true ? 'Master Agent' : 'Special Agent';
     }
     const colleagues: AgentCommunicationContext['colleagues'] = [];
     const rawColleagues: unknown[] = Array.isArray(communicationContext?.colleagues)
@@ -3428,8 +3426,7 @@ export async function initializeAgent(
 
   const initializedAgent: InitializedAgent = {
     ...agent,
-    agentCommunicationEnabled:
-      isLeafRequest && isInitialAgent && typeof res?.locals?.agentCommunicationSend === 'function',
+    agentCommunicationEnabled: agentCommunicationAvailable,
     azureOptions: options.azureOptions,
     resendFiles,
     imageDetail,

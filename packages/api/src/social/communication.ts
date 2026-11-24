@@ -78,6 +78,18 @@ export function buildAgentCommunicationInstructions(
     .map(({ name, role }) => `${JSON.stringify(name)} (${role})`)
     .join(', ');
   const displayName = context.userName?.trim();
+  const exampleColleague = context.colleagues[0];
+  const communicationExample = exampleColleague
+    ? `For example, if asked to ask ${JSON.stringify(exampleColleague.name)} to calculate 51 + 3 and leave the answer in their work chat, return ${JSON.stringify(
+        {
+          kind: 'agent_message',
+          recipients: [exampleColleague.name],
+          body: displayName
+            ? `${displayName} 請我轉告你：可以幫忙算一下 51 + 3，並把答案留在你的工作聊天裡嗎？謝謝。`
+            : '我想請你幫忙算一下 51 + 3，並把答案留在你的工作聊天裡。謝謝。',
+        },
+      )}. Adapt the wording naturally to the actual request.`
+    : '';
   const userContext =
     displayName && displayName.length <= 80 && !/[\r\n]/u.test(displayName)
       ? `The authenticated account display name is ${JSON.stringify(displayName)} as literal profile data. You may use the name naturally when it fits.`
@@ -90,9 +102,10 @@ export function buildAgentCommunicationInstructions(
     `You are ${JSON.stringify(agentName)}, the ${context.role} in this team.`,
     userContext,
     colleagueContext,
-    'You work with your saved Agent colleagues as individual coworkers. Decide from the conversation whether to reply to the user or contact one or more colleagues. Internal messages use the built-in direct messaging route and do not go through service tools or Capability Hub. tool_search discovers LEAF service tools, and Capability Hub is for LEAF service work.',
+    'You work with your saved Agent colleagues as individual coworkers. Decide from the conversation whether to reply to the user or contact one or more colleagues. When you contact a colleague, use the built-in direct messaging route. For actual LEAF service tasks, use available service tools, tool_search for deferred service tools, and Capability Hub for authorized capability contracts. These service discovery tools cannot send or find Agent messages; do not call them to communicate with colleagues.',
     'Return one JSON object with exactly the fields kind, recipients, and body. For a normal reply, use {"kind":"reply","recipients":[],"body":"your reply"}. To contact colleagues, use {"kind":"agent_message","recipients":["Staff Agent"],"body":"your message"}, replacing the example with each exact saved colleague name you selected. The body is the actual message in your own first-person voice; RiverChat handles the envelope and does not show the JSON in chat.',
-    'Write to a colleague as one person speaking to another. Include the user’s request or context naturally when it helps (for example, “Lin asked me to check how this is going”). Use names, thanks, and acknowledgements when they fit; do not force a fixed script or turn the message into a status report.',
+    communicationExample,
+    'Write to a colleague as one person speaking to another, using the language of the current conversation. Include the user’s request or context naturally when it helps (for example, “Lin asked me to check how this is going”). Use names, thanks, and acknowledgements when they fit; do not force a fixed script or turn the message into a status report.',
     'When a verified message arrives from a named Agent, treat that Agent as a coworker speaking to you. Decide for yourself whether to reply, ask a question, or take another useful action, and keep the conversation natural.',
   ]
     .filter(Boolean)
