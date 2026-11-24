@@ -1,9 +1,10 @@
 import type { SocialMethods } from '@librechat/data-schemas';
 import type { Request } from 'express';
+import type { NativeBindingAssessment } from './nativeBinding';
 
 /** Only LEAF-group rooms in the authenticated user's own tenant are supported. */
 export function createLeafRoomListAccess(input: {
-  getUserId: (request: Request) => string;
+  getUserId: (request: Request) => string | undefined;
   getTenantId: (request: Request) => string | undefined;
   getUserTenantId: (request: Request) => string | undefined;
   getSessionId: (request: Request) => string | undefined;
@@ -18,27 +19,48 @@ export function createLeafRoomListAccess(input: {
     sessionId: string;
     scope: { kind: 'leaf_group'; tenantId: string; groupId: string };
   } | null>;
-  verifyBinding: (request: Request, userId: string, sessionId: string) => Promise<boolean>;
+  assessBinding: (
+    request: Request,
+    userId: string,
+    sessionId: string,
+  ) => Promise<NativeBindingAssessment>;
 }) {
   return async (
     request: Request,
     roomIds: string[],
     rooms: Awaited<ReturnType<SocialMethods['listActiveSocialRooms']>>,
   ): Promise<{ allowedIds: string[]; unavailableCount: number }> => {
-    const userId = input.getUserId(request);
-    const tenantId = input.getTenantId(request);
-    const sessionId = input.getSessionId(request);
-    if (
-      !userId ||
-      userId.trim() !== userId ||
-      !tenantId ||
-      tenantId.trim() !== tenantId ||
-      input.getUserTenantId(request) !== tenantId ||
-      !sessionId ||
-      !(await input.verifyBinding(request, userId, sessionId))
-    )
-      throw new Error('SOCIAL_ROOM_SESSION_UNAVAILABLE');
-    const initial = new Map(rooms.map((room) => [room.roomId, room]));
+    const readContext = () => ({
+      userId: input.getUserId(request),
+      tenantId: input.getTenantId(request),
+      userTenantId: input.getUserTenantId(request),
+      sessionId: input.getSessionId(request),
+    });
+    const initialContext = readContext();
+    if (typeof initialContext.userId !== 'string' || !initialContext.userId)
+      throw new Error('SOCIAL_ROOM_PRINCIPAL_MISSING');
+    if (initialContext.userId.trim() !== initialContext.userId)
+      throw new Error('SOCIAL_ROOM_PRINCIPAL_INVALID');
+    if (typeof initialContext.tenantId !== 'string' || !initialContext.tenantId)
+      throw new Error('SOCIAL_ROOM_TENANT_CONTEXT_MISSING');
+    if (initialContext.tenantId.trim() !== initialContext.tenantId)
+      throw new Error('SOCIAL_ROOM_TENANT_CONTEXT_INVALID');
+    if (typeof initialContext.userTenantId !== 'string' || !initialContext.userTenantId)
+      throw new Error('SOCIAL_ROOM_USER_TENANT_MISSING');
+    if (initialContext.userTenantId !== initialContext.tenantId)
+      throw new Error('SOCIAL_ROOM_TENANT_CONTEXT_MISMATCH');
+    if (typeof initialContext.sessionId !== 'string' || !initialContext.sessionId)
+      throw new Error('SOCIAL_ROOM_BRIDGE_SESSION_MISSING');
+    if (initialContext.sessionId.trim() !== initialContext.sessionId)
+      throw new Error('SOCIAL_ROOM_BRIDGE_SESSION_INVALID');
+    const binding = await input.assessBinding(
+      request,
+      initialContext.userId,
+      initialContext.sessionId,
+    );
+    if (!binding.valid) throw new Error(binding.reason);
+    const { userId, tenantId, sessionId } = initialContext;
+    const roomSnapshot = new Map(rooms.map((room) => [room.roomId, room]));
     const unsupported = Symbol('unsupported');
     const verify = async (roomId: string) => {
       const [room, member, identity] = await Promise.all([
@@ -46,7 +68,7 @@ export function createLeafRoomListAccess(input: {
         input.getMember({ roomId, userId }),
         input.getIdentity(userId),
       ]);
-      const original = initial.get(roomId);
+      const original = roomSnapshot.get(roomId);
       if (!room || !original) return null;
       if (
         room.roomId !== roomId ||
@@ -86,11 +108,17 @@ export function createLeafRoomListAccess(input: {
         group.sessionId !== sessionId ||
         group.scope.kind !== 'leaf_group' ||
         group.scope.tenantId !== room.scope.tenantId ||
-        group.scope.groupId !== room.scope.groupId ||
-        !(await input.verifyBinding(request, userId, group.sessionId)) ||
-        input.getUserId(request) !== userId ||
-        input.getTenantId(request) !== tenantId ||
-        input.getUserTenantId(request) !== tenantId
+        group.scope.groupId !== room.scope.groupId
+      )
+        return null;
+      const groupBinding = await input.assessBinding(request, userId, group.sessionId);
+      const currentContext = readContext();
+      if (
+        !groupBinding.valid ||
+        currentContext.userId !== userId ||
+        currentContext.tenantId !== tenantId ||
+        currentContext.userTenantId !== tenantId ||
+        currentContext.sessionId !== sessionId
       )
         return null;
       return JSON.stringify([
@@ -122,14 +150,16 @@ export function createLeafRoomListAccess(input: {
         else decisions.push(result);
       }
     }
+    const finalBinding = await input.assessBinding(request, userId, sessionId);
+    if (!finalBinding.valid) throw new Error(finalBinding.reason);
+    const finalContext = readContext();
     if (
-      input.getUserId(request) !== userId ||
-      input.getTenantId(request) !== tenantId ||
-      input.getUserTenantId(request) !== tenantId ||
-      input.getSessionId(request) !== sessionId ||
-      !(await input.verifyBinding(request, userId, sessionId))
+      finalContext.userId !== userId ||
+      finalContext.tenantId !== tenantId ||
+      finalContext.userTenantId !== tenantId ||
+      finalContext.sessionId !== sessionId
     )
-      throw new Error('SOCIAL_ROOM_SESSION_UNAVAILABLE');
+      throw new Error('SOCIAL_ROOM_REQUEST_CONTEXT_CHANGED');
     return {
       allowedIds: decisions.filter((roomId): roomId is string => roomId !== null),
       unavailableCount,

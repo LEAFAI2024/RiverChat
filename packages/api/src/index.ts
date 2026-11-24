@@ -17,7 +17,7 @@ export * from './acl/accessControlService';
 export * from './acl/insightsPermissions';
 export * from './acl/audit';
 
-export { createNativeBindingVerifier } from './social/nativeBinding';
+export { createNativeBindingAssessor, createNativeBindingVerifier } from './social/nativeBinding';
 export { createSocialTenantContextGuard, getConfiguredSocialTenantId } from './social/tenant';
 export { createSocialHubRouter } from './social/hub';
 export { createHubOidcJwksRouter, getHubOidcKey } from './social/oidc';

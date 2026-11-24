@@ -9,6 +9,7 @@ const {
   generateCheckAccess,
   getBrowserOpenIMAddresses,
   getConfiguredSocialTenantId,
+  createNativeBindingAssessor,
   createNativeBindingVerifier,
   createSocialRoomHandler,
   createSocialRoomsListHandler,
@@ -56,10 +57,16 @@ const verifyBinding = createNativeBindingVerifier({
   getSecret: () => process.env.JWT_REFRESH_SECRET,
   findSession: db.findSession,
 });
+const assessBinding = createNativeBindingAssessor({
+  getSecret: () => process.env.JWT_REFRESH_SECRET,
+  findSession: db.findSession,
+});
+const resolveGroupScope =
+  leaf && (async (req, groupId) => await leaf.resolveSocialGroupScope(req, groupId));
 const resolveGroup =
   leaf &&
   (async (req, groupId) => {
-    const scope = await leaf.resolveSocialGroupScope(req, groupId);
+    const scope = await resolveGroupScope(req, groupId);
     if (!scope || !(await verifyBinding(req, scope.userId, scope.sessionId))) return null;
     return scope;
   });
@@ -73,8 +80,8 @@ const authorizeRooms =
     getRoom: db.getSocialRoom,
     getMember: db.getSocialRoomMember,
     getIdentity: db.getSocialIdentity,
-    resolveGroup,
-    verifyBinding,
+    resolveGroup: resolveGroupScope,
+    assessBinding,
   });
 const logError = (message) => logger.error(message);
 agentRouter.post(

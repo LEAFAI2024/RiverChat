@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, createMethods, runAsSystem } from '@librechat/data-schemas';
-import { createNativeBindingVerifier } from './nativeBinding';
+import { createNativeBindingAssessor, createNativeBindingVerifier } from './nativeBinding';
 
 describe('request-scoped native binding verification', () => {
   const secret = 'synthetic-test-secret';
@@ -42,6 +42,57 @@ describe('request-scoped native binding verification', () => {
     expect(findSession).not.toHaveBeenCalled();
     expect(await verify(request(token), userId, leafSessionId)).toBe(false);
     expect(findSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports only fixed safe categories for native binding failures', async () => {
+    const noSession = async () => null;
+    const hashMismatch = async () => ({ leafSessionHash: 'different' });
+    const cases = [
+      {
+        token: undefined,
+        owner: userId,
+        reason: 'NATIVE_REFRESH_COOKIE_MISSING',
+        findSession: noSession,
+      },
+      {
+        token: 'not-a-jwt',
+        owner: userId,
+        reason: 'NATIVE_REFRESH_TOKEN_INVALID',
+        findSession: noSession,
+      },
+      {
+        token: makeToken(),
+        owner: otherId,
+        reason: 'NATIVE_REFRESH_TOKEN_OWNER_MISMATCH',
+        findSession: noSession,
+      },
+      {
+        token: jwt.sign({ id: userId, sessionId: 'invalid' }, secret),
+        owner: userId,
+        reason: 'NATIVE_REFRESH_SESSION_ID_INVALID',
+        findSession: noSession,
+      },
+      {
+        token: makeToken(),
+        owner: userId,
+        reason: 'NATIVE_REFRESH_SESSION_NOT_FOUND',
+        findSession: noSession,
+      },
+      {
+        token: makeToken(),
+        owner: userId,
+        reason: 'NATIVE_LEAF_SESSION_HASH_MISMATCH',
+        findSession: hashMismatch,
+      },
+    ] as const;
+
+    for (const { token, owner, reason, findSession } of cases) {
+      const assessor = createNativeBindingAssessor({ getSecret: () => secret, findSession });
+      const result = await assessor(request(token), owner, leafSessionId);
+      expect(result).toEqual({ valid: false, reason });
+      if (token) expect(JSON.stringify(result)).not.toContain(token);
+      expect(JSON.stringify(result)).not.toContain(owner);
+    }
   });
 
   it('propagates authority outages and refuses missing configuration', async () => {
