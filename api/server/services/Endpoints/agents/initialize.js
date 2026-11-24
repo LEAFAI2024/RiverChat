@@ -23,6 +23,7 @@ const {
   getProviderConfig,
   discoverConnectedAgents,
   resolveAgentTokenConfig,
+  isFilexCapabilityToolName,
   resolveAgentScopedSkillIds,
   resolveMasterSharedSkills,
   resolveModelSpecSkillIds,
@@ -509,6 +510,9 @@ const initializeClientWithProvider = async ({
    * server-owned per-agent map. This covers both traditional TOOL_END events
    * and event-driven ON_TOOL_EXECUTE callbacks. */
   const toolEndCallback = async (data, metadata = {}) => {
+    if (isFilexCapabilityToolName(data?.output?.name)) {
+      req._serverFilexToolExecuted = true;
+    }
     /** Event-actor action receipt: recorded in graph context at execution time
      * so fork classification never races the asynchronously populated run-step
      * collection. Observational only — a recorder failure must not disturb the

@@ -3,7 +3,11 @@ import type { FilexOperationOutcome, FilexOperations } from './operations';
 import type { FilexActorRequest, FilexDependencies } from '../filex';
 import type { CapabilityResolver } from '../capabilities/catalog';
 import { bindLeafExecutionTools, resolveLeafExecutionTools } from '../work/execution-tools';
-import { createFilexCapabilityTools, requireFilexConversationGroup } from './runtime';
+import {
+  createFilexCapabilityTools,
+  isFilexCapabilityToolName,
+  requireFilexConversationGroup,
+} from './runtime';
 import { discoverLeafTools } from '../../agents/leafDiscovery';
 import { FoundationError } from '../foundation/types';
 
@@ -55,6 +59,14 @@ function setup() {
   });
   return { dependencies, resolvers, authorizeGroup, tools };
 }
+
+it('recognizes only registered FileX read and action capabilities', () => {
+  expect(isFilexCapabilityToolName('leaf_filex_read')).toBe(true);
+  expect(isFilexCapabilityToolName('leaf_filex_create_file')).toBe(true);
+  expect(isFilexCapabilityToolName('browser')).toBe(false);
+  expect(isFilexCapabilityToolName('leaf_filex_unknown')).toBe(false);
+  expect(isFilexCapabilityToolName(undefined)).toBe(false);
+});
 
 it('discovers five real schemas after verifying the authorized project', async () => {
   const t = setup();

@@ -40,6 +40,7 @@ export type {
   FilexDocumentParser,
 } from './filex/tools';
 export { createFilexNativeHandlers } from './filex/native';
+export { isFilexCapabilityToolName } from './filex/runtime';
 export { createFilexUploadHandlers } from './filex/upload';
 export { createFilexOperations } from './filex/operations';
 export type {

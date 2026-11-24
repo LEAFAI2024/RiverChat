@@ -867,6 +867,13 @@ export interface ModelUsageSource {
   actionCode: string;
 }
 
+/** Coarse request-level attribution for an Agent run that executed FileX. */
+export function resolveAgentRunUsageSource(filexToolExecuted: boolean): ModelUsageSource {
+  return filexToolExecuted === true
+    ? { moduleCode: 'filex', actionCode: 'filex_related_turn' }
+    : { moduleCode: 'agent', actionCode: 'general' };
+}
+
 const MODEL_USAGE_SOURCE_CODE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 
 export function assertModelUsageSource(source: ModelUsageSource): ModelUsageSource {

@@ -39,6 +39,11 @@ jest.mock('@librechat/agents', () => ({
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   initializeAgent: (...args) => mockInitializeAgent(...args),
+  isFilexCapabilityToolName: (name) =>
+    typeof name === 'string' &&
+    /^leaf_filex_(list|search|info|read|open_folder|copy|move|delete|create_folder|create_file|operation_status)$/.test(
+      name,
+    ),
   validateAgentModel: (...args) => mockValidateAgentModel(...args),
   GenerationJobManager: { setCollectedUsage: jest.fn(), getJobStore: jest.fn() },
   getCustomEndpointConfig: jest.fn(),
@@ -550,6 +555,27 @@ describe('initializeClient — processAgent ACL gate', () => {
         }),
       }),
     );
+  });
+
+  it('marks FileX usage only when the server tool-end callback receives its execution result', async () => {
+    mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
+    const req = makeReq();
+
+    await initializeClient({
+      req,
+      res: {},
+      signal: new AbortController().signal,
+      endpointOption: makeEndpointOption(),
+    });
+
+    const { toolEndCallback } = capturedDefaultHandlerOptions;
+    await toolEndCallback({ output: { name: 'browser' } });
+    expect(req._serverFilexToolExecuted).toBeUndefined();
+
+    await toolEndCallback({
+      output: { name: 'leaf_filex_read', error: { code: 'FILEX_UNAVAILABLE' } },
+    });
+    expect(req._serverFilexToolExecuted).toBe(true);
   });
 
   it('threads the owning job epoch into resumable event handlers', async () => {

@@ -270,6 +270,10 @@ jest.mock('@librechat/api', () => ({
   createErrorResponse: jest.fn(),
   getTransactionsConfig: mockGetTransactionsConfig,
   recordCollectedUsage: mockRecordCollectedUsage,
+  resolveAgentRunUsageSource: (filexToolExecuted) =>
+    filexToolExecuted === true
+      ? { moduleCode: 'filex', actionCode: 'filex_related_turn' }
+      : { moduleCode: 'agent', actionCode: 'general' },
   createSubagentUsageSink: jest.fn().mockReturnValue(jest.fn()),
   resolveAgentTokenConfig: jest.fn(({ agentId, byAgentId, fallback }) =>
     agentId != null && byAgentId?.has(agentId) ? byAgentId.get(agentId) : fallback,
@@ -1977,9 +1981,22 @@ describe('OpenAIChatCompletionController', () => {
           conversationId: expect.any(String),
           collectedUsage: expect.any(Array),
           context: 'message',
+          moduleCode: 'agent',
+          actionCode: 'general',
           balance: { enabled: true },
           transactions: { enabled: true },
         }),
+      );
+    });
+
+    it('attributes collected usage to FileX when the server observed a FileX tool result', async () => {
+      req._serverFilexToolExecuted = true;
+
+      await OpenAIChatCompletionController(req, res);
+
+      expect(mockRecordCollectedUsage).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({ moduleCode: 'filex', actionCode: 'filex_related_turn' }),
       );
     });
 

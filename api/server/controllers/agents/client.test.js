@@ -362,6 +362,10 @@ jest.mock('@librechat/api', () => ({
   loadAgent: jest.fn(),
   maybePrewarmCodeSandbox: jest.fn(),
   recordCollectedUsage: (...args) => mockRecordCollectedUsage(...args),
+  resolveAgentRunUsageSource: (filexToolExecuted) =>
+    filexToolExecuted === true
+      ? { moduleCode: 'filex', actionCode: 'filex_related_turn' }
+      : { moduleCode: 'agent', actionCode: 'general' },
   getAgentCheckpointer: mockGetAgentCheckpointer,
   hasDurableAgentInterruptCheckpoint: (...args) => mockHasDurableAgentInterruptCheckpoint(...args),
   stripActivityLabelParts: (...args) => mockStripActivityLabelParts(...args),
@@ -3580,13 +3584,15 @@ describe('AgentClient - startup telemetry', () => {
       getCalibrationRatio: jest.fn(() => 0),
     });
     mockIsHITLEnabled.mockReturnValue(false);
-    const client = new AgentClient({
-      req: {
+    const req = {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
         _resumableStreamId: 'conversation-completed',
-      },
+        _serverFilexToolExecuted: true,
+      };
+    const client = new AgentClient({
+      req,
       res: {},
       agent: {
         id: 'agent-123',
@@ -3613,7 +3619,11 @@ describe('AgentClient - startup telemetry', () => {
 
     expect(client.recordCollectedUsage).toHaveBeenCalledTimes(1);
     expect(client.recordCollectedUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ context: 'message' }),
+      expect.objectContaining({
+        context: 'message',
+        moduleCode: 'filex',
+        actionCode: 'filex_related_turn',
+      }),
     );
   });
 

@@ -38,6 +38,7 @@ const {
   createToolTimingAdapter,
   createAgentCommunicationStreamFilter,
   stampCommandExecutor,
+  isFilexCapabilityToolName,
 } = require('@librechat/api');
 const { processFileCitations } = require('~/server/services/Files/Citations');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
@@ -1061,6 +1062,11 @@ function createToolEndCallback({ req, res, artifactPromises, streamId = null, jo
       return;
     }
 
+    // This callback receives server-side tool execution results, not proposed calls.
+    if (isFilexCapabilityToolName(output.name)) {
+      req._serverFilexToolExecuted = true;
+    }
+
     if (!output.artifact) {
       return;
     }
@@ -1432,6 +1438,10 @@ function createResponsesToolEndCallback({ req, res, tracker, artifactPromises })
     const output = data?.output;
     if (!output) {
       return;
+    }
+
+    if (isFilexCapabilityToolName(output.name)) {
+      req._serverFilexToolExecuted = true;
     }
 
     if (!output.artifact) {

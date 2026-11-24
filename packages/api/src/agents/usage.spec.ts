@@ -10,6 +10,7 @@ import {
   aggregateCollectedUsage,
   recordCollectedUsage,
   resolveAgentTokenConfig,
+  resolveAgentRunUsageSource,
   resolveRunUsageContext,
   hasRecordedProviderUsage,
   hasRecordedPrimaryUsage,
@@ -2890,6 +2891,19 @@ describe('resolveRunUsageContext', () => {
   it('labels a stopped run as an abort and a completed run as a message', () => {
     expect(resolveRunUsageContext(true)).toBe('abort');
     expect(resolveRunUsageContext(false)).toBe('message');
+  });
+});
+
+describe('resolveAgentRunUsageSource', () => {
+  it('attributes a run to FileX only after a server-observed FileX tool execution', () => {
+    expect(resolveAgentRunUsageSource(true)).toEqual({
+      moduleCode: 'filex',
+      actionCode: 'filex_related_turn',
+    });
+    expect(resolveAgentRunUsageSource(false)).toEqual({
+      moduleCode: 'agent',
+      actionCode: 'general',
+    });
   });
 });
 

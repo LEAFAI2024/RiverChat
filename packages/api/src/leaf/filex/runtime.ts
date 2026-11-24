@@ -28,6 +28,16 @@ export interface FilexCapabilityOptions {
   ) => ReturnType<FilexOperations['execute']>;
 }
 
+/** True only for tool names registered by the FileX capability runtime. */
+export function isFilexCapabilityToolName(toolName: unknown): toolName is string {
+  return (
+    typeof toolName === 'string' &&
+    [...filexReadCapabilities, ...filexActionCapabilities].some(
+      (capability) => capability.tool === toolName,
+    )
+  );
+}
+
 export function requireFilexConversationGroup(
   scope: { type?: unknown; groupIds?: unknown } | undefined,
   groupId: string,

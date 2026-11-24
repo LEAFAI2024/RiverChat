@@ -27,6 +27,7 @@ const {
   createAttributedMetadataAggregator,
   assertModelUsageSource,
   resolveRunUsageContext,
+  resolveAgentRunUsageSource,
   getScheduleMCPExecution,
   createScheduledMCPPolicyRecorder,
   recordFallbackTokenUsage,
@@ -5554,8 +5555,7 @@ class AgentClient extends BaseClient {
          *  A stopped turn is labelled as such on its transactions. */
         await this.recordCollectedUsage({
           context: resolveRunUsageContext(abortController?.signal?.aborted === true),
-          moduleCode: 'agent',
-          actionCode: 'general',
+          ...resolveAgentRunUsageSource(this.options.req?._serverFilexToolExecuted === true),
           balance: balanceConfig,
           transactions: transactionsConfig,
         });
@@ -6267,8 +6267,7 @@ class AgentClient extends BaseClient {
       try {
         await this.recordCollectedUsage({
           context: resolveRunUsageContext(abortController?.signal?.aborted === true),
-          moduleCode: 'agent',
-          actionCode: 'general',
+          ...resolveAgentRunUsageSource(this.options.req?._serverFilexToolExecuted === true),
           balance: balanceConfig,
           transactions: transactionsConfig,
         });
@@ -6593,8 +6592,7 @@ class AgentClient extends BaseClient {
           model,
           balance,
           transactions,
-          moduleCode: 'agent',
-          actionCode: 'general',
+          ...resolveAgentRunUsageSource(this.options.req?._serverFilexToolExecuted === true),
           messageId: this.responseMessageId,
           capabilityHubRunId: this.options.capabilityHubRunId,
           conversationId: this.conversationId,

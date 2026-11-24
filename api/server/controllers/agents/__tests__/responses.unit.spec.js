@@ -317,6 +317,10 @@ jest.mock('@librechat/api', () => ({
   getBalanceConfig: mockGetBalanceConfig,
   getTransactionsConfig: mockGetTransactionsConfig,
   recordCollectedUsage: mockRecordCollectedUsage,
+  resolveAgentRunUsageSource: (filexToolExecuted) =>
+    filexToolExecuted === true
+      ? { moduleCode: 'filex', actionCode: 'filex_related_turn' }
+      : { moduleCode: 'agent', actionCode: 'general' },
   createSubagentUsageSink: jest.fn().mockReturnValue(jest.fn()),
   CHILD_THREAD_READ_ONLY_ERROR:
     'This subagent thread is view-only. Continue it from its parent agent or create a separate chat.',
@@ -2399,7 +2403,20 @@ describe('createResponse controller', () => {
           conversationId: expect.any(String),
           collectedUsage: expect.any(Array),
           context: 'message',
+          moduleCode: 'agent',
+          actionCode: 'general',
         }),
+      );
+    });
+
+    it('attributes collected usage to FileX when the server observed a FileX tool result', async () => {
+      req._serverFilexToolExecuted = true;
+
+      await createResponse(req, res);
+
+      expect(mockRecordCollectedUsage).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.objectContaining({ moduleCode: 'filex', actionCode: 'filex_related_turn' }),
       );
     });
 
