@@ -1,8 +1,11 @@
 import {
+  agentCommunicationClientOptions,
+  agentCommunicationResponseFormat,
   buildAgentCommunicationInstructions,
   createAgentCommunicationStreamFilter,
   dispatchAgentCommunication,
   getConversationAgentResponse,
+  parseAgentCommunicationOutput,
 } from './communication';
 import { createOpenIMAgentChatSendPort } from './openIMAgentSend';
 
@@ -27,7 +30,14 @@ it.each([
   });
   await expect(
     dispatchAgentCommunication({
-      response: { content: [{ type: 'text', text: `#DM @${name}: ${text}` }] },
+      response: {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify({ kind: 'agent_message', recipients: [name], body: text }),
+          },
+        ],
+      },
       durable: true,
       senderAgentId: sender,
       send,
@@ -42,7 +52,9 @@ it('does not interpret ordinary assistant conversation as a send', async () => {
   const send = jest.fn();
   expect(
     await dispatchAgentCommunication({
-      response: { text: '今天的工作已經整理好了。' },
+      response: {
+        text: JSON.stringify({ kind: 'reply', recipients: [], body: '今天的工作已經整理好了。' }),
+      },
       durable: true,
       senderAgentId: 'agent_master',
       send,
@@ -51,15 +63,28 @@ it('does not interpret ordinary assistant conversation as a send', async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
-it('shows only the natural message body in the conversation while preserving the transport message', async () => {
+it('shows only the natural message body in the conversation while preserving the transport envelope', async () => {
   const rawResponse = {
-    text: '#DM @Staff Agent: 24 + 19 = 43',
-    content: [{ type: 'text', text: '#DM @Staff Agent: 24 + 19 = 43' }],
+    text: JSON.stringify({
+      kind: 'agent_message',
+      recipients: ['Staff Agent'],
+      body: 'Lin asked me to calculate 24 + 19. I got 43, thanks.',
+    }),
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({
+          kind: 'agent_message',
+          recipients: ['Staff Agent'],
+          body: 'Lin asked me to calculate 24 + 19. I got 43, thanks.',
+        }),
+      },
+    ],
   };
 
   expect(getConversationAgentResponse(rawResponse)).toEqual({
-    text: '24 + 19 = 43',
-    content: [{ type: 'text', text: '24 + 19 = 43' }],
+    text: 'Lin asked me to calculate 24 + 19. I got 43, thanks.',
+    content: [{ type: 'text', text: 'Lin asked me to calculate 24 + 19. I got 43, thanks.' }],
   });
 
   const instructions = buildAgentCommunicationInstructions('Master Agent', {
@@ -70,31 +95,150 @@ it('shows only the natural message body in the conversation while preserving the
   expect(instructions).toContain('the Master Agent in this team');
   expect(instructions).toContain('"Lin"');
   expect(instructions).toContain('"Staff Agent" (Special Agent)');
-  expect(instructions).toContain('ordinary requests');
-  expect(instructions).toContain('built-in part of your work');
-  expect(instructions).toContain('not to find or contact Agent colleagues');
+  expect(instructions).toContain(
+    'Decide from the conversation whether to reply to the user or contact one or more colleagues',
+  );
+  expect(instructions).toContain(
+    'built-in direct messaging route and do not go through service tools or Capability Hub',
+  );
   expect(instructions).toContain('“Lin asked me to check how this is going”');
-  expect(instructions).toContain('RiverChat hides that route');
-  expect(rawResponse.content[0].text).toBe('#DM @Staff Agent: 24 + 19 = 43');
+  expect(instructions).toContain('{"kind":"reply","recipients":[],"body":"your reply"}');
+  expect(instructions).toContain('first-person voice');
+  expect(instructions).not.toContain('#DM');
+  expect(rawResponse.content[0].text).toContain('"recipients":["Staff Agent"]');
 });
 
-it('withholds the routing marker from streamed text but passes ordinary conversation through', () => {
-  const hideDirectMessage = createAgentCommunicationStreamFilter();
-  expect(hideDirectMessage('#D')).toBeUndefined();
-  expect(hideDirectMessage('M @Staff Agent: 24 + 19 = 43')).toBeUndefined();
-  expect(hideDirectMessage('')).toBeUndefined();
+it('withholds a split JSON transport envelope until it can emit the natural body', () => {
+  const filter = createAgentCommunicationStreamFilter();
+  const output = JSON.stringify({
+    kind: 'agent_message',
+    recipients: ['Staff Agent'],
+    body: 'Lin asked me to check this. I will follow up, thanks.',
+  });
+  expect(filter(output.slice(0, 9))).toBeUndefined();
+  expect(filter(output.slice(9, 41))).toBeUndefined();
+  expect(filter(output.slice(41))).toBeUndefined();
+  expect(filter.flush()).toBe('Lin asked me to check this. I will follow up, thanks.');
+  expect(filter.flush()).toBeUndefined();
+});
 
-  const streamOrdinaryMessage = createAgentCommunicationStreamFilter();
-  expect(streamOrdinaryMessage('Staff Agent, I checked and it is ready.')).toBe(
-    'Staff Agent, I checked and it is ready.',
+it('keeps ordinary JSON replies as natural text and validates the envelope shape', () => {
+  expect(
+    parseAgentCommunicationOutput(
+      JSON.stringify({ kind: 'reply', recipients: [], body: 'I will check that now.' }),
+    ),
+  ).toEqual({ kind: 'reply', body: 'I will check that now.' });
+  expect(
+    parseAgentCommunicationOutput(
+      JSON.stringify({ kind: 'agent_message', recipients: ['Staff Agent'], body: 'Hello.' }),
+    ),
+  ).toEqual({ kind: 'agent_message', recipients: ['Staff Agent'], body: 'Hello.' });
+  expect(
+    parseAgentCommunicationOutput(
+      JSON.stringify({
+        kind: 'agent_message',
+        recipients: ['Staff Agent'],
+        body: 'Hello.',
+        extra: 1,
+      }),
+    ),
+  ).toEqual({ kind: 'invalid' });
+  expect(
+    parseAgentCommunicationOutput(
+      JSON.stringify({ kind: 'reply', recipients: ['Staff Agent'], body: 'Hello.' }),
+    ),
+  ).toEqual({ kind: 'invalid' });
+  expect(parseAgentCommunicationOutput('not JSON')).toEqual({ kind: 'invalid' });
+  expect(agentCommunicationResponseFormat.json_schema.schema.required).toEqual([
+    'kind',
+    'recipients',
+    'body',
+  ]);
+  expect(agentCommunicationClientOptions(false)).toEqual({});
+  expect(agentCommunicationClientOptions(true)).toEqual({
+    modelKwargs: { response_format: agentCommunicationResponseFormat },
+  });
+  expect(agentCommunicationClientOptions(true, true)).toEqual({
+    modelKwargs: {
+      text: {
+        format: {
+          type: 'json_schema',
+          name: 'agent_communication_output',
+          schema: agentCommunicationResponseFormat.json_schema.schema,
+          strict: true,
+        },
+      },
+    },
+  });
+});
+
+it('fails closed on invalid output and never sends it', async () => {
+  const send = jest.fn();
+  const response = { text: '{"kind":"agent_message","recipients":["Staff Agent"]' };
+  expect(() => getConversationAgentResponse(response)).toThrow(
+    'INVALID_AGENT_COMMUNICATION_OUTPUT',
   );
-  expect(streamOrdinaryMessage(' Thanks for checking.')).toBe(' Thanks for checking.');
+  await expect(
+    dispatchAgentCommunication({
+      response,
+      durable: true,
+      senderAgentId: 'agent_master',
+      send,
+    }),
+  ).rejects.toThrow('INVALID_AGENT_COMMUNICATION_OUTPUT');
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('delivers one natural message to every AI-selected colleague', async () => {
+  const sent: Array<{ recipientAgentName: string; text: string }> = [];
+  const send = jest.fn(
+    async (message: {
+      senderAgentId: string;
+      recipientAgentId?: string;
+      recipientAgentName?: string;
+      text: string;
+    }) => {
+      if (message.recipientAgentName == null) throw new Error('missing recipient name');
+      sent.push({ recipientAgentName: message.recipientAgentName, text: message.text });
+      return { serverMsgID: 'server-message-id', clientMsgID: 'client-message-id' };
+    },
+  );
+  await expect(
+    dispatchAgentCommunication({
+      response: {
+        text: JSON.stringify({
+          kind: 'agent_message',
+          recipients: ['Staff Agent', 'Operating Agent'],
+          body: 'Lin asked me to share the update with both of you. Thanks.',
+        }),
+      },
+      durable: true,
+      senderAgentId: 'agent_master',
+      send,
+    }),
+  ).resolves.toBe('sent');
+  expect(sent).toEqual([
+    {
+      recipientAgentName: 'Staff Agent',
+      text: 'Lin asked me to share the update with both of you. Thanks.',
+    },
+    {
+      recipientAgentName: 'Operating Agent',
+      text: 'Lin asked me to share the update with both of you. Thanks.',
+    },
+  ]);
 });
 
 it('does not send an undurable output or hide a transport failure', async () => {
   const send = jest.fn().mockRejectedValue(new Error('transport failure'));
   const input = {
-    response: { text: '#DM @Staff Agent: 請確認工作進展。' },
+    response: {
+      text: JSON.stringify({
+        kind: 'agent_message',
+        recipients: ['Staff Agent'],
+        body: '請確認工作進展。',
+      }),
+    },
     durable: false,
     senderAgentId: 'agent_master',
     send,

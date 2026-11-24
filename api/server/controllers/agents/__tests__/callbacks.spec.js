@@ -658,45 +658,54 @@ describe('Agent message routing stream visibility', () => {
       const stepId = `${senderId}-message`;
 
       await openMessageStep(handlers, stepId);
-      await sendDelta(handlers, stepId, '#D', senderId);
-      await sendDelta(handlers, stepId, `M @${recipientName}: `, senderId);
-      await sendDelta(handlers, stepId, 'Please check the latest update.', senderId);
+      const envelope = JSON.stringify({
+        kind: 'agent_message',
+        recipients: [recipientName],
+        body: 'Lin asked me to check the latest update. Thanks.',
+      });
+      await sendDelta(handlers, stepId, envelope.slice(0, 19), senderId);
+      await sendDelta(handlers, stepId, envelope.slice(19, 53), senderId);
+      await sendDelta(handlers, stepId, envelope.slice(53), senderId);
       await closeMessage(handlers, stepId);
 
-      expect(visibleStreamText(GenerationJobManager)).toBe('Please check the latest update.');
+      expect(visibleStreamText(GenerationJobManager)).toBe(
+        'Lin asked me to check the latest update. Thanks.',
+      );
       expect(contentParts).toEqual([
         expect.objectContaining({
           type: 'text',
-          text: 'Please check the latest update.',
+          text: 'Lin asked me to check the latest update. Thanks.',
         }),
       ]);
-      expect(JSON.stringify(contentParts)).not.toContain('#DM');
+      expect(JSON.stringify(contentParts)).not.toContain('agent_message');
+      expect(JSON.stringify(contentParts)).not.toContain(recipientName);
     },
   );
 
-  it('streams ordinary assistant text unchanged when it contains no routing marker', async () => {
+  it('streams a structured ordinary reply as natural text', async () => {
     const { GenerationJobManager } = require('@librechat/api');
     const { handlers, contentParts } = createHandlers('master-agent');
     const text = 'I checked the latest update and will follow up tomorrow.';
+    const envelope = JSON.stringify({ kind: 'reply', recipients: [], body: text });
 
     await openMessageStep(handlers, 'plain-message');
-    await sendDelta(handlers, 'plain-message', text, 'master-agent');
+    await sendDelta(handlers, 'plain-message', envelope, 'master-agent');
     await closeMessage(handlers, 'plain-message');
 
     expect(visibleStreamText(GenerationJobManager)).toBe(text);
     expect(contentParts[0]).toMatchObject({ type: 'text', text });
   });
 
-  it('releases a trailing partial leading marker as ordinary text when its message step closes', async () => {
+  it('does not leak an incomplete JSON envelope when its message step closes', async () => {
     const { GenerationJobManager } = require('@librechat/api');
     const { handlers, contentParts } = createHandlers('staff-agent');
 
     await openMessageStep(handlers, 'partial-message');
-    await sendDelta(handlers, 'partial-message', '#D', 'staff-agent');
+    await sendDelta(handlers, 'partial-message', '{"kind":"agent_message"', 'staff-agent');
     await closeMessage(handlers, 'partial-message');
 
-    expect(visibleStreamText(GenerationJobManager)).toBe('#D');
-    expect(contentParts[0]).toMatchObject({ type: 'text', text: '#D' });
+    expect(visibleStreamText(GenerationJobManager)).toBe('');
+    expect(contentParts).toEqual([]);
   });
 });
 

@@ -781,6 +781,8 @@ function resolveProviderToolConflicts({
  * Extended agent type with additional fields needed after initialization
  */
 export type InitializedAgent = Agent & {
+  /** Enables the structured reply/internal-message envelope for this request only. */
+  agentCommunicationEnabled?: boolean;
   /** Request-resolved Azure identity for self-summarization; never persisted on the agent. */
   azureOptions?: InitializeResultBase['azureOptions'];
   tools: GenericTool[];
@@ -3009,7 +3011,7 @@ export async function initializeAgent(
     if (discovery.deferred) {
       appendAdditionalInstructions(
         agent,
-        'Use available LEAF service tools directly. When a LEAF service tool you need is not available, use tool_search with English search terms to discover it. Saved Agent colleagues are reached through the built-in internal messaging context, not through LEAF service tools. Ordinary conversation needs no tools. Discovery does not execute an action or grant permission.',
+        'Use available LEAF service tools directly. When a LEAF service tool you need is not available, use tool_search with English search terms to discover it. Ordinary conversation needs no tools. Discovery does not execute an action or grant permission.',
       );
     }
   }
@@ -3426,6 +3428,8 @@ export async function initializeAgent(
 
   const initializedAgent: InitializedAgent = {
     ...agent,
+    agentCommunicationEnabled:
+      isLeafRequest && isInitialAgent && typeof res?.locals?.agentCommunicationSend === 'function',
     azureOptions: options.azureOptions,
     resendFiles,
     imageDetail,

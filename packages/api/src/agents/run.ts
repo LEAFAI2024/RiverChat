@@ -123,6 +123,7 @@ import { extractDefaultParams, resolveReasoningParams } from '~/endpoints/openai
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { createScheduledMCPRunPolicy } from '~/schedules/authorization/run';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
+import { agentCommunicationClientOptions } from '../social/communication';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
 import { PERSONAL_CONTACT_CARD_TOOL_NAME } from './personalContactTools';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
@@ -440,6 +441,7 @@ export function shouldReplayReasoningContent(
 }
 
 type RunAgent = Omit<Agent, 'tools'> & {
+  agentCommunicationEnabled?: boolean;
   provisionState?: ProvisionState;
   fileConsumers?: TurnFileConsumers;
   azureOptions?: t.AzureOptions;
@@ -2483,6 +2485,27 @@ export async function createRun({
       ) as t.RunLLMConfig,
       modelCallbacks,
     );
+    const communicationOptions = agentCommunicationClientOptions(
+      agent.agentCommunicationEnabled === true &&
+        (provider === Providers.OPENAI || provider === Providers.AZURE),
+      llmConfig.useResponsesApi === true,
+    );
+    if ('modelKwargs' in communicationOptions) {
+      const communicationModelKwargs = communicationOptions.modelKwargs;
+      const communicationText = communicationModelKwargs.text as
+        | Record<string, unknown>
+        | undefined;
+      llmConfig.modelKwargs = {
+        ...(llmConfig.modelKwargs ?? {}),
+        ...communicationModelKwargs,
+        ...(communicationText && {
+          text: {
+            ...((llmConfig.modelKwargs?.text as Record<string, unknown> | undefined) ?? {}),
+            ...communicationText,
+          },
+        }),
+      };
+    }
 
     const joinInstructionMap = (map?: Record<string, unknown>) =>
       Object.values(map ?? {})

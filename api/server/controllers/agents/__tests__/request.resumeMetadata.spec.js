@@ -6848,7 +6848,11 @@ describe('ResumableAgentController resume metadata', () => {
       'persists and publishes only the natural message body for %s while dispatch keeps its route',
       async (_label, senderAgentId, recipientName) => {
         const body = 'Could you check the latest update?';
-        const rawText = `#DM @${recipientName}: ${body}`;
+        const rawText = JSON.stringify({
+          kind: 'agent_message',
+          recipients: [recipientName],
+          body,
+        });
         mockSaveMessage.mockImplementation(async (_ctx, message) => ({
           ...message,
           _id: message.messageId === 'response-msg' ? 'response-row-id' : 'user-row-id',
