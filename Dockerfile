@@ -85,8 +85,7 @@ ENV VITE_LEAF_ENGLISH_ONLY=${VITE_LEAF_ENGLISH_ONLY}
 RUN set -eu; \
     # React client build with configurable memory
     NODE_OPTIONS="--max-old-space-size=${NODE_MAX_OLD_SPACE_SIZE}" npm run frontend && \
-    npm prune --production && \
-    npm cache clean --force
+    npm prune --production
 
 FROM runtime-base AS runtime
 WORKDIR /app
