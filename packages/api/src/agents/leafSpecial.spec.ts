@@ -1,5 +1,6 @@
 import type { Agent } from 'librechat-data-provider';
 import { resolveLeafSpecialAgent, resolveLeafSpecialEndpoint } from './leafSpecial';
+import { LEAF_STAFF_ROLE_INSTRUCTIONS } from './leafRoleInstructions';
 
 const base = {
   id: 'base',
@@ -10,6 +11,7 @@ const base = {
 } as Agent;
 const specialist = {
   id: 'staff',
+  name: 'Staff Agent',
   provider: 'other',
   model: 'other',
   tools: ['special'],
@@ -37,8 +39,22 @@ it('uses the authorized agent role while retaining the managed model and shared 
     provider: 'openAI',
     model: 'managed',
     tools: ['common'],
-    instructions: 'Platform\n\nStaff',
+    instructions: `Platform\n\nStaff\n\n${LEAF_STAFF_ROLE_INSTRUCTIONS}`,
   });
+});
+
+it('does not apply the Staff role to another bound Special Agent', async () => {
+  const result = await resolveLeafSpecialAgent(base, {
+    agentId: 'operations',
+    authorize: async () => true,
+    load: async () => ({
+      ...specialist,
+      id: 'operations',
+      name: 'Operating Agent',
+      instructions: 'Operations',
+    }),
+  });
+  expect(result.instructions).toBe('Platform\n\nOperations');
 });
 
 it('does not load an unauthorized agent', async () => {

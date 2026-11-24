@@ -1,4 +1,9 @@
 import type { Agent } from 'librechat-data-provider';
+import {
+  isLeafStaffAgentName,
+  joinLeafAgentInstructions,
+  LEAF_STAFF_ROLE_INSTRUCTIONS,
+} from './leafRoleInstructions';
 
 /** Use the initialized provider; the selected `agents` endpoint is only its UI wrapper. */
 export function resolveLeafSpecialEndpoint(
@@ -45,7 +50,11 @@ export async function resolveLeafSpecialAgent(
     provider: base.provider,
     model: base.model,
     model_parameters: base.model_parameters,
-    instructions: [base.instructions, agent.instructions].filter(Boolean).join('\n\n'),
+    instructions: joinLeafAgentInstructions(
+      base.instructions,
+      agent.instructions,
+      isLeafStaffAgentName(agent.name) ? LEAF_STAFF_ROLE_INSTRUCTIONS : undefined,
+    ),
     tools: base.tools,
     tool_resources: base.tool_resources,
   };

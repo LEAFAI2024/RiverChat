@@ -1,4 +1,5 @@
 import type { Agent } from 'librechat-data-provider';
+import { joinLeafAgentInstructions, LEAF_MASTER_ROLE_INSTRUCTIONS } from './leafRoleInstructions';
 
 export interface LeafMasterResolution {
   isMaster: boolean;
@@ -46,7 +47,13 @@ export async function resolveLeafMasterAgent(
   base: Agent,
   resolution: LeafMasterResolution,
 ): Promise<Agent> {
-  if (!resolution.isMaster || !resolution.configuredAgentId) return base;
+  if (!resolution.isMaster) return base;
+  if (!resolution.configuredAgentId) {
+    return {
+      ...base,
+      instructions: joinLeafAgentInstructions(base.instructions, LEAF_MASTER_ROLE_INSTRUCTIONS),
+    };
+  }
   if (!(await resolution.authorize(resolution.configuredAgentId)))
     throw new Error('MASTER_AGENT_ACCESS_DENIED');
   const configured = await resolution.load(resolution.configuredAgentId);
@@ -54,9 +61,11 @@ export async function resolveLeafMasterAgent(
     throw new Error('MASTER_AGENT_UNAVAILABLE');
   if (configured.instructionsPrompt) throw new Error('MASTER_LINKED_PROMPT_UNSUPPORTED');
 
-  const instructions = [base.instructions, configured.instructions]
-    .filter((value): value is string => typeof value === 'string' && value.length > 0)
-    .join('\n\n');
+  const instructions = joinLeafAgentInstructions(
+    base.instructions,
+    configured.instructions,
+    LEAF_MASTER_ROLE_INSTRUCTIONS,
+  );
   return {
     ...configured,
     id: configured.id,

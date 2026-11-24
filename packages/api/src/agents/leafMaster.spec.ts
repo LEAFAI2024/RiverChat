@@ -4,6 +4,7 @@ import {
   resolveLeafMasterEndpoint,
   leafMasterAgentFilter,
 } from './leafMaster';
+import { LEAF_MASTER_ROLE_INSTRUCTIONS } from './leafRoleInstructions';
 
 it('uses the admitted tenant to load the Master and rejects a missing tenant', () => {
   expect(leafMasterAgentFilter('agent_master', 'company-a')).toEqual({
@@ -62,7 +63,9 @@ it('loads the saved definition only for a verified Master and keeps shared model
   expect(result.provider).toBe('openAI');
   expect(result.model).toBe('platform-model');
   expect(result.model_parameters).toEqual({ temperature: 0.5 });
-  expect(result.instructions).toBe('Platform instructions\n\nMaster instructions');
+  expect(result.instructions).toBe(
+    `Platform instructions\n\nMaster instructions\n\n${LEAF_MASTER_ROLE_INSTRUCTIONS}`,
+  );
   expect(result.tools).toEqual(['common-tool', 'special-tool']);
 });
 
@@ -79,17 +82,17 @@ it('does not load a saved Agent for other conversations', async () => {
   expect(load).not.toHaveBeenCalled();
 });
 
-it('keeps the existing Master behavior while no Agent has been configured', async () => {
+it('adds the Master role baseline when the canonical chat has no saved Agent configured', async () => {
   const load = jest.fn(async () => saved);
   const authorize = jest.fn(async () => true);
-  expect(
-    await resolveLeafMasterAgent(base, {
-      isMaster: true,
-      configuredAgentId: null,
-      authorize,
-      load,
-    }),
-  ).toBe(base);
+  const result = await resolveLeafMasterAgent(base, {
+    isMaster: true,
+    configuredAgentId: null,
+    authorize,
+    load,
+  });
+  expect(result).not.toBe(base);
+  expect(result.instructions).toBe(`Platform instructions\n\n${LEAF_MASTER_ROLE_INSTRUCTIONS}`);
   expect(load).not.toHaveBeenCalled();
   expect(authorize).not.toHaveBeenCalled();
 });
