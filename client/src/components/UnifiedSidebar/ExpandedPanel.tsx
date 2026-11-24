@@ -2,9 +2,11 @@ import { Fragment, memo, useCallback, Suspense } from 'react';
 import { SquarePen } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { Skeleton, Sidebar, Button, TooltipAnchor } from '@librechat/client';
+import type { MouseEvent } from 'react';
 import type { NavLink } from '~/common';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import { useActivePanel, resolveActivePanel, DEFAULT_PANEL } from '~/Providers';
+import { openSocialRoomCreateDialog } from '~/components/Social/events';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -22,7 +24,10 @@ const NewChatButton = memo(function NewChatButton({
   switchToHistory: boolean;
 }) {
   const localize = useLocalize();
-  const tooltipDescription = useShortcutHint('newChat', localize('com_ui_new_chat'));
+  const { user } = useAuthContext();
+  const isLeaf = user?.provider === 'leaf';
+  const label = localize(isLeaf ? 'com_social_rooms_new_chat' : 'com_ui_new_chat');
+  const tooltipDescription = useShortcutHint('newChat', label);
   const ariaKey = useShortcutAriaKey('newChat');
 
   const handlePanelSwitch = useCallback(() => {
@@ -32,6 +37,15 @@ const NewChatButton = memo(function NewChatButton({
   }, [switchToHistory, setActive]);
 
   const { handleNewChatClick } = useNewChat({ onNewChat: handlePanelSwitch });
+  const handleLeafNewChatClick = useCallback(
+    (event: MouseEvent<HTMLElement>) => {
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      handlePanelSwitch();
+      openSocialRoomCreateDialog();
+    },
+    [handlePanelSwitch],
+  );
 
   return (
     <TooltipAnchor
@@ -39,12 +53,12 @@ const NewChatButton = memo(function NewChatButton({
       description={tooltipDescription}
       render={
         <a
-          href="/c/new"
+          href={isLeaf ? '/social/rooms' : '/c/new'}
           data-testid="new-chat-button"
-          aria-label={localize('com_ui_new_chat')}
+          aria-label={label}
           aria-keyshortcuts={ariaKey}
           className="hover:bg-surface-nav-hover flex h-9 w-9 items-center justify-center rounded-lg transition-colors"
-          onClick={handleNewChatClick}
+          onClick={isLeaf ? handleLeafNewChatClick : handleNewChatClick}
         >
           <SquarePen className="text-text-primary h-5 w-5" />
         </a>
@@ -177,7 +191,6 @@ function ExpandedPanel({
   const localize = useLocalize();
   const location = useLocation();
   const { active, setActive } = useActivePanel();
-  const { user } = useAuthContext();
   const effectiveActive = resolveActivePanel(active, links);
   const routeActiveId = getActiveRouteLinkId(location.pathname);
 
@@ -207,9 +220,7 @@ function ExpandedPanel({
           </Button>
         }
       />
-      {user?.provider !== 'leaf' && (
-        <NewChatButton setActive={setActive} switchToHistory={switchToHistory} />
-      )}
+      <NewChatButton setActive={setActive} switchToHistory={switchToHistory} />
       <div className="border-border-inset mx-2 border-b" />
       <div className="flex flex-col gap-1 overflow-y-auto">
         {links.map((link, index) => {

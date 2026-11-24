@@ -8,6 +8,7 @@ import { render, fireEvent, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { NavLink } from '~/common';
 import { ActivePanelProvider, DEFAULT_PANEL, activePanelAtom } from '~/Providers';
+import { SOCIAL_ROOM_CREATE_EVENT } from '~/components/Social/events';
 
 const mockNewConversation = jest.fn();
 const mockClearMessagesCache = jest.fn();
@@ -152,12 +153,19 @@ function renderPanel({
 }
 
 describe('ExpandedPanel', () => {
-  it('does not offer a new chat for a LEAF account', () => {
+  it('opens the group-chat flow instead of a blank AI chat for a LEAF account', () => {
     mockProvider = 'leaf';
+    const onCreate = jest.fn();
+    window.addEventListener(SOCIAL_ROOM_CREATE_EVENT, onCreate);
     try {
       renderPanel({});
-      expect(screen.queryByTestId('new-chat-button')).not.toBeInTheDocument();
+      const newChat = screen.getByTestId('new-chat-button');
+      expect(newChat).toHaveAttribute('href', '/social/rooms');
+      fireEvent.click(newChat);
+      expect(onCreate).toHaveBeenCalledTimes(1);
+      expect(mockNewConversation).not.toHaveBeenCalled();
     } finally {
+      window.removeEventListener(SOCIAL_ROOM_CREATE_EVENT, onCreate);
       mockProvider = 'local';
     }
   });

@@ -17,12 +17,13 @@ import {
   parseBinding,
 } from '~/utils/shortcuts';
 import { useArchiveConvoMutation, useGetStartupConfig } from '~/data-provider';
+import { openSocialRoomCreateDialog } from '~/components/Social/events';
 import { mainTextareaId, NotificationSeverity } from '~/common';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { showFilesDialogAtom } from '~/store/filesDialog';
 import useNewChat from '~/hooks/Conversations/useNewChat';
-import { useHasAccess, useLocalize } from '~/hooks';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { useHasAccess, useLocalize } from '~/hooks';
 import { getFocusedChatPane } from '~/utils/pane';
 import store from '~/store';
 
@@ -527,12 +528,12 @@ export function useShortcutActions(): ShortcutAction[] {
 
   const handleNewChat = useCallback(() => {
     if (user?.provider === 'leaf') {
-      navigate('/assistant', { state: { existingMasterOnly: true } });
-      return true;
+      openSocialRoomCreateDialog();
+    } else {
+      startNewChat();
     }
-    startNewChat();
     return true;
-  }, [navigate, startNewChat, user?.provider]);
+  }, [startNewChat, user?.provider]);
 
   const handleFocusChatInput = useCallback(() => {
     const textarea = document.getElementById(mainTextareaId) as HTMLTextAreaElement | null;

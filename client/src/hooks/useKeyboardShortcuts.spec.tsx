@@ -1,5 +1,5 @@
-import { MemoryRouter, useLocation } from 'react-router-dom';
 import { RecoilRoot, useRecoilValue } from 'recoil';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, act, cleanup, renderHook, fireEvent, screen } from '@testing-library/react';
 import type { SettingDefinition, TConversation } from 'librechat-data-provider';
@@ -18,6 +18,7 @@ import useKeyboardShortcuts, {
   useShortcutAriaKey,
 } from './useKeyboardShortcuts';
 import { bindingDisplayString, bindingToString } from '~/utils/shortcuts';
+import { SOCIAL_ROOM_CREATE_EVENT } from '~/components/Social/events';
 import { ReasoningControl } from '~/components/Chat/Input/Reasoning';
 import Thinking from '~/components/Chat/Input/Composer/Thinking';
 import store from '~/store';
@@ -70,6 +71,10 @@ jest.mock('copy-to-clipboard', () => ({
 jest.mock('./useNewConvo', () => ({
   __esModule: true,
   default: () => ({ newConversation: mockNewConversation }),
+}));
+jest.mock('~/hooks/Conversations/useNewChat', () => ({
+  __esModule: true,
+  default: () => ({ startNewChat: mockNewConversation }),
 }));
 
 const STORAGE_KEY = 'customKeyboardShortcuts';
@@ -128,9 +133,11 @@ function renderHarness(
   );
 }
 
-it('routes the LEAF new-chat shortcut to the existing Master entry', () => {
+it('opens the group-chat flow with the LEAF new-chat shortcut', () => {
   mockProvider = 'leaf';
   mockNewConversation.mockClear();
+  const onCreate = jest.fn();
+  window.addEventListener(SOCIAL_ROOM_CREATE_EVENT, onCreate);
   try {
     let open: (() => boolean | void) | undefined;
     function Actions() {
@@ -140,9 +147,11 @@ it('routes the LEAF new-chat shortcut to the existing Master entry', () => {
     }
     renderHarness(undefined, '/c/test-convo', undefined, <Actions />);
     act(() => expect(open?.()).toBe(true));
+    expect(onCreate).toHaveBeenCalledTimes(1);
     expect(mockNewConversation).not.toHaveBeenCalled();
-    expect(screen.getByTestId('new-chat-destination')).toHaveTextContent('/assistant');
+    expect(screen.getByTestId('new-chat-destination')).toHaveTextContent('/c/test-convo');
   } finally {
+    window.removeEventListener(SOCIAL_ROOM_CREATE_EVENT, onCreate);
     mockProvider = 'local';
   }
 });

@@ -3,6 +3,7 @@ import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { act, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { SOCIAL_ROOM_CREATE_EVENT } from '~/components/Social/events';
 import PrimaryAssistant from '../PrimaryAssistant';
 
 const mockHandleNewChatClick = jest.fn();
@@ -181,6 +182,23 @@ describe('PrimaryAssistant', () => {
     expect(screen.queryByText('com_ui_rename')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_archive')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_delete')).not.toBeInTheDocument();
+  });
+
+  it('opens group creation from the Master menu for a LEAF account', async () => {
+    mockAuthUser.provider = 'leaf';
+    const onCreate = jest.fn();
+    window.addEventListener(SOCIAL_ROOM_CREATE_EVENT, onCreate);
+    try {
+      renderAssistant();
+      fireEvent.click(screen.getByRole('button', { name: 'com_nav_convo_menu_options' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'com_social_rooms_new_chat' }));
+
+      expect(onCreate).toHaveBeenCalledTimes(1);
+      expect(mockStartNewChat).not.toHaveBeenCalled();
+      expect(mockNavigateToConvo).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener(SOCIAL_ROOM_CREATE_EVENT, onCreate);
+    }
   });
 
   it('keeps the active Master open when marking it unread', async () => {

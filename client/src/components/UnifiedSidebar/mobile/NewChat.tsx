@@ -1,9 +1,11 @@
 import { memo, useCallback } from 'react';
 import { SquarePen } from 'lucide-react';
 import { Button, TooltipAnchor } from '@librechat/client';
+import { openSocialRoomCreateDialog } from '~/components/Social/events';
 import { useShortcutAriaKey } from '~/hooks/useKeyboardShortcuts';
 import { useActivePanel, DEFAULT_PANEL } from '~/Providers';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { useLocalize } from '~/hooks';
 
 /**
@@ -22,6 +24,9 @@ function NewChat({
   switchToHistory: boolean;
 }) {
   const localize = useLocalize();
+  const { user } = useAuthContext();
+  const isLeaf = user?.provider === 'leaf';
+  const label = localize(isLeaf ? 'com_social_rooms_new_chat' : 'com_ui_new_chat');
   const { setActive } = useActivePanel();
   const { startNewChat } = useNewChat();
 
@@ -32,7 +37,8 @@ function NewChat({
    * slide's first frame on large conversations. The reset (and the panel
    * switch-back) ride the close's `afterSlide` instead, landing mid-slide.
    * The modified-click guard mirrors `useNewChat.handleNewChatClick` so a
-   * ctrl/middle click still opens `/c/new` in a new tab.
+   * modified clicks still follow the anchor to the group list for LEAF or `/c/new`
+   * for other providers.
    */
   const handleNewChatClick = useCallback(
     (event: React.MouseEvent<HTMLElement>) => {
@@ -44,10 +50,14 @@ function NewChat({
         if (switchToHistory) {
           setActive(DEFAULT_PANEL);
         }
-        startNewChat();
+        if (isLeaf) {
+          openSocialRoomCreateDialog();
+        } else {
+          startNewChat();
+        }
       });
     },
-    [onNewChat, switchToHistory, setActive, startNewChat],
+    [isLeaf, onNewChat, switchToHistory, setActive, startNewChat],
   );
 
   /** The shortcut fires globally; assistive tech needs it discoverable here too. */
@@ -56,13 +66,13 @@ function NewChat({
   return (
     <TooltipAnchor
       side="bottom"
-      description={localize('com_ui_new_chat')}
+      description={label}
       render={
         <Button asChild variant="ghost" size="icon" className="h-9 w-9 shrink-0">
           <a
-            href="/c/new"
+            href={isLeaf ? '/social/rooms' : '/c/new'}
             data-testid="nav-new-chat-fab"
-            aria-label={localize('com_ui_new_chat')}
+            aria-label={label}
             aria-keyshortcuts={newChatAriaKey}
             onClick={handleNewChatClick}
           >

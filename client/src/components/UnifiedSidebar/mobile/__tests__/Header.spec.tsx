@@ -19,14 +19,13 @@ jest.mock('~/hooks/useKeyboardShortcuts', () => ({
 jest.mock('@librechat/client', () => ({
   Button: jest
     .requireActual<typeof import('react')>('react')
-    .forwardRef<
-      HTMLButtonElement,
-      React.ComponentProps<'button'>
-    >(({ children, ...props }, ref) => (
-      <button ref={ref} {...props}>
-        {children}
-      </button>
-    )),
+    .forwardRef<HTMLButtonElement, React.ComponentProps<'button'>>(
+      ({ children, ...props }, ref) => (
+        <button ref={ref} {...props}>
+          {children}
+        </button>
+      ),
+    ),
   Sidebar: (props: React.ComponentProps<'svg'>) => <svg data-testid="sidebar-icon" {...props} />,
   Skeleton: () => <div data-testid="skeleton" />,
   TooltipAnchor: ({ render: trigger }: { render: React.ReactNode }) => trigger,
@@ -56,14 +55,14 @@ import Header from '../Header';
 const links = [] as NavLink[];
 
 describe('mobile drawer header', () => {
-  it('does not offer a new chat for a LEAF account', () => {
+  it('keeps the group-chat entry available for a LEAF account', () => {
     mockProvider = 'leaf';
     try {
       render(
         <Header links={links} expanded onClose={jest.fn()} onNewChat={jest.fn()} switchToHistory />,
         { wrapper: MemoryRouter },
       );
-      expect(screen.queryByTestId('nav-new-chat-fab')).not.toBeInTheDocument();
+      expect(screen.getByTestId('nav-new-chat-fab')).toBeInTheDocument();
     } finally {
       mockProvider = 'local';
     }

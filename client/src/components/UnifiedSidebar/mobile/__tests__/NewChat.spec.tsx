@@ -2,6 +2,7 @@ import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, fireEvent } from '@testing-library/react';
+import { SOCIAL_ROOM_CREATE_EVENT } from '~/components/Social/events';
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
@@ -25,6 +26,10 @@ jest.mock('@librechat/client', () => ({
 }));
 
 const mockSetActive = jest.fn();
+let mockProvider = 'local';
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { provider: mockProvider } }),
+}));
 jest.mock('~/Providers', () => ({
   useActivePanel: () => ({ active: 'conversations', setActive: mockSetActive }),
   resolveActivePanel: () => 'conversations',
@@ -85,6 +90,36 @@ describe('mobile header new chat', () => {
 
     act(() => afterSlide?.());
     expect(order).toEqual(['close', 'reset']);
+  });
+
+  it('opens group creation for LEAF after the mobile drawer closes', () => {
+    mockProvider = 'leaf';
+    const onCreate = jest.fn();
+    window.addEventListener(SOCIAL_ROOM_CREATE_EVENT, onCreate);
+    let afterSlide: (() => void) | undefined;
+    const onNewChat = jest.fn((callback?: () => void) => {
+      afterSlide = callback;
+    });
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RecoilRoot>
+            <NewChat onNewChat={onNewChat} switchToHistory={true} />
+          </RecoilRoot>
+        </QueryClientProvider>,
+      );
+      const newChat = screen.getByTestId('nav-new-chat-fab');
+      expect(newChat).toHaveAttribute('href', '/social/rooms');
+      fireEvent.click(newChat);
+      expect(onNewChat).toHaveBeenCalledTimes(1);
+      expect(onCreate).not.toHaveBeenCalled();
+      act(() => afterSlide?.());
+      expect(onCreate).toHaveBeenCalledTimes(1);
+      expect(mockNewConversation).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener(SOCIAL_ROOM_CREATE_EVENT, onCreate);
+      mockProvider = 'local';
+    }
   });
 
   it('leaves modified clicks to the browser (new tab)', () => {

@@ -2,8 +2,8 @@ import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } f
 import * as Ariakit from '@ariakit/react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Ellipsis, Mail, UsersRound } from 'lucide-react';
 import { dataService, QueryKeys } from 'librechat-data-provider';
+import { Ellipsis, Mail, MessagesSquare, UsersRound } from 'lucide-react';
 import { DropdownPopup, Spinner, useToastContext } from '@librechat/client';
 import type { Agent } from 'librechat-data-provider';
 import type { AssistantFaceMood } from '~/components/UnifiedSidebar/AssistantFaceIcon';
@@ -14,6 +14,7 @@ import {
 import { useActiveJobs, useMarkConversationUnreadMutation } from '~/data-provider';
 import useMasterConversation from '~/data-provider/Leaf/useMasterConversation';
 import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
+import { openSocialRoomCreateDialog } from '~/components/Social/events';
 import AgentAppearance from '~/components/Agents/Appearance';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -189,11 +190,25 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
                       label: localize('com_social_rooms_new_chat'),
                       onClick: () => {
                         setMenuOpen(false);
-                        navigate('/social/rooms');
+                        openSocialRoomCreateDialog();
                         onNavigate();
                       },
                       icon: (
                         <UsersRound className="icon-sm text-text-primary mr-2" aria-hidden="true" />
+                      ),
+                    },
+                    {
+                      label: localize('com_social_rooms_title'),
+                      onClick: () => {
+                        setMenuOpen(false);
+                        navigate('/social/rooms');
+                        onNavigate();
+                      },
+                      icon: (
+                        <MessagesSquare
+                          className="icon-sm text-text-primary mr-2"
+                          aria-hidden="true"
+                        />
                       ),
                     },
                   ]

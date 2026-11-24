@@ -18,10 +18,6 @@ jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ user: { id: 'test-user', provider: mockProvider } }),
 }));
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
-jest.mock('~/components/Social/Rooms', () => ({
-  __esModule: true,
-  default: () => <div data-testid="social-rooms" />,
-}));
 jest.mock('@librechat/client', () => ({
   Button: ({ children, onClick }: { children: ReactNode; onClick?: () => void }) => (
     <button onClick={onClick}>{children}</button>
@@ -65,10 +61,10 @@ beforeEach(() => {
   mockOpenSpecialAgent.mockReset().mockResolvedValue(true);
 });
 
-it('routes a bare Leaf new-chat URL to the titled group-chat workspace', async () => {
+it('routes a bare Leaf new-chat URL away from the blank AI chat page', () => {
   renderRoute('/c/new');
 
-  expect(await screen.findByTestId('social-rooms')).toBeInTheDocument();
+  expect(screen.getByTestId('social-rooms-page')).toBeInTheDocument();
   expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument();
 });
 
@@ -76,7 +72,6 @@ it('keeps the configured Master Agent on its persistent workspace', async () => 
   renderRoute('/c/new?endpoint=agents&agent_id=master-agent');
 
   expect(await screen.findByTestId('master-workspace')).toBeInTheDocument();
-  expect(screen.queryByTestId('social-rooms')).not.toBeInTheDocument();
   expect(mockOpenSpecialAgent).not.toHaveBeenCalled();
 });
 
@@ -85,7 +80,6 @@ it('opens a selected Special Agent in its saved conversation', async () => {
 
   expect(screen.getByRole('status')).toHaveTextContent('com_social_special_agent_opening');
   await waitFor(() => expect(mockOpenSpecialAgent).toHaveBeenCalledWith('staff-agent'));
-  expect(screen.queryByTestId('social-rooms')).not.toBeInTheDocument();
 });
 
 it('offers a retry when a selected Special Agent cannot be opened', async () => {
@@ -97,10 +91,11 @@ it('offers a retry when a selected Special Agent cannot be opened', async () => 
   await waitFor(() => expect(mockOpenSpecialAgent).toHaveBeenCalledTimes(2));
 });
 
-it('routes Leaf new-chat URLs with another endpoint to the group-chat workspace', async () => {
+it('routes Leaf new-chat URLs for other endpoints away from blank AI chats', () => {
   renderRoute('/c/new?endpoint=chatgpt&model=gpt-test');
 
-  expect(await screen.findByTestId('social-rooms')).toBeInTheDocument();
+  expect(screen.getByTestId('social-rooms-page')).toBeInTheDocument();
+  expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument();
   expect(mockOpenSpecialAgent).not.toHaveBeenCalled();
 });
 

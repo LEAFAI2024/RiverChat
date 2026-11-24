@@ -22,6 +22,8 @@ import { MobileHeader, MobileBottomBar, MobileShortcutTargets } from './mobile';
 import { MyFilesModal } from '~/components/Chat/Input/Files/MyFilesModal';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
 import WhatsAppNavigation from '~/components/Leaf/WhatsApp/Navigation';
+import { SOCIAL_ROOM_CREATE_EVENT } from '~/components/Social/events';
+import CreateRoomDialog from '~/components/Social/CreateRoomDialog';
 import { readSidebarWidth, storeSidebarWidth } from './width';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
@@ -67,6 +69,8 @@ function UnifiedSidebar({
   const { isSmallScreen, expanded } = useSidebarState();
   const [showFiles, setShowFiles] = useAtom(showFilesDialogAtom);
   const [filesDialogTrigger, setFilesDialogTrigger] = useAtom(filesDialogTriggerAtom);
+  const [roomDialogOpen, setRoomDialogOpen] = useState(false);
+  const [roomDialogMounted, setRoomDialogMounted] = useState(false);
   const { setSidebarOpen } = useSidebarToggle();
   const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
   const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
@@ -78,6 +82,16 @@ function UnifiedSidebar({
   const links = useUnifiedSidebarLinks();
   const routeActiveId = getActiveRouteLinkId(location.pathname);
   const panelExpanded = expanded && !routeActiveId;
+
+  const requestRoomDialog = useCallback(() => {
+    setRoomDialogMounted(true);
+    setRoomDialogOpen(true);
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener(SOCIAL_ROOM_CREATE_EVENT, requestRoomDialog);
+    return () => window.removeEventListener(SOCIAL_ROOM_CREATE_EVENT, requestRoomDialog);
+  }, [requestRoomDialog]);
 
   useEffect(() => {
     if (lastChatRoute.current.ownerId !== ownerId) {
@@ -351,6 +365,9 @@ function UnifiedSidebar({
           triggerRef={filesDialogTrigger ?? undefined}
         />
       )}
+      {roomDialogMounted && user?.provider === 'leaf' ? (
+        <CreateRoomDialog open={roomDialogOpen} onOpenChange={setRoomDialogOpen} />
+      ) : null}
     </>
   );
 }
