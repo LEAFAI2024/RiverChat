@@ -5,6 +5,22 @@ import type { ServerRequest } from '~/types';
 import { createOpenIMClient, OpenIMError, type OpenIMClientConfig } from './openim';
 import { createSocialRoom, SocialRoomError } from './rooms';
 
+const safeRoomListErrorCodes = new Set([
+  'SOCIAL_ROOM_SESSION_UNAVAILABLE',
+  'NATIVE_REFRESH_SECRET_UNAVAILABLE',
+  'AUTHORITY_UNAVAILABLE',
+  'SESSION_INVALID',
+  'INVALID_CONTEXT',
+  'INVALID_ID',
+]);
+
+function getSafeRoomListErrorCode(error: unknown): string {
+  if (!(error instanceof Error)) return 'UNEXPECTED';
+  const code = (error as Error & { code?: unknown }).code;
+  const candidate = typeof code === 'string' ? code : error.message;
+  return safeRoomListErrorCodes.has(candidate) ? candidate : 'UNEXPECTED';
+}
+
 export function createSocialRoomsListHandler(deps: {
   db: Pick<SocialMethods, 'listActiveSocialRooms'>;
   authorizeRooms?: (
@@ -24,8 +40,10 @@ export function createSocialRoomsListHandler(deps: {
       res.status(503).json({ code: 'SOCIAL_SCOPE_NOT_CONFIGURED' });
       return;
     }
+    let stage: 'load-memberships' | 'authorize-memberships' = 'load-memberships';
     try {
       const rooms = await deps.db.listActiveSocialRooms(req.user.id);
+      stage = 'authorize-memberships';
       const result = await deps.authorizeRooms(
         req as unknown as Request,
         rooms.map((room) => room.roomId),
@@ -63,8 +81,9 @@ export function createSocialRoomsListHandler(deps: {
             ...(scope?.kind === 'leaf_group' ? { groupId: scope.groupId } : {}),
           })),
       });
-    } catch {
-      deps.logError('[Social] Room listing failed');
+    } catch (error) {
+      const code = getSafeRoomListErrorCode(error);
+      deps.logError(`[Social] Room listing failed stage=${stage} code=${code}`);
       res.status(500).json({ code: 'SOCIAL_ROOMS_UNAVAILABLE' });
     }
   };

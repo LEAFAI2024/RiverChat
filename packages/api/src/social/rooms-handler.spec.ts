@@ -70,6 +70,38 @@ it('lists only room information, not the owner private conversation ID or reques
   expect(listActiveSocialRooms).toHaveBeenCalledWith('member');
 });
 
+it('logs only the safe stage and code when loading or authorizing rooms fails', async () => {
+  const listActiveSocialRooms = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('database URI contains private credentials'))
+    .mockResolvedValueOnce([]);
+  const authorizeRooms = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('SOCIAL_ROOM_SESSION_UNAVAILABLE'));
+  const logError = jest.fn();
+  const handler = createSocialRoomsListHandler({
+    db: { listActiveSocialRooms },
+    authorizeRooms,
+    logError,
+  });
+  const app = express();
+  app.get('/rooms', (req, res) => {
+    Object.assign(req, { user: { id: 'member' } });
+    void handler(req as Parameters<typeof handler>[0], res);
+  });
+
+  await request(app).get('/rooms').expect(500, { code: 'SOCIAL_ROOMS_UNAVAILABLE' });
+  await request(app).get('/rooms').expect(500, { code: 'SOCIAL_ROOMS_UNAVAILABLE' });
+
+  expect(logError.mock.calls).toEqual([
+    ['[Social] Room listing failed stage=load-memberships code=UNEXPECTED'],
+    [
+      '[Social] Room listing failed stage=authorize-memberships code=SOCIAL_ROOM_SESSION_UNAVAILABLE',
+    ],
+  ]);
+  expect(JSON.stringify(logError.mock.calls)).not.toContain('private credentials');
+});
+
 it('denies room creation when the host cannot authorize the selected scope', async () => {
   const reserveSocialRoom = jest.fn();
   const resolveRoomScope = jest.fn();
