@@ -9,6 +9,7 @@ export class SocialRoomError extends Error {
       | 'SOCIAL_ROOM_CONFLICT'
       | 'SOCIAL_SCOPE_REVOKED'
       | 'SOCIAL_SCOPE_NOT_CONFIGURED'
+      | 'SOCIAL_ROOM_RECONCILIATION_REQUIRED'
       | 'SOCIAL_ROOM_UNAVAILABLE',
   ) {
     super(code);
@@ -90,6 +91,13 @@ export async function createSocialRoom(input: {
   if (input.scope.kind === 'leaf_group' && !input.withProjectMembershipLock) {
     throw new SocialRoomError('SOCIAL_SCOPE_NOT_CONFIGURED');
   }
+  if (
+    reservation.status === 'existing' &&
+    reservation.room.state === 'provisioning' &&
+    reservation.room.groupProvisioningStartedAt == null
+  ) {
+    throw new SocialRoomError('SOCIAL_ROOM_RECONCILIATION_REQUIRED');
+  }
 
   let openIMGroupId = reservation.room.openIMGroupId;
   if (!openIMGroupId) {
@@ -120,6 +128,9 @@ export async function createSocialRoom(input: {
       scopeRevision,
     });
     if (progress === 'conflict') throw new SocialRoomError('SOCIAL_ROOM_UNAVAILABLE');
+    if (progress === 'pending') {
+      throw new SocialRoomError('SOCIAL_ROOM_RECONCILIATION_REQUIRED');
+    }
     if (progress === 'already_active') {
       return {
         status: 'already_active' as const,
@@ -138,6 +149,16 @@ export async function createSocialRoom(input: {
 
     // The pending marker is durable. Under the project membership lock, a retry can safely
     // repeat this idempotent sequence; ensureGroup verifies the persisted OpenIM group proof.
+    await input.openIM.ensureGroup({
+      groupID: openIMGroupId,
+      groupName: reservation.room.title ?? input.title,
+      ownerUserID: identity.openIMUserId,
+    });
+
+    if (input.scope.kind !== 'leaf_group' && (await input.authorizeScope()) !== true) {
+      throw new SocialRoomError('SOCIAL_SCOPE_REVOKED');
+    }
+
     const ownerMember = await input.db.createSocialRoomMember({
       roomId: reservation.room.roomId,
       userId: input.userId,
@@ -150,16 +171,6 @@ export async function createSocialRoom(input: {
     });
     if (ownerMember.status !== 'created' && ownerMember.status !== 'existing') {
       throw new SocialRoomError('SOCIAL_ROOM_UNAVAILABLE');
-    }
-
-    await input.openIM.ensureGroup({
-      groupID: openIMGroupId,
-      groupName: reservation.room.title ?? input.title,
-      ownerUserID: identity.openIMUserId,
-    });
-
-    if (input.scope.kind !== 'leaf_group' && (await input.authorizeScope()) !== true) {
-      throw new SocialRoomError('SOCIAL_SCOPE_REVOKED');
     }
 
     const activated = await input.db.activateScopedSocialRoom({

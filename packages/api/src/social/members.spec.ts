@@ -153,7 +153,12 @@ describe('RiverChat Social room member invitations', () => {
       openIM,
     });
 
-    expect(result).toEqual({ invitedUserIds: ['invitee'] });
+    expect(result).toEqual({
+      status: 'complete',
+      invitedUserIds: ['invitee'],
+      alreadyMemberUserIds: [],
+      pendingUserIds: [],
+    });
     expect(openIM.inviteGroupMembers).toHaveBeenCalledWith({
       groupID: 'rcg_group',
       userIDs: ['rc_invitee'],

@@ -39,7 +39,10 @@ describe('acquireSocialRoomConnection', () => {
       .mockResolvedValueOnce({ errCode: 500 })
       .mockResolvedValueOnce({ errCode: 0 });
     const nextSdk = createSdk();
-    jest.mocked(getSDK).mockReturnValueOnce(previousSdk as never).mockReturnValueOnce(nextSdk as never);
+    jest
+      .mocked(getSDK)
+      .mockReturnValueOnce(previousSdk as never)
+      .mockReturnValueOnce(nextSdk as never);
 
     const connection = await acquireSocialRoomConnection(session, 'group-1', jest.fn());
     await expect(connection.release()).rejects.toThrow('SOCIAL_IM_LOGOUT_FAILED');

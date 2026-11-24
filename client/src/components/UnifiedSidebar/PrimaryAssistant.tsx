@@ -193,10 +193,7 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
                         onNavigate();
                       },
                       icon: (
-                        <UsersRound
-                          className="icon-sm text-text-primary mr-2"
-                          aria-hidden="true"
-                        />
+                        <UsersRound className="icon-sm text-text-primary mr-2" aria-hidden="true" />
                       ),
                     },
                   ]

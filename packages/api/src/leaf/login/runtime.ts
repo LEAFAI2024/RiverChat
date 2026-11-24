@@ -335,7 +335,8 @@ function reportFailureSafely(reportFailure: (code: string) => void, code: string
   }
 }
 export interface LeafRuntimeOptions
-  extends LeafFeatureDependencies,
+  extends
+    LeafFeatureDependencies,
     Pick<
       LeafHttpOptions,
       | 'requireAuth'
@@ -2719,8 +2720,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             await ready;
             getWorkSessionId(groupId);
             const scope = res.locals.leafScope as
-              | { type?: unknown; groupIds?: unknown }
-              | undefined;
+              { type?: unknown; groupIds?: unknown } | undefined;
             requireFilexConversationGroup(scope, groupId);
           };
           const dependencies: FilexDependencies = {

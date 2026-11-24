@@ -1,11 +1,11 @@
 import { z } from 'zod';
 import type { AxiosResponse } from 'axios';
-import type { FilexNativeSession, FilexUploadReceipt, FilexUploadCapability } from './filex';
 import type {
   BrowserPasswordCredentialCreateInput,
   BrowserPasswordCredentialSummary,
   BrowserPasswordCredentialUpdateInput,
 } from './types/browserPasswords';
+import type { FilexNativeSession, FilexUploadReceipt, FilexUploadCapability } from './filex';
 export { getActionLog } from './actionLog';
 export { getPrivateEmailSourceDetail } from './private-email';
 

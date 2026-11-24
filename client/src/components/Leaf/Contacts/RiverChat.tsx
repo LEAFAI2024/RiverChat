@@ -27,9 +27,7 @@ export default function RiverChatAssistants() {
     );
   }, [query.data, search]);
   const openAssistant = (agentId: string) =>
-    navigate(
-      `/c/new?endpoint=${EModelEndpoint.agents}&agent_id=${encodeURIComponent(agentId)}`,
-    );
+    navigate(`/c/new?endpoint=${EModelEndpoint.agents}&agent_id=${encodeURIComponent(agentId)}`);
   return (
     <main className="bg-surface-primary text-text-primary flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div className="border-border-light flex shrink-0 items-center gap-2 border-b p-3">

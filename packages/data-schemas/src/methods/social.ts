@@ -25,8 +25,7 @@ export type SocialHubAddressRecord = {
 };
 
 export type SocialHubAddressReservation =
-  | { status: 'created' | 'existing'; record: SocialHubAddressRecord }
-  | { status: 'conflict' };
+  { status: 'created' | 'existing'; record: SocialHubAddressRecord } | { status: 'conflict' };
 
 export type SocialIdentityRecord = {
   userId: string;
@@ -86,16 +85,13 @@ type SocialMemberSyncInput = {
 };
 
 export type SocialIdentityReservation =
-  | { status: 'created' | 'existing'; identity: SocialIdentityRecord }
-  | { status: 'conflict' };
+  { status: 'created' | 'existing'; identity: SocialIdentityRecord } | { status: 'conflict' };
 
 export type SocialRoomReservation =
-  | { status: 'created' | 'existing'; room: SocialRoomRecord }
-  | { status: 'conflict' };
+  { status: 'created' | 'existing'; room: SocialRoomRecord } | { status: 'conflict' };
 
 export type SocialTransitionResult<T> =
-  | { status: 'updated' | 'already_applied'; record: T }
-  | { status: 'not_found' | 'conflict' };
+  { status: 'updated' | 'already_applied'; record: T } | { status: 'not_found' | 'conflict' };
 
 export type SocialMemberCreateResult =
   | { status: 'created' | 'existing'; member: SocialRoomMemberRecord }
@@ -1195,7 +1191,10 @@ export function createSocialMethods(
         scopeRevision: 1,
       })
       .exec();
-    const groups = new Map<string, { openIMGroupId: string; roomState: 'provisioning' | 'active' }>();
+    const groups = new Map<
+      string,
+      { openIMGroupId: string; roomState: 'provisioning' | 'active' }
+    >();
     for (const room of rooms) {
       try {
         const record = toRoomRecord(room);

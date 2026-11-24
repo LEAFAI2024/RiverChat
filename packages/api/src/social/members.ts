@@ -358,8 +358,7 @@ async function inviteScopedMembers(input: {
         openIMUserId,
       );
       if (confirmed === false) {
-        const roomAuthorizedBeforeRetry =
-          (await input.revalidateRoomAccess(input.scope)) === true;
+        const roomAuthorizedBeforeRetry = (await input.revalidateRoomAccess(input.scope)) === true;
         const inviteeAuthorizedBeforeRetry =
           roomAuthorizedBeforeRetry && (await input.verifyInvitees([userId], input.scope)) === true;
         if (!roomAuthorizedBeforeRetry || !inviteeAuthorizedBeforeRetry) {

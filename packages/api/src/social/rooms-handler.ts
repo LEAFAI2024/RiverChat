@@ -117,9 +117,13 @@ export function createSocialRoomProvisioningListHandler(deps: {
           typeof room.idempotencyKey === 'string' &&
           typeof room.title === 'string',
       );
-      const groupIds = [...new Set(candidates.flatMap((room) =>
-        room.scope?.kind === 'leaf_group' ? [room.scope.groupId] : [],
-      ))];
+      const groupIds = [
+        ...new Set(
+          candidates.flatMap((room) =>
+            room.scope?.kind === 'leaf_group' ? [room.scope.groupId] : [],
+          ),
+        ),
+      ];
       const allowedGroups = new Set<string>();
       await Promise.all(
         groupIds.map(async (groupId) => {
