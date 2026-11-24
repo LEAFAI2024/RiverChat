@@ -571,78 +571,24 @@ it('uses an explicit @ separator for an Agent name containing Agent and Assistan
   );
   expect(s.initializeModel).not.toHaveBeenCalled();
 });
-it('sends the exact natural-language body once to both named Agents without model or Hub tools', async () => {
-  const s = setup();
-  const text = '請你幫我聯絡 Staff Agent 跟 Operating Agent。要特別注意這兩天來的抱怨。';
-  const parsed = parseDirectMessage(text);
-  expect(parsed).toEqual({
-    kind: 'dm',
-    candidates: [
-      {
-        recipientNames: ['Staff Agent 跟 Operating Agent'],
-        text: '要特別注意這兩天來的抱怨。',
-        sendable: true,
-      },
-      {
-        recipientNames: ['Staff Agent', 'Operating Agent'],
-        text: '要特別注意這兩天來的抱怨。',
-        sendable: true,
-      },
-    ],
-  });
-
-  const response = await request(s.app)
-    .post('/')
-    .send({ ...body, text });
-  expect(response.status).toBe(200);
-  expect(s.send).toHaveBeenCalledTimes(2);
-  expect(s.send.mock.calls.map(([, message]) => message)).toEqual([
-    expect.objectContaining({
-      senderAgentId: 'agent_master',
-      recipientAgentId: 'agent_staff',
-      text: '要特別注意這兩天來的抱怨。',
-    }),
-    expect.objectContaining({
-      senderAgentId: 'agent_master',
-      recipientAgentId: 'agent_operating',
-      text: '要特別注意這兩天來的抱怨。',
-    }),
-  ]);
-  expect(s.findAgentsByName.mock.calls).toEqual([
-    ['Staff Agent 跟 Operating Agent'],
-    ['Staff Agent'],
-    ['Operating Agent'],
-  ]);
-  expect(s.saveUserMessage).toHaveBeenCalledTimes(1);
-  expect(s.statuses).toHaveLength(2);
-  expect(s.statuses.map((status) => (status.socialDelivery as { state: string }).state)).toEqual([
-    'accepted',
-    'accepted',
-  ]);
-  expect(s.claim).toHaveBeenCalledTimes(1);
-  expect(s.initializeModel).not.toHaveBeenCalled();
-});
-it('extracts the message body from the explicit DirectMessage instruction form', () => {
-  expect(
-    parseDirectMessage(
-      '請以 OpenIM DirectMessage 分別單向通知 Staff Agent 和 Operating Agent，每位只傳一次以下內容：「請特別注意這兩天來的抱怨。」',
-    ),
-  ).toEqual({
-    kind: 'dm',
-    candidates: [
-      {
-        recipientNames: ['Staff Agent 和 Operating Agent'],
-        text: '請特別注意這兩天來的抱怨。',
-        sendable: true,
-      },
-      {
-        recipientNames: ['Staff Agent', 'Operating Agent'],
-        text: '請特別注意這兩天來的抱怨。',
-        sendable: true,
-      },
-    ],
-  });
-});
+it.each([
+  '請幫我告訴 Staff Agent：今天先把辦公室的工作依照緊急程度整理好，謝謝。請他在自己的工作聊天中確認收到即可。',
+  '請你幫我聯絡 Staff Agent 跟 Operating Agent。要特別注意這兩天來的抱怨。',
+  '請幫我問 Staff Agent 最近 WhatsApp 的抱怨，並請他回覆我。',
+])(
+  'passes natural-language requests to the model without attempting a direct send: %s',
+  async (text) => {
+    const s = setup();
+    expect(parseDirectMessage(text)).toEqual({ kind: 'chat' });
+    const response = await request(s.app)
+      .post('/')
+      .send({ ...body, text });
+    expect(response.status).toBe(204);
+    expect(s.initializeModel).toHaveBeenCalledTimes(1);
+    expect(s.findAgentsByName).not.toHaveBeenCalled();
+    expect(s.send).not.toHaveBeenCalled();
+  },
+);
 it('does not send to any Agent if one recipient is unresolved', async () => {
   const s = setup();
   s.findAgentsByName.mockImplementation(async (name) =>
@@ -650,8 +596,7 @@ it('does not send to any Agent if one recipient is unresolved', async () => {
       ? [{ id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' }]
       : [],
   );
-  const text =
-    '請以 OpenIM DirectMessage 分別單向通知 Staff Agent 和 Operating Agent，每位只傳一次以下內容：「請特別注意這兩天來的抱怨。」';
+  const text = '#DM Staff Agent 和 Operating Agent: 請特別注意這兩天來的抱怨。';
 
   expect(
     (
@@ -670,8 +615,7 @@ it('keeps a mixed two-recipient send truthful when the second OpenIM call fails'
   s.send
     .mockResolvedValueOnce({ serverMsgID: 'server-staff', clientMsgID: 'client-staff' })
     .mockRejectedValueOnce(new Error('private upstream detail'));
-  const text =
-    '請以 OpenIM DirectMessage 分別單向通知 Staff Agent 和 Operating Agent，每位只傳一次以下內容：「請特別注意這兩天來的抱怨。」';
+  const text = '#DM Staff Agent 和 Operating Agent: 請特別注意這兩天來的抱怨。';
 
   const response = await request(s.app)
     .post('/')

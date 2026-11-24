@@ -245,31 +245,7 @@ export function parseDirectMessage(text: unknown):
     /^\s*(?:(?:請|请|麻煩|麻烦|please)\s*)?(?:(?:你|您)\s*)?(?:(?:幫我|帮我)\s*)?(?:用|使用|透過|通过|通過|經由|经由|傳(?:送)?(?:訊息|消息)?|传(?:送)?(?:訊息|消息)?|發送|发送|聯絡|联络|send(?:[ \t]+(?:a[ \t]+)?message)?[ \t]+via)[ \t]*#DM\b/iu;
   if (explicitDmRequest.test(text)) return { kind: 'invalid' };
 
-  const directIntent =
-    /^\s*請(?:你)?(?:幫我)?(?:以\s+OpenIM\s+DirectMessage\s+)?(?:分別\s*)?(?:單向\s*)?(?:通知|聯絡|聯繫|傳訊息給|傳送給|告訴)\s+/i;
-  if (!directIntent.test(text)) return { kind: 'chat' };
-
-  const match =
-    /^\s*請(?:你)?(?:幫我)?(?:以\s+OpenIM\s+DirectMessage\s+)?(?:分別\s*)?(?:單向\s*)?(?:通知|聯絡|聯繫|傳訊息給|傳送給|告訴)\s+(.+?)[，,]\s*(?=(?:(?:每位|各位)\s*只傳一次\s*)?(?:以下內容|以下訊息|訊息內容|內容|講說|說|告訴他們))(?:(?:每位|各位)\s*只傳一次\s*)?(?:以下內容|以下訊息|訊息內容|內容|講說|說|告訴他們)\s*[:：]?\s*[「“"]([\s\S]+?)[」”"]/i.exec(
-      text,
-    );
-  const simpleMatch =
-    match ??
-    /^\s*請(?:你)?(?:幫我)?(?:以\s+OpenIM\s+DirectMessage\s+)?(?:分別\s*)?(?:單向\s*)?(?:通知|聯絡|聯繫|傳訊息給|傳送給|告訴)\s+(.+?)[，,。.!?]\s*([\s\S]+)$/i.exec(
-      text,
-    );
-  const candidates = simpleMatch
-    ? parseRecipientCandidates(simpleMatch[1], simpleMatch[2].trim(), false, true)
-    : [];
-  if (
-    !simpleMatch ||
-    candidates.length === 0 ||
-    !simpleMatch[2].trim() ||
-    Buffer.byteLength(simpleMatch[2], 'utf8') > 4096
-  ) {
-    return { kind: 'invalid' };
-  }
-  return { kind: 'dm', candidates };
+  return { kind: 'chat' };
 }
 
 /** Terminates #DM before model initialization and tool discovery. */
