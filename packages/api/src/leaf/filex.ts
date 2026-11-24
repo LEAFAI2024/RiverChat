@@ -15,7 +15,7 @@ export type FilexPrincipal = { tenantId: string; riverUserId: string; email: str
 
 export interface FilexDependencies {
   resolvePrincipal: (req: FilexActorRequest) => Promise<FilexPrincipal>;
-  getConfig: () => Promise<FilexConfig>;
+  getConfig: (req: FilexActorRequest, principal?: FilexPrincipal) => Promise<FilexConfig>;
   /** Reads the authenticated actor's FileX role grant in the trusted tenant. */
   authorizeFilexRole: (
     req: FilexActorRequest,
@@ -231,7 +231,7 @@ export async function authorizeFilexProject(
   if (!req.user?._id) throw new FilexAccessError('AUTHENTICATED_ACTOR_REQUIRED', 401);
   const principal = await deps.resolvePrincipal(req);
   const { tenantId, riverUserId } = principal;
-  const config = await deps.getConfig();
+  const config = await deps.getConfig(req, principal);
   const resources = config.resources.filter(
     (resource) => resource.tenantId === tenantId && resource.groupId === groupId,
   );

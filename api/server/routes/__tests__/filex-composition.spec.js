@@ -25,6 +25,7 @@ const mockCreateFilexRealtimeHandlers = jest.fn(() => ({
 }));
 const mockCreateFilexAccess = jest.fn(() => jest.fn());
 const mockCreateOnlyOfficeRouter = jest.fn(() => require('express').Router());
+const mockGetFilexConfigForRequest = jest.fn();
 
 jest.mock(
   '@librechat/api',
@@ -48,6 +49,7 @@ jest.mock('~/server/middleware', () => ({ requireJwtAuth: jest.fn() }));
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/leaf', () => ({
   resolveFilexPrincipal: jest.fn(),
+  getFilexConfigForRequest: mockGetFilexConfigForRequest,
   authorizeFilexRole: mockAuthorizeFilexRole,
   isFilexProjectEnabled: mockIsFilexProjectEnabled,
   isFilexProjectMember: mockIsProjectMember,
@@ -78,6 +80,28 @@ it('injects project role and membership authorization into every FileX route fac
       }),
     );
   }
+});
+
+it('loads FileX configuration from the authenticated project request for native routes', async () => {
+  const request = { user: { _id: 'river-user' } };
+  const config = { resources: [{ id: 'project-764', rootPath: 'LEAF AI://Projects/764' }] };
+  mockGetFilexConfigForRequest.mockResolvedValue(config);
+  jest.isolateModules(() => require('../filex'));
+
+  const getConfig = mockCreateFilexNativeHandlers.mock.calls[0][0].getConfig;
+  await expect(getConfig(request)).resolves.toBe(config);
+  expect(mockGetFilexConfigForRequest).toHaveBeenCalledWith(request);
+});
+
+it('loads FileX configuration from the authenticated project request for Office routes', async () => {
+  const request = { user: { _id: 'river-user' } };
+  const config = { resources: [{ id: 'project-764', rootPath: 'LEAF AI://Projects/764' }] };
+  mockGetFilexConfigForRequest.mockResolvedValue(config);
+  jest.isolateModules(() => require('../onlyoffice'));
+
+  const getConfig = mockCreateFilexAccess.mock.calls[0][0].getConfig;
+  await expect(getConfig(request)).resolves.toBe(config);
+  expect(mockGetFilexConfigForRequest).toHaveBeenCalledWith(request);
 });
 
 it('routes the native FileX plugin action list through the project-scoped handler', () => {

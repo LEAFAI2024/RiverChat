@@ -9,18 +9,15 @@ const {
 } = require('@librechat/api');
 const { createHash } = require('crypto');
 const path = require('path');
-const { configSchema } = require('librechat-data-provider');
 const { logger } = require('@librechat/data-schemas');
 const db = require('~/models');
 const { requireJwtAuth } = require('~/server/middleware');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
-const { getAppConfig } = require('~/server/services/Config');
 const leaf = require('~/server/services/leaf');
 
 const filexDependencies = {
-  getConfig: async () =>
-    configSchema.shape.filex.parse((await getAppConfig({ baseOnly: true })).config?.filex),
+  getConfig: (req) => leaf.getFilexConfigForRequest(req),
   resolvePrincipal: leaf.resolveFilexPrincipal,
   authorizeFilexRole: leaf.authorizeFilexRole,
   isFilexProjectEnabled: leaf.isFilexProjectEnabled,

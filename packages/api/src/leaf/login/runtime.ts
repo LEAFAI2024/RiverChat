@@ -435,6 +435,7 @@ type SocialPinnedChatSelection = {
 };
 
 export function createLeafRuntime(options: LeafRuntimeOptions): {
+  getFilexConfigForRequest: FilexDependencies['getConfig'];
   resolveSocialGroupScope: ReturnType<typeof createSocialGroupScopeResolver<Request>>;
   verifySocialSourceConversation: ReturnType<typeof createSocialSourceConversationCheck<Request>>;
   verifySocialRoomInvitees: (
@@ -572,6 +573,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   let filexOperations: FilexOperations | undefined;
   if (options.env.LEAF_LOGIN_ENABLED !== 'true') {
     return {
+      getFilexConfigForRequest: async () => {
+        throw new FoundationError('SESSION_INVALID');
+      },
       resolveSocialGroupScope: async () => null,
       verifySocialSourceConversation: async () => false,
       verifySocialRoomInvitees: async () => false,
@@ -2709,10 +2713,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       };
       res.locals.leafWorkToolPort = invoke;
       if (options.getFilexRuntimeConfig) {
-        const getConfig: FilexDependencies['getConfig'] = async () =>
-          getEffectiveFilexConfig(required('LEAF_TENANT_ID'));
-        const filexConfig = await getConfig();
         const actor = req as FilexActorRequest;
+        const getConfig: FilexDependencies['getConfig'] = async (request, principal) =>
+          getEffectiveFilexConfig(
+            (principal ?? (await resolveFilexPrincipal(request))).tenantId,
+          );
+        const filexConfig = await getConfig(actor);
         if (
           filexConfig.resources.some((resource) => resource.tenantId === required('LEAF_TENANT_ID'))
         ) {
@@ -3612,6 +3618,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   );
   return {
     router,
+    getFilexConfigForRequest: async (request, principal) => {
+      const resolvedPrincipal = principal ?? (await resolveFilexPrincipal(request));
+      return getEffectiveFilexConfig(resolvedPrincipal.tenantId);
+    },
     resolveSocialGroupScope,
     verifySocialSourceConversation,
     verifySocialRoomInvitees,

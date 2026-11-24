@@ -7,18 +7,15 @@ const {
   createFilexRealtimeAuthenticator,
 } = require('@librechat/api');
 const passport = require('passport');
-const { configSchema } = require('librechat-data-provider');
 const { logger } = require('@librechat/data-schemas');
 const { requireJwtAuth } = require('~/server/middleware');
-const { getAppConfig } = require('~/server/services/Config');
 const leaf = require('~/server/services/leaf');
 const db = require('~/models');
 
 const router = express.Router();
 const dependencies = {
   resolvePrincipal: leaf.resolveFilexPrincipal,
-  getConfig: async () =>
-    configSchema.shape.filex.parse((await getAppConfig({ baseOnly: true })).config?.filex),
+  getConfig: (req) => leaf.getFilexConfigForRequest(req),
   authorizeFilexRole: leaf.authorizeFilexRole,
   isFilexProjectEnabled: leaf.isFilexProjectEnabled,
   isProjectMember: leaf.isFilexProjectMember,
