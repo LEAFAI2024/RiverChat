@@ -5,10 +5,51 @@ import {
   createAgentCommunicationStreamFilter,
   dispatchAgentCommunication,
   getConversationAgentResponse,
+  logSocialCommunicationTerminal,
   mergeAgentCommunicationModelKwargs,
   parseAgentCommunicationOutput,
 } from './communication';
 import { createOpenIMAgentChatSendPort } from './openIMAgentSend';
+
+it('logs only safe status for a social tool turn without exposing its content', () => {
+  const log = jest.fn();
+  const secret = 'private content';
+  logSocialCommunicationTerminal(
+    {
+      isSocialAgentTrigger: true,
+      locals: { agentCommunicationSend: jest.fn(), agentCommunicationSenderId: 'agent-id' },
+      response: { content: [{ type: 'tool_call' }, { type: 'text', text: secret }] },
+      unfinished: false,
+    },
+    log,
+  );
+  expect(log).toHaveBeenCalledWith({
+    channelBound: true,
+    terminal: 'invalid',
+    toolCallPresent: true,
+  });
+  expect(JSON.stringify(log.mock.calls)).not.toContain(secret);
+  expect(JSON.stringify(log.mock.calls)).not.toContain('agent-id');
+  log.mockClear();
+  logSocialCommunicationTerminal({ response: { text: secret }, unfinished: false }, log);
+  expect(log).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['agent_message', { kind: 'agent_message', recipients: ['Master Agent'], body: 'Done.' }],
+  ['reply', { kind: 'reply', recipients: [], body: 'Done.' }],
+])('recognizes a terminal %s without recording the message', (terminal, output) => {
+  const log = jest.fn();
+  logSocialCommunicationTerminal(
+    {
+      isSocialAgentTrigger: true,
+      response: { text: JSON.stringify(output) },
+      unfinished: false,
+    },
+    log,
+  );
+  expect(log).toHaveBeenCalledWith({ channelBound: false, terminal, toolCallPresent: false });
+});
 
 it.each([
   ['agent_master', 'Staff Agent', 'agent_staff', '請看一下今天的工作進展。'],

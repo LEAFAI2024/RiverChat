@@ -167,6 +167,35 @@ export function parseAgentCommunicationOutput(
   return { kind: 'invalid' };
 }
 
+/** Reports only terminal shape for an Agent-triggered turn, without retaining its content. */
+export function logSocialCommunicationTerminal(
+  input: {
+    isSocialAgentTrigger?: boolean;
+    locals?: { agentCommunicationSend?: unknown; agentCommunicationSenderId?: unknown };
+    response: unknown;
+    unfinished: boolean;
+  },
+  log: (state: { channelBound: boolean; terminal: string; toolCallPresent: boolean }) => void,
+): void {
+  if (input.isSocialAgentTrigger !== true) return;
+  const text = getTerminalResponseText(input.response);
+  const output = text === undefined ? undefined : parseAgentCommunicationOutput(text);
+  const content = (input.response as { content?: unknown } | null)?.content;
+  log({
+    channelBound:
+      typeof input.locals?.agentCommunicationSend === 'function' &&
+      typeof input.locals?.agentCommunicationSenderId === 'string',
+    terminal: input.unfinished ? 'unfinished' : (output?.kind ?? 'missing'),
+    toolCallPresent:
+      Array.isArray(content) &&
+      content.some((part: unknown) =>
+        part != null && typeof part === 'object'
+          ? (part as { type?: unknown }).type === 'tool_call'
+          : false,
+      ),
+  });
+}
+
 /** Replaces the model's structured output with its natural body in the saved transcript. */
 export function getConversationAgentResponse(response: unknown): unknown {
   const text = getTerminalResponseText(response);

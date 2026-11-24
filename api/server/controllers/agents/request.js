@@ -75,6 +75,7 @@ const {
   captureCompletedTencentTurn,
   dispatchAgentCommunication,
   getConversationAgentResponse,
+  logSocialCommunicationTerminal,
   getVerifiedOpenIMSourceStamp,
   logOpenIMFailure,
 } = require('@librechat/api');
@@ -3300,6 +3301,18 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
          * save resolved falsy. Re-save the terminal row idempotently and require
          * the returned durable row before publishing the normal FINAL. */
         const responseIsUnfinished = terminalWasAborted || preemptIncomplete || stepLimitReached;
+        logSocialCommunicationTerminal(
+          {
+            isSocialAgentTrigger: req._isSocialAgentTrigger,
+            locals: res.locals,
+            response,
+            unfinished: responseIsUnfinished,
+          },
+          (state) =>
+            tenantStorage.run({}, () =>
+              logger.info(`[agent-communication] Social terminal ${JSON.stringify(state)}`),
+            ),
+        );
         const conversationResponse =
           typeof res.locals?.agentCommunicationSend === 'function' &&
           typeof res.locals?.agentCommunicationSenderId === 'string'

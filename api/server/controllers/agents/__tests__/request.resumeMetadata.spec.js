@@ -291,6 +291,9 @@ jest.mock('@librechat/api', () => ({
   getConversationAgentResponse: jest.requireActual(
     '../../../../../packages/api/src/social/communication.ts',
   ).getConversationAgentResponse,
+  logSocialCommunicationTerminal: jest.requireActual(
+    '../../../../../packages/api/src/social/communication.ts',
+  ).logSocialCommunicationTerminal,
   persistedReasoningOverrideFields:
     jest.requireActual('@librechat/api').persistedReasoningOverrideFields,
   logAgentMemorySnapshot: jest.fn(),

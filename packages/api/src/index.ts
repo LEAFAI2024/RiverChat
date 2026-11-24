@@ -10,6 +10,7 @@ export {
   createAgentCommunicationStreamFilter,
   dispatchAgentCommunication,
   getConversationAgentResponse,
+  logSocialCommunicationTerminal,
 } from './social/communication';
 export type { AgentCommunicationContext } from './social/communication';
 export * from './app';
