@@ -40,8 +40,6 @@ import { abortStream } from '~/data-provider/SSE/mutations';
 import { isVoiceRecordingTestConversation } from './mode';
 import { useChatContext } from '~/Providers/ChatContext';
 import { useAuthContext } from '~/hooks/AuthContext';
-import { createVoiceHandoffStartGate, createVoiceHandoffParent } from './handoff';
-import { createHandoffMedia } from './handoffMedia';
 import { createVoiceRequests } from './requests';
 import { logVoiceFailure } from './diagnostics';
 import { createVoiceSession } from './session';
@@ -59,12 +57,6 @@ export const useNaturalVoice = () => {
   return local ?? primary;
 };
 const OPERATION_TIMEOUT_MS = 30000;
-type HandoffStart = {
-  child: Window;
-  requestId: string;
-  signal: AbortSignal;
-  delivered: () => void;
-};
 
 export function NaturalVoiceProvider({ index, children }: { index: number; children: ReactNode }) {
   const { user } = useAuthContext();
@@ -155,17 +147,6 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
   );
   const contextKey = context ? JSON.stringify(context) : undefined;
   const audio = useRef<HTMLAudioElement>(null);
-  // Enable only for a separately verified packaged child at the exact local URL.
-  const handoffUrl = (() => {
-    if (typeof window === 'undefined' || window.location.origin !== 'http://127.0.0.1:33090')
-      return undefined;
-    const candidate = 'http://localhost:33090/voice-engine/';
-    return import.meta.env.VITE_LEAF_VOICE_HANDOFF_VERIFIED_URL === candidate ? candidate : undefined;
-  })();
-  const [handoffOpen, setHandoffOpen] = useState(false);
-  const handoffFrame = useRef<HTMLIFrameElement>(null);
-  const handoffGate = useRef<ReturnType<typeof createVoiceHandoffStartGate>>();
-  const handoffParent = useRef<ReturnType<typeof createVoiceHandoffParent>>();
   const recordingTest =
     import.meta.env.DEV && isVoiceRecordingTestConversation(conversation?.conversationId);
   const [recordingFile, setRecordingFile] = useState<File>();
@@ -305,9 +286,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
   const end = useCallback(async () => {
     const owned = session.current;
     setEnabled(false);
-    handoffGate.current?.cancel();
     if (!owned) {
-      setHandoffOpen(false);
       setState('off');
       setStatus('Off');
       return;
@@ -319,7 +298,6 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       if (session.current === owned) {
         setMediaReleased(owned.isMediaReleased());
         session.current = undefined;
-        setHandoffOpen(false);
         setState('off');
         setStatus('Off');
       }
@@ -341,7 +319,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     },
     [end],
   );
-  const start = useCallback(async (handoff?: HandoffStart) => {
+  const start = useCallback(async () => {
     if (!context || !audio.current || session.current || nativeBusy) return;
     if (recordingTest && !recordingFile) {
       setEnabled(false);
@@ -465,48 +443,42 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       );
     };
     let owned: ReturnType<typeof createVoiceSession> | undefined;
-    let handoffSessionReady: Promise<void> | undefined;
-    const earlyCancelledTurns = new Set<string>();
     try {
       const nativeAudio = document.getElementById(globalAudioId);
       if (nativeAudio instanceof HTMLMediaElement) nativeAudio.pause();
-      let admissionExpiry = 0;
-      let parent: ReturnType<typeof createVoiceHandoffParent> | undefined;
-      const media = handoff
-        ? undefined
-        : createVoiceRoom(
-            audio.current,
-            {
-              onReady: () => undefined,
-              onTurn: async (request) => {
-                if (owned?.getState() !== 'ready') {
-              await media?.getBridge()?.reject(request.request_id, 'PLATFORM_UNAVAILABLE');
-                  return;
-                }
-                await requests.onTurn(request);
-              },
-              onCancel: (requestId) => requests.onCancel(requestId),
-              onError: (error) => fail(error, 'bridge'),
-            },
-            OPERATION_TIMEOUT_MS,
-            undefined,
-            (phase, error) => fail(error, phase),
-            {
-              update: () => undefined,
-              fail: (error) => {
-                const details = logVoiceFailure('transcription', error);
-                if (session.current !== owned) return;
-                owned?.recordFailure(details.phase, details.error_code, {
-                  scope: 'session',
-                  sessionState: owned.getState(),
-                });
-              },
-            },
-            recordingTest ? recordingFile : undefined,
-          );
+      const media = createVoiceRoom(
+        audio.current,
+        {
+          onReady: () => undefined,
+          onTurn: async (request) => {
+            if (owned?.getState() !== 'ready') {
+              await media.getBridge()?.reject(request.request_id, 'PLATFORM_UNAVAILABLE');
+              return;
+            }
+            await requests.onTurn(request);
+          },
+          onCancel: (requestId) => requests.onCancel(requestId),
+          onError: (error) => fail(error, 'bridge'),
+        },
+        OPERATION_TIMEOUT_MS,
+        undefined,
+        (phase, error) => fail(error, phase),
+        {
+          update: () => undefined,
+          fail: (error) => {
+            const details = logVoiceFailure('transcription', error);
+            if (session.current !== owned) return;
+            owned?.recordFailure(details.phase, details.error_code, {
+              scope: 'session',
+              sessionState: owned.getState(),
+            });
+          },
+        },
+        recordingTest ? recordingFile : undefined,
+      );
       recordingRoom.current = media;
       const getBridge = () => {
-        const bridge = handoff ? parent?.bridge : media?.getBridge();
+        const bridge = media.getBridge();
         if (!bridge) throw new Error('VOICE_BRIDGE_NOT_CONNECTED');
         return bridge;
       };
@@ -530,89 +502,18 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         onError: (error) => fail(error, 'native'),
         timeoutMs: OPERATION_TIMEOUT_MS,
         onRequestActive: (requestId, clearedRequestId) =>
-          media?.setActiveRequestId(requestId, clearedRequestId),
+          media.setActiveRequestId(requestId, clearedRequestId),
       });
       requests.setNativeReady(nativeSubmissionReady.current);
       nativeRequests.current = requests;
-      const api = createVoiceApi(OPERATION_TIMEOUT_MS);
-      const handoffMedia =
-        handoff &&
-        createHandoffMedia({
-          requestId: handoff.requestId,
-          timeoutMs: OPERATION_TIMEOUT_MS,
-          onClose: () => {
-            void end();
-          },
-          createParent: (grant, bound, events) => {
-            if (handoff.signal.aborted || !admissionExpiry)
-              throw new Error('VOICE_SESSION_ENDED');
-            parent = createVoiceHandoffParent({
-              child: handoff.child,
-              grant: {
-                voiceSessionId: grant.sessionId,
-                conversationId: bound.conversationId,
-                expiresAt: new Date(admissionExpiry).toISOString(),
-                serverUrl: grant.serverUrl,
-                participantToken: grant.token,
-              },
-              onTurn: async (request) => {
-                if (owned?.getState() === 'starting' && handoffSessionReady) {
-                  try {
-                    await handoffSessionReady;
-                  } catch {
-                    return;
-                  }
-                }
-                if (earlyCancelledTurns.delete(request.request_id)) return;
-                if (owned?.getState() !== 'ready') {
-                  await getBridge().reject(request.request_id, 'PLATFORM_UNAVAILABLE');
-                  return;
-                }
-                await requests.onTurn(request);
-              },
-              onCancel: async (requestId) => {
-                if (owned?.getState() === 'starting') earlyCancelledTurns.add(requestId);
-                await requests.onCancel(requestId);
-              },
-              ...events,
-              onMediaError: () => {
-                events.onMediaError();
-                fail(new Error('VOICE_MEDIA_DEVICE_FAILED'), 'media');
-              },
-              onSessionError: () => {
-                events.onSessionError();
-                fail(new Error('VOICE_HANDOFF_SESSION_FAILED'), 'bridge');
-              },
-            });
-            handoffParent.current = parent;
-            return {
-              stop: (id) => parent!.stop(id),
-              grantRequest: (id) => {
-                if (handoff.signal.aborted) return false;
-                const granted = parent!.grantRequest(id);
-                if (granted) handoff.delivered();
-                return granted;
-              },
-            };
-          },
-        });
-      const ports = handoffMedia?.ports ?? media!.ports;
       owned = createVoiceSession(
         context,
         {
-          ...api,
-          create: handoff
-            ? async (...args) => {
-                const admission = await api.create(...args);
-                admissionExpiry = admission.expiresAt;
-                return admission;
-              }
-            : api.create,
-          ...ports,
-          ...(handoff ? { closeServerConcurrently: true } : {}),
+          ...createVoiceApi(OPERATION_TIMEOUT_MS),
+          ...media.ports,
           ready: async (signal) => {
             try {
-              await ports.ready(signal);
+              await media.ports.ready(signal);
             } catch (error) {
               // Surface readiness failure before createVoiceSession finishes its
               // awaited admission/media cleanup, so the composer stops looking live.
@@ -634,16 +535,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         (error) => fail(error, 'session'),
       );
       session.current = owned;
-      if (handoff) {
-        const cancel = () => {
-          void owned!.close().catch((error) => fail(error, 'cleanup'));
-        };
-        handoff.signal.addEventListener('abort', cancel, { once: true });
-        if (handoff.signal.aborted) cancel();
-      }
-      const startup = owned.start();
-      if (handoff) handoffSessionReady = startup;
-      await startup;
+      await owned.start();
       if (session.current === owned) {
         if (audio.current && !audio.current.paused) {
           setState('speaking');
@@ -657,45 +549,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       if (!owned || (owned.getState() !== 'closing' && owned.getState() !== 'closed'))
         fail(error, 'session');
     }
-  }, [context, nativeBusy, index, localize, notifyFailure, recordingTest, recordingFile, end]);
-  useLayoutEffect(() => {
-    const child = handoffOpen ? handoffFrame.current?.contentWindow : undefined;
-    if (!child || !handoffUrl || !context) return;
-    const gate = createVoiceHandoffStartGate({
-      child,
-      onRequest: (requestId, signal) =>
-        new Promise<void>((resolve, reject) => {
-          if (signal.aborted) {
-            reject(new Error('VOICE_SESSION_ENDED'));
-            return;
-          }
-          signal.addEventListener('abort', () => reject(new Error('VOICE_SESSION_ENDED')), {
-            once: true,
-          });
-          void start({ child, requestId, signal, delivered: resolve }).then(() => {
-            reject(new Error('VOICE_SESSION_ENDED'));
-          }, reject);
-        }),
-      onCancel: () => {
-        void end();
-      },
-    });
-    handoffGate.current = gate;
-    return () => {
-      gate.dispose();
-      if (handoffGate.current === gate) handoffGate.current = undefined;
-      const parent = handoffParent.current;
-      const owned = session.current;
-      if (parent) {
-        void (owned ? owned.close() : Promise.resolve())
-          .finally(() => {
-            parent.dispose();
-            if (handoffParent.current === parent) handoffParent.current = undefined;
-          })
-          .catch((error) => logVoiceFailure('cleanup', error));
-      }
-    };
-  }, [handoffOpen, handoffUrl, contextKey, start, end]);
+  }, [context, nativeBusy, index, localize, notifyFailure, recordingTest, recordingFile]);
   const bootstrap = async () => {
     if (
       !canBootstrap ||
@@ -776,10 +630,9 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       )
     ) {
       setEnabled(true);
-      if (handoffUrl) setHandoffOpen(true);
-      else void start();
+      void start();
     }
-  }, [context, bootstrapping, nativeBusy, start, handoffUrl]);
+  }, [context, bootstrapping, nativeBusy, start]);
   useEffect(() => {
     const id = conversation?.conversationId;
     if (!id) return;
@@ -852,19 +705,17 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       if (!enabled && (!context || nativeBusy)) return;
       if (enabled) {
         setEnabled(false);
-        if (session.current || handoffOpen) void end();
+        if (session.current) void end();
       } else {
         setEnabled(true);
-        if (handoffUrl) setHandoffOpen(true);
-        else void start();
+        void start();
       }
     },
     toggleConversation: () => {
-      if (session.current || handoffOpen) void end();
+      if (session.current) void end();
       else if (context) {
         setEnabled(true);
-        if (handoffUrl) setHandoffOpen(true);
-        else void start();
+        void start();
       } else if (canBootstrap) {
         setEnabled(true);
         void bootstrap();
@@ -928,23 +779,6 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         </div>
       )}
       {children}
-      {handoffOpen && handoffUrl && (
-        <div className="bg-surface-primary fixed inset-4 z-50 flex flex-col">
-          <Button
-            onClick={() => void end()}
-            aria-label={localize('com_ui_voice_end')}
-          >
-            {localize('com_ui_voice_end')}
-          </Button>
-          <iframe
-            ref={handoffFrame}
-            title={localize('com_ui_voice_start')}
-            src={handoffUrl}
-            allow="microphone; autoplay"
-            className="size-full"
-          />
-        </div>
-      )}
       {/* The native chat renders the streamed answer as the accessible text transcript. */}
       {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
       <audio ref={audio} autoPlay />
