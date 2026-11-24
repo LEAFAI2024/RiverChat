@@ -32,6 +32,7 @@ import CompanyContacts from './CompanyContacts';
 import useLocalize from '~/hooks/useLocalize';
 import RiverChatAssistants from './RiverChat';
 import ContactAvatar from './ContactAvatar';
+import ProjectContacts from './ProjectContacts';
 import PersonalContacts from './Personal';
 import Community from './Community';
 import Detail from './Detail';
@@ -394,7 +395,9 @@ function ContactsWorkspace({ userId }: { userId: string }) {
   const { setSidebarOpen } = useSidebarToggle();
   const [scope, setScope] = useState<'personal' | 'riverchat' | 'community'>('personal');
   const [personalSource, setPersonalSource] = useState<'saved' | 'whatsapp'>('saved');
-  const [riverChatSource, setRiverChatSource] = useState<'assistants' | 'whatsapp'>('assistants');
+  const [riverChatSource, setRiverChatSource] = useState<'assistants' | 'project' | 'whatsapp'>(
+    'assistants',
+  );
   const renderHeader = (accountPicker?: ReactNode, sourcePicker?: ReactNode) => (
     <header className="border-border-light flex shrink-0 flex-col gap-3 border-b p-3">
       <div className="flex min-w-0 items-center gap-3">
@@ -489,6 +492,14 @@ function ContactsWorkspace({ userId }: { userId: string }) {
       <Button
         variant="chip-toggle"
         className={`shrink-0 snap-start ${selectedNavigationClass}`}
+        aria-pressed={riverChatSource === 'project'}
+        onClick={() => setRiverChatSource('project')}
+      >
+        {localize('com_ui_contacts_project_title')}
+      </Button>
+      <Button
+        variant="chip-toggle"
+        className={`shrink-0 snap-start ${selectedNavigationClass}`}
         aria-pressed={riverChatSource === 'whatsapp'}
         onClick={() => setRiverChatSource('whatsapp')}
       >
@@ -515,6 +526,12 @@ function ContactsWorkspace({ userId }: { userId: string }) {
         <>
           {renderHeader(undefined, riverChatSourcePicker)}
           <RiverChatAssistants />
+        </>
+      )}
+      {scope === 'riverchat' && riverChatSource === 'project' && (
+        <>
+          {renderHeader(undefined, riverChatSourcePicker)}
+          <ProjectContacts userId={userId} />
         </>
       )}
       {scope === 'riverchat' && riverChatSource === 'whatsapp' && (

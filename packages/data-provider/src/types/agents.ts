@@ -982,6 +982,8 @@ export type SupportContact = {
 
 export type AgentOwnerContact = {
   name?: string;
+  /** Current ACL owner id, included only for viewers authorized to read the agent and verified in the same tenant. */
+  userId?: string | null;
 };
 
 /**

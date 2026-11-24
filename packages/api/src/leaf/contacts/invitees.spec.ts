@@ -236,6 +236,23 @@ describe('Project invitee directory HTTP', () => {
     expect(second.body.nextCursor).toBeNull();
   });
 
+  test('includes the current account only when explicitly requested for a contact directory', async () => {
+    const ownAccount = account(owner.riverUserId, owner.leafUserId, 'Current User', 'owner@example.test');
+    const colleague = account(id(1), 'leaf-1', 'Colleague', 'colleague@example.test');
+    const { app } = setup({ accounts: [ownAccount, colleague] });
+
+    const invitees = await request(app).get('/contacts/groups/764/invitees').expect(200);
+    const contacts = await request(app)
+      .get('/contacts/groups/764/invitees?includeSelf=true')
+      .expect(200);
+
+    expect(invitees.body.items.map((item: { userId: string }) => item.userId)).toEqual([id(1)]);
+    expect(contacts.body.items.map((item: { userId: string }) => item.userId)).toEqual([
+      id(1),
+      owner.riverUserId,
+    ]);
+  });
+
   test('binds cursors to actor, project and search', async () => {
     const accounts = Array.from({ length: 25 }, (_, index) =>
       account(id(index + 1), `leaf-${index + 1}`, `Alex ${index + 1}`, `alex${index + 1}@test`),
@@ -247,6 +264,9 @@ describe('Project invitee directory HTTP', () => {
       .get(
         `/contacts/groups/764/invitees?search=other&cursor=${encodeURIComponent(first.body.nextCursor)}`,
       )
+      .expect(400);
+    await request(app)
+      .get(`/contacts/groups/764/invitees?includeSelf=true&cursor=${encodeURIComponent(first.body.nextCursor)}`)
       .expect(400);
     expect(listAccounts).toHaveBeenCalledTimes(1);
   });

@@ -39,7 +39,7 @@ const idOf = (value: IdLike): string | undefined => {
 };
 
 /**
- * Fills in each row's display-only `owner_contact`.
+ * Fills in each row's tenant-verified `owner_contact`.
  *
  * A list query that had to join the owner in order to sort by it hands the resolved
  * contact over on the row and marks it: re-resolving those rows would repeat the ACL
@@ -110,10 +110,12 @@ export async function attachAgentOwnerContacts<T extends AgentOwnerContactRow>(
       delete agent.owner_contact;
       continue;
     }
-    const ownerId = ownerIdsByResource.get(idOf(agent?._id) ?? '') ?? idOf(agent?.author);
+    const aclOwnerId = ownerIdsByResource.get(idOf(agent?._id) ?? '');
+    const ownerId = aclOwnerId ?? idOf(agent?.author);
     const ownerContact = resolveAgentOwnerContact(
       agent,
       (ownerId != null ? ownersById.get(ownerId) : null) ?? null,
+      aclOwnerId,
     );
     if (ownerContact) {
       agent.owner_contact = ownerContact;

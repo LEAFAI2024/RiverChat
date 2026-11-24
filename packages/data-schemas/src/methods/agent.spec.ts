@@ -6929,7 +6929,10 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
         });
 
         const rowsById = new Map(result.data.map((row) => [row.id as string, row]));
-        expect(rowsById.get(agentOwned.id)?.owner_contact).toEqual({ name: 'Ada Owner' });
+        expect(rowsById.get(agentOwned.id)?.owner_contact).toEqual({
+          name: 'Ada Owner',
+          userId: owner._id.toString(),
+        });
         // The support contact is what a viewer sees instead, so there is no owner contact.
         expect(rowsById.get(agentSupported.id)).not.toHaveProperty('owner_contact');
         // Both rows report the contact as resolved, so the page is not looked up twice.
@@ -7000,6 +7003,7 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
         const rowsById = new Map(result.data.map((row) => [row.id as string, row]));
         expect(rowsById.get(agentTransferred.id)?.owner_contact).toEqual({
           name: 'Nnn Current Owner',
+          userId: currentOwner._id.toString(),
         });
         // 'Mmm Middle Anchor' < 'Nnn Current Owner' < 'Aaa Former Owner' would invert the
         // order if the revoked remote entry still decided the sort key.
@@ -7060,7 +7064,10 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
           sort: 'author',
         });
 
-        expect(result.data[0]?.owner_contact).toEqual({ name: 'Aaa Null Granted' });
+        expect(result.data[0]?.owner_contact).toEqual({
+          name: 'Aaa Null Granted',
+          userId: nullGranted._id.toString(),
+        });
       });
 
       test('reads an owner whose entry also carries the insights bit', async () => {
@@ -7113,10 +7120,35 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
         const rowsById = new Map(result.data.map((row) => [row.id as string, row]));
         expect(rowsById.get(agentTransferred.id)?.owner_contact).toEqual({
           name: 'Aaa Insights Owner',
+          userId: currentOwner._id.toString(),
         });
         // 'Aaa Insights Owner' < 'Mmm Middle Anchor' < 'Zzz Original Creator': falling back
         // to `author` would put the transferred agent last instead of first.
         expect(result.data.map((row) => row.id)).toEqual([agentTransferred.id, anchor.id]);
+      });
+
+      test('does not expose the creator as a current owner when no owner ACL exists', async () => {
+        const creator = await User.create({
+          _id: new mongoose.Types.ObjectId(),
+          name: 'Agent Creator',
+          email: `creator-${uuidv4()}@example.com`,
+          provider: 'local',
+        });
+        const agentWithoutOwnerAcl = await createAgent({
+          id: `agent_${uuidv4().slice(0, 12)}`,
+          name: 'Agent Without Owner ACL',
+          provider: 'openai',
+          model: 'gpt-4',
+          author: creator._id,
+        });
+
+        const result = await getListAgentsByAccess({
+          accessibleIds: [agentWithoutOwnerAcl._id] as mongoose.Types.ObjectId[],
+          otherParams: {},
+          sort: 'author',
+        });
+
+        expect(result.data[0]?.owner_contact).toEqual({ name: 'Agent Creator', userId: null });
       });
 
       test('reports no owner contact when the owner account is gone, even with a denormalized authorName', async () => {

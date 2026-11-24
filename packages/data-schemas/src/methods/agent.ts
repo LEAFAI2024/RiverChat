@@ -2395,6 +2395,26 @@ export function createAgentMethods(
           // `resolveAgentOwnerContact`, which checks it too.
           _authorName: trimStringOrEmpty('$authorName'),
           _hasOwnerUser: { $gt: [{ $size: { $ifNull: ['$_ownerUser', []] } }, 0] },
+          _hasOwnerAcl: {
+            $gt: [
+              {
+                $size: {
+                  $filter: {
+                    input: '$_ownerAclEntries',
+                    as: 'e',
+                    cond: {
+                      $and: [
+                        { $eq: ['$$e.resourceType', ResourceType.AGENT] },
+                        { $eq: ['$$e.principalType', PrincipalType.USER] },
+                        { $in: ['$$e.permBits', [...OWNER_ACL_PERMISSION_BIT_SUPERSETS]] },
+                      ],
+                    },
+                  },
+                },
+              },
+              0,
+            ],
+          },
         },
       });
       pipeline.push({
@@ -2442,7 +2462,12 @@ export function createAgentMethods(
                   in: {
                     $cond: [
                       { $and: ['$_hasOwnerUser', { $ne: ['$$ownerDisplayName', null] }] },
-                      { name: '$$ownerDisplayName' },
+                      {
+                        name: '$$ownerDisplayName',
+                        userId: {
+                          $cond: ['$_hasOwnerAcl', { $toString: '$_ownerId' }, null],
+                        },
+                      },
                       null,
                     ],
                   },

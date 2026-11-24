@@ -38,6 +38,7 @@ interface Cursor {
   groupId: string;
   actorRiverUserId: string;
   search: string;
+  includeSelf: boolean;
   afterRiverUserId: string;
 }
 
@@ -77,6 +78,7 @@ function parseCursor(
   owner: AuthContext,
   groupId: string,
   search: string,
+  includeSelf: boolean,
 ): string | null {
   if (value === undefined) return null;
   if (value.length > 512) throw new FoundationError('CONTACTS_CURSOR_INVALID');
@@ -96,6 +98,8 @@ function parseCursor(
       decoded.actorRiverUserId !== owner.riverUserId ||
       !('search' in decoded) ||
       decoded.search !== search ||
+      !('includeSelf' in decoded) ||
+      decoded.includeSelf !== includeSelf ||
       !('afterRiverUserId' in decoded) ||
       typeof decoded.afterRiverUserId !== 'string' ||
       !ID.test(decoded.afterRiverUserId)
@@ -246,9 +250,10 @@ export function createProjectInviteeRouter(options: ProjectInviteeHttpOptions): 
     };
     try {
       if (
-        Object.keys(req.query).some((key) => !['search', 'cursor'].includes(key)) ||
+        Object.keys(req.query).some((key) => !['search', 'cursor', 'includeSelf'].includes(key)) ||
         (req.query.search !== undefined && typeof req.query.search !== 'string') ||
         (req.query.cursor !== undefined && typeof req.query.cursor !== 'string') ||
+        (req.query.includeSelf !== undefined && req.query.includeSelf !== 'true') ||
         (typeof req.query.search === 'string' && req.query.search.length > 100)
       ) {
         throw new FoundationError('CONTACTS_QUERY_INVALID');
@@ -260,11 +265,13 @@ export function createProjectInviteeRouter(options: ProjectInviteeHttpOptions): 
       const owner = await options.context(req);
       const search =
         typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+      const includeSelf = req.query.includeSelf === 'true';
       const afterRiverUserId = parseCursor(
         typeof req.query.cursor === 'string' ? req.query.cursor : undefined,
         owner,
         groupId,
         search,
+        includeSelf,
       );
       const authorizeCurrent = async () => {
         assertActive();
@@ -303,7 +310,7 @@ export function createProjectInviteeRouter(options: ProjectInviteeHttpOptions): 
 
       const resolvedItems = await mapBounded(pageCandidates, 4, async (candidate) => {
         assertActive();
-        if (candidate.riverUserId === owner.riverUserId.toLowerCase()) return undefined;
+        if (!includeSelf && candidate.riverUserId === owner.riverUserId.toLowerCase()) return undefined;
         if (candidate.ambiguousSource) {
           coverage = 'partial';
           return undefined;
@@ -402,6 +409,7 @@ export function createProjectInviteeRouter(options: ProjectInviteeHttpOptions): 
                 groupId,
                 actorRiverUserId: owner.riverUserId,
                 search,
+                includeSelf,
                 afterRiverUserId: lastCandidate.riverUserId,
               })
             : null,

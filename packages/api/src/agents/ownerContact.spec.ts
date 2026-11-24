@@ -69,15 +69,16 @@ describe('attachAgentOwnerContacts', () => {
   });
 
   test('prefers the ACL owner over the stored author when both are present', async () => {
-    getFirstOwnerIdsByResource.mockResolvedValue(new Map([['agent_id', 'acl_owner_id']]));
+    const aclOwnerId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+    getFirstOwnerIdsByResource.mockResolvedValue(new Map([['agent_id', aclOwnerId]]));
     findOwnerContactUsers.mockResolvedValue([
-      { _id: 'acl_owner_id', name: 'Current Owner' },
+      { _id: aclOwnerId, name: 'Current Owner' },
       { _id: 'stale_author_id', name: 'Former Owner' },
     ]);
     const rows: AgentOwnerContactRow[] = [{ _id: 'agent_id', author: 'stale_author_id' }];
     const [result] = await attachAgentOwnerContacts(rows, deps);
 
-    expect(result.owner_contact).toEqual({ name: 'Current Owner' });
+    expect(result.owner_contact).toEqual({ name: 'Current Owner', userId: aclOwnerId });
   });
 
   test('serves the page without a contact when the owner lookup fails', async () => {

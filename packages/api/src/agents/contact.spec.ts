@@ -29,6 +29,15 @@ describe('resolveAgentOwnerContact', () => {
     expect(result).toEqual({ name: 'Agent Owner' });
   });
 
+  it('includes a verified owner id when one is provided', () => {
+    expect(
+      resolveAgentOwnerContact({}, { name: 'Agent Owner' }, '0123456789abcdef01234567'),
+    ).toEqual({ name: 'Agent Owner', userId: '0123456789abcdef01234567' });
+    expect(resolveAgentOwnerContact({}, { name: 'Agent Owner' }, 'bad-id')).toEqual({
+      name: 'Agent Owner',
+    });
+  });
+
   it('never exposes an owner account email', () => {
     const result = resolveAgentOwnerContact({}, {
       name: 'Agent Owner',

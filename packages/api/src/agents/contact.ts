@@ -41,13 +41,15 @@ export const hasSupportContact = (agent: AgentContactSource): boolean => {
 };
 
 /**
- * Resolves a display-only owner contact for agents without an explicit support contact.
- * Never includes the owner's account email, nor email-shaped display names; emails are
+ * Resolves a tenant-verified owner contact for agents without an explicit support contact.
+ * Includes a tenant-verified owner id for authorized project matching. Never includes
+ * the owner's account email or email-shaped display names; emails are
  * only exposed when the owner opts in by configuring `support_contact`.
  */
 export function resolveAgentOwnerContact(
   agent: AgentContactSource,
   owner: AgentOwnerContactSource | null,
+  ownerUserId?: string,
 ): AgentOwnerContact | undefined {
   if (hasSupportContact(agent) || owner == null) {
     return undefined;
@@ -62,5 +64,8 @@ export function resolveAgentOwnerContact(
     return undefined;
   }
 
-  return { name };
+  return {
+    name,
+    ...(ownerUserId && /^[a-f\d]{24}$/i.test(ownerUserId) ? { userId: ownerUserId } : {}),
+  };
 }
