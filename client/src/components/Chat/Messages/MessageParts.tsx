@@ -9,6 +9,11 @@ import {
   selectableWorkReferences,
 } from '~/components/Chat/Selection/work';
 import {
+  getSocialSourceAgent,
+  getSocialSourceName,
+  isCurrentUserMessage,
+} from '~/utils/messagePresentation';
+import {
   cn,
   getMessageAriaLabel,
   areMessageRowPropsEqual,
@@ -22,6 +27,7 @@ import { ErrorSourceProvider } from '~/components/Messages/Content/Error/source'
 import { getHeaderHoverLabel } from '~/components/Chat/Messages/ui/HeaderLabel';
 import { revealOnRowHoverClasses, messageFooterClasses } from './styles';
 import { useWorkSelection } from '~/components/Chat/Selection/context';
+import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import MessageRow from '~/components/Chat/Messages/ui/MessageRow';
 import MessageIcon from '~/components/Chat/Messages/MessageIcon';
 import { showThinkingAtom } from '~/store/showThinking';
@@ -70,12 +76,15 @@ function MessageParts(props: TMessageProps) {
   const showThinking = useAtomValue(showThinkingAtom);
   const workSelection = useWorkSelection();
   const { messageId = null, isCreatedByUser } = message ?? {};
+  const agentsMap = useAgentsMapContext();
+  const socialAgent = getSocialSourceAgent(message, agentsMap);
+  const isCurrentUser = isCurrentUserMessage(message);
 
   const name = useMemo(() => {
     let result = '';
     if (message?.socialSource?.kind === 'openim') {
-      result = message.socialSource.agentName;
-    } else if (isCreatedByUser === true) {
+      result = getSocialSourceName(message, socialAgent) ?? '';
+    } else if (isCurrentUser) {
       result = localize('com_user_message');
     } else if (assistant) {
       result = assistant.name ?? localize('com_ui_assistant');
@@ -84,7 +93,7 @@ function MessageParts(props: TMessageProps) {
     }
 
     return result;
-  }, [assistant, agent, isCreatedByUser, localize, message?.socialSource]);
+  }, [assistant, agent, isCurrentUser, localize, message, socialAgent]);
 
   const iconData: TMessageIcon = useMemo(
     () => ({
@@ -92,7 +101,7 @@ function MessageParts(props: TMessageProps) {
       model: message?.model ?? conversation?.model,
       iconURL: message?.iconURL ?? conversation?.iconURL,
       modelLabel: name,
-      isCreatedByUser: message?.isCreatedByUser,
+      isCreatedByUser: isCurrentUser,
     }),
     [
       name,
@@ -102,16 +111,23 @@ function MessageParts(props: TMessageProps) {
       message?.model,
       message?.iconURL,
       message?.endpoint,
-      message?.isCreatedByUser,
+      isCurrentUser,
     ],
   );
 
   const author = useMemo(
     () => ({
-      icon: <MessageIcon iconData={iconData} assistant={assistant} agent={agent} />,
+      icon: (
+        <MessageIcon
+          iconData={iconData}
+          assistant={assistant}
+          agent={agent}
+          socialAgent={socialAgent}
+        />
+      ),
       label: name,
     }),
-    [iconData, assistant, agent, name],
+    [iconData, assistant, agent, socialAgent, name],
   );
 
   const { hasParallelContent } = useContentMetadata(message);
@@ -145,22 +161,22 @@ function MessageParts(props: TMessageProps) {
           label={author.label}
           hoverLabel={getHeaderHoverLabel(
             hasConfiguredSender,
-            agent?.model,
+            socialAgent?.model ?? agent?.model,
             assistant?.model,
             message.model,
             conversation?.model,
           )}
           timestamp={message.createdAt ?? message.clientTimestamp}
           ariaLabel={getMessageAriaLabel(message, localize)}
-          headerPrefix={getHeaderPrefixForScreenReader(message, localize)}
-          isCreatedByUser={isCreatedByUser === true}
+          headerPrefix={getHeaderPrefixForScreenReader(message, localize, isCurrentUser)}
+          isCreatedByUser={isCurrentUser}
           showAuthor={message.socialSource?.kind === 'openim'}
           hasParallelContent={hasParallelContent}
           fullWidth={maximizeChatSpace}
           isEditing={edit}
           bodyRef={previewTargetRef}
           footer={
-            <SubRow classes={cn(messageFooterClasses, isCreatedByUser && 'justify-end')}>
+            <SubRow classes={cn(messageFooterClasses, isCurrentUser && 'justify-end')}>
               {/* The reading holds the column start: it takes over the slot the streaming
                   dot vacates, so the retry navigation beside it — whose width the footer
                   reserves whether or not hover has revealed it — must never push the
@@ -213,7 +229,7 @@ function MessageParts(props: TMessageProps) {
                   manualSkills={message.manualSkills}
                   messageId={message.messageId}
                   renderOwnerId={message.clientQueueParentMessageId}
-                  authorHeader={isCreatedByUser === true ? undefined : RESUME_AUTHOR_HEADER}
+                  authorHeader={isCurrentUser ? undefined : RESUME_AUTHOR_HEADER}
                   setSiblingIdx={setSiblingIdx}
                   isCreatedByUser={message.isCreatedByUser}
                   conversationId={conversation?.conversationId}

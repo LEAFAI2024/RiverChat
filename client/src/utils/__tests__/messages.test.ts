@@ -220,6 +220,12 @@ describe('getHeaderPrefixForScreenReader', () => {
     expect(getHeaderPrefixForScreenReader(msg, localize)).toBe('Response: ');
   });
 
+  it('uses presentation identity for verified social Agent messages without changing stored role', () => {
+    const msg = makeMessage({ isCreatedByUser: true, depth: undefined });
+    expect(getHeaderPrefixForScreenReader(msg, localize, false)).toBe('Response: ');
+    expect(msg.isCreatedByUser).toBe(true);
+  });
+
   it('omits number when depth is -1 (no "Prompt 0:" regression)', () => {
     const msg = makeMessage({ isCreatedByUser: true, depth: -1 });
     expect(getHeaderPrefixForScreenReader(msg, localize)).toBe('Prompt: ');

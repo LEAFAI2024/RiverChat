@@ -1,20 +1,21 @@
 import { useMemo, memo } from 'react';
-import { getEndpointField } from 'librechat-data-provider';
+import { EModelEndpoint, getEndpointField } from 'librechat-data-provider';
 import type { Assistant, Agent } from 'librechat-data-provider';
 import type { TMessageIcon } from '~/common';
+import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
 import ConvoIconURL from '~/components/Endpoints/ConvoIconURL';
 import { useShareContext } from '~/Providers/ShareContext';
 import { useGetEndpointsQuery } from '~/data-provider';
+import { useAuthContext } from '~/hooks/AuthContext';
 import Icon from '~/components/Endpoints/Icon';
 import { isImageURL } from '~/utils/icons';
 import { getIconEndpoint } from '~/utils';
-import { useAuthContext } from '~/hooks/AuthContext';
-import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
 
 type MessageIconProps = {
   iconData?: TMessageIcon;
   assistant?: Assistant;
   agent?: Agent;
+  socialAgent?: Agent;
 };
 
 /**
@@ -31,6 +32,8 @@ export function arePropsEqual(prev: MessageIconProps, next: MessageIconProps): b
     [prev.iconData?.isCreatedByUser, next.iconData?.isCreatedByUser],
     [prev.agent?.name, next.agent?.name],
     [prev.agent?.avatar?.filepath, next.agent?.avatar?.filepath],
+    [prev.socialAgent?.name, next.socialAgent?.name],
+    [prev.socialAgent?.avatar?.filepath, next.socialAgent?.avatar?.filepath],
     [prev.assistant?.name, next.assistant?.name],
     [prev.assistant?.metadata?.avatar, next.assistant?.metadata?.avatar],
   ];
@@ -43,7 +46,7 @@ export function arePropsEqual(prev: MessageIconProps, next: MessageIconProps): b
   return true;
 }
 
-const MessageIcon = memo(({ iconData, assistant, agent }: MessageIconProps) => {
+const MessageIcon = memo(({ iconData, assistant, agent, socialAgent }: MessageIconProps) => {
   const { isSharedConvo } = useShareContext();
   const { data: endpointsConfig } = useGetEndpointsQuery({ enabled: isSharedConvo !== true });
   const { user } = useAuthContext();
@@ -69,6 +72,19 @@ const MessageIcon = memo(({ iconData, assistant, agent }: MessageIconProps) => {
     () => getEndpointField(endpointsConfig, endpoint, 'iconURL'),
     [endpointsConfig, endpoint],
   );
+
+  if (socialAgent) {
+    return (
+      <Icon
+        isCreatedByUser={false}
+        endpoint={EModelEndpoint.agents}
+        iconURL={socialAgent.avatar?.filepath ?? ''}
+        endpointsConfig={endpointsConfig}
+        agentName={socialAgent.name ?? undefined}
+        size={28.8}
+      />
+    );
+  }
 
   if (user?.provider === 'leaf' && iconData?.isCreatedByUser !== true) {
     return <AssistantFaceIcon size={24} mood="neutral" className="size-6" />;

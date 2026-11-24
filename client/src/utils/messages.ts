@@ -501,10 +501,11 @@ export const getMessageAriaLabel = (message: TMessage, localize: LocalizeFunctio
 export const getHeaderPrefixForScreenReader = (
   message: TMessage,
   localize: LocalizeFunction,
+  isCurrentUser: boolean = message.isCreatedByUser,
 ): string => {
   const number = getMessageNumber(message);
   const suffix = number != null ? ` ${number}` : '';
-  return message.isCreatedByUser
+  return isCurrentUser
     ? `${localize('com_ui_prompt')}${suffix}: `
     : `${localize('com_ui_response')}${suffix}: `;
 };

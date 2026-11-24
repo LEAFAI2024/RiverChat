@@ -218,13 +218,19 @@ describe('MessageRender wake-up rows', () => {
   });
 
   it('shows the originating agent name without exposing its ID', () => {
-    renderMessage('hello', 'agent_lia', false, false, undefined, true, {
+    const { container } = renderMessage('hello', 'agent_lia', false, false, undefined, true, {
       kind: 'openim',
       agentId: 'agent_master_secret',
       agentName: 'Master Agent',
     });
+
+    const row = container.querySelector('[role="group"]');
     expect(screen.getByRole('heading', { name: /Master Agent/ })).toBeVisible();
     expect(screen.queryByText(/agent_master_secret/)).not.toBeInTheDocument();
+    expect(row).toHaveClass('items-start');
+    expect(row).not.toHaveClass('justify-end');
+    expect(row?.querySelector('.agent-turn')).toBeInTheDocument();
+    expect(screen.getByTestId('message-body')).not.toHaveClass('bg-surface-user-message');
   });
   beforeEach(() => {
     mockChildren = new Map([

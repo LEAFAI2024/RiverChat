@@ -76,6 +76,16 @@ describe('areSearchMessagePropsEqual', () => {
     expect(areSearchMessagePropsEqual({ message: a }, { message: b })).toBe(false);
   });
 
+  it('is false when the trusted social Agent changes', () => {
+    const a = msg({
+      socialSource: { kind: 'openim', agentId: 'agent-1', agentName: 'Staff Agent' },
+    });
+    const b = msg({
+      socialSource: { kind: 'openim', agentId: 'agent-2', agentName: 'Operating Agent' },
+    });
+    expect(areSearchMessagePropsEqual({ message: a }, { message: b })).toBe(false);
+  });
+
   it('is false when exactly one message is nullish', () => {
     expect(areSearchMessagePropsEqual({ message: undefined }, { message: msg() })).toBe(false);
     expect(areSearchMessagePropsEqual({ message: msg() }, { message: undefined })).toBe(false);

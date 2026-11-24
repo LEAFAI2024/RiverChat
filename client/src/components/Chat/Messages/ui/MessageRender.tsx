@@ -23,6 +23,7 @@ import { useLocalize, useMessageActions, useContentMetadata } from '~/hooks';
 import SiblingSwitch from '~/components/Chat/Messages/SiblingSwitch';
 import { PrivateText } from '~/components/Chat/Messages/PrivateText';
 import HoverButtons from '~/components/Chat/Messages/HoverButtons';
+import { isCurrentUserMessage } from '~/utils/messagePresentation';
 import MessageIcon from '~/components/Chat/Messages/MessageIcon';
 import Wakeup from '~/components/Chat/Messages/Content/Wakeup';
 import { useWorkSelection } from '../../Selection/context';
@@ -101,6 +102,7 @@ const MessageRender = memo(function MessageRender({
     edit,
     index,
     agent,
+    socialAgent,
     assistant,
     enterEdit,
     conversation,
@@ -134,7 +136,7 @@ const MessageRender = memo(function MessageRender({
       model: msg?.model ?? conversation?.model,
       iconURL: msg?.iconURL,
       modelLabel: messageLabel,
-      isCreatedByUser: msg?.isCreatedByUser,
+      isCreatedByUser: isCurrentUserMessage(msg),
     }),
     [
       messageLabel,
@@ -143,7 +145,8 @@ const MessageRender = memo(function MessageRender({
       msg?.model,
       msg?.iconURL,
       msg?.endpoint,
-      msg?.isCreatedByUser,
+      msg?.socialSource?.kind,
+      isCurrentUserMessage(msg),
     ],
   );
 
@@ -198,31 +201,38 @@ const MessageRender = memo(function MessageRender({
     return null;
   }
 
-  const showOwnerText = !edit && msg.isCreatedByUser && Boolean(msg.privacyRevision);
+  const isCurrentUser = isCurrentUserMessage(msg);
+  const showOwnerText = !edit && isCurrentUser && Boolean(msg.privacyRevision);
   const subagentWakeup =
     !edit && wakeupDisplay?.kind === 'subagent' ? wakeupDisplay.tasks[0] : undefined;
   const Row = subagentWakeup == null ? MessageRow : WakeupRow;
-  const isUserSide =
-    msg.isCreatedByUser === true && (edit || wakeupDisplay == null || subagentWakeup != null);
+  const isUserSide = isCurrentUser && (edit || wakeupDisplay == null || subagentWakeup != null);
 
   return (
     <Row
       task={subagentWakeup}
       conversationId={msg.conversationId ?? conversation?.conversationId ?? ''}
       id={msg.messageId}
-      icon={<MessageIcon iconData={iconData} assistant={assistant} agent={agent} />}
+      icon={
+        <MessageIcon
+          iconData={iconData}
+          assistant={assistant}
+          agent={agent}
+          socialAgent={socialAgent}
+        />
+      }
       label={messageLabel ?? ''}
       hoverLabel={getHeaderHoverLabel(
         hasConfiguredSender,
-        agent?.model,
+        socialAgent?.model ?? agent?.model,
         assistant?.model,
         msg.model,
         conversation?.model,
       )}
       timestamp={msg.createdAt ?? msg.clientTimestamp}
       ariaLabel={getMessageAriaLabel(msg, localize)}
-      headerPrefix={getHeaderPrefixForScreenReader(msg, localize)}
-      isCreatedByUser={msg.isCreatedByUser === true}
+      headerPrefix={getHeaderPrefixForScreenReader(msg, localize, isCurrentUser)}
+      isCreatedByUser={isCurrentUser}
       showAuthor={msg.socialSource?.kind === 'openim'}
       hasParallelContent={hasParallelContent}
       fullWidth={maximizeChatSpace}

@@ -2,12 +2,18 @@ import { memo, useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
 import type { TMessage } from 'librechat-data-provider';
 import type { TMessageProps, TMessageIcon } from '~/common';
+import {
+  getSocialSourceAgent,
+  getSocialSourceName,
+  isCurrentUserMessage,
+} from '~/utils/messagePresentation';
 import MessageRow, { getMessageRowWidthClass } from '~/components/Chat/Messages/ui/MessageRow';
 import AuthorHeader from '~/components/Chat/Messages/Content/Parts/AuthorHeader';
 import MinimalHoverButtons from '~/components/Chat/Messages/MinimalHoverButtons';
 import { getHeaderModelName } from '~/components/Chat/Messages/ui/HeaderLabel';
 import { getHeaderPrefixForScreenReader, getMessageAriaLabel } from '~/utils';
 import SearchContent, { rendersMarkdownLite } from './Content/SearchContent';
+import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import Icon from '~/components/Chat/Messages/MessageIcon';
 import { useAuthContext, useLocalize } from '~/hooks';
 import SearchButtons from './SearchButtons';
@@ -76,41 +82,49 @@ function SearchMessage({ message }: Pick<TMessageProps, 'message'>) {
   const UsernameDisplay = useRecoilValue<boolean>(store.UsernameDisplay);
   const { user } = useAuthContext();
   const localize = useLocalize();
+  const agentsMap = useAgentsMapContext();
+  const socialAgent = getSocialSourceAgent(message, agentsMap);
+  const isCurrentUser = isCurrentUserMessage(message);
 
   const iconData: TMessageIcon = useMemo(
     () => ({
       endpoint: message?.endpoint ?? '',
       model: message?.model ?? '',
       iconURL: message?.iconURL ?? '',
-      isCreatedByUser: message?.isCreatedByUser ?? false,
+      isCreatedByUser: isCurrentUser,
     }),
-    [message?.endpoint, message?.model, message?.iconURL, message?.isCreatedByUser],
+    [message?.endpoint, message?.model, message?.iconURL, isCurrentUser],
   );
 
   const messageLabel = useMemo(() => {
-    if (message?.socialSource?.kind === 'openim') return message.socialSource.agentName;
-    if (message?.isCreatedByUser) {
+    if (message?.socialSource?.kind === 'openim')
+      return getSocialSourceName(message, socialAgent) ?? '';
+    if (isCurrentUser) {
       return UsernameDisplay
         ? (user?.name ?? '') || (user?.username ?? '')
         : localize('com_user_message');
     }
     return message?.sender ?? '';
   }, [
-    message?.isCreatedByUser,
+    isCurrentUser,
     message?.socialSource,
     message?.sender,
     UsernameDisplay,
     user?.name,
     user?.username,
     localize,
+    socialAgent,
   ]);
 
   const authorHeader = useMemo(
     () =>
-      message?.isCreatedByUser === true ? undefined : (
-        <AuthorHeader icon={<Icon iconData={iconData} />} label={messageLabel} />
+      isCurrentUser ? undefined : (
+        <AuthorHeader
+          icon={<Icon iconData={iconData} socialAgent={socialAgent} />}
+          label={messageLabel}
+        />
       ),
-    [message?.isCreatedByUser, iconData, messageLabel],
+    [isCurrentUser, iconData, messageLabel, socialAgent],
   );
 
   if (!message) {
@@ -127,17 +141,17 @@ function SearchMessage({ message }: Pick<TMessageProps, 'message'>) {
       >
         <MessageRow
           id={message.messageId}
-          icon={<Icon iconData={iconData} />}
+          icon={<Icon iconData={iconData} socialAgent={socialAgent} />}
           label={messageLabel}
-          hoverLabel={getHeaderModelName(message.model)}
+          hoverLabel={getHeaderModelName(socialAgent?.model ?? message.model)}
           timestamp={message.createdAt ?? message.clientTimestamp}
           ariaLabel={getMessageAriaLabel(message, localize)}
-          headerPrefix={getHeaderPrefixForScreenReader(message, localize)}
-          isCreatedByUser={message.isCreatedByUser === true}
+          headerPrefix={getHeaderPrefixForScreenReader(message, localize, isCurrentUser)}
+          isCreatedByUser={isCurrentUser}
           showAuthor={message.socialSource?.kind === 'openim'}
           className="final-completion"
           footer={
-            <SubRow classes={message.isCreatedByUser ? 'justify-end text-xs' : 'text-xs'}>
+            <SubRow classes={isCurrentUser ? 'justify-end text-xs' : 'text-xs'}>
               <MinimalHoverButtons
                 message={message}
                 variant={rendersMarkdownLite(message) ? 'lite' : undefined}

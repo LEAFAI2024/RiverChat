@@ -18,6 +18,7 @@ import {
   getMessageClipboardSource,
   hasCopyableText,
 } from './useCopyToClipboard';
+import { getSocialSourceAgent, getSocialSourceName } from '~/utils/messagePresentation';
 import { useAssistantsMapContext, useAgentsMapContext } from '~/Providers';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -112,6 +113,8 @@ export default function useMessageActions(props: TMessageActions) {
     }
   }, [agentsMap, conversation?.agent_id, conversation?.endpoint, message?.model]);
 
+  const socialAgent = getSocialSourceAgent(message, agentsMap);
+
   /**
    * chatContext.isSubmitting is a getter backed by the wrapper's ref,
    * so it always returns the current value at call-time — even for
@@ -137,7 +140,9 @@ export default function useMessageActions(props: TMessageActions) {
   );
 
   const messageLabel = useMemo(() => {
-    if (message?.socialSource?.kind === 'openim') return message.socialSource.agentName;
+    if (message?.socialSource?.kind === 'openim') {
+      return getSocialSourceName(message, socialAgent) ?? '';
+    }
     if (message?.isCreatedByUser === true) {
       return UsernameDisplay ? (user?.name ?? '') || user?.username : localize('com_user_message');
     } else if (agent) {
@@ -147,7 +152,7 @@ export default function useMessageActions(props: TMessageActions) {
     } else {
       return message?.sender;
     }
-  }, [message, agent, assistant, UsernameDisplay, user, localize]);
+  }, [message, agent, assistant, UsernameDisplay, user, localize, socialAgent]);
 
   const feedbackMutation = useUpdateFeedbackMutation(
     conversation?.conversationId || '',
@@ -186,6 +191,7 @@ export default function useMessageActions(props: TMessageActions) {
     edit,
     index,
     agent,
+    socialAgent,
     feedback,
     getCanCopy,
     assistant,

@@ -75,6 +75,17 @@ describe('MessageIcon render cycles', () => {
     expect(screen.getByTestId('icon')).toBeInTheDocument();
   });
 
+  it('shows the saved Agent avatar for an incoming Agent message in a LEAF session', () => {
+    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'leaf' } });
+    render(
+      <MessageIcon
+        iconData={{ ...baseIconData, isCreatedByUser: false }}
+        socialAgent={makeAgent({ avatar: { filepath: '/images/staff.png', source: 'local' } })}
+      />,
+    );
+    expect(screen.getByTestId('icon')).toHaveAttribute('data-icon-url', '/images/staff.png');
+  });
+
   it('renders once on initial mount', () => {
     render(<MessageIcon iconData={baseIconData} agent={makeAgent()} />);
     expect(iconRenderCount.current).toBe(1);
