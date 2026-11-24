@@ -5,7 +5,7 @@ import type { RequestHandler } from 'express';
 export function createVoiceHandoffStaticMiddleware(root: string): RequestHandler {
   const serveFile = express.static(root, {
     dotfiles: 'deny',
-    fallthrough: false,
+    fallthrough: true,
     index: false,
     redirect: false,
   });
@@ -14,6 +14,12 @@ export function createVoiceHandoffStaticMiddleware(root: string): RequestHandler
       res.sendStatus(404);
       return;
     }
-    serveFile(req, res, next);
+    serveFile(req, res, (err) => {
+      if (err) {
+        next(err);
+        return;
+      }
+      res.sendStatus(404);
+    });
   };
 }

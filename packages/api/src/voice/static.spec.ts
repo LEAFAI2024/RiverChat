@@ -20,6 +20,10 @@ describe('Voice handoff static bundle', () => {
     app.use((_req, res) => {
       res.status(200).send('<main>parent SPA</main>');
     });
+    // Match the production ErrorController's handling of plain static errors.
+    app.use((_err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      res.status(500).send('An unknown error occurred.');
+    });
   });
 
   afterEach(async () => {
