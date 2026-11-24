@@ -1,4 +1,5 @@
-const { configSchema, logger, runAsSystem } = require('@librechat/data-schemas');
+const { configSchema } = require('librechat-data-provider');
+const { logger, runAsSystem } = require('@librechat/data-schemas');
 const {
   createOpenIMClient,
   createSocialRoomRevocationWorker,

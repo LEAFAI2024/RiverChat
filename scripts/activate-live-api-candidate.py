@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 import urllib.request
@@ -145,6 +146,71 @@ def ready(expected, seconds=70):
     return False
 
 
+def summarize_candidate_failure(container, combined_logs):
+    state = container.get("State", {})
+    health = state.get("Health") or {}
+    findings = []
+    for raw_line in combined_logs.splitlines()[-200:]:
+        line = raw_line
+        if "{" in line:
+            try:
+                record = json.loads(line[line.index("{"):])
+                message = str(record.get("message", ""))
+                stack = str(record.get("stack", ""))
+                name = str(record.get("name", ""))
+                timestamp = str(record.get("timestamp", ""))[:40]
+            except (ValueError, TypeError):
+                message, stack, name, timestamp = line, "", "", ""
+        else:
+            message, stack, name, timestamp = line, "", "", ""
+        code_match = re.search(r"\b(EADDRINUSE|EACCES|ECONNREFUSED|MODULE_NOT_FOUND|"
+                               r"ERR_MODULE_NOT_FOUND|ENOMEM|ENOSPC)\b", message + " " + stack)
+        property_match = re.search(
+            r"Cannot read properties of (?:undefined|null) \(reading '([A-Za-z0-9_]{1,80})'\)",
+            message,
+        )
+        safe_name = name if name in {"Error", "TypeError", "ReferenceError", "SyntaxError", "RangeError"} else None
+        frames = re.findall(r"(?:\(|\s)(/app/[A-Za-z0-9_./-]+:\d+:\d+)\)?", stack)
+        if code_match or property_match or safe_name or frames:
+            finding = {"timestamp": timestamp or None, "errorName": safe_name,
+                       "errorCode": code_match.group(1) if code_match else None,
+                       "undefinedProperty": property_match.group(1) if property_match else None,
+                       "applicationFrames": frames[:3]}
+            if finding not in findings:
+                findings.append(finding)
+        if len(findings) >= 10:
+            break
+    safe_state_error = None
+    state_error_match = re.search(r"\b(EADDRINUSE|EACCES|ECONNREFUSED|MODULE_NOT_FOUND|"
+                                  r"ERR_MODULE_NOT_FOUND|ENOMEM|ENOSPC)\b", str(state.get("Error", "")))
+    if state_error_match:
+        safe_state_error = state_error_match.group(1)
+    health_log = health.get("Log", [])[-3:]
+    return {
+        "containerId": container.get("Id"),
+        "status": state.get("Status"),
+        "exitCode": state.get("ExitCode"),
+        "oomKilled": bool(state.get("OOMKilled")),
+        "stateErrorCode": safe_state_error,
+        "healthStatus": health.get("Status"),
+        "healthFailingStreak": health.get("FailingStreak"),
+        "recentHealthExitCodes": [item.get("ExitCode") for item in health_log],
+        "logSource": "docker logs; stdout and stderr combined",
+        "safeLogFindings": findings,
+    }
+
+
+def capture_candidate_failure(image):
+    try:
+        container = inspect("riverchat-api-1")
+        if container.get("Image") != image:
+            return {"containerAvailable": False, "reason": "candidate_container_not_current"}
+        logs = docker(["logs", "--timestamps", "--tail", "200", container["Id"]], timeout=20)
+        return summarize_candidate_failure(container, logs)
+    except Exception:
+        return {"containerAvailable": False, "reason": "candidate_diagnostics_unavailable"}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--expected-image", required=True)
@@ -259,7 +325,13 @@ def main():
                             binary["newSha256"], "WACLI_CONTAINER_HASH_MISMATCH")
                 receipt["result"] = "ACTIVE_HEALTHY_OTHER_CONTAINERS_UNCHANGED"
                 receipt["newContainerId"] = inspect("riverchat-api-1")["Id"]
-            except Exception:
+            except Exception as activation_error:
+                receipt["failureCode"] = (
+                    str(activation_error) if re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", str(activation_error))
+                    else "ACTIVATION_FAILED"
+                )
+                receipt["failureDiagnostics"] = capture_candidate_failure(args.candidate_image)
+                receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf8")
                 print("ACTIVATION_FAILED_RESTORING_PREVIOUS_API", flush=True)
                 docker(command + ["-f", str(overlays["rollback"]), "up", "-d", "--no-deps", "--no-build", "--pull", "never", "api"], child_env, 120)
                 restored = ready(args.expected_image)

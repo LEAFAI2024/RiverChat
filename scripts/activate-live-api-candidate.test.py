@@ -1,9 +1,11 @@
 import copy
 import importlib.util
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("activation", Path(__file__).with_name("activate-live-api-candidate.py"))
 activation = importlib.util.module_from_spec(spec)
@@ -48,6 +50,44 @@ class ActivationContractTests(unittest.TestCase):
         self.base["services"]["api"]["command"] = ["different"]
         with self.assertRaises(activation.ActivationError):
             activation.assert_live_equivalent(self.base, live, image)
+
+    def test_candidate_failure_diagnostics_capture_safe_type_error_and_health(self):
+        container = {
+            "Id": "container-id",
+            "State": {"Status": "exited", "ExitCode": 1, "OOMKilled": False,
+                      "Health": {"Status": "unhealthy", "FailingStreak": 2,
+                                 "Log": [{"ExitCode": 1}, {"ExitCode": 1}]}},
+        }
+        logs = (
+            '{"timestamp":"2026-11-24T03:29:35.401Z","level":"error",'
+            '"name":"TypeError","message":"Cannot read properties of undefined '
+            '(reading \'leafSocialRooms\')","stack":"TypeError: redacted\\n'
+            ' at startSocialRoomRevocationWorker (/app/api/server/services/'
+            'socialRoomRevocations.js:14:37)"}\n'
+            '{"level":"error","message":"private user content must not be stored"}'
+        )
+
+        result = activation.summarize_candidate_failure(container, logs)
+
+        self.assertEqual(result["status"], "exited")
+        self.assertEqual(result["exitCode"], 1)
+        self.assertEqual(result["healthStatus"], "unhealthy")
+        self.assertEqual(result["safeLogFindings"][0]["errorName"], "TypeError")
+        self.assertEqual(result["safeLogFindings"][0]["undefinedProperty"], "leafSocialRooms")
+        self.assertEqual(result["safeLogFindings"][0]["applicationFrames"], [
+            "/app/api/server/services/socialRoomRevocations.js:14:37",
+        ])
+        self.assertNotIn("private user content", json.dumps(result))
+
+    def test_capture_candidate_failure_reads_logs_before_cleanup(self):
+        container = {"Id": "candidate-id", "Image": "candidate-image", "State": {}}
+        with mock.patch.object(activation, "inspect", return_value=container), \
+             mock.patch.object(activation, "docker", return_value="TypeError: startup failed") as run:
+            result = activation.capture_candidate_failure("candidate-image")
+
+        run.assert_called_once_with(["logs", "--timestamps", "--tail", "200", "candidate-id"], timeout=20)
+        self.assertEqual(result["containerId"], "candidate-id")
+        self.assertEqual(result["logSource"], "docker logs; stdout and stderr combined")
 
     def binary_plan(self):
         binary = {"target": "/opt/wacli/wacli", "oldPath": "D:/old/wacli",
