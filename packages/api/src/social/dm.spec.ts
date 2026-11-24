@@ -156,6 +156,32 @@ it('reports a replay turn without claiming a send channel was bound', async () =
     expect.objectContaining({ freshTurn: false, channelBound: false }),
   );
 });
+it('binds an incoming continuation using its server-assigned user message ID', async () => {
+  const s = setup();
+  await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .set('x-test-social', '1')
+    .send({
+      generationProtocolVersion: 2,
+      conversationId,
+      text: 'Please check the update.',
+      overrideUserMessageId: 'server-message',
+      isContinued: false,
+      isRegenerate: false,
+    })
+    .expect(204);
+  const res = s.initializeModel.mock.calls[0][1];
+  await res.locals.agentCommunicationSend({
+    senderAgentId: 'agent_staff',
+    recipientAgentName: 'Master Agent',
+    text: 'The update is ready.',
+  });
+  expect(s.logSocialCommunicationBinding).toHaveBeenCalledWith(
+    expect.objectContaining({ turnIdPresent: true, channelBound: true }),
+  );
+  expect(s.send).toHaveBeenCalledTimes(1);
+});
 it('records resolver rejection as failed instead of unknown and exposes only a fixed code', async () => {
   const s = setup();
   const rawSend = jest.fn();
