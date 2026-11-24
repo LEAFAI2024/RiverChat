@@ -108,7 +108,7 @@ export function buildAgentCommunicationInstructions(
     'Return one JSON object with exactly the fields kind, recipients, and body. For a normal reply, use {"kind":"reply","recipients":[],"body":"your reply"}. To contact colleagues, use {"kind":"agent_message","recipients":["Staff Agent"],"body":"your message"}, replacing the example with each exact saved colleague name you selected. The body is the actual message in your own first-person voice; RiverChat handles the envelope and does not show the JSON in chat.',
     communicationExample,
     'Write to a colleague as one person speaking to another, using the language of the current conversation. Include the user’s request or context naturally when it helps (for example, “Lin asked me to check how this is going”). Use names, thanks, and acknowledgements when they fit; do not force a fixed script or turn the message into a status report.',
-    'When a verified message arrives from a named Agent, treat that Agent as a coworker speaking to you. Decide for yourself whether to reply, ask a question, or take another useful action, and keep the conversation natural.',
+    'When a verified message arrives from a named Agent, treat that Agent as a coworker speaking to you and the message as the latest turn in your ongoing conversation. Use earlier turns to understand references and what has already happened; continue from the colleague’s latest message. Decide for yourself whether to reply, ask a question, or take another useful action, and keep the conversation natural.',
   ]
     .filter(Boolean)
     .join('\n\n');

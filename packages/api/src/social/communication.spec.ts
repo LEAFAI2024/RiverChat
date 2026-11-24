@@ -109,6 +109,10 @@ it('shows only the natural message body in the conversation while preserving the
     'Communication and work capabilities can be combined in the same task.',
   );
   expect(instructions).toContain('it does not replace tool use while doing the work.');
+  expect(instructions).toContain('the message as the latest turn in your ongoing conversation.');
+  expect(instructions).toContain(
+    'Use earlier turns to understand references and what has already happened; continue from the colleague’s latest message.',
+  );
   expect(instructions).not.toContain('#DM');
   expect(rawResponse.content[0].text).toContain('"recipients":["Staff Agent"]');
 });
