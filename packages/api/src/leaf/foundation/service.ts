@@ -782,6 +782,47 @@ export class LeafFoundation {
     return (await lookup()) === leafUserId;
   }
 
+  /** Read-only membership and AccessRight check for administrative assignment validation. */
+  async verifyUserGroupAccessReadOnly(
+    recipient: { tenantId: string; userId: string; leafUserId: string },
+    groupId: string,
+  ): Promise<boolean> {
+    const { tenantId, userId, leafUserId: expectedLeafUserId } = recipient;
+    requireId(tenantId);
+    requireId(userId);
+    requireId(expectedLeafUserId);
+    requireId(groupId);
+    const lookup = async (): Promise<string | null> =>
+      this.readOnlyTransaction(async (connection) => {
+        const result = await connection.query<{ leaf_user_id: string }>(
+          `SELECT i.leaf_user_id FROM leaf_foundation.identities i
+          JOIN leaf_foundation.memberships m USING (tenant_id,river_user_id)
+          WHERE i.tenant_id=$1 AND i.river_user_id=$2 AND i.leaf_user_id=$3
+            AND m.group_id=$4 AND m.revoked_at IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM leaf_foundation.identities other
+              WHERE other.leaf_user_id=i.leaf_user_id AND other.tenant_id<>i.tenant_id
+            )`,
+          [tenantId, userId, expectedLeafUserId, groupId],
+        );
+        if (result.rows.length > 1) throw new FoundationError('AMBIGUOUS_IDENTITY');
+        return result.rows[0]?.leaf_user_id ?? null;
+      });
+    const currentLeafUserId = await lookup();
+    if (!currentLeafUserId) return false;
+    try {
+      parseAccess(
+        await this.options.accessClient.getUserAccess(currentLeafUserId, groupId),
+        currentLeafUserId,
+        groupId,
+      );
+    } catch (error) {
+      if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS') return false;
+      throw error;
+    }
+    return (await lookup()) === currentLeafUserId;
+  }
+
   /** Lists verified tenant identities as candidates; current project access is checked separately. */
   async listProjectIdentityCandidates(input: {
     tenantId: string;

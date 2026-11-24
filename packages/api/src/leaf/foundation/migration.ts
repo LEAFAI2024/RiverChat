@@ -60,6 +60,37 @@ ALTER TABLE leaf_foundation.project_services
   ADD COLUMN IF NOT EXISTS service_config jsonb;
 ALTER TABLE leaf_foundation.project_services
   ALTER COLUMN updated_by_user_id DROP NOT NULL;
+CREATE TABLE IF NOT EXISTS leaf_foundation.project_assistant_assignments (
+  tenant_id text NOT NULL,
+  group_id text NOT NULL,
+  river_user_id text NOT NULL,
+  assistant_id text NOT NULL,
+  assigned boolean NOT NULL,
+  enabled boolean NOT NULL,
+  revision integer NOT NULL CHECK (revision > 0),
+  updated_by_user_id text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (tenant_id, group_id, river_user_id, assistant_id),
+  CHECK (NOT enabled OR assigned)
+);
+CREATE TABLE IF NOT EXISTS leaf_foundation.project_assistant_assignment_events (
+  event_id uuid PRIMARY KEY,
+  tenant_id text NOT NULL,
+  group_id text NOT NULL,
+  river_user_id text NOT NULL,
+  assistant_id text NOT NULL,
+  previous_assigned boolean,
+  previous_enabled boolean,
+  assigned boolean NOT NULL,
+  enabled boolean NOT NULL,
+  revision integer NOT NULL CHECK (revision > 0),
+  changed_by_user_id text NOT NULL,
+  reason text NOT NULL,
+  occurred_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS project_assistant_assignment_events_scope
+  ON leaf_foundation.project_assistant_assignment_events
+    (tenant_id, group_id, river_user_id, assistant_id, occurred_at DESC);
 CREATE TABLE IF NOT EXISTS leaf_foundation.snapshots (
   tenant_id text NOT NULL, river_user_id text NOT NULL, group_id text NOT NULL,
   payload jsonb, payload_hash text, version text, captured_at timestamptz,
@@ -130,6 +161,7 @@ END $$;
 INSERT INTO leaf_foundation.migrations (version) VALUES (7) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (8) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (9) ON CONFLICT DO NOTHING;
+INSERT INTO leaf_foundation.migrations (version) VALUES (10) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.social_room_revocations (tenant_id, river_user_id, group_id, revoked_at)
 SELECT tenant_id, river_user_id, group_id, revoked_at
 FROM leaf_foundation.memberships

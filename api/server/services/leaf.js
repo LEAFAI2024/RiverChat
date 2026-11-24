@@ -42,6 +42,8 @@ const {
   MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES,
   checkOpenAIStorage,
   PermissionTypes,
+  PermissionBits,
+  ResourceType,
 } = require('librechat-data-provider');
 const {
   findUser,
@@ -55,6 +57,7 @@ const {
   getPrivateMessageTexts,
   deleteConvos,
   getAgent,
+  getListAgentsByAccess,
   getUserKey,
   getUserKeyValues,
   getRoleByName,
@@ -293,6 +296,59 @@ module.exports = createLeafRuntime({
         hasCapability(request.user, capability, options),
     }),
     ...createWhatsAppCompanyLineAdminUserResolvers(listVerifiedLeafTenantUsers),
+    authorizeProjectAssistantAssignments: async (request, context, permission) => {
+      const access = createWhatsAppCompanyLineAdminAccess({
+        tenantId: process.env.LEAF_TENANT_ID,
+        hasCapability: (currentRequest, capability, options) =>
+          hasCapability(currentRequest.user, capability, options),
+      });
+      if (!(await access.authorize(request, context, permission))) return false;
+      const user = request.user;
+      const platformOnly = user?.tenantId === undefined;
+      return hasCapability(
+        user,
+        permission === 'read' ? SystemCapabilities.READ_AGENTS : SystemCapabilities.MANAGE_AGENTS,
+        { platformOnly },
+      );
+    },
+    listProjectAssistantCandidates: async (tenantId) => {
+      const page = await getListAgentsByAccess({
+        accessibleIds: null,
+        tenantId,
+        otherParams: { tenantId },
+        limit: 1000,
+        after: null,
+      });
+      if (page.has_more) throw new Error('PROJECT_ASSISTANT_CANDIDATES_LIMIT_EXCEEDED');
+      return page.data.map((agent) => ({
+        assistantId: agent.id,
+        name: typeof agent.name === 'string' && agent.name.trim() ? agent.name : agent.id,
+      }));
+    },
+    resolveProjectAssistant: async (tenantId, assistantId) => {
+      const agent = await getAgent(
+        { id: assistantId, tenantId },
+        { id: 1, name: 1, tenantId: 1, _id: 1 },
+      );
+      if (!agent || agent.tenantId !== tenantId) return null;
+      return {
+        assistantId: agent.id,
+        name: typeof agent.name === 'string' && agent.name.trim() ? agent.name : agent.id,
+        resourceId: agent._id.toString(),
+      };
+    },
+    getProjectAssistantPermissions: async ({ tenantId, riverUserId, assistantId }) => {
+      const agent = await getAgent({ id: assistantId, tenantId }, { id: 1, tenantId: 1, _id: 1 });
+      if (!agent || agent.tenantId !== tenantId) {
+        return { view: false, use: false, assistantAvailable: false };
+      }
+      const principals = await getUserPrincipals({ userId: riverUserId });
+      const [view, use] = await Promise.all([
+        hasPermission(principals, ResourceType.AGENT, agent._id, PermissionBits.VIEW),
+        hasPermission(principals, ResourceType.AGENT, agent._id, PermissionBits.USE),
+      ]);
+      return { view, use, assistantAvailable: true };
+    },
   },
   isLeafUser: (req) => req.user?.provider === 'leaf',
   getOwnedConversation: async (userId, conversationId) =>

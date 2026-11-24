@@ -35,6 +35,8 @@ import type { PendingWhatsAppCompanyLine, VerifiedPhoneIdentityEvidence } from '
 import { buildLegacyWhatsAppMigrationLedger } from './migration';
 import { verifyWhatsAppCompanyLineIdentity } from './domain';
 import { WhatsAppCompanyLineError } from './types';
+import type { ProjectAssistantAssignmentStore } from '../foundation/projectAssistantAssignments';
+import { ProjectAssistantAssignmentError } from '../foundation/projectAssistantAssignments';
 
 export interface WhatsAppCompanyLineAdminContext {
   readonly tenantId: string;
@@ -135,6 +137,33 @@ export interface WhatsAppCompanyLineAdminOptions {
     | 'listRiverchatSettings'
     | 'setRiverchatEnabled'
   >;
+  readonly projectAssistantAssignments?: Pick<
+    ProjectAssistantAssignmentStore,
+    'listMembers' | 'listAssignments' | 'listEvents' | 'setAssignment'
+  >;
+  readonly listProjectAssistantCandidates?: (
+    tenantId: string,
+  ) => Promise<readonly { assistantId: string; name: string }[]>;
+  readonly resolveProjectAssistant?: (
+    tenantId: string,
+    assistantId: string,
+  ) => Promise<{ assistantId: string; name: string; resourceId: string } | null>;
+  readonly getProjectAssistantPermissions?: (input: {
+    tenantId: string;
+    riverUserId: string;
+    assistantId: string;
+  }) => Promise<{ view: boolean; use: boolean; assistantAvailable: boolean }>;
+  readonly verifyProjectAssistantMembership?: (input: {
+    tenantId: string;
+    groupId: string;
+    riverUserId: string;
+    leafUserId: string;
+  }) => Promise<boolean>;
+  readonly authorizeProjectAssistantAssignments?: (
+    request: Request,
+    context: WhatsAppCompanyLineAdminContext,
+    permission: WhatsAppCompanyLineAdminPermission,
+  ) => Promise<boolean>;
   readonly accessStore: Pick<WhatsAppAccessStore, 'listProjectLines' | 'configure'>;
   readonly listEnrollments: (tenantId: string) => Promise<readonly WhatsAppLineEnrollment[]>;
   readonly enrollLine: (input: {
@@ -247,7 +276,10 @@ const filexResourceBodySchema = z
           !path.startsWith('/') &&
           !path.includes('//') &&
           !path.includes('\\') &&
-          !/[\u0000-\u001f\u007f]/.test(path) &&
+          !path.split('').some((character) => {
+            const code = character.charCodeAt(0);
+            return code < 0x20 || code === 0x7f;
+          }) &&
           path.split('/').every((part) => {
             try {
               return decodeURIComponent(part) !== '.' && decodeURIComponent(part) !== '..';
@@ -289,6 +321,22 @@ const numberUserAssignmentBodySchema = z
     reason: reasonSchema.optional(),
   })
   .strict();
+
+const projectAssistantAssignmentBodySchema = z
+  .object({
+    assigned: z.boolean(),
+    enabled: z.boolean(),
+    expectedRevision: z.number().int().min(0).max(2147483646),
+    reason: reasonSchema,
+  })
+  .strict()
+  .refine((value) => !value.enabled || value.assigned);
+const riverUserIdSchema = z.string().regex(/^[a-f\d]{24}$/i);
+const assistantIdSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine((value) => value.trim() === value && !value.includes('\0'));
 
 const identityConfirmationBodySchema = z
   .object({
@@ -396,6 +444,11 @@ function statusForDomainError(code: WhatsAppCompanyLineError['code']): number {
 }
 
 function sendFailure(response: Response, error: unknown): void {
+  if (error instanceof ProjectAssistantAssignmentError) {
+    const status = error.code === 'ASSIGNMENT_REVISION_CONFLICT' ? 409 : 403;
+    response.status(status).json({ success: false, error_code: error.code, write_allowed: false });
+    return;
+  }
   if (error instanceof WhatsAppNumberNameError) {
     let status = 503;
     if (error.code === 'COMPANY_LINE_NOT_FOUND') status = 404;
@@ -504,6 +557,27 @@ function parseProjectId(value: unknown): string {
   )
     throw requestInvalid();
   return value;
+}
+
+function requireProjectAssistantOptions(options: WhatsAppCompanyLineAdminOptions) {
+  if (
+    !options.projectAssistantAssignments ||
+    !options.listProjectAssistantCandidates ||
+    !options.resolveProjectAssistant ||
+    !options.getProjectAssistantPermissions ||
+    !options.verifyProjectAssistantMembership ||
+    !options.authorizeProjectAssistantAssignments
+  ) {
+    throw new AdminHttpError(503, 'PROJECT_ASSISTANT_ASSIGNMENTS_UNAVAILABLE');
+  }
+  return {
+    assignments: options.projectAssistantAssignments,
+    listCandidates: options.listProjectAssistantCandidates,
+    resolveAssistant: options.resolveProjectAssistant,
+    getPermissions: options.getProjectAssistantPermissions,
+    verifyMembership: options.verifyProjectAssistantMembership,
+    authorize: options.authorizeProjectAssistantAssignments,
+  };
 }
 
 function auditIntent(
@@ -731,7 +805,12 @@ export function createWhatsAppCompanyLineAdminRouter(
             riverchat: (() => {
               const setting = riverchatByProject.get(project.groupId);
               return {
-                status: setting ? (setting.enabled ? 'enabled' : 'disabled') : 'not_configured',
+                status: (() => {
+                  if (setting == null) {
+                    return 'not_configured';
+                  }
+                  return setting.enabled ? 'enabled' : 'disabled';
+                })(),
                 enabled: setting?.enabled ?? false,
                 updatedByUserId: setting?.updatedByUserId ?? null,
                 updatedAt: setting?.updatedAt ?? null,
@@ -741,6 +820,143 @@ export function createWhatsAppCompanyLineAdminRouter(
         })),
         sourceCoverage: 'verified_user_membership_observations',
       });
+    });
+  });
+
+  router.get('/projects/:groupId/assistant-assignments', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      const feature = requireProjectAssistantOptions(options);
+      if (!(await feature.authorize(request, context, 'read')))
+        throw new AdminHttpError(403, 'PROJECT_ASSISTANT_ASSIGNMENTS_FORBIDDEN');
+      parseEmptyQuery(request.query);
+      const groupId = parseProjectId(request.params.groupId);
+      const [members, assignments, candidates] = await Promise.all([
+        feature.assignments.listMembers(context.tenantId, groupId),
+        feature.assignments.listAssignments(context.tenantId, groupId),
+        feature.listCandidates(context.tenantId),
+      ]);
+      if (!Array.isArray(members) || !Array.isArray(assignments) || !Array.isArray(candidates))
+        throw new AdminHttpError(503, 'PROJECT_ASSISTANT_ASSIGNMENTS_UNAVAILABLE');
+      const activeUserIds = new Set(members.map(({ riverUserId }) => riverUserId));
+      const visibleAssignments = assignments.filter(({ riverUserId }) =>
+        activeUserIds.has(riverUserId),
+      );
+      const assistantRows = await Promise.all(
+        visibleAssignments.map(async (assignment) => {
+          const permission = await feature.getPermissions({
+            tenantId: context.tenantId,
+            riverUserId: assignment.riverUserId,
+            assistantId: assignment.assistantId,
+          });
+          return { ...assignment, permission };
+        }),
+      );
+      const byUser = new Map<string, typeof assistantRows>();
+      for (const assistant of assistantRows) {
+        const rows = byUser.get(assistant.riverUserId) ?? [];
+        rows.push(assistant);
+        byUser.set(assistant.riverUserId, rows);
+      }
+      const safeMembers: ProjectAssistantMember[] = members.map((member) => {
+        if (
+          !riverUserIdSchema.safeParse(member.riverUserId).success ||
+          typeof member.leafUserId !== 'string' ||
+          !member.leafUserId.trim() ||
+          typeof member.displayName !== 'string'
+        ) {
+          throw new AdminHttpError(503, 'PROJECT_ASSISTANT_ASSIGNMENTS_UNAVAILABLE');
+        }
+        return member;
+      });
+      const safeCandidates = candidates.map((assistant) => {
+        if (
+          !assistantIdSchema.safeParse(assistant.assistantId).success ||
+          typeof assistant.name !== 'string' ||
+          !assistant.name.trim()
+        ) {
+          throw new AdminHttpError(503, 'PROJECT_ASSISTANT_ASSIGNMENTS_UNAVAILABLE');
+        }
+        return { assistantId: assistant.assistantId, name: assistant.name };
+      });
+      response.json({
+        groupId,
+        members: safeMembers.map((member) => ({
+          ...member,
+          assistants: byUser.get(member.riverUserId) ?? [],
+        })),
+        candidates: safeCandidates,
+        sourceCoverage: 'verified_foundation_identity_and_active_membership',
+      });
+    });
+  });
+
+  router.put(
+    '/projects/:groupId/users/:riverUserId/assistants/:assistantId',
+    async (request, response) => {
+      await execute(request, response, 'manage', async (context) => {
+        const feature = requireProjectAssistantOptions(options);
+        if (!(await feature.authorize(request, context, 'manage')))
+          throw new AdminHttpError(403, 'PROJECT_ASSISTANT_ASSIGNMENTS_FORBIDDEN');
+        const groupId = parseProjectId(request.params.groupId);
+        const riverUserId = riverUserIdSchema.safeParse(request.params.riverUserId);
+        const assistantId = assistantIdSchema.safeParse(request.params.assistantId);
+        if (!riverUserId.success || !assistantId.success) throw requestInvalid();
+        const input = parseBody(projectAssistantAssignmentBodySchema, request.body);
+        const members = await feature.assignments.listMembers(context.tenantId, groupId);
+        const member = members.find(({ riverUserId: id }) => id === riverUserId.data);
+        if (!member) throw new ProjectAssistantAssignmentError('PROJECT_MEMBERSHIP_REQUIRED');
+        const verified = await feature.verifyMembership({
+          tenantId: context.tenantId,
+          groupId,
+          riverUserId: riverUserId.data,
+          leafUserId: member.leafUserId,
+        });
+        if (!verified) throw new ProjectAssistantAssignmentError('PROJECT_MEMBERSHIP_REQUIRED');
+        if (input.assigned) {
+          const assistant = await feature.resolveAssistant(context.tenantId, assistantId.data);
+          if (!assistant || assistant.assistantId !== assistantId.data)
+            throw new AdminHttpError(404, 'PROJECT_ASSISTANT_NOT_FOUND');
+        }
+        const assignment = await feature.assignments.setAssignment({
+          tenantId: context.tenantId,
+          groupId,
+          riverUserId: riverUserId.data,
+          assistantId: assistantId.data,
+          assigned: input.assigned,
+          enabled: input.enabled,
+          expectedRevision: input.expectedRevision,
+          changedByUserId: context.actorUserId,
+          reason: input.reason,
+          eventId: randomUUID(),
+        });
+        response.json({ assignment, auditRecorded: true });
+      });
+    },
+  );
+
+  router.get('/projects/:groupId/assistant-assignment-events', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      const feature = requireProjectAssistantOptions(options);
+      if (!(await feature.authorize(request, context, 'read')))
+        throw new AdminHttpError(403, 'PROJECT_ASSISTANT_ASSIGNMENTS_FORBIDDEN');
+      const query = z
+        .object({
+          riverUserId: riverUserIdSchema.optional(),
+          assistantId: assistantIdSchema.optional(),
+          limit: z.coerce.number().int().min(1).max(200).default(100),
+        })
+        .strict()
+        .safeParse(request.query);
+      if (!query.success) throw requestInvalid();
+      const groupId = parseProjectId(request.params.groupId);
+      const events: ProjectAssistantAssignmentEvent[] = await feature.assignments.listEvents({
+        tenantId: context.tenantId,
+        groupId,
+        riverUserId: query.data.riverUserId,
+        assistantId: query.data.assistantId,
+        limit: query.data.limit,
+      });
+      response.json({ events });
     });
   });
 
@@ -760,7 +976,12 @@ export function createWhatsAppCompanyLineAdminRouter(
           return {
             groupId: project.groupId,
             service: {
-              status: setting ? (setting.enabled ? 'enabled' : 'disabled') : 'not_configured',
+              status: (() => {
+                if (setting == null) {
+                  return 'not_configured';
+                }
+                return setting.enabled ? 'enabled' : 'disabled';
+              })(),
               enabled: setting?.enabled ?? false,
               updatedByUserId: setting?.updatedByUserId ?? null,
               updatedAt: setting?.updatedAt ?? null,

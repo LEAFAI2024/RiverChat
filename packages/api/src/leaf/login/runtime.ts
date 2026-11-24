@@ -164,6 +164,7 @@ import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/provider
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
+import { ProjectAssistantAssignmentStore } from '../foundation/projectAssistantAssignments';
 import { createVerifiedLeafIntegrationContextResolver } from './integrationPrincipal';
 import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
 import { canOpenOnlyOfficeFilex, createFilexIdentitySynchronizer } from '../filex';
@@ -254,6 +255,7 @@ type WhatsAppCompanyLineAdminRuntimeOptions = Omit<
   | 'recordMutationIntent'
   | 'registryStore'
   | 'projectServices'
+  | 'projectAssistantAssignments'
   | 'listProviderAccounts'
   | 'persistMigrationSnapshot'
   | 'listMigrationLedger'
@@ -1758,6 +1760,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       ...options.whatsappCompanyLineAdmin,
       store: companyLineStore,
       policyStore: new WhatsAppCompanyPolicyStore(pool),
+      projectAssistantAssignments: new ProjectAssistantAssignmentStore(pool),
+      verifyProjectAssistantMembership: async ({ tenantId, groupId, riverUserId, leafUserId }) =>
+        foundation.verifyUserGroupAccessReadOnly(
+          { tenantId, userId: riverUserId, leafUserId },
+          groupId,
+        ),
       registryStore: new WhatsAppRegistryStore(pool),
       projectServices: {
         listFilexSettings: async (scopeTenantId) => {
