@@ -1,13 +1,17 @@
 import { Pool } from 'pg';
 import express from 'express';
-import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { TenantContext } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { LeafTenantContextStorage } from './session';
 import type { AuthContext } from '../foundation/types';
 import type { NativeLeafUser } from './provision';
+import {
+  createLeafNativeSessionIssuer,
+  createRequestNativeSession,
+  createSystemScopedNativeUserLookup,
+} from './session';
 import { getLeafRequestSessionId, prepareLeafRequestSession as prepareSession } from './session';
-import { createLeafNativeSessionIssuer, createSystemScopedNativeUserLookup } from './session';
 import { nativePrincipalGuard, resolveNativeRequestTenantId } from '../../middleware/tenant';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
 import { generateSocialContinuationToken } from '../../crypto/jwt';
@@ -77,6 +81,159 @@ describe('LEAF native session issue context', () => {
       riverUserId,
       verifiedContext,
     );
+  });
+
+  it('stores the verified LEAF binding only during issuance and reuses the matching native session', async () => {
+    const request = Object.create(null) as Request;
+    request.cookies = { refreshToken: 'existing-native-refresh-token' };
+    const context = { ...verifiedContext, sessionId: 'verified-leaf-session' };
+    const expectedHash = createHash('sha256').update(context.sessionId, 'utf8').digest('hex');
+    const existingSession = { leafSessionHash: expectedHash } as never;
+    const findSession = jest.fn(async () => existingSession);
+    const createSession = jest.fn(async () => ({ session: {}, refreshToken: 'new-token' }));
+    const issueNativeSession = jest.fn(async (req: Request) => {
+      await expect(
+        createRequestNativeSession({
+          request: req,
+          userId: riverUserId,
+          expiresIn: 1000,
+          createSession,
+          findSession,
+        }),
+      ).resolves.toEqual({
+        session: existingSession,
+        refreshToken: 'existing-native-refresh-token',
+      });
+    });
+    const issue = createLeafNativeSessionIssuer({
+      tenantId,
+      tenantStorage: { run: async (_scope, operation) => operation() },
+      findNativeUser: async () => user,
+      issueNativeSession,
+    });
+
+    await issue(request, Object.create(null) as Response, riverUserId, context);
+
+    expect(findSession).toHaveBeenCalledWith({
+      userId: riverUserId,
+      refreshToken: 'existing-native-refresh-token',
+    });
+    expect(createSession).not.toHaveBeenCalled();
+    await expect(
+      createRequestNativeSession({
+        request,
+        userId: riverUserId,
+        expiresIn: 1000,
+        createSession,
+      }),
+    ).resolves.toEqual({ session: {}, refreshToken: 'new-token' });
+    expect(createSession).toHaveBeenCalledWith(riverUserId, { expiresIn: 1000 });
+  });
+
+  it('replaces a legacy unbound native session with a newly bound session after verified login', async () => {
+    const request = Object.create(null) as Request;
+    request.cookies = { refreshToken: 'unbound-native-refresh-token' };
+    const findSession = jest.fn(async () => ({ leafSessionHash: undefined }) as never);
+    const createSession = jest.fn(async () => ({ session: {}, refreshToken: 'new-token' }));
+    const issueNativeSession = async (req: Request) => {
+      await expect(
+        createRequestNativeSession({
+          request: req,
+          userId: riverUserId,
+          expiresIn: 1000,
+          createSession,
+          findSession,
+        }),
+      ).resolves.toEqual({ session: {}, refreshToken: 'new-token' });
+    };
+    const issue = createLeafNativeSessionIssuer({
+      tenantId,
+      tenantStorage: { run: async (_scope, operation) => operation() },
+      findNativeUser: async () => user,
+      issueNativeSession,
+    });
+    const context = { ...verifiedContext, sessionId: 'verified-leaf-session' };
+    const expectedHash = createHash('sha256').update(context.sessionId, 'utf8').digest('hex');
+
+    await issue(request, Object.create(null) as Response, riverUserId, context);
+
+    expect(createSession).toHaveBeenCalledWith(riverUserId, {
+      expiresIn: 1000,
+      leafSessionHash: expectedHash,
+    });
+  });
+
+  it.each(['missing', 'stale'])(
+    'fails closed when the %s refresh cookie cannot identify the session already bound to LEAF',
+    async (cookieState) => {
+      const request = Object.create(null) as Request;
+      if (cookieState === 'stale') {
+        request.cookies = { refreshToken: 'stale-native-refresh-token' };
+      }
+      const context = { ...verifiedContext, sessionId: 'verified-leaf-session' };
+      const expectedHash = createHash('sha256').update(context.sessionId, 'utf8').digest('hex');
+      const findSession = jest.fn(async () => ({ leafSessionHash: 'c'.repeat(64) }) as never);
+      const conflict = Object.assign(new Error('LEAF session is already bound'), {
+        code: 'LEAF_SESSION_BINDING_CONFLICT',
+      });
+      const createSession = jest.fn(async () => {
+        throw conflict;
+      });
+      const issue = createLeafNativeSessionIssuer({
+        tenantId,
+        tenantStorage: { run: async (_scope, operation) => operation() },
+        findNativeUser: async () => user,
+        issueNativeSession: async (req) => {
+          await expect(
+            createRequestNativeSession({
+              request: req,
+              userId: riverUserId,
+              expiresIn: 1000,
+              createSession,
+              findSession,
+            }),
+          ).rejects.toMatchObject({ code: 'LEAF_SESSION_BINDING_CONFLICT' });
+        },
+      });
+
+      await issue(request, Object.create(null) as Response, riverUserId, context);
+
+      expect(createSession).toHaveBeenCalledWith(riverUserId, {
+        expiresIn: 1000,
+        leafSessionHash: expectedHash,
+      });
+      if (cookieState === 'missing') {
+        expect(findSession).not.toHaveBeenCalled();
+      } else {
+        expect(findSession).toHaveBeenCalledWith({
+          userId: riverUserId,
+          refreshToken: 'stale-native-refresh-token',
+        });
+      }
+    },
+  );
+
+  it('does not add a binding when the request-scoped native user differs', async () => {
+    const request = Object.create(null) as Request;
+    const createSession = jest.fn(async () => ({ session: {}, refreshToken: 'new-token' }));
+    const issue = createLeafNativeSessionIssuer({
+      tenantId,
+      tenantStorage: { run: async (_scope, operation) => operation() },
+      findNativeUser: async () => user,
+      issueNativeSession: async (req) => {
+        await expect(
+          createRequestNativeSession({
+            request: req,
+            userId: 'other-river-user',
+            expiresIn: 1000,
+            createSession,
+          }),
+        ).rejects.toMatchObject({ code: 'NATIVE_SESSION_BINDING_USER_MISMATCH' });
+      },
+    });
+
+    await issue(request, Object.create(null) as Response, riverUserId, verifiedContext);
+    expect(createSession).not.toHaveBeenCalled();
   });
 
   it('does not issue a session when the exact user is missing', async () => {

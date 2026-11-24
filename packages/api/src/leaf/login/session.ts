@@ -1,4 +1,11 @@
-import type { TenantContext } from '@librechat/data-schemas';
+import { createHash } from 'node:crypto';
+import type {
+  CreateSessionOptions,
+  ISession,
+  SessionResult,
+  SessionSearchParams,
+  TenantContext,
+} from '@librechat/data-schemas';
 import type { Request } from 'express';
 import type { NativeLeafUser } from './provision';
 import type { LeafHttpOptions } from './http';
@@ -10,6 +17,47 @@ type SystemScopeRunner = <T>(operation: () => Promise<T>) => Promise<T>;
 
 export interface LeafTenantContextStorage {
   run<T>(context: TenantContext, operation: () => Promise<T>): Promise<T>;
+}
+
+interface ActiveLeafNativeSessionBinding {
+  userId: string;
+  leafSessionHash: string;
+}
+
+const activeNativeSessionBindings = new WeakMap<Request, ActiveLeafNativeSessionBinding>();
+
+/**
+ * Issues a RiverChat session with the verified LEAF binding only while the trusted LEAF login
+ * issuer is active. Ordinary login callers receive the unchanged unbound session behavior.
+ */
+export async function createRequestNativeSession(input: {
+  request?: Request | null;
+  userId: string;
+  expiresIn: number;
+  createSession: (userId: string, options?: CreateSessionOptions) => Promise<SessionResult>;
+  findSession?: (params: SessionSearchParams) => Promise<ISession | null>;
+}): Promise<SessionResult> {
+  const binding = input.request ? activeNativeSessionBindings.get(input.request) : undefined;
+  if (!binding) return await input.createSession(input.userId, { expiresIn: input.expiresIn });
+  if (binding.userId !== input.userId) {
+    throw new FoundationError('NATIVE_SESSION_BINDING_USER_MISMATCH');
+  }
+
+  const presentedRefreshToken: unknown = input.request?.cookies?.refreshToken;
+  if (typeof presentedRefreshToken === 'string' && presentedRefreshToken && input.findSession) {
+    const existing = await input.findSession({
+      userId: input.userId,
+      refreshToken: presentedRefreshToken,
+    });
+    if (existing?.leafSessionHash === binding.leafSessionHash) {
+      return { session: existing, refreshToken: presentedRefreshToken };
+    }
+  }
+
+  return await input.createSession(input.userId, {
+    expiresIn: input.expiresIn,
+    leafSessionHash: binding.leafSessionHash,
+  });
 }
 
 export function createSystemScopedNativeUserLookup(
@@ -58,10 +106,22 @@ export function createLeafNativeSessionIssuer(
 
     const requestWithUser = request as unknown as { user?: NativeLeafUser };
     requestWithUser.user = user;
-    await options.tenantStorage.run(
-      { ...(hasTenant ? { tenantId: user.tenantId } : {}), userId: riverUserId },
-      async () => await options.issueNativeSession(request, response, riverUserId, verifiedContext),
-    );
+    if (activeNativeSessionBindings.has(request)) {
+      throw new FoundationError('NATIVE_SESSION_BINDING_CONTEXT_ACTIVE');
+    }
+    activeNativeSessionBindings.set(request, {
+      userId: riverUserId,
+      leafSessionHash: createHash('sha256').update(verifiedContext.sessionId, 'utf8').digest('hex'),
+    });
+    try {
+      await options.tenantStorage.run(
+        { ...(hasTenant ? { tenantId: user.tenantId } : {}), userId: riverUserId },
+        async () =>
+          await options.issueNativeSession(request, response, riverUserId, verifiedContext),
+      );
+    } finally {
+      activeNativeSessionBindings.delete(request);
+    }
   };
 }
 

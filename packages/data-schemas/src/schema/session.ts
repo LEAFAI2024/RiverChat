@@ -26,9 +26,5 @@ const sessionSchema: Schema<ISession> = new Schema({
 });
 
 sessionSchema.index({ user: 1, refreshTokenHash: 1 }, { unique: true });
-sessionSchema.index(
-  { leafSessionHash: 1 },
-  { unique: true, partialFilterExpression: { leafSessionHash: { $type: 'string' } } },
-);
 
 export default sessionSchema;

@@ -1,9 +1,16 @@
+import { Schema } from 'mongoose';
 import type * as t from '~/types/session';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { signPayload, hashToken } from '~/crypto';
 import logger from '~/config/winston';
 
 type UpdateExpirationOptions = { expiresIn?: number };
+
+const leafBindingIndexSchema = new Schema({}, { autoCreate: false, autoIndex: false });
+leafBindingIndexSchema.index(
+  { leafSessionHash: 1 },
+  { unique: true, partialFilterExpression: { leafSessionHash: { $type: 'string' } } },
+);
 
 export class SessionError extends Error {
   public code: string;
@@ -55,6 +62,7 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
   ) => Promise<{ deletedCount?: number }>;
 } {
   let sessionIndexesPromise: Promise<void> | null = null;
+  let leafBindingIndexPromise: Promise<void> | null = null;
 
   function ensureSessionIndexes(): Promise<void> {
     if (!sessionIndexesPromise) {
@@ -64,6 +72,25 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
       });
     }
     return sessionIndexesPromise;
+  }
+
+  /** Build the unique LEAF binding index only when a verified binding is used. */
+  function ensureLeafBindingIndex(): Promise<void> {
+    if (!leafBindingIndexPromise) {
+      const sessionCollection = mongoose.models.Session.collection;
+      const indexModel =
+        mongoose.models.SocialLeafSessionBindingIndex ||
+        mongoose.model(
+          'SocialLeafSessionBindingIndex',
+          leafBindingIndexSchema,
+          sessionCollection.name,
+        );
+      leafBindingIndexPromise = createIndexesWithRetry(indexModel).catch((error) => {
+        leafBindingIndexPromise = null;
+        throw error;
+      });
+    }
+    return leafBindingIndexPromise;
   }
 
   /** Only call with the exact native session issued by the same trusted login. */
@@ -80,6 +107,7 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
       throw new SessionError('Invalid binding identity', 'INVALID_SESSION_BINDING');
     }
     await ensureSessionIndexes();
+    await ensureLeafBindingIndex();
     try {
       const result = await mongoose.models.Session.updateOne(
         {
@@ -112,6 +140,7 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
       throw new SessionError('Invalid binding identity', 'INVALID_SESSION_BINDING');
     }
     await ensureSessionIndexes();
+    await ensureLeafBindingIndex();
     const found = await mongoose.models.Session.exists({
       user: input.userId,
       leafSessionHash: input.leafSessionHash,
@@ -130,20 +159,44 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
     if (!userId) {
       throw new SessionError('User ID is required', 'INVALID_USER_ID');
     }
+    if (options.leafSessionHash !== undefined && !/^[a-f\d]{64}$/.test(options.leafSessionHash)) {
+      throw new SessionError('Invalid LEAF session binding', 'INVALID_SESSION_BINDING');
+    }
 
     const expiresIn = options.expiresIn ?? DEFAULT_REFRESH_TOKEN_EXPIRY;
-
     try {
       await ensureSessionIndexes();
+      if (options.leafSessionHash) {
+        await ensureLeafBindingIndex();
+      }
       const Session = mongoose.models.Session;
       const currentSession = new Session({
         user: userId,
         expiration: options.expiration || new Date(Date.now() + expiresIn),
+        ...(options.leafSessionHash ? { leafSessionHash: options.leafSessionHash } : {}),
       });
       const refreshToken = await generateRefreshToken(currentSession);
 
       return { session: currentSession, refreshToken };
     } catch (error) {
+      if (error instanceof SessionError && error.code === 'LEAF_SESSION_BINDING_CONFLICT') {
+        throw error;
+      }
+      if (
+        options.leafSessionHash &&
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === 11000
+      ) {
+        logger.warn('[createSession] LEAF native session binding conflict', {
+          code: 'LEAF_SESSION_BINDING_CONFLICT',
+        });
+        throw new SessionError(
+          'LEAF session is already bound to an active native session',
+          'LEAF_SESSION_BINDING_CONFLICT',
+        );
+      }
       logger.error('[createSession] Error creating session:', error);
       throw new SessionError('Failed to create session', 'CREATE_SESSION_FAILED');
     }
@@ -397,6 +450,21 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
 
       return refreshToken;
     } catch (error) {
+      if (
+        session.leafSessionHash &&
+        typeof error === 'object' &&
+        error !== null &&
+        'code' in error &&
+        error.code === 11000
+      ) {
+        logger.warn('[generateRefreshToken] LEAF native session binding conflict', {
+          code: 'LEAF_SESSION_BINDING_CONFLICT',
+        });
+        throw new SessionError(
+          'LEAF session is already bound to an active native session',
+          'LEAF_SESSION_BINDING_CONFLICT',
+        );
+      }
       logger.error('[generateRefreshToken] Error generating refresh token:', error);
       throw new SessionError('Failed to generate refresh token', 'GENERATE_TOKEN_FAILED');
     }

@@ -81,6 +81,12 @@ describe('request-scoped native binding verification', () => {
       {
         token: makeToken(),
         owner: userId,
+        reason: 'NATIVE_LEAF_SESSION_BINDING_MISSING',
+        findSession: async () => ({ leafSessionHash: undefined }),
+      },
+      {
+        token: makeToken(),
+        owner: userId,
         reason: 'NATIVE_LEAF_SESSION_HASH_MISMATCH',
         findSession: hashMismatch,
       },

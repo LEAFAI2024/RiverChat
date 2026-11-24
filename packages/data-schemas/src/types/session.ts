@@ -12,6 +12,8 @@ export interface CreateSessionOptions {
   expiration?: Date;
   /** Duration in milliseconds for session expiry. Default: 7 days */
   expiresIn?: number;
+  /** Set only when a trusted LEAF login issues this exact native session. */
+  leafSessionHash?: string;
 }
 
 export interface UpsertSessionOptions {

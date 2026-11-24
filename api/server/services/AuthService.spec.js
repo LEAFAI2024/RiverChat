@@ -65,6 +65,9 @@ jest.mock(
       },
       resolveAppConfigForUser: jest.fn(async (_getAppConfig, _user) => ({})),
       commitPasswordReset: jest.fn(),
+      createRequestNativeSession: jest.fn(({ userId, expiresIn, createSession }) =>
+        createSession(userId, { expiresIn }),
+      ),
       createOpenIDSessionIdentity: jest.fn(
         ({ user, userId, openidSubject, tenantId, openidIssuer }) => {
           const normalize = (value) => {
@@ -156,6 +159,7 @@ let updateUser;
 let deleteUserById;
 let countUsers;
 let getUserById;
+let findSession;
 let generateToken;
 let generateRefreshToken;
 let createSession;
@@ -176,6 +180,7 @@ let setAuthTokens;
 let setCloudFrontAuthCookies;
 let verifyEmail;
 let commitPasswordReset;
+let createRequestNativeSession;
 
 jest.isolateModules(() => {
   ({
@@ -190,6 +195,7 @@ jest.isolateModules(() => {
     getCloudFrontConfig,
     parseCloudFrontCookieScope,
     storeOpenIdSession,
+    createRequestNativeSession,
   } = require('@librechat/api'));
   jwt = require('jsonwebtoken');
   ({ registerSchema } = require('~/strategies/validators'));
@@ -202,6 +208,7 @@ jest.isolateModules(() => {
     deleteUserById,
     countUsers,
     getUserById,
+    findSession,
     generateToken,
     generateRefreshToken,
     createSession,
@@ -1709,6 +1716,23 @@ describe('CloudFront cookie integration', () => {
         session: { expiration: new Date(Date.now() + 604800000) },
         refreshToken: 'mock-refresh-token',
       });
+    });
+
+    it('routes new sessions through the request-scoped LEAF issuer adapter', async () => {
+      const res = mockResponse();
+      const req = mockRequest();
+
+      await setAuthTokens('user-123', res, null, req);
+
+      expect(createRequestNativeSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          request: req,
+          userId: 'user-123',
+          expiresIn: 604800000,
+          createSession,
+          findSession,
+        }),
+      );
     });
 
     it('calls setCloudFrontCookies with response object and user scope', async () => {

@@ -33,6 +33,7 @@ const {
   resolveAppConfigForUser,
   commitPasswordReset,
   getSafeErrorMetadata,
+  createRequestNativeSession,
 } = require('@librechat/api');
 const {
   findUser,
@@ -723,7 +724,13 @@ const setAuthTokens = async (
       refreshTokenExpires = session.expiration.getTime();
       refreshToken = await generateRefreshToken(session, currentRefreshToken);
     } else {
-      const result = await createSession(userId, { expiresIn });
+      const result = await createRequestNativeSession({
+        request: req,
+        userId: String(userId),
+        expiresIn,
+        createSession,
+        findSession,
+      });
       session = result.session;
       refreshToken = result.refreshToken;
       refreshTokenExpires = session.expiration.getTime();

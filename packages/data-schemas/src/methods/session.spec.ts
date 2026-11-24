@@ -1,5 +1,5 @@
-import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createSessionModel } from '../models/session';
@@ -137,5 +137,47 @@ describe('updateExpiration', () => {
     } finally {
       findById.mockRestore();
     }
+  });
+});
+
+describe('createSession LEAF binding', () => {
+  it('persists an explicitly provided binding atomically with the new native session', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const leafSessionHash = 'a'.repeat(64);
+    const result = await methods.createSession(userId, { leafSessionHash });
+    const stored = await methods.findSession({ userId, refreshToken: result.refreshToken });
+
+    expect(stored?.leafSessionHash).toBe(leafSessionHash);
+  });
+
+  it('leaves ordinary native sessions unbound and rejects malformed binding hashes', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const ordinary = await methods.createSession(userId);
+
+    expect(ordinary.session.leafSessionHash).toBeUndefined();
+    await expect(
+      methods.createSession(userId, { leafSessionHash: 'not-a-hash' }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_SESSION_BINDING',
+    });
+    expect(await mongoose.models.Session.countDocuments({ user: userId })).toBe(1);
+  });
+
+  it('allows only one concurrent native session to claim the same LEAF session hash', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const leafSessionHash = 'b'.repeat(64);
+    const results = await Promise.allSettled([
+      methods.createSession(userId, { leafSessionHash }),
+      methods.createSession(userId, { leafSessionHash }),
+    ]);
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.find((result) => result.status === 'rejected');
+    expect(rejected).toMatchObject({
+      status: 'rejected',
+      reason: { code: 'LEAF_SESSION_BINDING_CONFLICT' },
+    });
+    expect(JSON.stringify(rejected)).not.toContain(leafSessionHash);
+    expect(await mongoose.models.Session.countDocuments({ leafSessionHash })).toBe(1);
   });
 });
