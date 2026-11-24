@@ -1378,13 +1378,13 @@ it('gives Agent communication one clear route alongside LEAF service discovery',
   expect(workspaceIndex).toBeGreaterThanOrEqual(0);
   expect(directCommunicationIndex).toBeGreaterThan(workspaceIndex);
   expect(instructions.slice(directCommunicationIndex)).toContain(
-    'For actual LEAF service tasks, use available service tools, tool_search for deferred service tools, and Capability Hub for authorized capability contracts.',
+    'Capabilities can serve internal or external work.',
   );
   expect(instructions.slice(directCommunicationIndex)).toContain(
-    'These service discovery tools cannot send or find Agent messages; do not call them to communicate with colleagues.',
+    'Communication and work capabilities can be combined in the same task.',
   );
   expect(instructions.slice(directCommunicationIndex)).toContain(
-    'For example, if asked to ask "Staff Agent" to calculate 51 + 3 and leave the answer in their work chat',
+    'For example, when asking "Staff Agent" to review recent WhatsApp complaints and send you the main points',
   );
   expect(instructions.slice(directCommunicationIndex)).toContain('"Lin"');
   expect(instructions.slice(directCommunicationIndex)).toContain('"Staff Agent" (Special Agent)');

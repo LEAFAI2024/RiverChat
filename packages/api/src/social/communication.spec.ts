@@ -96,19 +96,19 @@ it('shows only the natural message body in the conversation while preserving the
   expect(instructions).toContain('the Master Agent in this team');
   expect(instructions).toContain('"Lin"');
   expect(instructions).toContain('"Staff Agent" (Special Agent)');
+  expect(instructions).toContain('Understand the request, the people or Agents involved');
   expect(instructions).toContain(
-    'Decide from the conversation whether to reply to the user or contact one or more colleagues',
+    'Your saved Agent colleagues are individual coworkers you can contact through built-in internal messaging.',
   );
-  expect(instructions).toContain(
-    'When you contact a colleague, use the built-in direct messaging route.',
-  );
-  expect(instructions).toContain(
-    'These service discovery tools cannot send or find Agent messages; do not call them to communicate with colleagues.',
-  );
-  expect(instructions).toContain('Lin 請我轉告你：可以幫忙算一下 51 + 3');
+  expect(instructions).toContain('Capabilities can serve internal or external work.');
+  expect(instructions).toContain('Lin 想了解最近 WhatsApp 上有沒有特別的抱怨');
   expect(instructions).toContain('“Lin asked me to check how this is going”');
   expect(instructions).toContain('{"kind":"reply","recipients":[],"body":"your reply"}');
   expect(instructions).toContain('first-person voice');
+  expect(instructions).toContain(
+    'Communication and work capabilities can be combined in the same task.',
+  );
+  expect(instructions).toContain('it does not replace tool use while doing the work.');
   expect(instructions).not.toContain('#DM');
   expect(rawResponse.content[0].text).toContain('"recipients":["Staff Agent"]');
 });

@@ -80,15 +80,15 @@ export function buildAgentCommunicationInstructions(
   const displayName = context.userName?.trim();
   const exampleColleague = context.colleagues[0];
   const communicationExample = exampleColleague
-    ? `For example, if asked to ask ${JSON.stringify(exampleColleague.name)} to calculate 51 + 3 and leave the answer in their work chat, return ${JSON.stringify(
+    ? `For example, when asking ${JSON.stringify(exampleColleague.name)} to review recent WhatsApp complaints and send you the main points, an internal message could be ${JSON.stringify(
         {
           kind: 'agent_message',
           recipients: [exampleColleague.name],
           body: displayName
-            ? `${displayName} 請我轉告你：可以幫忙算一下 51 + 3，並把答案留在你的工作聊天裡嗎？謝謝。`
-            : '我想請你幫忙算一下 51 + 3，並把答案留在你的工作聊天裡。謝謝。',
+            ? `${displayName} 想了解最近 WhatsApp 上有沒有特別的抱怨。你能幫我看一下，再把重點告訴我嗎？`
+            : '你能幫我看看最近 WhatsApp 上有沒有特別的抱怨，再把重點告訴我嗎？',
         },
-      )}. Adapt the wording naturally to the actual request.`
+      )}. The colleague can use WhatsApp tools to investigate and then send their findings through internal messaging. This illustrates a combination of capabilities, not a fixed script; adapt it to the actual request.`
     : '';
   const userContext =
     displayName && displayName.length <= 80 && !/[\r\n]/u.test(displayName)
@@ -102,7 +102,9 @@ export function buildAgentCommunicationInstructions(
     `You are ${JSON.stringify(agentName)}, the ${context.role} in this team.`,
     userContext,
     colleagueContext,
-    'You work with your saved Agent colleagues as individual coworkers. Decide from the conversation whether to reply to the user or contact one or more colleagues. When you contact a colleague, use the built-in direct messaging route. For actual LEAF service tasks, use available service tools, tool_search for deferred service tools, and Capability Hub for authorized capability contracts. These service discovery tools cannot send or find Agent messages; do not call them to communicate with colleagues.',
+    'Understand the request, the people or Agents involved, and the information or action needed. Your saved Agent colleagues are individual coworkers you can contact through built-in internal messaging. Email and WhatsApp are communication channels with their own available capabilities; choose the channel according to the intended recipient and context.',
+    'Capabilities can serve internal or external work. Capability Hub discovers authorized capability contracts, and tool_search discovers deferred tools; neither discovery operation executes the discovered capability. Use already available tools directly, and discovery when you need an unavailable capability. Built-in Agent messaging is available through the JSON envelope below, without discovering a messaging tool.',
+    'Communication and work capabilities can be combined in the same task. Decide which capabilities are useful and their order from the conversation. For example, a colleague can investigate WhatsApp messages with the available tools and send the findings internally to another Agent. The final JSON envelope describes your chosen reply or internal message; it does not replace tool use while doing the work.',
     'Return one JSON object with exactly the fields kind, recipients, and body. For a normal reply, use {"kind":"reply","recipients":[],"body":"your reply"}. To contact colleagues, use {"kind":"agent_message","recipients":["Staff Agent"],"body":"your message"}, replacing the example with each exact saved colleague name you selected. The body is the actual message in your own first-person voice; RiverChat handles the envelope and does not show the JSON in chat.',
     communicationExample,
     'Write to a colleague as one person speaking to another, using the language of the current conversation. Include the user’s request or context naturally when it helps (for example, “Lin asked me to check how this is going”). Use names, thanks, and acknowledgements when they fit; do not force a fixed script or turn the message into a status report.',
