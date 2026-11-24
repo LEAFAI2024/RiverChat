@@ -97,6 +97,26 @@ it('rejects a status response bound to a different admission request', async () 
   ).rejects.toThrow('VOICE_ENGINE_RESPONSE_BINDING_INVALID');
 });
 
+it('validates the two-stage delete receipt without treating pending as confirmed', async () => {
+  const receipt = {
+    ...pending,
+    server_close_accepted: true,
+    media_room_delete_accepted_at: '2026-11-22T11:30:00Z',
+    media_room_absent_confirmed_at: null,
+    worker_close_confirmed_at: null,
+    replay_safe_after: '2026-11-22T12:01:05Z',
+  };
+  jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(response(receipt))
+    .mockResolvedValueOnce(response({ ...receipt, media_room_delete_accepted_at: null }));
+  const client = createFencedEngineClient(config);
+  expect(await client.status('tenant-a', sessionId, requestId)).toEqual(receipt);
+  await expect(client.status('tenant-a', sessionId, requestId)).rejects.toThrow(
+    'VOICE_ENGINE_RESPONSE_INVALID',
+  );
+});
+
 it('rejects a v2 owner receipt that did not switch the session to v2 mode', async () => {
   jest
     .spyOn(globalThis, 'fetch')
@@ -118,6 +138,21 @@ it('never treats a closed but pending media room as a successful close', async (
   await expect(
     createFencedEngineClient(config).close('tenant-a', sessionId, 1, requestId),
   ).rejects.toThrow('VOICE_ENGINE_CLOSE_UNCONFIRMED');
+});
+
+it('accepts a pending close only when room deletion has a receipt', async () => {
+  const accepted = {
+    ...pending,
+    server_close_accepted: true,
+    media_room_delete_accepted_at: '2026-11-22T11:30:00Z',
+    media_room_absent_confirmed_at: null,
+    worker_close_confirmed_at: null,
+    replay_safe_after: '2026-11-22T12:01:05Z',
+  };
+  jest.spyOn(globalThis, 'fetch').mockResolvedValue(response(accepted));
+  expect(await createFencedEngineClient(config).close('tenant-a', sessionId, 1, requestId)).toEqual(
+    accepted,
+  );
 });
 
 it('accepts only a session-bound, epoch-bound confirmed media close', async () => {

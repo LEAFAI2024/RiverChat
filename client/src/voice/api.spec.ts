@@ -63,6 +63,13 @@ it('refuses a close response for a different session', async () => {
   );
 });
 
+it('accepts a closed session with background cleanup still pending', async () => {
+  jest
+    .mocked(request.post)
+    .mockResolvedValue({ ...body, state: 'closed', cleanup_state: 'pending' });
+  await expect(createVoiceApi(1500).close(sessionId)).resolves.toBeUndefined();
+});
+
 it.each([403, 503])(
   'preserves backend denial %s instead of returning a join grant',
   async (status) => {

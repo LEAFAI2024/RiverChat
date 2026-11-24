@@ -10,11 +10,88 @@ type Admissions = Pick<
   | 'getClaimedRequestId'
   | 'markEngineClosedForTenant'
   | 'markClosedForTenant'
+  | 'deferAcceptedClose'
 >;
 type CloseAdmissions = Pick<
   Admissions,
-  'ownsCleanupClaim' | 'getClaimedRequestId' | 'markEngineClosedForTenant' | 'markClosedForTenant'
+  | 'ownsCleanupClaim'
+  | 'getClaimedRequestId'
+  | 'markEngineClosedForTenant'
+  | 'markClosedForTenant'
+  | 'deferAcceptedClose'
 >;
+type ReconciliationAdmissions = Pick<
+  VoiceAdmissionsStore,
+  | 'listExpiredReconciliationCandidates'
+  | 'claimExpiredReconciliation'
+  | 'releaseExpiredReconciliationClaim'
+  | 'ownsCleanupClaim'
+  | 'markEngineClosedForTenant'
+  | 'markClosedForTenant'
+>;
+
+export function isReplaySafeConfirmation(
+  status: Awaited<ReturnType<ReturnType<typeof createFencedEngineClient>['status']>>,
+): boolean {
+  if (
+    status.state !== 'closed' ||
+    !status.media_close_confirmed ||
+    status.server_close_accepted !== true ||
+    !status.media_room_delete_accepted_at ||
+    !status.expires_at ||
+    !status.replay_safe_after ||
+    !status.media_close_confirmed_at ||
+    !status.media_room_absent_confirmed_at ||
+    !status.worker_close_confirmed_at
+  )
+    return false;
+  const deadline = Date.parse(status.replay_safe_after);
+  if (!Number.isFinite(deadline) || deadline < Date.parse(status.expires_at) + 65_000) return false;
+  return [
+    status.media_close_confirmed_at,
+    status.media_room_absent_confirmed_at,
+    status.worker_close_confirmed_at,
+  ].every((timestamp) => Date.parse(timestamp) >= deadline);
+}
+
+export async function reconcileExpiredAdmissions(options: {
+  tenantId: string;
+  admissions: ReconciliationAdmissions;
+  engine: Pick<ReturnType<typeof createFencedEngineClient>, 'status'>;
+  candidates: Array<{ sessionId: string; requestId: string }>;
+  reportFailure: (code: string) => void;
+}): Promise<void> {
+  const { tenantId, admissions, engine, candidates, reportFailure } = options;
+  const confirmed = isReplaySafeConfirmation;
+  for (const { sessionId, requestId } of candidates) {
+    let token: string | undefined;
+    let finished = false;
+    try {
+      if (!confirmed(await engine.status(tenantId, sessionId, requestId))) continue;
+      const claim = await admissions.claimExpiredReconciliation(tenantId, sessionId, requestId);
+      if (claim.state !== 'claimed') continue;
+      token = claim.token;
+      if (!(await admissions.ownsCleanupClaim(tenantId, sessionId, token)))
+        throw new Error('VOICE_CLEANUP_CLAIM_LOST');
+      if (!confirmed(await engine.status(tenantId, sessionId, requestId))) continue;
+      if (!(await admissions.ownsCleanupClaim(tenantId, sessionId, token)))
+        throw new Error('VOICE_CLEANUP_CLAIM_LOST');
+      await admissions.markEngineClosedForTenant(tenantId, sessionId, token);
+      await admissions.markClosedForTenant(tenantId, sessionId, token);
+      finished = true;
+    } catch {
+      reportFailure('VOICE_RECONCILIATION_UNCONFIRMED');
+    } finally {
+      if (token && !finished) {
+        try {
+          await admissions.releaseExpiredReconciliationClaim(tenantId, sessionId, token);
+        } catch {
+          reportFailure('VOICE_RECONCILIATION_CLAIM_RELEASE_FAILED');
+        }
+      }
+    }
+  }
+}
 
 /** Close one locally claimed session. A confirmed Engine receipt is required. */
 export async function closeFencedClaim(options: {
@@ -33,7 +110,8 @@ export async function closeFencedClaim(options: {
   const requestId = await admissions.getClaimedRequestId(tenantId, sessionId, token);
   await requireClaim();
   let status = await engine.status(tenantId, sessionId, requestId);
-  if (!status.media_close_confirmed) {
+  if (!isReplaySafeConfirmation(status)) {
+    if (status.media_close_confirmed) throw new Error('VOICE_ENGINE_CLOSE_UNCONFIRMED');
     await requireClaim();
     status = await engine.claim({
       tenantId,
@@ -44,8 +122,35 @@ export async function closeFencedClaim(options: {
       purpose: 'close',
     });
     await requireClaim();
-    if (!status.media_close_confirmed)
-      status = await engine.close(tenantId, sessionId, status.owner_epoch, requestId);
+    if (!status.media_close_confirmed) {
+      try {
+        status = await engine.close(tenantId, sessionId, status.owner_epoch, requestId);
+      } catch (error) {
+        await requireClaim();
+        const observed = await engine.status(tenantId, sessionId, requestId);
+        if (
+          observed.owner_epoch !== status.owner_epoch ||
+          observed.owner_claim_id !== token ||
+          observed.owner_purpose !== 'close' ||
+          observed.state !== 'closed' ||
+          observed.server_close_accepted !== true ||
+          !observed.media_room_delete_accepted_at
+        )
+          throw error;
+        status = observed;
+      }
+    }
+  }
+  if (!isReplaySafeConfirmation(status)) {
+    if (
+      status.state !== 'closed' ||
+      status.server_close_accepted !== true ||
+      !status.media_room_delete_accepted_at
+    )
+      throw new Error('VOICE_ENGINE_CLOSE_UNCONFIRMED');
+    await requireClaim();
+    await admissions.deferAcceptedClose(tenantId, sessionId, token);
+    return status;
   }
   await admissions.markEngineClosedForTenant(tenantId, sessionId, token);
   await admissions.markClosedForTenant(tenantId, sessionId, token);
@@ -56,13 +161,14 @@ export async function closeFencedClaim(options: {
 export async function runConfiguredFencedCleanup(options: {
   enabled: boolean;
   tenantId: string;
-  admissions: Admissions;
+  admissions: Admissions & ReconciliationAdmissions;
   credentials: Pick<VoiceCredentialsStore, 'fencedClient'>;
   reportFailure: (code: string) => void;
 }): Promise<void> {
   if (!options.enabled) return;
   const sessions = await options.admissions.listCleanupDue(options.tenantId);
-  if (sessions.length === 0) return;
+  const candidates = await options.admissions.listExpiredReconciliationCandidates(options.tenantId);
+  if (sessions.length === 0 && candidates.length === 0) return;
   const engine = await options.credentials.fencedClient(options.tenantId);
   await engine.capabilities();
   await cleanupFencedAdmissions({
@@ -70,6 +176,13 @@ export async function runConfiguredFencedCleanup(options: {
     admissions: options.admissions,
     engine,
     sessions,
+    reportFailure: options.reportFailure,
+  });
+  await reconcileExpiredAdmissions({
+    tenantId: options.tenantId,
+    admissions: options.admissions,
+    engine,
+    candidates,
     reportFailure: options.reportFailure,
   });
 }

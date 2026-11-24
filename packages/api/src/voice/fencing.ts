@@ -40,6 +40,11 @@ const statusSchema = z
     media_close_state: z.enum(['not_requested', 'pending', 'confirmed']),
     media_close_confirmed: z.boolean(),
     media_close_confirmed_at: z.string().datetime({ offset: true }).nullable(),
+    server_close_accepted: z.boolean().optional(),
+    media_room_delete_accepted_at: z.string().datetime({ offset: true }).nullable().optional(),
+    media_room_absent_confirmed_at: z.string().datetime({ offset: true }).nullable().optional(),
+    worker_close_confirmed_at: z.string().datetime({ offset: true }).nullable().optional(),
+    replay_safe_after: z.string().datetime({ offset: true }).optional(),
     expires_at: z.string().datetime({ offset: true }),
   })
   .strict()
@@ -48,7 +53,10 @@ const statusSchema = z
     return (
       value.media_close_confirmed === confirmed &&
       (value.media_close_confirmed_at !== null) === confirmed &&
-      (!confirmed || value.state === 'closed')
+      (!confirmed || value.state === 'closed') &&
+      (value.server_close_accepted === undefined ||
+        (value.server_close_accepted === (value.media_room_delete_accepted_at != null) &&
+          (!value.server_close_accepted || value.state === 'closed')))
     );
   });
 const joinV2Envelope = z
@@ -73,6 +81,11 @@ export type FencedEngineStatus = {
   media_close_state: 'not_requested' | 'pending' | 'confirmed';
   media_close_confirmed: boolean;
   media_close_confirmed_at: string | null;
+  server_close_accepted?: boolean;
+  media_room_delete_accepted_at?: string | null;
+  media_room_absent_confirmed_at?: string | null;
+  worker_close_confirmed_at?: string | null;
+  replay_safe_after?: string;
   expires_at: string;
 };
 export type FencedEngineCapabilities = {
@@ -201,7 +214,8 @@ export function createFencedEngineClient(configuration: EngineConfiguration) {
         value.owner_purpose !== 'close' ||
         value.contract_mode !== '2' ||
         value.state !== 'closed' ||
-        value.media_close_state !== 'confirmed'
+        (value.media_close_state !== 'confirmed' &&
+          !(value.media_close_state === 'pending' && value.server_close_accepted === true))
       )
         throw new Error('VOICE_ENGINE_CLOSE_UNCONFIRMED');
       return value;

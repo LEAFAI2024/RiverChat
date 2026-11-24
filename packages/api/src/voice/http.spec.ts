@@ -188,6 +188,9 @@ function setup(
     ownsCleanupClaim: jest.fn(async () => true),
     getClaimedRequestId: jest.fn(async () => '87654321-4321-4321-8321-abcdefabcdef'),
     markEngineClosedForTenant: jest.fn(async () => undefined),
+    deferAcceptedClose: jest.fn(async () => {
+      closeClaimToken = null;
+    }),
     markClosedForTenant: jest.fn(async () => {
       admissionClosed = true;
       closeClaimToken = null;
@@ -245,6 +248,12 @@ function setup(
       expires_at: '2026-10-09T10:00:00Z',
       expired: false,
       media_close_confirmed: true,
+      server_close_accepted: true,
+      media_room_delete_accepted_at: '2026-10-09T10:00:00Z',
+      replay_safe_after: '2026-10-09T10:01:05Z',
+      media_close_confirmed_at: '2026-10-09T10:02:00Z',
+      media_room_absent_confirmed_at: '2026-10-09T10:02:00Z',
+      worker_close_confirmed_at: '2026-10-09T10:02:00Z',
     })),
   };
   const credentials = {
@@ -1045,6 +1054,29 @@ it('does not finalize or fall back to v1 if fenced user close fails', async () =
   expect(admissions.markClosedForTenant).not.toHaveBeenCalled();
 });
 
+it('ends an accepted call while retaining pending background reconciliation', async () => {
+  const { app, fencedEngine, admissions } = setup(true, undefined, true);
+  fencedEngine.close.mockResolvedValueOnce({
+    voice_session_id: voiceSessionId,
+    request_id: '87654321-4321-4321-8321-abcdefabcdef',
+    state: 'closed',
+    expires_at: '2026-10-09T10:00:00Z',
+    expired: false,
+    media_close_state: 'pending',
+    media_close_confirmed: false,
+    server_close_accepted: true,
+    media_room_delete_accepted_at: '2026-10-09T09:59:00Z',
+  } as never);
+  const response = await request(app)
+    .post(`/voice/admission/${voiceSessionId}/close`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .expect(200);
+  expect(response.body).toMatchObject({ state: 'closed', cleanup_state: 'pending' });
+  expect(admissions.deferAcceptedClose).toHaveBeenCalledTimes(1);
+  expect(admissions.markClosedForTenant).not.toHaveBeenCalled();
+});
+
 it('returns a repeated close only when the Engine confirms the same room was deleted', async () => {
   const { app, engine, fencedEngine } = setup(true, undefined, true);
   await request(app)
@@ -1060,6 +1092,12 @@ it('returns a repeated close only when the Engine confirms the same room was del
     expired: false,
     owner_epoch: 1,
     media_close_confirmed: true,
+    server_close_accepted: true,
+    media_room_delete_accepted_at: '2026-10-09T10:00:00Z',
+    replay_safe_after: '2026-10-09T10:01:05Z',
+    media_close_confirmed_at: '2026-10-09T10:02:00Z',
+    media_room_absent_confirmed_at: '2026-10-09T10:02:00Z',
+    worker_close_confirmed_at: '2026-10-09T10:02:00Z',
   } as never);
   const repeated = await request(app)
     .post(`/voice/admission/${voiceSessionId}/close`)

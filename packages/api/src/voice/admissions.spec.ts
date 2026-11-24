@@ -24,6 +24,69 @@ describe('VoiceAdmissionsStore', () => {
   const pool = new Pool();
   afterAll(async () => pool.end());
 
+  it('durably rotates expired candidates with bounded row locking and the original request ID', async () => {
+    const query = jest.spyOn(pool, 'query').mockResolvedValueOnce({
+      rows: [{ session_id: binding.sessionId, request_id: binding.requestId }],
+      rowCount: 1,
+      command: 'SELECT',
+      oid: 0,
+      fields: [],
+    } as never);
+    const admissions = new VoiceAdmissionsStore(pool);
+    await expect(admissions.listExpiredReconciliationCandidates('tenant-1')).resolves.toEqual([
+      { sessionId: binding.sessionId, requestId: binding.requestId },
+    ]);
+    const sql = String(query.mock.calls[0][0]);
+    expect(sql).toContain('expires_at <= clock_timestamp()');
+    expect(sql).toContain('closed_at IS NULL');
+    expect(sql).toContain('reconciliation_checked_at ASC NULLS FIRST');
+    expect(sql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(sql).toContain('SET reconciliation_checked_at=clock_timestamp()');
+    expect(query.mock.calls[0][1]).toEqual(['tenant-1']);
+    query.mockRestore();
+  });
+
+  it('atomically claims only the same expired request without replacing an active claim', async () => {
+    const query = jest.spyOn(pool, 'query').mockResolvedValueOnce({
+      rows: [],
+      rowCount: 0,
+      command: 'UPDATE',
+      oid: 0,
+      fields: [],
+    } as never);
+    const admissions = new VoiceAdmissionsStore(pool);
+    await expect(
+      admissions.claimExpiredReconciliation('tenant-1', binding.sessionId, binding.requestId),
+    ).resolves.toEqual({ state: 'busy' });
+    const sql = String(query.mock.calls[0][0]);
+    expect(sql).toContain('request_id=$3');
+    expect(sql).toContain('expires_at <= clock_timestamp()');
+    expect(sql).toContain("close_claimed_at < clock_timestamp()-interval '2 minutes'");
+    expect(query.mock.calls[0][1]).toEqual([
+      'tenant-1',
+      binding.sessionId,
+      binding.requestId,
+      expect.any(String),
+    ]);
+    query.mockRestore();
+  });
+
+  it('uses the same stale claim rules for all cleanup paths', async () => {
+    const query = jest
+      .spyOn(pool, 'query')
+      .mockResolvedValue({ rows: [], rowCount: 0, command: 'SELECT', oid: 0, fields: [] } as never);
+    const admissions = new VoiceAdmissionsStore(pool);
+    await admissions.listCleanupDue('tenant-1');
+    await admissions.claimCleanup('tenant-1', binding.sessionId);
+    expect(String(query.mock.calls[0][0])).toContain(
+      "close_claimed_at < clock_timestamp()-interval '2 minutes'",
+    );
+    expect(String(query.mock.calls[1][0])).toContain(
+      "close_claimed_at < clock_timestamp()-interval '2 minutes'",
+    );
+    query.mockRestore();
+  });
+
   it('does not select or claim an admission solely because it expired', async () => {
     const query = jest.spyOn(pool, 'query').mockImplementation(async () => ({
       rows: [],

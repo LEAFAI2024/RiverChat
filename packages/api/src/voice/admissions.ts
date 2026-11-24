@@ -79,6 +79,9 @@ export class VoiceAdmissionsStore {
       'ALTER TABLE leaf_foundation.voice_admissions ADD COLUMN IF NOT EXISTS close_claimed_at timestamptz',
     );
     await this.pool.query(
+      'ALTER TABLE leaf_foundation.voice_admissions ADD COLUMN IF NOT EXISTS reconciliation_checked_at timestamptz',
+    );
+    await this.pool.query(
       'ALTER TABLE leaf_foundation.voice_admissions ADD COLUMN IF NOT EXISTS close_engine_confirmed_at timestamptz',
     );
   }
@@ -369,6 +372,61 @@ export class VoiceAdmissionsStore {
     return result.rows.map((row) => row.session_id);
   }
 
+  /** Rotate expired candidates durably; expiration alone never establishes closure. */
+  async listExpiredReconciliationCandidates(
+    tenantId: string,
+  ): Promise<Array<{ sessionId: string; requestId: string }>> {
+    const result = await this.pool.query<{ session_id: string; request_id: string }>(
+      `WITH due AS (
+         SELECT tenant_id,session_id FROM leaf_foundation.voice_admissions
+         WHERE tenant_id=$1 AND closed_at IS NULL AND expires_at <= clock_timestamp()
+           AND cleanup_pending_at IS NULL
+           AND (close_claim_token IS NULL OR close_claimed_at < clock_timestamp()-interval '2 minutes')
+         ORDER BY reconciliation_checked_at ASC NULLS FIRST,session_id
+         LIMIT 50 FOR UPDATE SKIP LOCKED
+       )
+       UPDATE leaf_foundation.voice_admissions AS admission
+       SET reconciliation_checked_at=clock_timestamp()
+       FROM due WHERE admission.tenant_id=due.tenant_id AND admission.session_id=due.session_id
+       RETURNING admission.session_id,admission.request_id`,
+      [tenantId],
+    );
+    return result.rows.map((row) => ({ sessionId: row.session_id, requestId: row.request_id }));
+  }
+
+  async claimExpiredReconciliation(
+    tenantId: string,
+    sessionId: string,
+    requestId: string,
+  ): Promise<VoiceCloseClaim> {
+    const token = randomUUID();
+    const result = await this.pool.query(
+      `UPDATE leaf_foundation.voice_admissions
+       SET close_claim_token=$4,close_claimed_at=clock_timestamp()
+       WHERE tenant_id=$1 AND session_id=$2 AND request_id=$3 AND closed_at IS NULL
+         AND expires_at <= clock_timestamp() AND cleanup_pending_at IS NULL
+         AND (close_claim_token IS NULL OR close_claimed_at < clock_timestamp()-interval '2 minutes')
+       RETURNING session_id`,
+      [tenantId, sessionId, requestId, token],
+    );
+    return result.rowCount === 1 ? { state: 'claimed', token } : { state: 'busy' };
+  }
+
+  async releaseExpiredReconciliationClaim(
+    tenantId: string,
+    sessionId: string,
+    token: string,
+  ): Promise<void> {
+    const result = await this.pool.query(
+      `UPDATE leaf_foundation.voice_admissions
+       SET close_claim_token=NULL,close_claimed_at=NULL
+       WHERE tenant_id=$1 AND session_id=$2 AND close_claim_token=$3
+         AND closed_at IS NULL AND close_engine_confirmed_at IS NULL`,
+      [tenantId, sessionId, token],
+    );
+    if (result.rowCount !== 1) throw new Error('VOICE_CLEANUP_CLAIM_LOST');
+  }
+
   async claimCleanup(tenantId: string, sessionId: string): Promise<VoiceCloseClaim> {
     const token = randomUUID();
     const result = await this.pool.query(
@@ -391,6 +449,18 @@ export class VoiceAdmissionsStore {
       [tenantId, sessionId, token],
     );
     return result.rowCount === 1;
+  }
+
+  async deferAcceptedClose(tenantId: string, sessionId: string, token: string): Promise<void> {
+    const result = await this.pool.query(
+      `UPDATE leaf_foundation.voice_admissions
+       SET cleanup_pending_at=COALESCE(cleanup_pending_at,clock_timestamp()),
+           close_claim_token=NULL,close_claimed_at=NULL
+       WHERE tenant_id=$1 AND session_id=$2 AND close_claim_token=$3 AND closed_at IS NULL
+       RETURNING session_id`,
+      [tenantId, sessionId, token],
+    );
+    if (result.rowCount !== 1) throw new Error('VOICE_CLEANUP_CLAIM_LOST');
   }
 
   async getClaimedRequestId(tenantId: string, sessionId: string, token: string): Promise<string> {

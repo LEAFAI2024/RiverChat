@@ -15,6 +15,7 @@ const admission = z
     media_ready: z.literal(false),
     join_allowed: z.literal(false),
     context_ref: id,
+    cleanup_state: z.enum(['pending', 'confirmed']).optional(),
   })
   .strict();
 const join = z

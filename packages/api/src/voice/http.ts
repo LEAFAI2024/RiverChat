@@ -17,7 +17,7 @@ import { voiceJournalBatch, createVoiceJournal } from './journal';
 import { FoundationError } from '../leaf/foundation/types';
 import { LEAF_SESSION_COOKIE } from '../leaf/login/http';
 import { getSafeErrorMetadata } from '../utils/errors';
-import { closeFencedClaim } from './fenced-cleanup';
+import { closeFencedClaim, isReplaySafeConfirmation } from './fenced-cleanup';
 import { preserveVoiceInput } from './input';
 import { sessionIdSchema } from './schema';
 
@@ -217,8 +217,18 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
     engine: Awaited<ReturnType<VoiceCredentialsStore['client']>>,
     enterPhase?: (phase: string) => void,
   ): Promise<EngineAdmission> {
-    const toReceipt = (status: FencedEngineStatus): EngineAdmission => {
-      if (status.state !== 'closed' || !status.media_close_confirmed)
+    const toReceipt = (
+      status: FencedEngineStatus,
+    ): EngineAdmission & { cleanup_state: 'pending' | 'confirmed' } => {
+      if (
+        status.state !== 'closed' ||
+        (!isReplaySafeConfirmation(status) &&
+          !(
+            status.media_close_state === 'pending' &&
+            status.server_close_accepted === true &&
+            status.media_room_delete_accepted_at
+          ))
+      )
         throw new FoundationError('VOICE_ADMISSION_CLOSE_STATE_UNCONFIRMED');
       return {
         contract_version: '1',
@@ -229,6 +239,7 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
         expired: status.expired,
         media_ready: false,
         join_allowed: false,
+        cleanup_state: isReplaySafeConfirmation(status) ? 'confirmed' : 'pending',
       };
     };
     enterPhase?.('admission-close-claim');

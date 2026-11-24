@@ -1,9 +1,33 @@
-import { cleanupFencedAdmissions, runConfiguredFencedCleanup } from './fenced-cleanup';
+import {
+  cleanupFencedAdmissions,
+  reconcileExpiredAdmissions,
+  runConfiguredFencedCleanup,
+} from './fenced-cleanup';
 import { createFencedEngineClient } from './fencing';
+
+const safeConfirmation = {
+  state: 'closed',
+  media_close_confirmed: true,
+  server_close_accepted: true,
+  media_room_delete_accepted_at: '2026-11-22T10:00:00Z',
+  expires_at: '2026-11-22T10:00:00Z',
+  replay_safe_after: '2026-11-22T10:01:05Z',
+  media_close_confirmed_at: '2026-11-22T11:00:00Z',
+  media_room_absent_confirmed_at: '2026-11-22T11:00:00Z',
+  worker_close_confirmed_at: '2026-11-22T11:00:00Z',
+};
 
 function setup() {
   const admissions = {
     listCleanupDue: jest.fn(async () => ['session-a']),
+    listExpiredReconciliationCandidates: jest.fn(
+      async (): Promise<Array<{ sessionId: string; requestId: string }>> => [],
+    ),
+    claimExpiredReconciliation: jest.fn(async () => ({
+      state: 'claimed' as const,
+      token: 'claim-a',
+    })),
+    releaseExpiredReconciliationClaim: jest.fn(async () => undefined),
     claimCleanup: jest.fn(async () => ({ state: 'claimed' as const, token: 'claim-a' })),
     ownsCleanupClaim: jest.fn(async () => true),
     getClaimedRequestId: jest.fn(async () => 'request-a'),
@@ -13,7 +37,7 @@ function setup() {
   const engine = {
     status: jest.fn(async () => ({ owner_epoch: 2, media_close_confirmed: false })),
     claim: jest.fn(async () => ({ owner_epoch: 3, media_close_confirmed: false })),
-    close: jest.fn(async () => ({ media_close_confirmed: true })),
+    close: jest.fn(async () => safeConfirmation),
   };
   return { tenantId: 'tenant-a', admissions, engine, reportFailure: jest.fn() };
 }
@@ -24,6 +48,181 @@ it('does not contact credentials or scan admissions when disabled', async () => 
   await runConfiguredFencedCleanup({ ...s, enabled: false, credentials } as never);
   expect(credentials.fencedClient).not.toHaveBeenCalled();
   expect(s.admissions.listCleanupDue).not.toHaveBeenCalled();
+});
+
+it('reconciles only a twice-confirmed exact identity without claiming or closing Engine', async () => {
+  const s = setup();
+  const status = jest.fn(async () => safeConfirmation);
+  await reconcileExpiredAdmissions({
+    ...s,
+    engine: { status },
+    candidates: [{ sessionId: 'session-a', requestId: 'request-a' }],
+  } as never);
+  expect(status.mock.calls).toEqual([
+    ['tenant-a', 'session-a', 'request-a'],
+    ['tenant-a', 'session-a', 'request-a'],
+  ]);
+  expect(status.mock.invocationCallOrder[0]).toBeLessThan(
+    s.admissions.claimExpiredReconciliation.mock.invocationCallOrder[0],
+  );
+  expect(s.admissions.claimExpiredReconciliation.mock.invocationCallOrder[0]).toBeLessThan(
+    status.mock.invocationCallOrder[1],
+  );
+  expect(s.admissions.markEngineClosedForTenant).toHaveBeenCalledWith(
+    'tenant-a',
+    'session-a',
+    'claim-a',
+  );
+  expect(s.admissions.markClosedForTenant).toHaveBeenCalledWith('tenant-a', 'session-a', 'claim-a');
+  expect(s.engine.claim).not.toHaveBeenCalled();
+  expect(s.engine.close).not.toHaveBeenCalled();
+});
+
+it.each([
+  { state: 'closed', media_close_confirmed: true },
+  { ...safeConfirmation, replay_safe_after: '2026-11-22T12:00:00Z' },
+])('does not finalize without replay-safe room and worker evidence', async (status) => {
+  const s = setup();
+  await reconcileExpiredAdmissions({
+    ...s,
+    engine: { status: jest.fn().mockResolvedValue(status) },
+    candidates: [{ sessionId: 'session-a', requestId: 'request-a' }],
+  } as never);
+  expect(s.admissions.claimExpiredReconciliation).not.toHaveBeenCalled();
+  expect(s.admissions.markClosedForTenant).not.toHaveBeenCalled();
+});
+
+it.each([
+  { state: 'prepared', media_close_confirmed: true },
+  { state: 'closed', media_close_confirmed: false },
+])('does not claim when preflight Engine state is $state/$media_close_confirmed', async (state) => {
+  const s = setup();
+  await reconcileExpiredAdmissions({
+    ...s,
+    engine: { status: jest.fn().mockResolvedValue(state) },
+    candidates: [{ sessionId: 'session-a', requestId: 'request-a' }],
+  } as never);
+  expect(s.admissions.claimExpiredReconciliation).not.toHaveBeenCalled();
+  expect(s.admissions.markClosedForTenant).not.toHaveBeenCalled();
+});
+
+it('releases its claim when the second Engine status is unconfirmed', async () => {
+  const s = setup();
+  const status = jest
+    .fn()
+    .mockResolvedValueOnce(safeConfirmation)
+    .mockResolvedValueOnce({ state: 'closed', media_close_confirmed: false });
+  await reconcileExpiredAdmissions({
+    ...s,
+    engine: { status },
+    candidates: [{ sessionId: 'session-a', requestId: 'request-a' }],
+  } as never);
+  expect(s.admissions.releaseExpiredReconciliationClaim).toHaveBeenCalledWith(
+    'tenant-a',
+    'session-a',
+    'claim-a',
+  );
+  expect(s.admissions.markEngineClosedForTenant).not.toHaveBeenCalled();
+});
+
+it('rejects a real v2 status response bound to a different request before claiming', async () => {
+  const s = setup();
+  const sessionId = '11111111-1111-4111-8111-111111111111';
+  const requestId = '22222222-2222-4222-8222-222222222222';
+  const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+    new Response(
+      JSON.stringify({
+        contract_version: '2',
+        voice_session_id: sessionId,
+        request_id: '33333333-3333-4333-8333-333333333333',
+        tenant_ref: 'tenant-a',
+        state: 'closed',
+        expired: true,
+        owner_epoch: 0,
+        owner_claim_id: null,
+        owner_purpose: null,
+        contract_mode: '2',
+        media_close_state: 'confirmed',
+        media_close_confirmed: true,
+        media_close_confirmed_at: '2026-11-22T11:00:00Z',
+        server_close_accepted: true,
+        media_room_delete_accepted_at: '2026-11-22T10:00:00Z',
+        expires_at: '2026-11-22T10:00:00Z',
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ),
+  );
+  try {
+    await reconcileExpiredAdmissions({
+      ...s,
+      candidates: [{ sessionId, requestId }],
+      engine: createFencedEngineClient({
+        baseUrl: 'http://127.0.0.1:3210',
+        serviceKey: 'fixture',
+        timeoutMs: 1000,
+      }),
+    });
+    expect(s.admissions.claimExpiredReconciliation).not.toHaveBeenCalled();
+    expect(s.admissions.markClosedForTenant).not.toHaveBeenCalled();
+    expect(s.reportFailure).toHaveBeenCalledWith('VOICE_RECONCILIATION_UNCONFIRMED');
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it('does not finalize when a claim is busy, lost, or status is unknown', async () => {
+  const s = setup();
+  s.admissions.claimExpiredReconciliation.mockResolvedValueOnce({ state: 'busy' } as never);
+  const status = jest.fn().mockResolvedValue(safeConfirmation);
+  const run = () =>
+    reconcileExpiredAdmissions({
+      ...s,
+      engine: { status },
+      candidates: [{ sessionId: 'session-a', requestId: 'request-a' }],
+    } as never);
+  await run();
+  s.admissions.ownsCleanupClaim.mockResolvedValueOnce(false);
+  await run();
+  status.mockRejectedValueOnce(new Error('unavailable'));
+  await run();
+  expect(s.admissions.markClosedForTenant).not.toHaveBeenCalled();
+  expect(s.engine.claim).not.toHaveBeenCalled();
+  expect(s.engine.close).not.toHaveBeenCalled();
+});
+
+it('advances the bounded scan past an unconfirmed page on the next run', async () => {
+  const s = setup();
+  s.admissions.listCleanupDue.mockResolvedValue([]);
+  s.admissions.listExpiredReconciliationCandidates
+    .mockResolvedValueOnce([{ sessionId: 'a', requestId: 'ra' }])
+    .mockResolvedValueOnce([{ sessionId: 'b', requestId: 'rb' }]);
+  const engine = {
+    ...s.engine,
+    capabilities: jest.fn(),
+    status: jest.fn().mockResolvedValue({ state: 'prepared', media_close_confirmed: false }),
+  };
+  const credentials = { fencedClient: jest.fn().mockResolvedValue(engine) };
+  await runConfiguredFencedCleanup({
+    ...s,
+    tenantId: 'rotation-test',
+    enabled: true,
+    credentials,
+  } as never);
+  await runConfiguredFencedCleanup({
+    ...s,
+    tenantId: 'rotation-test',
+    enabled: true,
+    credentials,
+  } as never);
+  expect(s.admissions.listExpiredReconciliationCandidates).toHaveBeenNthCalledWith(
+    1,
+    'rotation-test',
+  );
+  expect(s.admissions.listExpiredReconciliationCandidates).toHaveBeenNthCalledWith(
+    2,
+    'rotation-test',
+  );
+  expect(engine.status).toHaveBeenCalledWith('rotation-test', 'b', 'rb');
 });
 
 it('does not claim or fall back when v2 capability verification fails', async () => {
@@ -115,6 +314,43 @@ it('retains the claim when the remote room close fails', async () => {
   expect(s.reportFailure).toHaveBeenCalledWith('VOICE_CLEANUP_UNCONFIRMED');
 });
 
+it('defers finalization after an accepted deletion while replay protection is pending', async () => {
+  const s = setup();
+  const deferAcceptedClose = jest.fn(async () => undefined);
+  Object.assign(s.admissions, { deferAcceptedClose });
+  s.engine.close.mockResolvedValueOnce({
+    state: 'closed',
+    media_close_state: 'pending',
+    media_close_confirmed: false,
+    server_close_accepted: true,
+    media_room_delete_accepted_at: '2026-11-22T11:30:00Z',
+  } as never);
+  await cleanupFencedAdmissions(s as never);
+  expect(deferAcceptedClose).toHaveBeenCalledWith('tenant-a', 'session-a', 'claim-a');
+  expect(s.admissions.markEngineClosedForTenant).not.toHaveBeenCalled();
+  expect(s.admissions.markClosedForTenant).not.toHaveBeenCalled();
+});
+
+it('retains pending cleanup when a close response fails after Engine persisted its delete receipt', async () => {
+  const s = setup();
+  const deferAcceptedClose = jest.fn(async () => undefined);
+  Object.assign(s.admissions, { deferAcceptedClose });
+  s.engine.close.mockRejectedValueOnce(new Error('observation timeout'));
+  s.engine.status.mockResolvedValueOnce({ owner_epoch: 2, media_close_confirmed: false });
+  s.engine.status.mockResolvedValueOnce({
+    owner_epoch: 3,
+    owner_claim_id: 'claim-a',
+    owner_purpose: 'close',
+    state: 'closed',
+    media_close_confirmed: false,
+    server_close_accepted: true,
+    media_room_delete_accepted_at: '2026-11-22T11:30:00Z',
+  } as never);
+  await cleanupFencedAdmissions(s as never);
+  expect(deferAcceptedClose).toHaveBeenCalledWith('tenant-a', 'session-a', 'claim-a');
+  expect(s.admissions.markClosedForTenant).not.toHaveBeenCalled();
+});
+
 it('uses a new local token and current Engine epoch after an uncertain prior claim', async () => {
   const s = setup();
   s.admissions.claimCleanup
@@ -145,7 +381,7 @@ it('uses a new local token and current Engine epoch after an uncertain prior cla
 
 it('uses a confirmed room deletion without making another remote close', async () => {
   const s = setup();
-  s.engine.status.mockResolvedValueOnce({ owner_epoch: 2, media_close_confirmed: true });
+  s.engine.status.mockResolvedValueOnce({ owner_epoch: 2, ...safeConfirmation } as never);
   await cleanupFencedAdmissions(s as never);
   expect(s.engine.claim).not.toHaveBeenCalled();
   expect(s.engine.close).not.toHaveBeenCalled();
@@ -255,7 +491,13 @@ it('finalizes only after the real v2 transport validates a confirmed room receip
         ...base,
         media_close_state: 'confirmed',
         media_close_confirmed: true,
+        server_close_accepted: true,
+        media_room_delete_accepted_at: '2026-11-22T10:00:00Z',
+        expires_at: '2026-11-22T10:00:00Z',
         media_close_confirmed_at: '2026-11-22T11:00:00Z',
+        replay_safe_after: '2026-11-22T10:01:05Z',
+        media_room_absent_confirmed_at: '2026-11-22T11:00:00Z',
+        worker_close_confirmed_at: '2026-11-22T11:00:00Z',
       }),
     );
   const admissions = {
