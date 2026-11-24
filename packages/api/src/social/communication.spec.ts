@@ -64,6 +64,40 @@ it('does not interpret ordinary assistant conversation as a send', async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
+it('preserves a completed tool record and dispatches the following Agent message', async () => {
+  const tool = jest.fn(async () => 'Two requests need follow-up.');
+  const result = await tool();
+  const envelope = JSON.stringify({
+    kind: 'agent_message',
+    recipients: ['Master Agent'],
+    body: result,
+  });
+  const toolPart = {
+    type: 'tool_call',
+    tool_call: { id: 'call-1', name: 'check_updates', output: result },
+  };
+  const response = { content: [toolPart, { type: 'text', text: envelope }] };
+  const send = jest.fn().mockResolvedValue({ serverMsgID: 'server', clientMsgID: 'client' });
+
+  expect(getConversationAgentResponse(response)).toEqual({
+    content: [toolPart, { type: 'text', text: result }],
+  });
+  await expect(
+    dispatchAgentCommunication({
+      response,
+      durable: true,
+      senderAgentId: 'agent_staff',
+      send,
+    }),
+  ).resolves.toBe('sent');
+  expect(tool).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledWith({
+    senderAgentId: 'agent_staff',
+    recipientAgentName: 'Master Agent',
+    text: result,
+  });
+});
+
 it('shows only the natural message body in the conversation while preserving the transport envelope', async () => {
   const rawResponse = {
     text: JSON.stringify({
