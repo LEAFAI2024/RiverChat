@@ -39,10 +39,11 @@ export function buildAgentCommunicationInstructions(
 }
 
 /** Generic compatibility form; live Agent requests use the saved identity context. */
-export const agentCommunicationInstructions = buildAgentCommunicationInstructions('Agent', {
-  role: 'Special Agent',
-  colleagues: [],
-});
+export const agentCommunicationInstructions: string =
+  buildAgentCommunicationInstructions('Agent', {
+    role: 'Special Agent',
+    colleagues: [],
+  });
 
 function resolveAgentCommunicationCommand(
   text: string,
