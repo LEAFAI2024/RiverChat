@@ -71,7 +71,9 @@ jest.mock('~/components/Leaf/WorkOrders', () => ({
 
 function SelectedReferencesProbe() {
   const selection = useWorkSelection();
-  return <output data-testid="selected-references">{JSON.stringify(selection?.references ?? [])}</output>;
+  return (
+    <output data-testid="selected-references">{JSON.stringify(selection?.references ?? [])}</output>
+  );
 }
 
 beforeEach(() => {

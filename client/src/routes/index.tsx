@@ -281,7 +281,11 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'whatsapp',
-                  element: renderLeafFeature(WhatsAppWorkspace, PermissionTypes.LEAF_WHATSAPP, true),
+                  element: renderLeafFeature(
+                    WhatsAppWorkspace,
+                    PermissionTypes.LEAF_WHATSAPP,
+                    true,
+                  ),
                 },
                 {
                   path: 'contacts',

@@ -49,7 +49,7 @@ export default function SearchSourcePreview({
       break;
   }
   return (
-    <div className="bg-surface-dialog text-text-primary border-border-light high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none rounded-theme-surface flex h-full w-full flex-col overflow-hidden border-(length:--theme-dialog-stroke) shadow-2xl">
+    <div className="bg-surface-dialog text-text-primary border-border-light high-contrast:border-border-medium border-(length:--theme-dialog-stroke) flex h-full w-full flex-col overflow-hidden rounded-theme-surface shadow-2xl high-contrast:border high-contrast:border-solid high-contrast:shadow-none">
       <header className="border-border-medium flex shrink-0 items-center justify-between gap-3 border-b p-3 sm:p-4">
         <div className="flex min-w-0 items-center gap-2">
           <Button
@@ -112,7 +112,7 @@ function WhatsAppPreview({ reference }: { reference: WhatsAppChatReference }) {
       {[...messages].reverse().map((message) => (
         <li
           key={message.id}
-          className={`rounded-theme-control max-w-[90%] px-3 py-2 text-sm break-words whitespace-pre-wrap ${message.fromMe ? 'bg-surface-secondary ml-auto' : 'bg-surface-primary'}`}
+          className={`max-w-[90%] whitespace-pre-wrap break-words rounded-theme-control px-3 py-2 text-sm ${message.fromMe ? 'bg-surface-secondary ml-auto' : 'bg-surface-primary'}`}
         >
           {message.text ||
             (message.media
