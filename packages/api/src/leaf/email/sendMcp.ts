@@ -34,6 +34,8 @@ export function parsePrivateEmailSendToolInput(value: unknown): PrivateEmailSend
   return privateEmailSendInputSchema.parse(value);
 }
 export type PrivateEmailSendAssistantPort = {
+  /** Check request identity, Email entitlement, and owned mailbox without resolving a chat. */
+  authorizeDiscovery?: () => Promise<void>;
   /** Must check current USE, READ and send authorization for the request. */
   authorize: () => Promise<void>;
   canUseContext: (projectId: string | null, conversationId: string) => Promise<boolean>;

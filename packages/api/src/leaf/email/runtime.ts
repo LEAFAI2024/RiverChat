@@ -208,6 +208,45 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
         mailbox.emailAddress === emailAddress,
     );
   };
+  const selectAssistantMailbox = async (request: Request, actor: PrivateEmailActor) => {
+    try {
+      return await deps.selectMailbox(request, actor);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'EMAIL_MAILBOX_SELECTION_REQUIRED')
+        throw error;
+      const mailboxes = await listMailboxes({
+        tenantId: actor.tenantId,
+        userId: actor.userId,
+      });
+      const ownedActiveMailboxes = mailboxes.filter(
+        (mailbox) =>
+          mailbox.tenantId === actor.tenantId &&
+          mailbox.ownerUserId === actor.userId &&
+          mailbox.active === true,
+      );
+      if (ownedActiveMailboxes.length !== 1) throw error;
+      return ownedActiveMailboxes[0].id;
+    }
+  };
+  const authorizeSendDiscovery = async (request: Request) => {
+    // Discovery runs before a first-turn conversation has been persisted. Check only
+    // the authenticated Email entitlement and the owner's active mailbox here; the
+    // request-bound sender still performs the full conversation and Project checks.
+    await deps.authorizeResponse(request);
+    const actor = await resolveActor(request);
+    const mailboxId = await selectAssistantMailbox(request, actor);
+    const mailbox = await readDependencies.findMailbox(actor, mailboxId);
+    if (
+      !mailbox ||
+      mailbox.id !== mailboxId ||
+      mailbox.active !== true ||
+      mailbox.tenantId !== actor.tenantId ||
+      mailbox.ownerUserId !== actor.userId ||
+      !Number.isSafeInteger(mailbox.revision) ||
+      mailbox.revision < 1
+    )
+      throw new FoundationError('EMAIL_ACCESS_DENIED');
+  };
   const connect = createPrivateMailboxConnector({
     vault: deps.vault,
     maxPasswordBytes: deps.maxPasswordBytes,
@@ -295,26 +334,6 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
         throw error;
       }
     };
-    const selectAssistantMailbox = async (actor: PrivateEmailActor) => {
-      try {
-        return await deps.selectMailbox(request, actor);
-      } catch (error) {
-        if (!(error instanceof Error) || error.message !== 'EMAIL_MAILBOX_SELECTION_REQUIRED')
-          throw error;
-        const mailboxes = await deps.listMailboxes({
-          tenantId: actor.tenantId,
-          userId: actor.userId,
-        });
-        const ownedActiveMailboxes = mailboxes.filter(
-          (mailbox) =>
-            mailbox.tenantId === actor.tenantId &&
-            mailbox.ownerUserId === actor.userId &&
-            mailbox.active === true,
-        );
-        if (ownedActiveMailboxes.length !== 1) throw error;
-        return ownedActiveMailboxes[0].id;
-      }
-    };
     const ensurePrivateConversation = async (projectId: string | null, conversationId: string) => {
       await awaitPrivateEmailConversationPersistence(request, conversationId);
       const actor = await resolveAiActor(projectId, conversationId);
@@ -347,7 +366,7 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
           }))
         )
           throw new Error('EMAIL_ACCESS_DENIED');
-        return { actor, mailboxId: await selectAssistantMailbox(actor) };
+        return { actor, mailboxId: await selectAssistantMailbox(request, actor) };
       },
       read: async (actor, mailboxId, input) => {
         const denied = { ok: false as const, error: { code: 'EMAIL_ACCESS_DENIED' as const } };
@@ -521,8 +540,15 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
         listReceipts: deps.manualDraftReceipts,
       }),
     }),
-    createSendAssistantPort: (request, readPort, context) =>
-      context ? deps.sendRequest?.(request, readPort, context) : undefined,
+    createSendAssistantPort: (request, readPort, context) => {
+      if (!context) return undefined;
+      const sendPort = deps.sendRequest?.(request, readPort, context);
+      if (!sendPort) return undefined;
+      return {
+        ...sendPort,
+        authorizeDiscovery: () => authorizeSendDiscovery(request),
+      };
+    },
     createDraftAssistantPort: (request, readPort) => {
       const draft = deps.draftRequest;
       if (!draft || !deps.draftBridge) return undefined;

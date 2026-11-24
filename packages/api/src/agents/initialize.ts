@@ -2543,12 +2543,19 @@ export async function initializeAgent(
                 }),
               })
             : undefined;
-        // New conversations may not be persisted at discovery time. The request-bound
-        // capability and dispatch paths recheck authorization before any send.
+        // Discovery checks only the authenticated Email entitlement and owned mailbox.
+        // Conversation ownership, Project access, and send authorization are rechecked
+        // by the request-bound capability and dispatch paths before any send.
         const sendAllowed =
           sendPort &&
+          typeof sendPort.authorizeDiscovery === 'function' &&
           typeof sendPort.authorize === 'function' &&
-          typeof sendPort.send === 'function';
+          typeof sendPort.send === 'function'
+            ? await sendPort.authorizeDiscovery().then(
+                () => true,
+                () => false,
+              )
+            : false;
         const capabilityScope = requireRequestCapabilityScope(res.locals);
         const emailCapabilities = createPrivateEmailCapabilities({
           port: emailPort,

@@ -88,6 +88,25 @@ it('registers an authenticated send tool without accepting caller-owned mailbox 
   }
 });
 
+it('rechecks send authorization at invocation and does not dispatch when authorization is revoked', async () => {
+  const port = {
+    authorize: jest.fn().mockRejectedValue(new Error('send permission revoked')),
+    canUseContext: jest.fn().mockResolvedValue(true),
+    bindCapabilityAuthorization: jest.fn(),
+    send: jest.fn(),
+  };
+  const assistant = createPrivateEmailAssistantSendTool(port, 'project', 'conversation');
+  const result = await assistant.invoke(
+    { type: 'tool_call', id: 'call-1', name: assistant.name, args: input },
+    { configurable: invocation.configurable },
+  );
+  expect(result.status).toBe('error');
+  expect(String(result.content)).toContain('EMAIL_SEND_ACCESS_DENIED');
+  expect(port.authorize).toHaveBeenCalledTimes(1);
+  expect(port.canUseContext).not.toHaveBeenCalled();
+  expect(port.send).not.toHaveBeenCalled();
+});
+
 it('passes server SDK invocation coordinates and preserves an uncertain outcome', async () => {
   const port = {
     authorize: jest.fn().mockResolvedValue(undefined),

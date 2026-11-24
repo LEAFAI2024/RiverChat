@@ -6,6 +6,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import {
   createGuardedPrivateMailboxMethods,
   createMailboxAddressClaimModel,
@@ -27,6 +28,7 @@ import { createPrivateEmailReadRouter } from './http';
 import { createPrivateEmailService } from './service';
 import { FoundationError } from '../foundation/types';
 import { registerPrivateEmailReadTool } from './mcp';
+import { createPrivateEmailAssistantSendTool } from './sendMcp';
 import { LEAF_SESSION_COOKIE } from '../login/http';
 
 describe('private mailbox isolation across the database, HTTP and MCP', () => {
@@ -167,6 +169,19 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
       protectedConversation = true;
       return true;
     });
+    const sendRequestPort = {
+      authorize: jest.fn().mockResolvedValue(undefined),
+      canUseContext: jest.fn().mockResolvedValue(true),
+      bindCapabilityAuthorization: jest.fn(),
+      send: jest.fn().mockResolvedValue({ ok: true, status: 'sent' }),
+    };
+    const sendRequest = jest.fn(() => sendRequestPort);
+    let selectedMailboxId = mailboxId;
+    const findMailbox = jest.fn((actor: { tenantId: string; userId: string }, id: string) =>
+      tenantStorage.run({ tenantId: actor.tenantId, userId: actor.userId }, () =>
+        methods.find(actor, id),
+      ),
+    );
     const draftKey = Buffer.alloc(32, 9);
     const consume = jest.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
     const authorizeDraft = jest.fn().mockResolvedValue(undefined);
@@ -192,6 +207,7 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
         },
       },
       authorizeResponse,
+      sendRequest,
       reportConnectFailure: jest.fn(),
       sourceReferenceKey: Buffer.alloc(32, 18),
       vault,
@@ -224,12 +240,12 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
       }),
       newMailboxId: () => mailboxId,
       createMailbox: (actor, input) => tenantStorage.run(actor, () => methods.create(actor, input)),
-      findMailbox: (actor, id) => tenantStorage.run(actor, () => methods.find(actor, id)),
+      findMailbox,
       listMailboxes: (actor) => tenantStorage.run(actor, () => methods.list(actor)),
       readCredential: (actor, id, revision) =>
         tenantStorage.run(actor, () => methods.readCredential(actor, id, revision)),
       readProvider: provider,
-      selectMailbox: async () => mailboxId,
+      selectMailbox: async () => selectedMailboxId,
       signInBridgeKey: Buffer.alloc(32, 8),
       issueSignInTicket: async () => ({ ticket: `${mailboxId}.${'a'.repeat(43)}` }),
       redeemSignInTicket: async () => null,
@@ -273,11 +289,62 @@ describe('private mailbox isolation across the database, HTTP and MCP', () => {
     expect(runtime.createAssistantPort(req)).toBeUndefined();
     const port = runtime.createAssistantPort(req, async () => true);
     if (!port) throw new Error('Assistant port unavailable');
+    const sendPort = runtime.createSendAssistantPort(req, port, {
+      projectId: 'project',
+      conversationId: 'conversation',
+      response: {},
+      assessContent: async () => ({}),
+    });
+    if (!sendPort?.authorizeDiscovery) throw new Error('Send discovery authorization unavailable');
     let finishPersistence!: () => void;
     const pendingPersistence = new Promise<void>((resolve) => {
       finishPersistence = resolve;
     });
     bindPrivateEmailConversationPersistence(req, 'conversation', pendingPersistence);
+    const findMailboxCalls = findMailbox.mock.calls.length;
+    await expect(sendPort.authorizeDiscovery()).resolves.toBeUndefined();
+    expect(findMailbox).toHaveBeenCalledTimes(findMailboxCalls + 1);
+    expect(isOwnerEmailConversation).not.toHaveBeenCalled();
+    expect(protectConversation).not.toHaveBeenCalled();
+    expect(sendRequestPort.authorize).not.toHaveBeenCalled();
+    const sendAssistant = createPrivateEmailAssistantSendTool(sendPort, 'project', 'conversation');
+    sendRequestPort.authorize.mockRejectedValueOnce(new Error('send grant revoked'));
+    const revokedSend = await sendAssistant.invoke(
+      {
+        type: 'tool_call',
+        id: 'call-1',
+        name: sendAssistant.name,
+        args: {
+          action: 'send',
+          to: ['recipient@example.test'],
+          cc: [],
+          bcc: [],
+          subject: 'Synthetic message',
+          text: 'Test only',
+          attachments: [],
+        },
+      },
+      {
+        configurable: {
+          [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: JSON.stringify(['response', 5]),
+        },
+      },
+    );
+    expect(String(revokedSend.content)).toContain('EMAIL_SEND_ACCESS_DENIED');
+    expect(sendRequestPort.authorize).toHaveBeenCalledTimes(1);
+    expect(sendRequestPort.send).not.toHaveBeenCalled();
+    authorizeResponse.mockRejectedValueOnce(new FoundationError('LEAF_FEATURE_DENIED'));
+    await expect(sendPort.authorizeDiscovery()).rejects.toMatchObject({
+      code: 'LEAF_FEATURE_DENIED',
+    });
+    expect(findMailbox).toHaveBeenCalledTimes(findMailboxCalls + 1);
+    selectedMailboxId = 'f'.repeat(24);
+    await expect(sendPort.authorizeDiscovery()).rejects.toThrow('EMAIL_ACCESS_DENIED');
+    selectedMailboxId = mailboxId;
+    const currentMailbox = await findMailbox(owner, mailboxId);
+    if (!currentMailbox) throw new Error('Synthetic owner mailbox unavailable');
+    findMailbox.mockResolvedValueOnce({ ...currentMailbox, revision: 0 });
+    await expect(sendPort.authorizeDiscovery()).rejects.toThrow('EMAIL_ACCESS_DENIED');
     const pendingAdmission = port.canUseContext('project', 'conversation');
     await Promise.resolve();
     expect(isOwnerEmailConversation).not.toHaveBeenCalled();

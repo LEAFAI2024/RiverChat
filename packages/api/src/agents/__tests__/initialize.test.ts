@@ -315,9 +315,10 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
     [true, true, false, true, true],
     [true, true, true, false, false],
     [true, true, false, true, false],
+    [true, false, true, false, true, true],
   ])(
-    'registers private Email draft when CREATE (%s) or UPDATE (%s) is allowed',
-    async (createAllowed, updateAllowed, withFolder, deferred, protectedTurn) => {
+    'registers private Email draft when CREATE (%s) or UPDATE (%s) is allowed (folder=%s, deferred=%s, protectedTurn=%s, newConversation=%s)',
+    async (createAllowed, updateAllowed, withFolder, deferred, protectedTurn, newConversation) => {
       const selectedProjectId = withFolder ? 'project-1' : null;
       const { agent, req, res, loadTools, db } = createMocks();
       if (deferred) {
@@ -334,6 +335,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         role: 'EMAIL_USER',
       } as ServerRequest['user'];
       req.privateEmailContentRead = protectedTurn;
+      if (newConversation) req.resolvedConversation = null;
       req.chatProjectContext = withFolder
         ? {
             projectId: 'project-1',
@@ -368,6 +370,9 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         write: jest.fn(),
       };
       const sendPort = {
+        authorizeDiscovery: createAllowed
+          ? jest.fn().mockResolvedValue(undefined)
+          : jest.fn().mockRejectedValue(new Error('SEND denied')),
         authorize: createAllowed
           ? jest.fn().mockResolvedValue(undefined)
           : jest.fn().mockRejectedValue(new Error('SEND denied')),
@@ -483,7 +488,8 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         createAllowed || updateAllowed,
       );
       expect(installed.some((item) => item.name === 'leaf_private_email_send')).toBe(createAllowed);
-      expect(sendPort.authorize).toHaveBeenCalled();
+      expect(sendPort.authorizeDiscovery).toHaveBeenCalled();
+      expect(sendPort.authorize).not.toHaveBeenCalled();
       expect(sendFactory).toHaveBeenCalledWith({
         projectId: selectedProjectId,
         conversationId: 'conversation-1',
@@ -491,6 +497,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         assessContent: expect.any(Function),
       });
       expect(draftPort.authorizeCreate).toHaveBeenCalled();
+      expect(port.canUseContext).toHaveBeenCalledTimes(2);
       expect(port.canUseContext).toHaveBeenCalledWith(selectedProjectId, 'conversation-1');
       expect(getRoleByName).toHaveBeenCalledWith('EMAIL_USER');
       expect(res.locals.leafCapabilityResolvers).toBeInstanceOf(Map);
