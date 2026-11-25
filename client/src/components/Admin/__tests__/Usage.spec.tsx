@@ -471,6 +471,8 @@ describe('AdminUsage', () => {
 
   it('shows the eleven agreed task types and per-round cost and token usage', () => {
     const snapshot = createSnapshot();
+    snapshot.breakdowns.sourceBreakdowns[0].moduleCode = 'conversation';
+    snapshot.breakdowns.sourceBreakdowns[0].actionCode = 'conversation_turn';
     snapshot.breakdowns.sourceBreakdowns.push({
       ...snapshot.breakdowns.sourceBreakdowns[0],
       moduleCode: 'unclassified',

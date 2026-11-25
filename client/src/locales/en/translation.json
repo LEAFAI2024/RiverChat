@@ -6011,7 +6011,7 @@
   "com_ui_usage_workloads_title": "Cost by type of work",
   "com_ui_usage_workloads_tab": "By work type",
   "com_ui_usage_workloads_table": "Cost by type of work table",
-  "com_ui_usage_workloads_note": "Estimated AI model cost for the selected period and user, not a provider invoice. Browser MCP control is counted as Browser; file storage is free, while AI work on files is counted under Files & documents. One task round groups its model and MCP calls from the first request through the displayed result. A round that uses several work types stays under Not categorized yet instead of being split. Older Agent records may appear as Conversation because their MCP target was not recorded. Average cost and tokens vary by task.",
+  "com_ui_usage_workloads_note": "Estimated AI model cost for the selected period and user, not a provider invoice. Browser MCP control is counted as Browser; file storage is free, while AI work on files is counted under Files & documents. One task round groups its model and MCP calls from the first request through the displayed result. A round that uses several work types stays under Not categorized yet instead of being split. Older Agent costs without a saved work type stay under Not categorized yet. Average cost and tokens vary by task.",
   "com_ui_usage_workload_chart_title": "Where the cost went",
   "com_ui_usage_workload_chart_note": "Bars compare the cost we could price. Any requests without a price are listed separately below.",
   "com_ui_usage_workloads_pending_note": "Some saved costs do not include enough information to tell which kind of work they belonged to. They are kept separate so we do not guess.",

@@ -1074,6 +1074,9 @@ export function resolveTurnModelUsageSource(
     return attribution.workloadSource;
   }
   if (attribution?.browserToolResultReceived !== true) {
+    if (fallback.moduleCode === 'agent' && fallback.actionCode === 'general') {
+      return { moduleCode: 'conversation', actionCode: 'conversation_turn' };
+    }
     return fallback;
   }
   if (fallback.moduleCode === 'filex' && fallback.actionCode === 'filex_related_turn') {

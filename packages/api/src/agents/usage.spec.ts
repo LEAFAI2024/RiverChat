@@ -1988,7 +1988,7 @@ describe('Browser-related turn usage attribution', () => {
     ]);
   });
 
-  it('keeps an unexecuted or merely proposed Browser tool under agent/general', async () => {
+  it('records a plain chat turn as conversation when no server-side tool ran', async () => {
     const attribution = createModelUsageAttributionState();
     const source = resolveTurnModelUsageSource(
       { moduleCode: 'agent', actionCode: 'general' },
@@ -1996,11 +1996,11 @@ describe('Browser-related turn usage attribution', () => {
     );
 
     await expect(recordPrimaryUsage(source)).resolves.toEqual([
-      { moduleCode: 'agent', actionCode: 'general' },
+      { moduleCode: 'conversation', actionCode: 'conversation_turn' },
     ]);
   });
 
-  it('keeps non-Browser tool turns under agent/general', async () => {
+  it('labels turns without an observed Browser result as conversation', async () => {
     const attribution = createModelUsageAttributionState();
     const source = resolveTurnModelUsageSource(
       { moduleCode: 'agent', actionCode: 'general' },
@@ -2008,7 +2008,7 @@ describe('Browser-related turn usage attribution', () => {
     );
 
     await expect(recordPrimaryUsage(source)).resolves.toEqual([
-      { moduleCode: 'agent', actionCode: 'general' },
+      { moduleCode: 'conversation', actionCode: 'conversation_turn' },
     ]);
   });
 
@@ -2073,7 +2073,7 @@ describe('Browser-related turn usage attribution', () => {
 
     expect(
       resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, unrecognized),
-    ).toEqual({ moduleCode: 'agent', actionCode: 'general' });
+    ).toEqual({ moduleCode: 'conversation', actionCode: 'conversation_turn' });
     expect(
       resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, filex),
     ).toEqual({ moduleCode: 'filex', actionCode: 'filex_related_turn' });
@@ -2092,7 +2092,7 @@ describe('Browser-related turn usage attribution', () => {
     ).toEqual({ moduleCode: 'unclassified', actionCode: 'unclassified' });
   });
 
-  it('keeps agent/general when the Browser transport fails before returning a result', async () => {
+  it('does not mark Browser when its transport fails before returning a result', async () => {
     const attribution = createModelUsageAttributionState();
     await expect(
       invokeWithModelUsageSource(
@@ -2106,7 +2106,7 @@ describe('Browser-related turn usage attribution', () => {
 
     expect(
       resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
-    ).toEqual({ moduleCode: 'agent', actionCode: 'general' });
+    ).toEqual({ moduleCode: 'conversation', actionCode: 'conversation_turn' });
   });
 
   it('isolates Browser result markers between concurrent primary turns', async () => {
@@ -2142,7 +2142,7 @@ describe('Browser-related turn usage attribution', () => {
     ).toEqual({ moduleCode: 'browser', actionCode: 'browser_related_turn' });
     expect(
       resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, otherAttribution),
-    ).toEqual({ moduleCode: 'agent', actionCode: 'general' });
+    ).toEqual({ moduleCode: 'conversation', actionCode: 'conversation_turn' });
   });
 
   it('labels all primary model calls in a mixed turn as a whole-turn Browser estimate', async () => {
@@ -2202,7 +2202,7 @@ describe('Browser-related turn usage attribution', () => {
 
     expect(
       resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
-    ).toEqual({ moduleCode: 'agent', actionCode: 'general' });
+    ).toEqual({ moduleCode: 'conversation', actionCode: 'conversation_turn' });
   });
 });
 
