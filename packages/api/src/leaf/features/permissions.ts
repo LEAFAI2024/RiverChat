@@ -17,7 +17,7 @@ const actionPermissions = {
   UPDATE: Permissions.UPDATE,
   DELETE: Permissions.DELETE,
 } as const;
-export type LeafFeatureAction = keyof typeof actionPermissions;
+export type LeafFeatureAction = 'READ' | 'CREATE' | 'UPDATE' | 'DELETE';
 export interface LeafFeatureRequirement {
   feature: LeafFeature;
   actions: LeafFeatureAction[];

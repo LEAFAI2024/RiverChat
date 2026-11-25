@@ -39,7 +39,7 @@ const checkResultSchema = <ReasonCode extends readonly [string, ...string[]]>(
     z.object({ result: z.literal('unavailable'), reasonCode: z.enum(reasonCodes) }).strict(),
   ]);
 
-export const browserAccessDiagnosticsSchema = z
+export const browserAccessDiagnosticsSchema: z.ZodType<BrowserAccessDiagnostics> = z
   .object({
     platformUserId: z.string().min(1).max(256),
     groupId: z.string().min(1).max(256),
