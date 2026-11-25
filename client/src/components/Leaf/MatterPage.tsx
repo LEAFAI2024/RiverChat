@@ -1,20 +1,12 @@
 import { useState } from 'react';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Button } from '@librechat/client';
-import {
-  createMatter,
-  getMatterDetail,
-  getMatterList,
-  PermissionTypes,
-  Permissions,
-  QueryKeys,
-} from 'librechat-data-provider';
+import { getMatterDetail, getMatterList, QueryKeys } from 'librechat-data-provider';
 import type { MatterSelection } from 'librechat-data-provider';
 import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/session';
 import { currentContext } from '~/data-provider/Leaf/context';
 import { useAuthContext, useLocalize } from '~/hooks';
-import useHasAccess from '~/hooks/Roles/useHasAccess';
 import MatterWorkspace from './Matter';
 import type { MatterLoad, MatterListItem } from './Matter';
 
@@ -92,11 +84,6 @@ function MatterPageScope({
   scopeDisplay: string;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const queryClient = useQueryClient();
-  const canCreate = useHasAccess({
-    permissionType: PermissionTypes.LEAF_MATTER,
-    permission: Permissions.CREATE,
-  });
   const session = captureLeafSession(accountId);
   const queryKey = [QueryKeys.leafMatters, accountId, session.generation, selection.mode, scopeId];
   const list = useInfiniteQuery(
@@ -119,21 +106,6 @@ function MatterPageScope({
     },
     { enabled: !!selectedId, retry: false, cacheTime: 0 },
   );
-  const mutation = useMutation({
-    mutationFn: async ({
-      input,
-      requestId,
-    }: {
-      input: Parameters<typeof createMatter>[1];
-      requestId: string;
-    }) => {
-      if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
-      const result = await createMatter(selection, input, requestId);
-      if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
-      return result;
-    },
-    onSuccess: () => void queryClient.invalidateQueries(queryKey),
-  });
   let listState: MatterLoad<MatterListItem[]> = { status: 'loading' };
   if (list.isError) listState = { status: 'error', retry: () => void list.refetch() };
   else if (list.data && !list.isFetching) {
@@ -174,13 +146,6 @@ function MatterPageScope({
       selectMatter={setSelectedId}
       loadMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined}
       loadingMore={list.isFetchingNextPage}
-      createMatter={
-        canCreate
-          ? async (_scopeId, input, requestId) => {
-              await mutation.mutateAsync({ input, requestId });
-            }
-          : undefined
-      }
       openEvidence={() => {}}
     />
   );

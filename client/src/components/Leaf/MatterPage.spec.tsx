@@ -70,6 +70,7 @@ it('loads the active Project without another selector and reloads after Project 
   await screen.findByText('Matter 766');
   expect(screen.getByText('Project 766')).toBeInTheDocument();
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'com_ui_matter_create' })).not.toBeInTheDocument();
   mockActiveGroup = '767';
   view.rerender(
     <QueryClientProvider client={client}>
