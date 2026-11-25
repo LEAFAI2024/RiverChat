@@ -17,7 +17,7 @@ const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const leaf = require('~/server/services/leaf');
 
 const filexDependencies = {
-  getConfig: (req) => leaf.getFilexConfigForRequest(req),
+  getConfig: (req, principal) => leaf.getFilexConfigForRequest(req, principal),
   resolvePrincipal: leaf.resolveFilexPrincipal,
   authorizeFilexRole: leaf.authorizeFilexRole,
   isFilexProjectEnabled: leaf.isFilexProjectEnabled,

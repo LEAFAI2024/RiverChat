@@ -489,6 +489,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     projectId: string,
   ) => Promise<Array<{ userId: string; name: string; email: string }>>;
   resolveFilexPrincipal: (req: Request) => Promise<FilexPrincipal>;
+  getFilexConfigForRequest: FilexDependencies['getConfig'];
   authorizeFilexRole: (req: Request, tenantId: string, riverUserId: string) => Promise<boolean>;
   isFilexProjectEnabled: (
     tenantId: string,

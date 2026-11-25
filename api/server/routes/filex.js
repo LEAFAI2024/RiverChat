@@ -15,7 +15,7 @@ const db = require('~/models');
 const router = express.Router();
 const dependencies = {
   resolvePrincipal: leaf.resolveFilexPrincipal,
-  getConfig: (req) => leaf.getFilexConfigForRequest(req),
+  getConfig: (req, principal) => leaf.getFilexConfigForRequest(req, principal),
   authorizeFilexRole: leaf.authorizeFilexRole,
   isFilexProjectEnabled: leaf.isFilexProjectEnabled,
   isProjectMember: leaf.isFilexProjectMember,

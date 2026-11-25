@@ -146,6 +146,11 @@ it.each([
 it('uses the authenticated tenant/group binding and returns only relative paths', async () => {
   const t = setup();
   await t.handlers.listEntries(t.req, t.res);
+  expect(t.deps.getConfig).toHaveBeenCalledWith(t.req, {
+    tenantId: 'tenant-a',
+    riverUserId: 'actor',
+    email: 'actor@leaf.com.my',
+  });
   expect(t.status).toHaveBeenCalledWith(200);
   expect(t.json).toHaveBeenCalledWith(
     expect.objectContaining({

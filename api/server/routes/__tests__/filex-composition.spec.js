@@ -90,7 +90,7 @@ it('loads FileX configuration from the authenticated project request for native 
 
   const getConfig = mockCreateFilexNativeHandlers.mock.calls[0][0].getConfig;
   await expect(getConfig(request)).resolves.toBe(config);
-  expect(mockGetFilexConfigForRequest).toHaveBeenCalledWith(request);
+  expect(mockGetFilexConfigForRequest).toHaveBeenCalledWith(request, undefined);
 });
 
 it('loads FileX configuration from the authenticated project request for Office routes', async () => {
@@ -101,7 +101,7 @@ it('loads FileX configuration from the authenticated project request for Office 
 
   const getConfig = mockCreateFilexAccess.mock.calls[0][0].getConfig;
   await expect(getConfig(request)).resolves.toBe(config);
-  expect(mockGetFilexConfigForRequest).toHaveBeenCalledWith(request);
+  expect(mockGetFilexConfigForRequest).toHaveBeenCalledWith(request, undefined);
 });
 
 it('routes the native FileX plugin action list through the project-scoped handler', () => {
