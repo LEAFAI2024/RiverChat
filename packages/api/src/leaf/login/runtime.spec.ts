@@ -627,8 +627,7 @@ async function createWorkRuntimeFixture(
     checkBan: (_request, _response, next) => next(),
     getNativeUserId: (request) => {
       const authenticatedId = request.user as
-        | (NonNullable<Request['user']> & { id?: unknown; idOnTheSource?: unknown })
-        | undefined;
+        (NonNullable<Request['user']> & { id?: unknown; idOnTheSource?: unknown }) | undefined;
       const id = options.hubDiscovery ? authenticatedId?.id : authenticatedId?.idOnTheSource;
       if (typeof id !== 'string' || id.length === 0)
         throw new Error('AUTHENTICATED_NATIVE_ID_REQUIRED');
@@ -1085,14 +1084,12 @@ describe('governed WhatsApp fresh role authorization', () => {
       const listRun = jest.spyOn(WhatsAppActionOutbox.prototype, 'listRun').mockResolvedValue([]);
       const enqueue = jest.spyOn(WhatsAppActionOutbox.prototype, 'enqueue');
       const sender = jest.spyOn(WhatsAppManualSend.prototype, 'send');
-      const findNativeUser = jest.fn(
-        async (id: string): Promise<NativeLeafUser> => ({
-          _id: { toString: () => id },
-          provider: 'leaf',
-          idOnTheSource: id,
-          role: 'USER',
-        }),
-      );
+      const findNativeUser = jest.fn(async (id: string): Promise<NativeLeafUser> => ({
+        _id: { toString: () => id },
+        provider: 'leaf',
+        idOnTheSource: id,
+        role: 'USER',
+      }));
       const dependencies: ActionGovernanceDependencies = {
         store: {
           appendActionLogEvent: unexpected,
@@ -1437,6 +1434,85 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
       listBrowserSettings.mockRestore();
       setBrowserEnabled.mockRestore();
       recordAdminAuditEvent.mockRestore();
+    }
+  });
+
+  it('serves only enabled and currently authorized Projects to authenticated login setup', async () => {
+    const tenantId = 'runtime-test-tenant';
+    const riverUserId = 'authenticated-river-user-42';
+    const leafUserId = '00061';
+    const enabledGroupId = '901';
+    const deniedGroupId = '902';
+    const listRiverchatSettings = jest
+      .spyOn(ProjectServicesStore.prototype, 'listRiverchatSettings')
+      .mockResolvedValue([
+        {
+          groupId: enabledGroupId,
+          serviceKey: 'riverchat',
+          enabled: true,
+          updatedByUserId: 'registry-admin',
+          updatedAt: '2026-11-25T00:00:00.000Z',
+        },
+        {
+          groupId: deniedGroupId,
+          serviceKey: 'riverchat',
+          enabled: true,
+          updatedByUserId: 'registry-admin',
+          updatedAt: '2026-11-25T00:00:00.000Z',
+        },
+        {
+          groupId: '903',
+          serviceKey: 'riverchat',
+          enabled: false,
+          updatedByUserId: 'registry-admin',
+          updatedAt: '2026-11-25T00:00:00.000Z',
+        },
+      ]);
+    const listProjectNames = jest
+      .spyOn(LeafProjectDirectoryStore.prototype, 'listProjects')
+      .mockResolvedValue([
+        { groupId: enabledGroupId, name: 'Enabled and authorized' },
+        { groupId: deniedGroupId, name: 'Enabled but denied' },
+      ]);
+    const verifyProjectAccess = jest
+      .spyOn(LeafFoundation.prototype, 'verifyDirectoryProjectAccess')
+      .mockImplementation(async (input) => input.groupId === enabledGroupId);
+    let fixture: WorkRuntimeFixture | undefined;
+
+    try {
+      fixture = await createWorkRuntimeFixture(() => false, { skipWorkContext: true });
+      const app = express();
+      app.use(cookieParser());
+      app.use((req, _res, next) => {
+        req.user = fixture!.request.user;
+        next();
+      });
+      app.use('/api/auth/leaf', fixture.runtime.router);
+      const response = await supertest(app)
+        .get('/api/auth/leaf/projects/available')
+        .set('Cookie', `${LEAF_SESSION_COOKIE}=${'b'.repeat(64)}`)
+        .expect(200);
+      expect(response.body).toEqual({
+        projects: [{ groupId: enabledGroupId, name: 'Enabled and authorized' }],
+      });
+      expect(listRiverchatSettings).toHaveBeenCalledWith(tenantId);
+      expect(listProjectNames).toHaveBeenCalledWith(tenantId);
+      expect(verifyProjectAccess).toHaveBeenCalledTimes(2);
+      expect(verifyProjectAccess).toHaveBeenCalledWith({
+        tenantId,
+        riverUserId,
+        leafUserId,
+        groupId: enabledGroupId,
+        requireIdentity: true,
+      });
+      expect(verifyProjectAccess).not.toHaveBeenCalledWith(
+        expect.objectContaining({ groupId: '903' }),
+      );
+    } finally {
+      listRiverchatSettings.mockRestore();
+      listProjectNames.mockRestore();
+      verifyProjectAccess.mockRestore();
+      await fixture?.dispose();
     }
   });
 

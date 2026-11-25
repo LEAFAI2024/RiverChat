@@ -1,18 +1,18 @@
-import express from 'express';
 import { Pool } from 'pg';
+import express from 'express';
 import cookieParser from 'cookie-parser';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
+import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
+import { LeafConversationStore } from './conversations';
 import { LeafFoundation } from '../foundation/service';
 import { accessFixture } from '../foundation/fixtures';
 import { LeafLoginClient } from './client';
 import { LeafLoginBridge } from './bridge';
 import { LeafDraftStore } from './drafts';
-import { LeafConversationStore } from './conversations';
-import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
-import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
 
 const testDatabaseURL = getIsolatedPostgresTestDatabaseURL(process.env.LEAF_TEST_DATABASE_URL);
 const integration = testDatabaseURL ? describe : describe.skip;
@@ -123,6 +123,10 @@ integration(
             next();
           },
           getNativeUserId: () => nativeId,
+          listAvailableProjects: async () => [
+            { groupId: '1', name: 'One' },
+            { groupId: '2', name: 'Two' },
+          ],
           issueNativeSession: async (_req, res, id) => {
             if (nativeFailure) {
               res.status(500).json({ error: 'NATIVE_TEST_FAILURE' });
@@ -201,7 +205,9 @@ integration(
       expect(
         (await call('/room', { type: 'single', groupIds: ['1'], userId: 'other' })).status,
       ).toBe(400);
-      expect((await call('/room', { type: 'single', groupIds: ['outside'] })).status).toBe(400);
+      const unavailableProject = await call('/room', { type: 'single', groupIds: ['outside'] });
+      expect(unavailableProject.status).toBe(403);
+      expect((await unavailableProject.json()).error_code).toBe('PROJECT_NOT_AVAILABLE');
     });
     it('persists and restores an idempotent account draft through the HTTP route', async () => {
       const input = {

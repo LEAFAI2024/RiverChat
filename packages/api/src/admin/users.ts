@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { Types } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { PrincipalType, SystemRoles } from 'librechat-data-provider';
@@ -13,15 +14,14 @@ import type {
 import type { TCheckpointerConfig } from 'librechat-data-provider';
 import type { FilterQuery } from 'mongoose';
 import type { Response } from 'express';
-import { z } from 'zod';
 import type { UserGenerationControl } from '~/user/generations';
 import type { UserErasureDeps } from '~/user/erasure';
 import type { ServerRequest } from '~/types/http';
+import type { RecordAuditEntry } from './audit';
 import { stopUserGenerations } from '~/user/generations';
+import { createAdminAuditEmitter } from './audit';
 import { parsePagination } from './pagination';
 import { eraseUserData } from '~/user/erasure';
-import type { RecordAuditEntry } from './audit';
-import { createAdminAuditEmitter } from './audit';
 
 const MAX_SEARCH_LENGTH = 200;
 const profileUpdateSchema = z.object({ name: z.string().trim().min(1).max(120) }).strict();
@@ -304,7 +304,7 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         await emitAudit(req, {
           action: 'user.profile_updated',
           target: { type: 'user', id, name: user.name || id },
-          metadata: { changedFields: ['name'] },
+          metadata: { changedFields: 'name' },
         });
       } catch (error) {
         logger.error('[adminUsers] profile update audit failed after commit:', error);

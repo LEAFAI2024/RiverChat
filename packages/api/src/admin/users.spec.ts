@@ -43,6 +43,7 @@ function createReqRes(
   overrides: {
     params?: Record<string, string>;
     query?: Record<string, string | string[]>;
+    body?: unknown;
     user?: {
       _id?: Types.ObjectId;
       id?: string;
@@ -54,7 +55,7 @@ function createReqRes(
   const req = {
     params: overrides.params ?? {},
     query: overrides.query ?? {},
-    body: {},
+    body: overrides.body ?? {},
     user: overrides.user ?? { _id: new Types.ObjectId(), role: 'admin' },
   } as unknown as ServerRequest;
 
@@ -481,8 +482,8 @@ describe('createAdminUsersHandlers', () => {
       const handlers = createAdminUsersHandlers(deps);
       const { req, res, status, json } = createReqRes({
         params: { id: validUserId },
+        body: { name: ' New Name ' },
       });
-      req.body = { name: ' New Name ' };
 
       await handlers.updateProfile(req, res);
 
@@ -493,7 +494,7 @@ describe('createAdminUsersHandlers', () => {
         expect.objectContaining({
           action: 'user.profile_updated',
           target: { type: 'user', id: validUserId, name: 'New Name' },
-          metadata: { changedFields: ['name'] },
+          metadata: { changedFields: 'name' },
         }),
         { failClosed: true },
       );
@@ -509,12 +510,12 @@ describe('createAdminUsersHandlers', () => {
       const handlers = createAdminUsersHandlers(createDeps({ updateUser }));
       const { req, res, status, json } = createReqRes({
         params: { id: validUserId },
+        body: {
+          name: 'New Name',
+          email: 'attacker@example.com',
+          role: 'ADMIN',
+        },
       });
-      req.body = {
-        name: 'New Name',
-        email: 'attacker@example.com',
-        role: 'ADMIN',
-      };
 
       await handlers.updateProfile(req, res);
 
@@ -532,9 +533,8 @@ describe('createAdminUsersHandlers', () => {
       );
       const { req, res, status, json } = createReqRes({
         params: { id: validUserId },
+        body: { name: 'New Name' },
       });
-      req.body = { name: 'New Name' };
-
       await handlers.updateProfile(req, res);
 
       expect(status).toHaveBeenCalledWith(503);

@@ -23,6 +23,11 @@ import type {
   PersistedLegacyWhatsAppMigrationLedgerSnapshot,
 } from './migration-store';
 import type {
+  ProjectAssistantAssignmentEvent,
+  ProjectAssistantAssignmentStore,
+  ProjectAssistantMember,
+} from '../foundation/projectAssistantAssignments';
+import type {
   CompanyLineAuditInput,
   CreateCompanyLineInput,
   WhatsAppCompanyLineStore,
@@ -33,12 +38,11 @@ import type {
 } from './migration';
 import type { PendingWhatsAppCompanyLine, VerifiedPhoneIdentityEvidence } from './types';
 import type { BrowserAccessDiagnostics } from './access';
+import { ProjectAssistantAssignmentError } from '../foundation/projectAssistantAssignments';
 import { buildLegacyWhatsAppMigrationLedger } from './migration';
 import { verifyWhatsAppCompanyLineIdentity } from './domain';
 import { browserAccessDiagnosticsSchema } from './access';
 import { WhatsAppCompanyLineError } from './types';
-import type { ProjectAssistantAssignmentStore } from '../foundation/projectAssistantAssignments';
-import { ProjectAssistantAssignmentError } from '../foundation/projectAssistantAssignments';
 
 export interface WhatsAppCompanyLineAdminContext {
   readonly tenantId: string;

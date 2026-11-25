@@ -11,7 +11,13 @@ import { checkAccessWithRequestCache } from '../../middleware/access';
 import { FoundationError } from '../foundation/types';
 
 export type LeafFeature = LeafFeaturePermissionType;
-export type LeafFeatureAction = Exclude<keyof TLeafFeaturePermissions, 'USE'>;
+const actionPermissions = {
+  READ: Permissions.READ,
+  CREATE: Permissions.CREATE,
+  UPDATE: Permissions.UPDATE,
+  DELETE: Permissions.DELETE,
+} as const;
+export type LeafFeatureAction = keyof typeof actionPermissions;
 export interface LeafFeatureRequirement {
   feature: LeafFeature;
   actions: LeafFeatureAction[];
@@ -44,12 +50,6 @@ function roleLookupFailure(error: unknown): LeafFeatureError {
 
 const requestRoles = new WeakMap<Request, Map<string, Promise<IRole>>>();
 const authorizers = new WeakMap<Response, LeafFeatureAuthorizer>();
-const actionPermissions = {
-  READ: Permissions.READ,
-  CREATE: Permissions.CREATE,
-  UPDATE: Permissions.UPDATE,
-  DELETE: Permissions.DELETE,
-} as const;
 
 export function createLeafRequestAuth(requireAuth: RequestHandler): RequestHandler {
   const authenticated = new WeakMap<Request, object>();

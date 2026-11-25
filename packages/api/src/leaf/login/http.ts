@@ -90,6 +90,9 @@ function parseAssignment(value: unknown): 'mine' | 'all' {
 }
 
 export interface LeafHttpOptions {
+  listAvailableProjects?: (
+    context: AuthContext,
+  ) => Promise<Array<{ groupId: string; name: string }>>;
   getMasterAgentId?: () => Promise<string | null>;
   conversations: LeafConversationStore;
   drafts: LeafDraftStore;
@@ -191,6 +194,29 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
 
   router.get('/readyz', createLeafReadinessHandler(options.getReadiness ?? (() => 'ready')));
 
+  router.get('/projects/available', options.requireAuth, async (req, res) => {
+    try {
+      if (!options.ready || typeof options.ready.then !== 'function') {
+        res.status(503).json({ error_code: 'PROJECT_ACCESS_UNAVAILABLE' });
+        return;
+      }
+      await options.ready;
+      if (!options.listAvailableProjects) throw new FoundationError('PROJECT_ACCESS_UNAVAILABLE');
+      const owner = await context(req);
+      res.json({ projects: await options.listAvailableProjects(owner) });
+    } catch (error) {
+      const code =
+        error instanceof FoundationError &&
+        ['SESSION_INVALID', 'AUTH_REAUTH_REQUIRED'].includes(error.code)
+          ? error.code
+          : 'PROJECT_ACCESS_UNAVAILABLE';
+      const kind = error instanceof Error ? error.name : typeof error;
+      reportFailureSafely(code);
+      if (code === 'PROJECT_ACCESS_UNAVAILABLE') logDiagnosticSafely(kind);
+      res.status(code === 'PROJECT_ACCESS_UNAVAILABLE' ? 503 : 401).json({ error_code: code });
+    }
+  });
+
   const handleWithReadiness =
     (
       run: (request: Request, response: Response) => Promise<void>,
@@ -237,6 +263,8 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
           if (['SESSION_INVALID', 'AUTH_REAUTH_REQUIRED'].includes(code)) statusCode = 401;
           if (['AUTHORITY_UNAVAILABLE', 'AUTHORITY_ROTATION_RECOVERY_REQUIRED'].includes(code))
             statusCode = 503;
+          if (code === 'PROJECT_ACCESS_UNAVAILABLE') statusCode = 503;
+          if (code === 'PROJECT_NOT_AVAILABLE') statusCode = 403;
           if (code === 'LEAF_AUTHORIZATION_FAILED') statusCode = 403;
           if (req.baseUrl.endsWith('/work/tasks')) {
             if (['PERMISSION_DENIED', 'GROUP_NOT_AUTHORIZED'].includes(code)) statusCode = 403;
@@ -569,7 +597,13 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
     handle(async (req, res) => {
       const input = room.safeParse(req.body);
       if (!input.success) throw new FoundationError('INVALID_SCOPE');
-      res.json(await options.foundation.selectRoom(await context(req), input.data));
+      const owner = await context(req);
+      if (!options.listAvailableProjects) throw new FoundationError('PROJECT_ACCESS_UNAVAILABLE');
+      const available = await options.listAvailableProjects(owner);
+      const availableIds = new Set(available.map((project) => project.groupId));
+      if (input.data.groupIds.some((groupId) => !availableIds.has(groupId)))
+        throw new FoundationError('PROJECT_NOT_AVAILABLE');
+      res.json(await options.foundation.selectRoom(owner, input.data));
     }),
   );
   router.post(
