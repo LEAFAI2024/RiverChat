@@ -1,33 +1,29 @@
 import { useMemo, useRef, useState, useEffect, useCallback } from 'react';
+import { isAxiosError } from 'axios';
 import { Navigate, useNavigate } from 'react-router-dom';
 import type { FormEvent } from 'react';
-import type { LeafGroup } from 'librechat-data-provider';
 import { Button, Spinner } from '@librechat/client';
 import {
   useLeafLifecycle,
   useSelectLeafRoom,
   useOptionalLeafLifecycle,
 } from '~/data-provider/Leaf';
+import { useAvailableRiverChatProjects } from '~/data-provider/Leaf/availableProjects';
 import { currentContext } from '~/data-provider/Leaf/context';
 import { useAuthContext } from '~/hooks/AuthContext';
-import useLocalize from '~/hooks/useLocalize';
+import useLocalize, { type TranslationKeys } from '~/hooks/useLocalize';
 import { sortLeafGroups } from './groupSort';
 import EmailSettings from '~/components/Nav/SettingsTabs/Email/EmailSettings';
 import WhatsAppConnections from '~/components/Nav/Settings/Connections';
 
 type Step = 'workspace' | 'email' | 'whatsapp' | 'review';
 const steps: Step[] = ['workspace', 'email', 'whatsapp', 'review'];
-const emptyGroups: LeafGroup[] = [];
 const stepLabelKeys = {
   workspace: 'com_ui_rc_setup_step_workspace',
   email: 'com_ui_rc_setup_step_email',
   whatsapp: 'com_ui_rc_setup_step_whatsapp',
   review: 'com_ui_rc_setup_step_review',
 } as const;
-
-function isReadyWorkspace(group: LeafGroup): boolean {
-  return !!group.snapshot && (group.state === 'FRESH' || group.state === 'CACHED');
-}
 
 export default function WorkspaceSetup() {
   const { user } = useAuthContext();
@@ -42,9 +38,10 @@ export default function WorkspaceSetup() {
 function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
   const localize = useLocalize();
   const navigate = useNavigate();
-  const { user } = useAuthContext();
-  const { context, refresh } = useLeafLifecycle(accountId);
+  const { user, logout } = useAuthContext();
+  const { context } = useLeafLifecycle(accountId);
   const selectRoom = useSelectLeafRoom(accountId);
+  const projects = useAvailableRiverChatProjects(accountId, !!context.data && !context.locked);
   const [step, setStep] = useState<Step>('workspace');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState('');
@@ -56,22 +53,21 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
   const initialContextHandled = useRef(false);
 
   const room = context.data ? currentContext(context.data).room : null;
-  const groups = context.data ? currentContext(context.data).groups : emptyGroups;
-  const availableGroups = useMemo(
-    () => sortLeafGroups(groups.filter(isReadyWorkspace), (group) => group.name || group.groupId),
-    [groups],
+  const availableProjects = useMemo(
+    () => sortLeafGroups(projects.data ?? [], (project) => project.name.trim() || project.groupId),
+    [projects.data],
   );
   const displayName = useCallback(
-    (group: LeafGroup) => group.name || localize('com_ui_leaf_group_id', { id: group.groupId }),
-    [localize],
+    (project: (typeof availableProjects)[number]) => project.name.trim() || project.groupId,
+    [],
   );
   const filteredGroups = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();
-    if (!query) return availableGroups;
-    return availableGroups.filter((group) =>
-      `${displayName(group)} ${group.groupId}`.toLocaleLowerCase().includes(query),
+    if (!query) return availableProjects;
+    return availableProjects.filter((project) =>
+      `${displayName(project)} ${project.groupId}`.toLocaleLowerCase().includes(query),
     );
-  }, [availableGroups, displayName, search]);
+  }, [availableProjects, displayName, search]);
 
   useEffect(() => {
     if (step === 'review') headingRef.current?.focus();
@@ -118,10 +114,21 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
     }
   };
 
-  const selectedGroup = availableGroups.find((group) => group.groupId === selectedId);
-  const displayError = context.isError || refresh.error || selectionFailed;
-  const reviewWorkspaceName = selectedGroup
-    ? displayName(selectedGroup)
+  const selectedProject = availableProjects.find((project) => project.groupId === selectedId);
+  const sessionRejected = [context.error, projects.error].some(
+    (error) =>
+      isAxiosError<{ error_code?: string }>(error) &&
+      (error.response?.status === 401 ||
+        ['SESSION_INVALID', 'AUTH_REAUTH_REQUIRED'].includes(
+          error.response?.data?.error_code ?? '',
+        )),
+  );
+  let projectsErrorActionLabel: TranslationKeys = 'com_ui_rc_setup_retry';
+  if (sessionRejected) projectsErrorActionLabel = 'com_ui_leaf_reauth_action';
+  else if (projects.isFetching || context.isFetching)
+    projectsErrorActionLabel = 'com_ui_leaf_refreshing';
+  const reviewWorkspaceName = selectedProject
+    ? displayName(selectedProject)
     : localize('com_ui_rc_setup_workspace_saved');
 
   return (
@@ -184,27 +191,41 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                         {localize('com_ui_rc_setup_workspace_description')}
                       </p>
 
-                      {(context.isLoading || context.locked) && (
+                      {(context.isLoading || context.locked || projects.isLoading) && (
                         <div role="status" className="mt-8 flex items-center gap-3">
                           <Spinner />
                           <span>{localize('com_ui_rc_setup_loading')}</span>
                         </div>
                       )}
 
-                      {context.isError && (
+                      {(context.isError || projects.isError) && (
                         <div role="alert" className="mt-8 space-y-4">
-                          <p>{localize('com_ui_rc_setup_load_failed')}</p>
+                          <p>
+                            {localize(
+                              sessionRejected
+                                ? 'com_ui_rc_setup_session_expired'
+                                : 'com_ui_rc_setup_projects_unavailable',
+                            )}
+                          </p>
                           <Button
                             type="button"
                             variant="outline"
-                            onClick={() => void context.refetch()}
+                            disabled={
+                              !sessionRejected &&
+                              (!online || projects.isFetching || context.isFetching)
+                            }
+                            onClick={() => {
+                              if (sessionRejected) void logout('/login');
+                              else if (context.isError) void context.refetch();
+                              else void projects.refetch();
+                            }}
                           >
-                            {localize('com_ui_leaf_retry')}
+                            {localize(projectsErrorActionLabel)}
                           </Button>
                         </div>
                       )}
 
-                      {context.data && availableGroups.length > 0 && (
+                      {projects.data && projects.data.length > 0 && !projects.isError && (
                         <fieldset className="mt-8 space-y-4" disabled={selectRoom.isLoading}>
                           <legend className="mb-2 text-base font-medium">
                             {localize('com_ui_rc_setup_choose_workspace')}
@@ -222,20 +243,22 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                           />
                           <div className="border-border-medium bg-surface-primary max-h-[min(46vh,25rem)] overflow-y-auto rounded-lg border p-2">
                             {filteredGroups.length > 0 ? (
-                              filteredGroups.map((group) => (
+                              filteredGroups.map((project) => (
                                 <label
-                                  key={group.groupId}
+                                  key={project.groupId}
                                   className="hover:bg-surface-hover flex min-h-12 cursor-pointer items-center gap-3 rounded-md px-3 py-2"
                                 >
                                   <input
                                     type="radio"
                                     name="workspace"
-                                    value={group.groupId}
-                                    checked={selectedId === group.groupId}
-                                    onChange={() => setSelectedId(group.groupId)}
+                                    value={project.groupId}
+                                    checked={selectedId === project.groupId}
+                                    onChange={() => setSelectedId(project.groupId)}
                                     className="accent-status-success size-4"
                                   />
-                                  <span className="min-w-0 break-words">{displayName(group)}</span>
+                                  <span className="min-w-0 break-words">
+                                    {displayName(project)}
+                                  </span>
                                 </label>
                               ))
                             ) : (
@@ -250,29 +273,27 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                         </fieldset>
                       )}
 
-                      {context.data && availableGroups.length === 0 && (
+                      {projects.data && projects.data.length === 0 && !projects.isError && (
                         <div
                           role="status"
                           className="border-border-medium bg-surface-primary mt-8 space-y-3 rounded-lg border p-5"
                         >
                           <h3 className="font-semibold">
-                            {localize('com_ui_rc_setup_no_workspace_title')}
+                            {localize('com_ui_rc_setup_no_enabled_projects_title')}
                           </h3>
                           <p className="text-text-secondary text-sm leading-6">
-                            {localize('com_ui_rc_setup_no_workspace_body')}
+                            {localize('com_ui_rc_setup_no_enabled_projects_body')}
                           </p>
                           <Button
                             type="button"
                             variant="outline"
-                            disabled={!online || refresh.isRefreshing}
-                            onClick={() =>
-                              void refresh.refresh('manual').catch(() => {
-                                /* The refresh hook exposes its failure state on this page. */
-                              })
-                            }
+                            disabled={!online || projects.isFetching}
+                            onClick={() => void projects.refetch()}
                           >
                             {localize(
-                              refresh.isRefreshing ? 'com_ui_leaf_refreshing' : 'com_ui_leaf_retry',
+                              projects.isFetching
+                                ? 'com_ui_leaf_refreshing'
+                                : 'com_ui_rc_setup_retry',
                             )}
                           </Button>
                         </div>
@@ -283,7 +304,7 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                           {localize('com_ui_rc_setup_offline')}
                         </p>
                       )}
-                      {displayError && !context.isError && (
+                      {selectionFailed && (
                         <p role="alert" className="mt-5 text-sm">
                           {localize('com_ui_rc_setup_save_failed')}
                         </p>
@@ -292,7 +313,7 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                       <div className="mt-8 flex justify-end">
                         <Button
                           type="submit"
-                          disabled={!selectedGroup || selectRoom.isLoading || !online}
+                          disabled={!selectedProject || selectRoom.isLoading || !online}
                         >
                           {selectRoom.isLoading
                             ? localize('com_ui_rc_setup_saving')

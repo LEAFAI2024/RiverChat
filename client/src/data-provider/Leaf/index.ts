@@ -5,4 +5,5 @@ export * from './requestRoom';
 export * from './work';
 export * from './workorders';
 export * from './provider';
+export * from './availableProjects';
 export * from './privateEmail';
