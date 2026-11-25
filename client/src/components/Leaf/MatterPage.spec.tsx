@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ComponentProps, ReactNode } from 'react';
 import { getMatterList } from 'librechat-data-provider';
@@ -78,4 +78,15 @@ it('loads the active Project without another selector and reloads after Project 
   );
   expect(screen.queryByText('Matter 766')).not.toBeInTheDocument();
   await waitFor(() => expect(screen.getByText('Matter 767')).toBeInTheDocument());
+  get.mockImplementation(async () => ({
+    scope: { type: 'personal' },
+    items: [{ id: 'personal-1', title: 'Personal matter', status: 'open', version: 1 }],
+    nextCursor: null,
+    total: 1,
+    open: 1,
+  }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_matter_personal' }));
+  expect(screen.queryByText('Matter 767')).not.toBeInTheDocument();
+  await screen.findByText('Personal matter');
+  expect(get).toHaveBeenLastCalledWith({ mode: 'personal' }, undefined, expect.any(AbortSignal));
 });

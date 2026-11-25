@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Button } from '@librechat/client';
 import {
   createMatter,
   getMatterDetail,
@@ -17,7 +18,35 @@ import useHasAccess from '~/hooks/Roles/useHasAccess';
 import MatterWorkspace from './Matter';
 import type { MatterLoad, MatterListItem } from './Matter';
 
-export default function MatterPage({ mode = 'project' }: { mode?: 'project' | 'personal' }) {
+export default function MatterPage() {
+  const [mode, setMode] = useState<'project' | 'personal'>('project');
+  const localize = useLocalize();
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex gap-2 px-4 pt-2" aria-label={localize('com_ui_matter_scope')}>
+        <Button
+          type="button"
+          variant={mode === 'project' ? undefined : 'outline'}
+          aria-pressed={mode === 'project'}
+          onClick={() => setMode('project')}
+        >
+          {localize('com_ui_matter_current_project')}
+        </Button>
+        <Button
+          type="button"
+          variant={mode === 'personal' ? undefined : 'outline'}
+          aria-pressed={mode === 'personal'}
+          onClick={() => setMode('personal')}
+        >
+          {localize('com_ui_matter_personal')}
+        </Button>
+      </div>
+      <MatterContextPage mode={mode} />
+    </div>
+  );
+}
+
+function MatterContextPage({ mode }: { mode: 'project' | 'personal' }) {
   const localize = useLocalize();
   const lifecycle = useOptionalLeafLifecycle();
   const { user } = useAuthContext();
