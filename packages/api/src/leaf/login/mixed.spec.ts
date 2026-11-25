@@ -1,17 +1,17 @@
-import { randomUUID } from 'node:crypto';
-import express from 'express';
-import cookieParser from 'cookie-parser';
-import request from 'supertest';
 import { Pool } from 'pg';
+import express from 'express';
+import request from 'supertest';
+import { randomUUID } from 'node:crypto';
+import cookieParser from 'cookie-parser';
+import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
 import { AccessRightClient } from '../foundation/client';
+import { LeafConversationStore } from './conversations';
 import { accessFixture } from '../foundation/fixtures';
 import { LeafFoundation } from '../foundation/service';
 import { LeafLoginClient } from './client';
 import { LeafLoginBridge } from './bridge';
 import { LeafDraftStore } from './drafts';
-import { LeafConversationStore } from './conversations';
 import { createLeafRouter } from './http';
-import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
 
 const compiled: {
   AccessRightClient: typeof AccessRightClient;
@@ -139,6 +139,8 @@ integration(
           next();
         },
         getNativeUserId: () => nativeId,
+        listAvailableProjects: async () =>
+          groups.map((groupId) => ({ groupId, name: `Synthetic ${groupId}` })),
         issueNativeSession: async (_req, res, id) => {
           issued(id);
           res.json({ token: 'synthetic-native-token', user: { id, provider: 'leaf' } });

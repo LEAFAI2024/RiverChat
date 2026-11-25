@@ -72,6 +72,60 @@ test('lists only verified identity mappings for the requested tenant', async () 
   expect(statements[0].sql).toContain('tenant_id=$1 AND verified_at IS NOT NULL');
 });
 
+test('reads one exact verified identity binding without enumerating the tenant directory', async () => {
+  const { registry, statements } = createRegistry();
+
+  await expect(
+    registry.getTenantPlatformIdentityBinding(tenantId, 'river-user-a'),
+  ).resolves.toEqual({
+    riverUserId: 'river-user-a',
+    leafUserId: 'leaf-user-a',
+  });
+
+  expect(statements[0]).toMatchObject({ values: [tenantId, 'river-user-a'] });
+  expect(statements[0].sql).toContain(
+    'tenant_id=$1 AND river_user_id=$2 AND verified_at IS NOT NULL',
+  );
+});
+
+test('returns null when the exact verified identity binding is absent', async () => {
+  const client: WhatsAppCompanyPolicyClient = {
+    async query<Row extends object = object>() {
+      return { rows: [] as Row[], rowCount: 0 };
+    },
+    release: jest.fn(),
+  };
+  const registry = new WhatsAppRegistryStore({ connect: async () => client });
+
+  await expect(
+    registry.getTenantPlatformIdentityBinding(tenantId, 'river-user-missing'),
+  ).resolves.toBe(null);
+  expect(client.release).toHaveBeenCalledTimes(1);
+});
+
+test('rejects multiple exact verified identity rows instead of choosing one', async () => {
+  const client: WhatsAppCompanyPolicyClient = {
+    async query<Row extends object = object>() {
+      return {
+        rows: [
+          { river_user_id: 'river-user-a', leaf_user_id: 'leaf-user-a' },
+          { river_user_id: 'river-user-a', leaf_user_id: 'leaf-user-b' },
+        ] as Row[],
+        rowCount: 2,
+      };
+    },
+    release: jest.fn(),
+  };
+  const registry = new WhatsAppRegistryStore({ connect: async () => client });
+
+  await expect(
+    registry.getTenantPlatformIdentityBinding(tenantId, 'river-user-a'),
+  ).rejects.toMatchObject({
+    code: 'WHATSAPP_REGISTRY_IDENTITY_AMBIGUOUS',
+  });
+  expect(client.release).toHaveBeenCalledTimes(1);
+});
+
 test('rejects an invalid identity mapping instead of returning a partial directory', async () => {
   const statements: Array<{ sql: string; values?: unknown[] }> = [];
   const client: WhatsAppCompanyPolicyClient = {

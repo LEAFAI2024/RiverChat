@@ -115,6 +115,11 @@ integration(
         listFilexSettings: unexpected,
         setFilexEnabled: unexpected,
         setFilexResource: unexpected,
+        listRiverchatSettings: unexpected,
+        setRiverchatEnabled: unexpected,
+        listBrowserSettings: unexpected,
+        isBrowserEnabled: unexpected,
+        setBrowserEnabled: unexpected,
       };
       api.use(
         '/admin/whatsapp-company-lines',
@@ -131,6 +136,7 @@ integration(
           enrollLine: unexpected,
           isEligiblePlatformUser: unexpected,
           listEligiblePlatformUsers: unexpected,
+          diagnoseBrowserAccess: unexpected,
           listProviderAccounts: unexpected,
           persistMigrationSnapshot: unexpected,
           listMigrationLedger: unexpected,

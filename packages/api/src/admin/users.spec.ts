@@ -14,7 +14,12 @@ jest.mock('~/user/erasure', () => ({
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
-  logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
+  logger: {
+    error: jest.fn(),
+    warn: jest.fn(),
+    info: jest.fn(),
+    debug: jest.fn(),
+  },
 }));
 
 const validUserId = new Types.ObjectId().toString();
@@ -38,13 +43,19 @@ function createReqRes(
   overrides: {
     params?: Record<string, string>;
     query?: Record<string, string | string[]>;
-    user?: { _id?: Types.ObjectId; id?: string; role?: string; tenantId?: string };
+    body?: unknown;
+    user?: {
+      _id?: Types.ObjectId;
+      id?: string;
+      role?: string;
+      tenantId?: string;
+    };
   } = {},
 ) {
   const req = {
     params: overrides.params ?? {},
     query: overrides.query ?? {},
-    body: {},
+    body: overrides.body ?? {},
     user: overrides.user ?? { _id: new Types.ObjectId(), role: 'admin' },
   } as unknown as ServerRequest;
 
@@ -59,6 +70,7 @@ function createDeps(overrides: Partial<AdminUsersDeps> = {}): AdminUsersDeps {
   return {
     findUsers: jest.fn().mockResolvedValue([]),
     countUsers: jest.fn().mockResolvedValue(0),
+    updateUser: jest.fn().mockResolvedValue(null),
     beginAgentTriggerUserDeletion: jest.fn().mockResolvedValue('acquired'),
     cancelAgentTriggerUserDeletion: jest.fn().mockResolvedValue(true),
     drainAgentTriggerDeliveriesForUser: jest.fn().mockResolvedValue(undefined),
@@ -66,14 +78,16 @@ function createDeps(overrides: Partial<AdminUsersDeps> = {}): AdminUsersDeps {
     cancelAgentTriggerUserPurge: jest.fn().mockResolvedValue(true),
     purgeAgentTriggerDeliveriesForUser: jest.fn().mockResolvedValue(undefined),
     revokeUserCodeEnvironmentWorkers: jest.fn().mockResolvedValue(0),
-    deleteUserById: jest
-      .fn()
-      .mockResolvedValue({ deletedCount: 1, message: 'User was deleted successfully.' }),
+    deleteUserById: jest.fn().mockResolvedValue({
+      deletedCount: 1,
+      message: 'User was deleted successfully.',
+    }),
     deleteUserCodeEnvironments: jest.fn().mockResolvedValue(0),
     invalidateCodeEnvironmentConfigCache: jest.fn().mockResolvedValue(undefined),
     deleteConfig: jest.fn().mockResolvedValue(null),
     deleteAclEntries: jest.fn().mockResolvedValue(undefined),
     deletePasskeysByUser: jest.fn().mockResolvedValue(0),
+    recordAuditEntry: jest.fn().mockResolvedValue(undefined),
     resolveErasure: jest.fn().mockResolvedValue({ deps: {}, nativeDataScope: { kind: 'absent' } }),
     cancelSubagentTasks: jest.fn().mockResolvedValue(undefined),
     quiesceUserSchedules: jest.fn().mockResolvedValue(true),
@@ -89,11 +103,12 @@ function createDeps(overrides: Partial<AdminUsersDeps> = {}): AdminUsersDeps {
 
 function createDeleteUserDeps(overrides: Partial<AdminUsersDeps> = {}): AdminUsersDeps {
   return createDeps({
-    findUsers: jest
-      .fn()
-      .mockResolvedValue([
-        mockUser({ _id: new Types.ObjectId(validUserId), role: SystemRoles.USER }),
-      ]),
+    findUsers: jest.fn().mockResolvedValue([
+      mockUser({
+        _id: new Types.ObjectId(validUserId),
+        role: SystemRoles.USER,
+      }),
+    ]),
     ...overrides,
   });
 }
@@ -135,7 +150,9 @@ describe('createAdminUsersHandlers', () => {
       const countUsers = jest.fn().mockResolvedValue(0);
       const deps = createDeps({ findUsers, countUsers });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res } = createReqRes({ query: { limit: '10', offset: '20' } });
+      const { req, res } = createReqRes({
+        query: { limit: '10', offset: '20' },
+      });
 
       await handlers.listUsers(req, res);
 
@@ -160,7 +177,9 @@ describe('createAdminUsersHandlers', () => {
     });
 
     it('returns 500 when findUsers throws', async () => {
-      const deps = createDeps({ findUsers: jest.fn().mockRejectedValue(new Error('db down')) });
+      const deps = createDeps({
+        findUsers: jest.fn().mockRejectedValue(new Error('db down')),
+      });
       const handlers = createAdminUsersHandlers(deps);
       const { req, res, status, json } = createReqRes();
 
@@ -187,7 +206,9 @@ describe('createAdminUsersHandlers', () => {
   describe('searchUsers', () => {
     it('returns matching users with total and capped flag', async () => {
       const users = [mockUser({ role: undefined })];
-      const deps = createDeps({ findUsers: jest.fn().mockResolvedValue(users) });
+      const deps = createDeps({
+        findUsers: jest.fn().mockResolvedValue(users),
+      });
       const handlers = createAdminUsersHandlers(deps);
       const { req, res, status, json } = createReqRes({ query: { q: 'test' } });
 
@@ -207,9 +228,13 @@ describe('createAdminUsersHandlers', () => {
 
     it('sets capped to true when results hit the limit', async () => {
       const users = Array.from({ length: 20 }, () => mockUser());
-      const deps = createDeps({ findUsers: jest.fn().mockResolvedValue(users) });
+      const deps = createDeps({
+        findUsers: jest.fn().mockResolvedValue(users),
+      });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, json } = createReqRes({ query: { q: 'test', limit: '20' } });
+      const { req, res, json } = createReqRes({
+        query: { q: 'test', limit: '20' },
+      });
 
       await handlers.searchUsers(req, res);
 
@@ -259,7 +284,9 @@ describe('createAdminUsersHandlers', () => {
       await handlers.searchUsers(req, res);
 
       const filter = findUsers.mock.calls[0][0];
-      expect(filter.$and[0].$or).toContainEqual({ emailTokens: /^test\.user\+1/ });
+      expect(filter.$and[0].$or).toContainEqual({
+        emailTokens: /^test\.user\+1/,
+      });
       /** Documents awaiting the backfill keep the old anchored prefix match. */
       expect(filter.$and[0].$or).toContainEqual({
         nameTokens: { $exists: false },
@@ -271,7 +298,9 @@ describe('createAdminUsersHandlers', () => {
       const findUsers = jest.fn();
       const deps = createDeps({ findUsers });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ query: { q: '\u0301\u0301' } });
+      const { req, res, status, json } = createReqRes({
+        query: { q: '\u0301\u0301' },
+      });
 
       await handlers.searchUsers(req, res);
 
@@ -288,7 +317,9 @@ describe('createAdminUsersHandlers', () => {
       await handlers.searchUsers(req, res);
 
       expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith({ error: 'Query parameter "q" is required' });
+      expect(json).toHaveBeenCalledWith({
+        error: 'Query parameter "q" is required',
+      });
     });
 
     it('returns 400 when query is empty string', async () => {
@@ -299,7 +330,9 @@ describe('createAdminUsersHandlers', () => {
       await handlers.searchUsers(req, res);
 
       expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith({ error: 'Query parameter "q" is required' });
+      expect(json).toHaveBeenCalledWith({
+        error: 'Query parameter "q" is required',
+      });
     });
 
     it('returns 400 when query is whitespace-only', async () => {
@@ -310,7 +343,9 @@ describe('createAdminUsersHandlers', () => {
       await handlers.searchUsers(req, res);
 
       expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith({ error: 'Query parameter "q" is required' });
+      expect(json).toHaveBeenCalledWith({
+        error: 'Query parameter "q" is required',
+      });
     });
 
     it('returns 400 when query is too short', async () => {
@@ -321,13 +356,17 @@ describe('createAdminUsersHandlers', () => {
       await handlers.searchUsers(req, res);
 
       expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith({ error: 'Query must be at least 2 characters' });
+      expect(json).toHaveBeenCalledWith({
+        error: 'Query must be at least 2 characters',
+      });
     });
 
     it('returns 400 when query exceeds max length', async () => {
       const deps = createDeps();
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ query: { q: 'a'.repeat(201) } });
+      const { req, res, status, json } = createReqRes({
+        query: { q: 'a'.repeat(201) },
+      });
 
       await handlers.searchUsers(req, res);
 
@@ -340,12 +379,16 @@ describe('createAdminUsersHandlers', () => {
     it('treats array query param as missing', async () => {
       const deps = createDeps();
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ query: { q: ['foo', 'bar'] } });
+      const { req, res, status, json } = createReqRes({
+        query: { q: ['foo', 'bar'] },
+      });
 
       await handlers.searchUsers(req, res);
 
       expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith({ error: 'Query parameter "q" is required' });
+      expect(json).toHaveBeenCalledWith({
+        error: 'Query parameter "q" is required',
+      });
     });
 
     it('passes limit to findUsers', async () => {
@@ -377,7 +420,9 @@ describe('createAdminUsersHandlers', () => {
     });
 
     it('returns 500 on error', async () => {
-      const deps = createDeps({ findUsers: jest.fn().mockRejectedValue(new Error('db down')) });
+      const deps = createDeps({
+        findUsers: jest.fn().mockRejectedValue(new Error('db down')),
+      });
       const handlers = createAdminUsersHandlers(deps);
       const { req, res, status, json } = createReqRes({ query: { q: 'test' } });
 
@@ -388,20 +433,143 @@ describe('createAdminUsersHandlers', () => {
     });
   });
 
+  describe('getUser and updateProfile', () => {
+    it('loads a user by exact account ID without a name search', async () => {
+      const user = mockUser({ _id: new Types.ObjectId(validUserId) });
+      const findUsers = jest.fn().mockResolvedValue([user]);
+      const deps = createDeps({ findUsers });
+      const handlers = createAdminUsersHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
+
+      await handlers.getUser(req, res);
+
+      expect(findUsers).toHaveBeenCalledWith(
+        { _id: validUserId },
+        '_id name email role username avatar',
+        { limit: 1 },
+      );
+      expect(status).toHaveBeenCalledWith(200);
+      expect(json).toHaveBeenCalledWith({
+        user: {
+          id: validUserId,
+          name: 'Test User',
+          email: 'test@example.com',
+          role: 'USER',
+          username: 'testuser',
+          avatarUrl: 'https://example.com/avatar.png',
+        },
+      });
+    });
+
+    it('updates only the account name and records the changed field', async () => {
+      const existing = mockUser({
+        _id: new Types.ObjectId(validUserId),
+        name: 'Old Name',
+      });
+      const updated = mockUser({
+        _id: new Types.ObjectId(validUserId),
+        name: 'New Name',
+      });
+      const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
+      const updateUser = jest.fn().mockResolvedValue(updated);
+      const deps = createDeps({
+        findUsers: jest.fn().mockResolvedValue([existing]),
+        updateUser,
+        recordAuditEntry,
+      });
+      const handlers = createAdminUsersHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+        body: { name: ' New Name ' },
+      });
+
+      await handlers.updateProfile(req, res);
+
+      expect(updateUser).toHaveBeenCalledWith(validUserId, {
+        name: 'New Name',
+      });
+      expect(recordAuditEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'user.profile_updated',
+          target: { type: 'user', id: validUserId, name: 'New Name' },
+          metadata: { changedFields: 'name' },
+        }),
+        { failClosed: true },
+      );
+      expect(status).toHaveBeenCalledWith(200);
+      expect(json.mock.calls[0][0].user).toMatchObject({
+        id: validUserId,
+        name: 'New Name',
+      });
+    });
+
+    it('rejects email, role, and identity changes instead of forwarding them to storage', async () => {
+      const updateUser = jest.fn();
+      const handlers = createAdminUsersHandlers(createDeps({ updateUser }));
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+        body: {
+          name: 'New Name',
+          email: 'attacker@example.com',
+          role: 'ADMIN',
+        },
+      });
+
+      await handlers.updateProfile(req, res);
+
+      expect(status).toHaveBeenCalledWith(400);
+      expect(json).toHaveBeenCalledWith({
+        error: 'Only a non-empty account name can be updated',
+      });
+      expect(updateUser).not.toHaveBeenCalled();
+    });
+
+    it('requires an audit writer before modifying the account', async () => {
+      const updateUser = jest.fn();
+      const handlers = createAdminUsersHandlers(
+        createDeps({ updateUser, recordAuditEntry: undefined }),
+      );
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+        body: { name: 'New Name' },
+      });
+      await handlers.updateProfile(req, res);
+
+      expect(status).toHaveBeenCalledWith(503);
+      expect(json).toHaveBeenCalledWith({ code: 'USER_AUDIT_UNAVAILABLE' });
+      expect(updateUser).not.toHaveBeenCalled();
+    });
+  });
+
   describe('deleteUser', () => {
     it('deletes user and returns 200', async () => {
       const result: UserDeleteResult = {
         deletedCount: 1,
         message: 'User was deleted successfully.',
       };
-      const deps = createDeleteUserDeps({ deleteUserById: jest.fn().mockResolvedValue(result) });
+      const deps = createDeleteUserDeps({
+        deleteUserById: jest.fn().mockResolvedValue(result),
+      });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
       expect(status).toHaveBeenCalledWith(200);
-      expect(json).toHaveBeenCalledWith({ message: 'User was deleted successfully.' });
+      expect(json).toHaveBeenCalledWith({
+        message: 'User was deleted successfully.',
+      });
+      expect(deps.recordAuditEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'user.deleted',
+          target: expect.objectContaining({ type: 'user', id: validUserId }),
+        }),
+        { failClosed: true },
+      );
       expect(deps.beginAgentTriggerUserDeletion).toHaveBeenCalledWith(
         validUserId,
         expect.any(Date),
@@ -419,14 +587,20 @@ describe('createAdminUsersHandlers', () => {
 
     it('returns fallback message when result.message is empty', async () => {
       const result: UserDeleteResult = { deletedCount: 1, message: '' };
-      const deps = createDeleteUserDeps({ deleteUserById: jest.fn().mockResolvedValue(result) });
+      const deps = createDeleteUserDeps({
+        deleteUserById: jest.fn().mockResolvedValue(result),
+      });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
       expect(status).toHaveBeenCalledWith(200);
-      expect(json).toHaveBeenCalledWith({ message: 'User deleted successfully' });
+      expect(json).toHaveBeenCalledWith({
+        message: 'User deleted successfully',
+      });
     });
 
     it('returns 403 when deleting own account', async () => {
@@ -441,8 +615,48 @@ describe('createAdminUsersHandlers', () => {
       await handlers.deleteUser(req, res);
 
       expect(status).toHaveBeenCalledWith(403);
-      expect(json).toHaveBeenCalledWith({ error: 'Cannot delete your own account' });
+      expect(json).toHaveBeenCalledWith({
+        error: 'Cannot delete your own account',
+      });
       expect(deps.deleteUserById).not.toHaveBeenCalled();
+    });
+
+    it('requires an audit writer before starting account deletion', async () => {
+      const deps = createDeleteUserDeps({ recordAuditEntry: undefined });
+      const handlers = createAdminUsersHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
+
+      await handlers.deleteUser(req, res);
+
+      expect(status).toHaveBeenCalledWith(503);
+      expect(json).toHaveBeenCalledWith({ code: 'USER_AUDIT_UNAVAILABLE' });
+      expect(deps.beginAgentTriggerUserDeletion).not.toHaveBeenCalled();
+      expect(deps.deleteUserById).not.toHaveBeenCalled();
+    });
+
+    it('reports audit failure as post-commit cleanup uncertainty after account deletion', async () => {
+      const recordAuditEntry = jest.fn().mockRejectedValue(new Error('audit unavailable'));
+      const deps = createDeleteUserDeps({ recordAuditEntry });
+      const handlers = createAdminUsersHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
+
+      await handlers.deleteUser(req, res);
+
+      expect(deps.deleteUserById).toHaveBeenCalledWith(validUserId);
+      expect(status).toHaveBeenCalledWith(503);
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 'USER_DELETION_POST_COMMIT_CLEANUP_UNCERTAIN',
+          user: { id: validUserId, state: 'deleted' },
+          reconciliation: expect.objectContaining({
+            unresolvedOperations: ['audit'],
+          }),
+        }),
+      );
     });
 
     it('returns forbidden before cleanup when the target is ADMIN', async () => {
@@ -451,7 +665,9 @@ describe('createAdminUsersHandlers', () => {
         findUsers: jest.fn().mockResolvedValue([mockUser({ role: SystemRoles.ADMIN })]),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: targetId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: targetId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -474,7 +690,9 @@ describe('createAdminUsersHandlers', () => {
         countUsers: jest.fn().mockResolvedValue(3),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: targetId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: targetId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -506,9 +724,13 @@ describe('createAdminUsersHandlers', () => {
         deletedCount: 1,
         message: 'User was deleted successfully.',
       };
-      const deps = createDeleteUserDeps({ deleteUserById: jest.fn().mockResolvedValue(result) });
+      const deps = createDeleteUserDeps({
+        deleteUserById: jest.fn().mockResolvedValue(result),
+      });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -535,7 +757,9 @@ describe('createAdminUsersHandlers', () => {
         }),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -576,7 +800,9 @@ describe('createAdminUsersHandlers', () => {
       jest.mocked(eraseUserData).mockRejectedValueOnce(new Error('storage down'));
       const deps = createDeleteUserDeps();
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -592,7 +818,9 @@ describe('createAdminUsersHandlers', () => {
         resolveErasure: jest.fn().mockRejectedValue(new Error('storage configuration unavailable')),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -613,7 +841,9 @@ describe('createAdminUsersHandlers', () => {
       jest.mocked(eraseUserData).mockRejectedValueOnce(new Error('storage down'));
       const deps = createDeleteUserDeps();
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -644,7 +874,9 @@ describe('createAdminUsersHandlers', () => {
         quiesceUserSchedules: jest.fn().mockResolvedValue(false),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -666,7 +898,9 @@ describe('createAdminUsersHandlers', () => {
         } as unknown as AdminUsersDeps['generationJobs'],
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -689,7 +923,9 @@ describe('createAdminUsersHandlers', () => {
         deleteConfig: jest.fn().mockRejectedValue(new Error('cleanup failed')),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -729,7 +965,9 @@ describe('createAdminUsersHandlers', () => {
           .mockRejectedValue(new Error('schedule restore failed')),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -766,7 +1004,9 @@ describe('createAdminUsersHandlers', () => {
         deleteAclEntries: jest.fn().mockRejectedValue(new Error('ACL cleanup failed')),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -822,7 +1062,9 @@ describe('createAdminUsersHandlers', () => {
         revokeUserCodeEnvironmentWorkers: jest.fn().mockRejectedValue(new Error('mongo down')),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -855,7 +1097,9 @@ describe('createAdminUsersHandlers', () => {
           .mockRejectedValue(new Error('cache invalidation failed')),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -886,7 +1130,9 @@ describe('createAdminUsersHandlers', () => {
         deleteUserById: jest.fn().mockResolvedValue(result),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -903,7 +1149,9 @@ describe('createAdminUsersHandlers', () => {
     it('returns 400 for invalid ObjectId', async () => {
       const deps = createDeps();
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: 'not-valid' } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: 'not-valid' },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -918,7 +1166,9 @@ describe('createAdminUsersHandlers', () => {
         deleteUserById: jest.fn().mockResolvedValue(result),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -934,7 +1184,9 @@ describe('createAdminUsersHandlers', () => {
         deleteUserById: jest.fn().mockRejectedValue(new Error('db crash')),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -958,7 +1210,9 @@ describe('createAdminUsersHandlers', () => {
         deleteUserById: jest.fn().mockRejectedValue(uncertainError),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -989,12 +1243,16 @@ describe('createAdminUsersHandlers', () => {
         beginAgentTriggerUserDeletion: jest.fn().mockResolvedValue('in_progress'),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
       expect(status).toHaveBeenCalledWith(409);
-      expect(json).toHaveBeenCalledWith({ error: 'User deletion is already in progress' });
+      expect(json).toHaveBeenCalledWith({
+        error: 'User deletion is already in progress',
+      });
       expect(deps.drainAgentTriggerDeliveriesForUser).not.toHaveBeenCalled();
       expect(deps.deleteUserById).not.toHaveBeenCalled();
       expect(deps.cancelAgentTriggerUserDeletion).not.toHaveBeenCalled();
@@ -1005,7 +1263,9 @@ describe('createAdminUsersHandlers', () => {
         beginAgentTriggerUserDeletion: jest.fn().mockResolvedValue('missing'),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 
@@ -1054,7 +1314,9 @@ describe('createAdminUsersHandlers', () => {
         purgeAgentTriggerDeliveriesForUser: jest.fn().mockRejectedValue(new Error('db down')),
       });
       const handlers = createAdminUsersHandlers(deps);
-      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      const { req, res, status, json } = createReqRes({
+        params: { id: validUserId },
+      });
 
       await handlers.deleteUser(req, res);
 

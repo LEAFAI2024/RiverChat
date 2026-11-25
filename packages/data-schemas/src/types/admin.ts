@@ -134,6 +134,7 @@ export const AUDIT_ACTIONS = [
   'work_handoff.read',
   /** Privileged tenant-scoped metadata discovery; no handoff body. */
   'work_handoff.list',
+  'user.profile_updated',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
@@ -163,6 +164,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'config.toggled': 'config',
   'user.deleted': 'user',
   'user.role_changed': 'user',
+  'user.profile_updated': 'user',
   'acl.granted': 'acl',
   'acl.revoked': 'acl',
   'acl.public_changed': 'acl',

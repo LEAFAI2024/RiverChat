@@ -23,14 +23,25 @@ interface StoredRiverchatSetting {
   updatedAt: Date;
 }
 
+interface StoredBrowserSetting {
+  tenantId: string;
+  groupId: string;
+  enabled: boolean;
+  updatedByUserId: string;
+  updatedAt: Date;
+}
+
 class ProjectServicesTestDatabase implements ProjectServicePool {
   private readonly settings = new Map<string, StoredSetting>();
   private readonly riverchatSettings = new Map<string, StoredRiverchatSetting>();
+  private readonly browserSettings = new Map<string, StoredBrowserSetting>();
+  readonly browserSettingQueries: string[] = [];
   private readonly lockTails = new Map<string, Promise<void>>();
 
   async connect(): Promise<ProjectServiceClient> {
     let pending: StoredSetting | undefined;
     let pendingRiverchat: StoredRiverchatSetting | undefined;
+    let pendingBrowser: StoredBrowserSetting | undefined;
     let releaseLock: (() => void) | undefined;
     const client: ProjectServiceClient = {
       query: async <Row extends object = object>(sql: string, values: unknown[] = []) => {
@@ -54,12 +65,15 @@ class ProjectServicesTestDatabase implements ProjectServicePool {
           sql.includes('SELECT group_id,service_key,enabled,updated_by_user_id,updated_at')
         ) {
           const tenantId = String(values[0]);
-          rows = [...this.riverchatSettings.values()]
+          const settingMap = sql.includes("service_key='browser'")
+            ? this.browserSettings
+            : this.riverchatSettings;
+          rows = [...settingMap.values()]
             .filter((setting) => setting.tenantId === tenantId)
             .sort((first, second) => first.groupId.localeCompare(second.groupId))
             .map((setting) => ({
               group_id: setting.groupId,
-              service_key: 'riverchat',
+              service_key: sql.includes("service_key='browser'") ? 'browser' : 'riverchat',
               enabled: setting.enabled,
               updated_by_user_id: setting.updatedByUserId,
               updated_at: setting.updatedAt,
@@ -87,6 +101,34 @@ class ProjectServicesTestDatabase implements ProjectServicePool {
               updated_at: pendingRiverchat.updatedAt,
             },
           ];
+        } else if (sql.includes("VALUES ($1,$2,'browser',$3,$4,NULL")) {
+          const [tenantId, groupId, enabled, actorUserId] = values as [
+            string,
+            string,
+            boolean,
+            string,
+          ];
+          pendingBrowser = {
+            tenantId,
+            groupId,
+            enabled,
+            updatedByUserId: actorUserId,
+            updatedAt: new Date('2026-11-23T00:00:00.000Z'),
+          };
+          rows = [
+            {
+              group_id: groupId,
+              service_key: 'browser',
+              enabled,
+              updated_by_user_id: actorUserId,
+              updated_at: pendingBrowser.updatedAt,
+            },
+          ];
+        } else if (sql.includes('SELECT ps.enabled')) {
+          this.browserSettingQueries.push(sql);
+          const [tenantId, groupId] = values as [string, string];
+          const setting = this.browserSettings.get(JSON.stringify([tenantId, groupId]));
+          rows = setting ? [{ enabled: setting.enabled }] : [];
         } else if (sql.includes('SELECT group_id,service_config')) {
           const tenantId = String(values[0]);
           rows = [...this.settings.values()]
@@ -128,10 +170,17 @@ class ProjectServicesTestDatabase implements ProjectServicePool {
               pendingRiverchat,
             );
           }
+          if (pendingBrowser) {
+            this.browserSettings.set(
+              JSON.stringify([pendingBrowser.tenantId, pendingBrowser.groupId]),
+              pendingBrowser,
+            );
+          }
           releaseLock?.();
         } else if (sql.includes('ROLLBACK')) {
           pending = undefined;
           pendingRiverchat = undefined;
+          pendingBrowser = undefined;
           releaseLock?.();
         } else if (
           sql.includes('SELECT group_id,enabled,service_config,updated_by_user_id,updated_at')
@@ -165,8 +214,7 @@ function validateForTenant(tenantId: string, base = filexBase) {
         ...base,
         resources: [
           ...base.resources.filter(
-            (resource) =>
-              resource.tenantId !== tenantId || !managedGroupIds.has(resource.groupId),
+            (resource) => resource.tenantId !== tenantId || !managedGroupIds.has(resource.groupId),
           ),
           ...managedResources,
         ],
@@ -307,4 +355,35 @@ test('an unconfigured RiverChat switch reads as no stored setting and writes onl
   await expect(store.listRiverchatSettings('tenant-a')).resolves.toMatchObject([
     { groupId: '602', serviceKey: 'riverchat', enabled: false },
   ]);
+});
+
+test('Browser project setting fails closed until enabled and is scoped by tenant and group', async () => {
+  const database = new ProjectServicesTestDatabase();
+  const store = new ProjectServicesStore(database);
+
+  await expect(store.isBrowserEnabled('tenant-a', '701')).resolves.toBe(false);
+  await expect(
+    store.setBrowserEnabled({
+      tenantId: 'tenant-a',
+      groupId: '701',
+      enabled: true,
+      actorUserId: 'sales-admin',
+    }),
+  ).resolves.toMatchObject({ groupId: '701', serviceKey: 'browser', enabled: true });
+  await expect(store.isBrowserEnabled('tenant-a', '701')).resolves.toBe(true);
+  expect(database.browserSettingQueries[0]).not.toContain('leaf_foundation.memberships');
+  await expect(store.isBrowserEnabled('tenant-b', '701')).resolves.toBe(false);
+  await expect(store.isBrowserEnabled('tenant-a', '702')).resolves.toBe(false);
+
+  await store.setBrowserEnabled({
+    tenantId: 'tenant-a',
+    groupId: '701',
+    enabled: false,
+    actorUserId: 'sales-admin',
+  });
+  await expect(store.isBrowserEnabled('tenant-a', '701')).resolves.toBe(false);
+  await expect(store.listBrowserSettings('tenant-a')).resolves.toMatchObject([
+    { groupId: '701', serviceKey: 'browser', enabled: false },
+  ]);
+  await expect(store.listBrowserSettings('tenant-b')).resolves.toEqual([]);
 });
