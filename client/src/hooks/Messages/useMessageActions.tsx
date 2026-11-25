@@ -14,11 +14,15 @@ import {
 import type { TMessageChatContext } from '~/common/types';
 import type { TMessageProps } from '~/common';
 import {
+  getConversationAgent,
+  getSocialSourceAgent,
+  getSocialSourceName,
+} from '~/utils/messagePresentation';
+import {
   useCopyMessageToClipboard,
   getMessageClipboardSource,
   hasCopyableText,
 } from './useCopyToClipboard';
-import { getSocialSourceAgent, getSocialSourceName } from '~/utils/messagePresentation';
 import { useAssistantsMapContext, useAgentsMapContext } from '~/Providers';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -94,23 +98,12 @@ export default function useMessageActions(props: TMessageActions) {
   }, [conversation?.endpoint, message?.model, assistantMap]);
 
   const agent = useMemo(() => {
-    if (!isAgentsEndpoint(conversation?.endpoint)) {
-      return undefined;
-    }
-
-    if (!agentsMap) {
-      return undefined;
-    }
-
-    const modelKey = message?.model ?? '';
-    if (modelKey) {
-      return agentsMap[modelKey];
-    }
-
-    const agentId = conversation?.agent_id ?? '';
-    if (agentId) {
-      return agentsMap[agentId];
-    }
+    return getConversationAgent(
+      conversation?.agent_id,
+      message?.model,
+      isAgentsEndpoint(conversation?.endpoint),
+      agentsMap,
+    );
   }, [agentsMap, conversation?.agent_id, conversation?.endpoint, message?.model]);
 
   const socialAgent = getSocialSourceAgent(message, agentsMap);

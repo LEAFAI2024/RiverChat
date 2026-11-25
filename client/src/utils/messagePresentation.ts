@@ -29,3 +29,27 @@ export function getSocialSourceName(
   }
   return agent?.name || source.agentName;
 }
+
+/** Resolves a chat's bound Agent before considering the model key, using only VIEW-filtered data. */
+export function getConversationAgent(
+  conversationAgentId: string | null | undefined,
+  model: string | null | undefined,
+  isAgentEndpoint: boolean,
+  agents: TAgentsMap | undefined,
+): Agent | undefined {
+  if (!agents) {
+    return undefined;
+  }
+
+  if (conversationAgentId) {
+    const agent = agents[conversationAgentId];
+    return agent?.id === conversationAgentId ? agent : undefined;
+  }
+
+  if (!isAgentEndpoint || !model) {
+    return undefined;
+  }
+
+  const agent = agents[model];
+  return agent?.id === model ? agent : undefined;
+}

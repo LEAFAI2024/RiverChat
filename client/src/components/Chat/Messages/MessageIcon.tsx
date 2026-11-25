@@ -20,6 +20,7 @@ type MessageIconProps = {
   agent?: Agent;
   socialAgent?: Agent;
   socialSource?: TMessage['socialSource'];
+  conversationAgentId?: string;
 };
 
 /**
@@ -44,6 +45,7 @@ export function arePropsEqual(prev: MessageIconProps, next: MessageIconProps): b
     [prev.socialAgent?.avatar?.filepath, next.socialAgent?.avatar?.filepath],
     [prev.assistant?.name, next.assistant?.name],
     [prev.assistant?.metadata?.avatar, next.assistant?.metadata?.avatar],
+    [prev.conversationAgentId, next.conversationAgentId],
   ];
 
   for (const [prevVal, nextVal] of checks) {
@@ -55,7 +57,14 @@ export function arePropsEqual(prev: MessageIconProps, next: MessageIconProps): b
 }
 
 const MessageIcon = memo(
-  ({ iconData, assistant, agent, socialAgent, socialSource }: MessageIconProps) => {
+  ({
+    iconData,
+    assistant,
+    agent,
+    socialAgent,
+    socialSource,
+    conversationAgentId,
+  }: MessageIconProps) => {
     const { isSharedConvo } = useShareContext();
     const { data: endpointsConfig } = useGetEndpointsQuery({ enabled: isSharedConvo !== true });
     const { user } = useAuthContext();
@@ -112,7 +121,11 @@ const MessageIcon = memo(
       return <AgentAppearance agent={agent} size="icon" />;
     }
 
-    if (savedMasterAgent && iconData?.isCreatedByUser !== true) {
+    if (
+      savedMasterAgent &&
+      conversationAgentId === masterAgentId &&
+      iconData?.isCreatedByUser !== true
+    ) {
       return <AgentAppearance agent={savedMasterAgent} size="icon" />;
     }
 

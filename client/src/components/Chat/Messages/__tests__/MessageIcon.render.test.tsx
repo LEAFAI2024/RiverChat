@@ -111,7 +111,12 @@ describe('MessageIcon render cycles', () => {
     mockMasterAgentId = 'master-id';
     mockAgentsMap['master-id'] = master;
 
-    render(<MessageIcon iconData={{ ...baseIconData, model: 'provider-model' }} />);
+    render(
+      <MessageIcon
+        iconData={{ ...baseIconData, model: 'provider-model' }}
+        conversationAgentId="master-id"
+      />,
+    );
 
     expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-agent-id', 'master-id');
     expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-size', 'icon');
@@ -121,11 +126,27 @@ describe('MessageIcon render cycles', () => {
     (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'local' } });
     mockMasterAgentId = 'master-not-in-view-map';
 
-    const { container } = render(<MessageIcon iconData={baseIconData} />);
+    const { container } = render(
+      <MessageIcon iconData={baseIconData} conversationAgentId="master-not-in-view-map" />,
+    );
 
     expect(screen.queryByTestId('agent-appearance')).not.toBeInTheDocument();
     expect(screen.getByTestId('icon')).toBeInTheDocument();
     expect(container.querySelector('svg[data-mood="neutral"]')).not.toBeInTheDocument();
+  });
+
+  it('does not use the Master avatar for a different Agent conversation', () => {
+    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'local' } });
+    const master = makeAgent({ id: 'master-id', name: 'LEAF Assistant' });
+    mockMasterAgentId = 'master-id';
+    mockAgentsMap['master-id'] = master;
+
+    render(
+      <MessageIcon iconData={baseIconData} conversationAgentId="staff-id" />,
+    );
+
+    expect(screen.queryByTestId('agent-appearance')).not.toBeInTheDocument();
+    expect(screen.getByTestId('icon')).toBeInTheDocument();
   });
 
   it('does not replace the user avatar with the LEAF brand', () => {
