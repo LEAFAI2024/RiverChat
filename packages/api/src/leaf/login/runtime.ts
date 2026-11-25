@@ -72,6 +72,9 @@ import type { NativeLeafUser } from './provision';
 import type { RemotePort } from '../mcp/tools';
 import type { LeafHttpOptions } from './http';
 import type { LeafHistory } from './history';
+import { createMatterContextResolver } from '../matter/context';
+import { createMatterReadRouter } from '../matter/http';
+import { createMatterClient } from '../matter/client';
 import {
   LeafFeatureError,
   sendLeafFeatureError,
@@ -3302,6 +3305,38 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   }
   const standardFeatureGate = createLeafFeatureRouteGate(requireAuth, featureDependencies);
   router.use(privateEmailGrant?.gate(standardFeatureGate) ?? standardFeatureGate);
+  if (options.env.MATTER_ENABLE_READ === 'true') {
+    try {
+      const serviceUrl = options.env.MATTER_SERVICE_URL;
+      const serviceKey = options.env.MATTER_SERVICE_KEY;
+      const sourceInstance = options.env.MATTER_SOURCE_INSTANCE;
+      if (!serviceUrl || !serviceKey || !sourceInstance)
+        throw new Error('MATTER_SERVICE_CONFIG_REQUIRED');
+      const resolve = createMatterContextResolver({
+        bridge,
+        foundation,
+        getNativeUserId: options.getNativeUserId,
+        sourceInstance,
+      });
+      const call = createMatterClient({ serviceUrl, serviceKey, timeoutMs: 10000, fetch });
+      router.use(
+        '/matters',
+        createMatterReadRouter({
+          requireAuth,
+          resolve,
+          call,
+          authorize: (request) =>
+            createLeafFeatureAuthorizer(request, featureDependencies)(PermissionTypes.LEAF_MATTER, 'READ'),
+        }),
+      );
+    } catch {
+      options.reportFailure('MATTER_SERVICE_CONFIG_INVALID', { subsystem: 'matter', phase: 'configure' });
+      router.use('/matters', (_req, res) => {
+        res.status(503).json({ error_code: 'MATTER_SERVICE_UNAVAILABLE' });
+      });
+    }
+  }
+
   router.use(
     '/email/private/status',
     createPrivateEmailStatusRouter({ requireAuth, configured: privateEmail !== undefined }),

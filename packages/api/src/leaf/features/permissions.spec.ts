@@ -549,3 +549,21 @@ it.each([
     { feature: PermissionTypes.LEAF_EMAIL, actions: ['READ'] },
   ]);
 });
+
+it.each([
+  ['GET', '/matters/personal'],
+  ['GET', '/matters/project/00000000-0000-4000-8000-000000000000'],
+  ['HEAD', '/matters/project'],
+])('requires Matter READ for %s %s', (method, path) => {
+  expect(leafRouteRequirements(method, path)).toEqual([
+    { feature: PermissionTypes.LEAF_MATTER, actions: ['READ'] },
+  ]);
+});
+
+it.each([
+  ['POST', '/matters/project'],
+  ['GET', '/matters/project/unknown'],
+  ['DELETE', '/matters/personal/00000000-0000-4000-8000-000000000000'],
+])('rejects unsupported Matter route %s %s', (method, path) => {
+  expect(() => leafRouteRequirements(method, path)).toThrow(LeafFeatureError);
+});

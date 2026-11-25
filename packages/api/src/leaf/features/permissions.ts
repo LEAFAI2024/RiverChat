@@ -11,12 +11,12 @@ import { checkAccessWithRequestCache } from '../../middleware/access';
 import { FoundationError } from '../foundation/types';
 
 export type LeafFeature = LeafFeaturePermissionType;
-const actionPermissions: Record<Exclude<keyof TLeafFeaturePermissions, 'USE'>, Permissions> = {
+const actionPermissions = {
   READ: Permissions.READ,
   CREATE: Permissions.CREATE,
   UPDATE: Permissions.UPDATE,
   DELETE: Permissions.DELETE,
-} as const;
+} as const satisfies Record<Exclude<keyof TLeafFeaturePermissions, 'USE'>, Permissions>;
 export type LeafFeatureAction = keyof typeof actionPermissions;
 export interface LeafFeatureRequirement {
   feature: LeafFeature;
@@ -208,10 +208,19 @@ export function leafRouteRequirements(method: string, path: string): LeafFeature
   else if (/^\/work(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_TASKS;
   else if (/^\/whatsapp(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_WHATSAPP;
   else if (/^\/contacts(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_CONTACTS;
+  else if (/^\/matters(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_MATTER;
   else if (/^\/calendar(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_CALENDAR;
   else if (/^\/email(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_EMAIL;
   else if (/^\/voice(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_VOICE;
   else return [];
+  if (
+    feature === PermissionTypes.LEAF_MATTER &&
+    (!['GET', 'HEAD'].includes(method) ||
+      !/^\/matters\/(?:project|personal)(?:\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?$/.test(
+        route,
+      ))
+  )
+    throw new LeafFeatureError('LEAF_FEATURE_METHOD_DENIED', 403);
   const requirements: LeafFeatureRequirement[] = [
     { feature, actions: [leafFeatureAction(method, route)] },
   ];
