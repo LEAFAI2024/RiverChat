@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+
 import { z } from 'zod';
 import { Router } from 'express';
 import type { Request, RequestHandler } from 'express';
@@ -27,6 +29,83 @@ export interface WhatsAppConnectionHttpOptions {
     client?: PoolClient,
   ) => Promise<boolean>;
   reportFailure: (code: string) => void;
+  reportWhatsAppStatus?: (event: WhatsAppStatusDiagnostic) => void;
+}
+
+export interface WhatsAppStatusDiagnostic {
+  source: 'server_state' | 'client_observation' | 'server_lifecycle';
+  surface: 'connection' | 'features';
+  recordedAt: string;
+  observedAt: string;
+  accountRef?: string;
+  status: string;
+  verifiedConnected?: boolean;
+  desiredRunning?: boolean;
+  errorCode?: string;
+  failureClass?: 'network' | 'http' | 'invalid_response' | 'client' | 'server';
+  httpStatus?: number;
+  observationId?: string;
+  instance?: string;
+  pid?: number;
+}
+
+const statusObservationSchema = z
+  .object({
+    observationId: z.string().uuid(),
+    surface: z.enum(['connection', 'features']),
+    status: z.enum(['unavailable', 'recovered']),
+    failureClass: z.enum(['network', 'http', 'invalid_response', 'client']).optional(),
+    observedAt: z.string().datetime({ offset: true }),
+    accountId: z.string().min(1).max(256).optional(),
+    httpStatus: z.number().int().min(100).max(599).optional(),
+    errorCode: z
+      .string()
+      .regex(/^[A-Z0-9_]{1,64}$/)
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      (value.status === 'unavailable' && value.failureClass !== undefined) ||
+      (value.status === 'recovered' && value.failureClass === undefined),
+    'WhatsApp status observation result is invalid',
+  )
+  .refine(
+    (value) =>
+      (value.surface === 'connection' && !!value.accountId) ||
+      (value.surface === 'features' && value.accountId === undefined),
+    'WhatsApp status observation scope is invalid',
+  );
+
+function whatsappAccountRef(owner: WhatsAppOwner, accountId: string): string | undefined {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) return undefined;
+  return createHmac('sha256', secret)
+    .update(`${owner.tenantId}\u0000${owner.riverUserId}\u0000${accountId}`)
+    .digest('hex')
+    .slice(0, 20);
+}
+
+function safeErrorCode(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Z0-9_]{1,64}$/.test(value) ? value : undefined;
+}
+
+function errorCodeFrom(error: unknown): string | undefined {
+  if (error instanceof FoundationError) return safeErrorCode(error.code);
+  if (typeof error === 'object' && error !== null && 'code' in error)
+    return safeErrorCode(error.code);
+  return undefined;
+}
+
+function reportStatus(options: WhatsAppConnectionHttpOptions, event: WhatsAppStatusDiagnostic) {
+  try {
+    options.reportWhatsAppStatus?.(event);
+  } catch {
+    process.emitWarning(
+      JSON.stringify({ event: 'whatsapp_status_reporter_failed', status: event.status }),
+      { code: 'WHATSAPP_STATUS_REPORTER_FAILED' },
+    );
+  }
 }
 
 function statusFor(code: string): number {
@@ -40,14 +119,20 @@ function statusFor(code: string): number {
   if (code === 'WHATSAPP_CONNECTION_PAIRING_NOT_CANCELLABLE') return 409;
   if (
     code === 'WHATSAPP_CONNECTION_INPUT_INVALID' ||
-    code === 'WHATSAPP_CONNECTION_CONSENT_REQUIRED'
+    code === 'WHATSAPP_CONNECTION_CONSENT_REQUIRED' ||
+    code === 'WHATSAPP_STATUS_DIAGNOSTIC_INVALID'
   )
     return 400;
+  if (code === 'WHATSAPP_STATUS_DIAGNOSTIC_RATE_LIMIT') return 429;
   return 503;
 }
 
 export function createWhatsAppConnectionRouter(options: WhatsAppConnectionHttpOptions): Router {
   const router = Router();
+  const lastNonGreenState = new Map<string, string>();
+  const observedClientEvents = new Set<string>();
+  const observedClientEventOrder: string[] = [];
+  const clientEventRates = new Map<string, { startedAt: number; count: number }>();
   router.use(options.requireAuth);
   router.use((req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -82,6 +167,55 @@ export function createWhatsAppConnectionRouter(options: WhatsAppConnectionHttpOp
     await options.authorizeWrite(req, owner, client);
   };
   router.post(
+    '/status-observations',
+    handle(async (req, owner) => {
+      const parsed = statusObservationSchema.safeParse(req.body);
+      if (!parsed.success) throw new FoundationError('WHATSAPP_STATUS_DIAGNOSTIC_INVALID');
+      const observation = parsed.data;
+      const accountRef = observation.accountId
+        ? whatsappAccountRef(owner, observation.accountId)
+        : undefined;
+      const dedupeKey = `${owner.tenantId}:${owner.riverUserId}:${observation.observationId}`;
+      if (observedClientEvents.has(dedupeKey)) return { accepted: true };
+      const ownerKey = `${owner.tenantId}:${owner.riverUserId}`;
+      const now = Date.now();
+      const rate = clientEventRates.get(ownerKey);
+      if (!rate || now - rate.startedAt >= 60_000) {
+        clientEventRates.set(ownerKey, { startedAt: now, count: 0 });
+      }
+      if (clientEventRates.size > 5000) {
+        for (const key of clientEventRates.keys()) {
+          clientEventRates.delete(key);
+          if (clientEventRates.size <= 4000) break;
+        }
+      }
+      const currentRate = clientEventRates.get(ownerKey)!;
+      if (currentRate.count >= 30)
+        throw new FoundationError('WHATSAPP_STATUS_DIAGNOSTIC_RATE_LIMIT');
+      currentRate.count += 1;
+      observedClientEvents.add(dedupeKey);
+      observedClientEventOrder.push(dedupeKey);
+      if (observedClientEventOrder.length > 2000) {
+        const oldest = observedClientEventOrder.shift();
+        if (oldest) observedClientEvents.delete(oldest);
+      }
+      reportStatus(options, {
+        source: 'client_observation',
+        surface: observation.surface,
+        recordedAt: new Date().toISOString(),
+        observedAt: observation.observedAt,
+        accountRef,
+        status: observation.status,
+        ...(observation.failureClass ? { failureClass: observation.failureClass } : {}),
+        httpStatus: observation.httpStatus,
+        errorCode: observation.errorCode,
+        observationId: observation.observationId,
+        instance: process.env.HOSTNAME,
+      });
+      return { accepted: true };
+    }),
+  );
+  router.post(
     '/connections',
     handle(async (req, owner) => {
       if (!options.allowPersonalAccountCreation)
@@ -102,7 +236,74 @@ export function createWhatsAppConnectionRouter(options: WhatsAppConnectionHttpOp
   router.get(
     '/accounts/:accountId/connection',
     handle(async (req, owner) => {
-      const connection = await options.connections.state(owner, req.params.accountId);
+      const ownerScope = `${owner.tenantId}\u0000${owner.riverUserId}\u0000${req.params.accountId}`;
+      let connection: Awaited<ReturnType<WhatsAppConnections['state']>>;
+      try {
+        connection = await options.connections.state(owner, req.params.accountId);
+      } catch (error) {
+        const code = errorCodeFrom(error);
+        const fingerprint = `unavailable:${code ?? ''}`;
+        if (lastNonGreenState.get(ownerScope) !== fingerprint) {
+          lastNonGreenState.set(ownerScope, fingerprint);
+          reportStatus(options, {
+            source: 'server_state',
+            surface: 'connection',
+            recordedAt: new Date().toISOString(),
+            observedAt: new Date().toISOString(),
+            accountRef: whatsappAccountRef(owner, req.params.accountId),
+            status: 'unavailable',
+            failureClass: 'server',
+            ...(code ? { errorCode: code } : {}),
+            instance: process.env.HOSTNAME,
+          });
+        }
+        throw error;
+      }
+      const isGreen =
+        connection.phase === 'connected' &&
+        connection.verifiedConnected &&
+        connection.desiredRunning;
+      if (isGreen) {
+        if (lastNonGreenState.delete(ownerScope)) {
+          reportStatus(options, {
+            source: 'server_state',
+            surface: 'connection',
+            recordedAt: new Date().toISOString(),
+            observedAt: new Date().toISOString(),
+            accountRef: whatsappAccountRef(owner, req.params.accountId),
+            status: connection.phase,
+            verifiedConnected: connection.verifiedConnected,
+            desiredRunning: connection.desiredRunning,
+            instance: process.env.HOSTNAME,
+          });
+        }
+      } else {
+        const fingerprint = JSON.stringify([
+          connection.phase,
+          connection.verifiedConnected,
+          connection.desiredRunning,
+          safeErrorCode(connection.errorCode),
+        ]);
+        if (lastNonGreenState.get(ownerScope) !== fingerprint) {
+          if (lastNonGreenState.size > 5000) {
+            const oldest = lastNonGreenState.keys().next().value;
+            if (oldest) lastNonGreenState.delete(oldest);
+          }
+          lastNonGreenState.set(ownerScope, fingerprint);
+          reportStatus(options, {
+            source: 'server_state',
+            surface: 'connection',
+            recordedAt: new Date().toISOString(),
+            observedAt: new Date().toISOString(),
+            accountRef: whatsappAccountRef(owner, req.params.accountId),
+            status: connection.phase,
+            verifiedConnected: connection.verifiedConnected,
+            desiredRunning: connection.desiredRunning,
+            errorCode: safeErrorCode(connection.errorCode),
+            instance: process.env.HOSTNAME,
+          });
+        }
+      }
       const includeQr = req.query.includeQr === 'true';
       const isCompany = await options.isCompanyAccount?.(owner, req.params.accountId);
       const isPrivate =

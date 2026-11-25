@@ -14,6 +14,7 @@ import type { TFileUpload } from 'librechat-data-provider';
 import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
 import {
   clearWhatsAppAgentShareActions,
+  createWhatsAppOriginalMediaUrl,
   whatsappAgentShareAtom,
 } from '~/data-provider/Leaf/whatsappAgentShare';
 import { useUploadFileMutation } from '~/data-provider/Files/mutations';
@@ -128,6 +129,7 @@ export default function ShareWithAgentDialog({
         accountId,
         chatId,
         returnTo: `/whatsapp?${new URLSearchParams({ accountId, chatId, source: 'chat' })}`,
+        sourceMediaUrl: createWhatsAppOriginalMediaUrl(accountId, chatId, message.id),
         targets,
         index: 0,
         phase: 'opening',

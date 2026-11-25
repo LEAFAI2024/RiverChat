@@ -169,6 +169,9 @@ test('reads and uploads once, then queues one attachment for each selected exist
     'special-agent-b',
   ]);
   expect(queue?.targets.every(({ file }) => file.file_id === uploadedFile.file_id)).toBe(true);
+  expect(queue?.sourceMediaUrl).toContain(
+    '/accounts/personal-account/chats/source-chat%40s.whatsapp.net/messages/source-message/media',
+  );
   expect(queue?.phase).toBe('opening');
   expect(close).toHaveBeenCalledTimes(1);
   expect(mockShowToast).toHaveBeenCalledTimes(1);

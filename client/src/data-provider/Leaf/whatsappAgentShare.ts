@@ -1,5 +1,31 @@
 import { atom } from 'jotai';
+import { apiBaseUrl } from 'librechat-data-provider';
 import type { TFileUpload } from 'librechat-data-provider';
+
+export function createWhatsAppOriginalMediaUrl(
+  accountId: string,
+  chatId: string,
+  messageId: string,
+) {
+  return `${apiBaseUrl()}/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(accountId)}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/media`;
+}
+
+export function createWhatsAppAgentSharePrompt(
+  message: string | undefined,
+  prompt: string | undefined,
+  returnTo: string,
+  sourceMediaUrl?: string,
+) {
+  return [
+    message ??
+      prompt ??
+      'The user shared a WhatsApp attachment with you. A copy of the original file is attached to this message. Use that attached file if the user asks you to send or email it.',
+    `Original conversation: [Open the original WhatsApp conversation](<${returnTo}>)`,
+    ...(sourceMediaUrl
+      ? [`Original attachment: [Open the original WhatsApp attachment](<${sourceMediaUrl}>)`]
+      : []),
+  ].join('\n\n');
+}
 
 type AgentShareTargetBase = {
   agentId: string;
@@ -23,6 +49,7 @@ export type WhatsAppAgentShareQueue = {
   accountId: string;
   chatId: string;
   returnTo: string;
+  sourceMediaUrl?: string;
   origin?: 'whatsapp' | 'email';
   targets: WhatsAppAgentShareTarget[];
   index: number;

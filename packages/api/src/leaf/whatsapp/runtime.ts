@@ -34,6 +34,7 @@ import { WhatsAppCompanyLineDataStore } from '../whatsapp-company-lines/line-dat
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { defaultReceiverStaleThresholdMs } from './connectionProcess';
 import { createWhatsAppConnectionRouter } from './connectionHttp';
+import type { WhatsAppStatusDiagnostic } from './connectionHttp';
 import { createAssignedCompanyLineSender } from './assignedSend';
 import { createWhatsAppSummaryRouter } from './summaryHttp';
 import { createWhatsAppSendProvider } from './sendProvider';
@@ -69,6 +70,7 @@ function reportFailureSafely(reportFailure: (code: string) => void, code: string
 
 interface WhatsAppRuntimeOptions extends Omit<WhatsAppHttpOptions, 'bindings'> {
   env: NodeJS.ProcessEnv;
+  reportWhatsAppStatus?: (event: WhatsAppStatusDiagnostic) => void;
   getRuntimeConfig?: () => Promise<{
     config?: { leafWhatsApp?: { receiverStaleThresholdMs?: number; captureReplyText?: boolean } };
   }>;

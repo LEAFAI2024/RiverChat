@@ -13,6 +13,10 @@ import type { QueryClient } from '@tanstack/react-query';
 import type { LeafSessionLifetime } from './session';
 import { isLeafSessionCurrent, subscribeLeafSession } from './session';
 import { useWhatsAppSession } from './whatsapp';
+import {
+  recordWhatsAppStatusFailure,
+  resolveWhatsAppStatusFailure,
+} from './whatsappStatusDiagnostics';
 
 export const whatsappBase = () => `${apiBaseUrl()}/api/auth/leaf/whatsapp`;
 export const whatsappAccountUrl = (id: string) =>
@@ -185,6 +189,8 @@ export function useWhatsAppFeatures(userId: string) {
       retryDelay: 250,
       cacheTime: 0,
       refetchOnWindowFocus: false,
+      onError: (error) => recordWhatsAppStatusFailure(userId, 'features', undefined, error),
+      onSuccess: () => resolveWhatsAppStatusFailure(userId, 'features'),
       refetchInterval: (_data, query) => {
         const recovery = recoveryState(scope.queryClient, queryKey);
         if (query.state.status === 'success' && query.state.fetchStatus !== 'fetching') {
@@ -258,6 +264,8 @@ export function useWhatsAppConnection(
       cacheTime: 0,
       refetchOnWindowFocus: false,
       refetchIntervalInBackground: false,
+      onError: (error) => recordWhatsAppStatusFailure(userId, 'connection', accountId, error),
+      onSuccess: () => resolveWhatsAppStatusFailure(userId, 'connection', accountId),
       refetchInterval: (_data, query) => {
         const recovery = recoveryState(scope.queryClient, queryKey);
         if (query.state.status === 'success' && query.state.fetchStatus !== 'fetching') {

@@ -39,6 +39,7 @@ import {
 import {
   claimWhatsAppAgentShareAction,
   clearWhatsAppAgentShareActions,
+  createWhatsAppAgentSharePrompt,
   whatsappAgentShareCompletionAtom,
   whatsappAgentShareAtom,
 } from '~/data-provider/Leaf/whatsappAgentShare';
@@ -500,14 +501,13 @@ const ChatForm = memo(function ChatForm({
     if (agentShare.phase === 'ready') {
       if (isSubmitting || !submissionReady || !canSubmit()) return;
       if (!claimWhatsAppAgentShareAction(agentShare.id, agentShare.index, 'submit')) return;
-      const originalChatLink = `[Open the original WhatsApp conversation](<${agentShare.returnTo}>)`;
       const submitted = submitMessage({
-        text: [
-          target.message ??
-            target.prompt ??
-            'The user shared a WhatsApp attachment with you. A copy of the original file is attached to this message. Use that attached file if the user asks you to send or email it.',
-          `Original conversation: ${originalChatLink}`,
-        ].join('\n\n'),
+        text: createWhatsAppAgentSharePrompt(
+          target.message,
+          target.prompt,
+          agentShare.returnTo,
+          agentShare.sourceMediaUrl,
+        ),
         ...(target.file ? { overrideFiles: [target.file, ...(target.additionalFiles ?? [])] } : {}),
         preserveComposer: true,
       });

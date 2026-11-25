@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { getVoiceConversationIdentity, canUseBoundVoiceAgent } = require('./voiceConversation');
+const reportWhatsAppStatus = require('../../utils/whatsappStatusLog');
 const { Types } = mongoose;
 const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
 const {
@@ -427,4 +428,5 @@ module.exports = createLeafRuntime({
     if (diagnostic) logger.error(message, diagnostic);
     else logger.error(message);
   },
+  reportWhatsAppStatus,
 });

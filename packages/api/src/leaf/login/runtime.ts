@@ -58,6 +58,7 @@ import type { LeafFeatureDependencies } from '../features/permissions';
 import type { BrowserProjectScope } from '../../browser/projectAccess';
 import type { PrivateEmailSenderDependencies } from '../email/sender';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
+import type { WhatsAppStatusDiagnostic } from '../whatsapp/connectionHttp';
 import type { PrivateEmailInitialAssistant } from '../email/initial';
 import type { LeafPrivateEmailHostOptions } from '../email/runtime';
 import type { VoiceConversationIdentity } from '../../voice/http';
@@ -410,6 +411,7 @@ export interface LeafRuntimeOptions
   findOwnedComposerFiles?: ComposerFileLookup;
   detectWhatsAppUploadType?: WhatsAppUploadTypeDetector;
   whatsappSendProvider?: WhatsAppSendProvider;
+  reportWhatsAppStatus?: (event: WhatsAppStatusDiagnostic) => void;
   whatsappCompanyLineAdmin?: WhatsAppCompanyLineAdminRuntimeOptions;
   actionGovernance?: ActionGovernanceDependencies;
   getNativeTenantId?: (request: Request) => string | undefined;
@@ -1736,6 +1738,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     isGovernedAiEnabled,
     detectUploadType: options.detectWhatsAppUploadType,
     sendProvider: options.whatsappSendProvider,
+    reportWhatsAppStatus: options.reportWhatsAppStatus,
     findNativeUser: options.findNativeUser,
     canPairCompanyUser: async (owner) => {
       const native = await options.findNativeUser(owner.riverUserId);

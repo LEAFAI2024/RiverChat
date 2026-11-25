@@ -1,4 +1,10 @@
+jest.mock('librechat-data-provider', () => ({ apiBaseUrl: () => '/app' }), { virtual: true });
+
 import type { WhatsAppAgentShareQueue } from './whatsappAgentShare';
+import {
+  createWhatsAppAgentSharePrompt,
+  createWhatsAppOriginalMediaUrl,
+} from './whatsappAgentShare';
 import { acknowledgeFilexAgentShare } from './whatsappAgentShare';
 
 const queue: WhatsAppAgentShareQueue = {
@@ -10,6 +16,25 @@ const queue: WhatsAppAgentShareQueue = {
   index: 0,
   phase: 'starting',
 };
+
+test('creates an authenticated original-media endpoint URL with encoded path identifiers', () => {
+  expect(createWhatsAppOriginalMediaUrl('account/id', 'chat@group', 'message/1')).toBe(
+    '/app/api/auth/leaf/whatsapp/accounts/account%2Fid/chats/chat%40group/messages/message%2F1/media',
+  );
+});
+
+test('includes original conversation and source attachment links in the Agent prompt', () => {
+  const prompt = createWhatsAppAgentSharePrompt(
+    'Please review this file.',
+    undefined,
+    '/whatsapp?accountId=account&chatId=chat',
+    '/app/api/auth/leaf/whatsapp/accounts/account/chats/chat/messages/message/media',
+  );
+
+  expect(prompt).toContain('[Open the original WhatsApp conversation]');
+  expect(prompt).toContain('[Open the original WhatsApp attachment]');
+  expect(prompt).toContain('/messages/message/media');
+});
 
 it('marks only the active FileX target accepted after its server-created event', () => {
   expect(acknowledgeFilexAgentShare(queue, 'agent-1')).toMatchObject({ phase: 'accepted' });
