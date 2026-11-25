@@ -136,10 +136,10 @@ function MatterPageScope({
   });
   let listState: MatterLoad<MatterListItem[]> = { status: 'loading' };
   if (list.isError) listState = { status: 'error', retry: () => void list.refetch() };
-  else if (list.data) {
+  else if (list.data && !list.isFetching) {
     listState = { status: 'ready', scopeId, data: list.data.pages.flatMap((page) => page.items) };
   }
-  const item = detail.data?.item;
+  const item = detail.isFetching ? undefined : detail.data?.item;
   const detailState = detail.isError
     ? { status: 'error' as const, retry: () => void detail.refetch() }
     : item
@@ -164,7 +164,7 @@ function MatterPageScope({
       scopeDisplay={scopeDisplay}
       selectScope={() => {}}
       statistics={
-        list.data
+        list.data && !list.isFetching && !list.isError
           ? { scopeId, total: list.data.pages[0].total, open: list.data.pages[0].open }
           : null
       }

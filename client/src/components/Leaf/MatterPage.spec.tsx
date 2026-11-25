@@ -90,3 +90,40 @@ it('loads the active Project without another selector and reloads after Project 
   await screen.findByText('Personal matter');
   expect(get).toHaveBeenLastCalledWith({ mode: 'personal' }, undefined, expect.any(AbortSignal));
 });
+
+it('hides earlier results while access is being rechecked', async () => {
+  mockActiveGroup = '766';
+  const get = getMatterList as jest.Mock;
+  get.mockReset();
+  get.mockResolvedValueOnce({
+    scope: { type: 'community', id: '766' },
+    items: [{ id: 'one', title: 'Private matter', status: 'open', version: 1 }],
+    nextCursor: null,
+    total: 1,
+    open: 1,
+  });
+  let finish: ((value: object) => void) | undefined;
+  get.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  await screen.findByText('Private matter');
+  void client.invalidateQueries(['leafMatters']);
+  await waitFor(() => expect(screen.queryByText('Private matter')).not.toBeInTheDocument());
+  finish?.({
+    scope: { type: 'community', id: '766' },
+    items: [],
+    nextCursor: null,
+    total: 0,
+    open: 0,
+  });
+  await screen.findByText('com_ui_matter_empty');
+});
