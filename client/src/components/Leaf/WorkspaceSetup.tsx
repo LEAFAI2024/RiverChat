@@ -132,21 +132,27 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
     : localize('com_ui_rc_setup_workspace_saved');
 
   return (
-    <main className="bg-surface-secondary text-text-primary min-h-screen overflow-y-auto">
-      <div className="mx-auto grid min-h-screen max-w-6xl lg:grid-cols-[0.85fr_1.15fr]">
-        <section className="bg-surface-inverted text-text-inverted flex flex-col justify-between px-6 py-8 sm:px-10 sm:py-12 lg:px-14">
-          <div className="text-xl font-semibold tracking-tight">
-            {localize('com_ui_rc_setup_brand')}
+    <main className="bg-surface-secondary text-text-primary min-h-dvh">
+      <div className="mx-auto grid min-h-dvh max-w-7xl lg:grid-cols-[0.8fr_1.2fr]">
+        <section className="border-status-info-border bg-status-info-subtle flex flex-col border-b px-5 py-4 sm:px-8 lg:justify-between lg:border-b-0 lg:border-r lg:px-12 lg:py-10">
+          <div className="flex items-center gap-3 text-lg font-semibold tracking-tight">
+            <img src="/assets/leaf-logo.png" alt="" className="h-8 w-auto" />
+            <span>{localize('com_ui_rc_setup_brand')}</span>
           </div>
-          <div className="max-w-md py-12 lg:py-0">
-            <p className="mb-5 text-sm opacity-75">{localize('com_ui_rc_setup_eyebrow')}</p>
-            <h1 className="text-4xl leading-tight font-semibold tracking-tight sm:text-5xl">
+          <div className="max-w-md lg:py-10">
+            <p className="text-status-info mb-3 hidden text-sm font-medium lg:block">
+              {localize('com_ui_rc_setup_eyebrow')}
+            </p>
+            <h1 className="mt-4 hidden text-4xl font-semibold leading-tight tracking-tight lg:block lg:text-5xl">
               {localize('com_ui_rc_setup_title')}
             </h1>
-            <p className="mt-5 max-w-sm text-base leading-7 opacity-80">
+            <p className="text-text-secondary mt-4 hidden max-w-sm text-base leading-7 lg:block">
               {localize('com_ui_rc_setup_intro')}
             </p>
-            <ol className="mt-10 space-y-4" aria-label={localize('com_ui_rc_setup_progress')}>
+            <ol
+              className="mt-4 grid grid-cols-2 gap-x-3 gap-y-2 text-xs sm:text-sm lg:mt-10 lg:block lg:space-y-4"
+              aria-label={localize('com_ui_rc_setup_progress')}
+            >
               {steps.map((item, index) => {
                 const complete = index < steps.indexOf(step);
                 const isCurrent = step === item;
@@ -154,9 +160,9 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                   <li
                     key={item}
                     aria-current={isCurrent ? 'step' : undefined}
-                    className="flex items-center gap-3 text-sm"
+                    className="text-text-primary flex min-w-0 items-center gap-2 lg:gap-3 lg:text-sm"
                   >
-                    <span className="flex size-8 items-center justify-center rounded-full border border-current">
+                    <span className="text-status-info border-status-info-border flex size-7 shrink-0 items-center justify-center rounded-full border lg:size-8">
                       {complete ? '✓' : index + 1}
                     </span>
                     <span>{localize(stepLabelKeys[item])}</span>
@@ -165,11 +171,13 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
               })}
             </ol>
           </div>
-          <p className="text-sm opacity-70">{user?.email}</p>
+          <p className="text-text-secondary mt-3 hidden break-all text-sm lg:block">
+            {user?.email}
+          </p>
         </section>
 
-        <section className="flex min-h-full items-center justify-center px-5 py-8 sm:px-10 sm:py-12">
-          <div className="w-full max-w-xl">
+        <section className="flex items-start justify-center px-5 py-6 sm:px-8 sm:py-10 lg:min-h-dvh lg:items-center lg:px-12 lg:py-10">
+          <div className="w-full max-w-2xl">
             {(() => {
               switch (step) {
                 case 'workspace':
@@ -239,9 +247,9 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                             value={search}
                             onChange={(event) => setSearch(event.target.value)}
                             placeholder={localize('com_ui_rc_setup_search_workspace')}
-                            className="border-border-medium bg-surface-primary focus-visible:ring-text-primary w-full rounded-lg border px-4 py-3 text-base focus-visible:ring-2 focus-visible:outline-none"
+                            className="border-border-medium bg-surface-primary focus-visible:ring-text-primary w-full rounded-lg border px-4 py-3 text-base focus-visible:outline-none focus-visible:ring-2"
                           />
-                          <div className="border-border-medium bg-surface-primary max-h-[min(46vh,25rem)] overflow-y-auto rounded-lg border p-2">
+                          <div className="border-border-medium bg-surface-primary max-h-[min(46dvh,25rem)] overflow-y-auto rounded-lg border p-2">
                             {filteredGroups.length > 0 ? (
                               filteredGroups.map((project) => (
                                 <label
@@ -284,18 +292,27 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                           <p className="text-text-secondary text-sm leading-6">
                             {localize('com_ui_rc_setup_no_enabled_projects_body')}
                           </p>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            disabled={!online || projects.isFetching}
-                            onClick={() => void projects.refetch()}
-                          >
-                            {localize(
-                              projects.isFetching
-                                ? 'com_ui_leaf_refreshing'
-                                : 'com_ui_rc_setup_retry',
-                            )}
-                          </Button>
+                          <div className="flex flex-wrap gap-3">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              disabled={!online || projects.isFetching}
+                              onClick={() => void projects.refetch()}
+                            >
+                              {localize(
+                                projects.isFetching
+                                  ? 'com_ui_leaf_refreshing'
+                                  : 'com_ui_rc_setup_retry',
+                              )}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              onClick={() => void logout('/login')}
+                            >
+                              {localize('com_nav_log_out')}
+                            </Button>
+                          </div>
                         </div>
                       )}
 
@@ -337,7 +354,7 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                       <p className="text-text-secondary mt-3 text-base leading-7">
                         {localize('com_ui_rc_setup_email_description')}
                       </p>
-                      <div className="border-border-light bg-surface-primary mt-6 max-h-[52vh] overflow-y-auto rounded-xl border p-5">
+                      <div className="border-border-light bg-surface-primary mt-6 max-h-[52dvh] overflow-y-auto rounded-xl border p-5">
                         <EmailSettings />
                       </div>
                       <div className="mt-6 flex flex-wrap justify-between gap-3">
@@ -387,7 +404,7 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                       <p className="text-text-secondary mt-3 text-base leading-7">
                         {localize('com_ui_rc_setup_whatsapp_description')}
                       </p>
-                      <div className="border-border-light bg-surface-primary mt-6 max-h-[52vh] overflow-y-auto rounded-xl border p-5">
+                      <div className="border-border-light bg-surface-primary mt-6 max-h-[52dvh] overflow-y-auto rounded-xl border p-5">
                         <WhatsAppConnections />
                       </div>
                       <div className="mt-6 flex flex-wrap justify-between gap-3">

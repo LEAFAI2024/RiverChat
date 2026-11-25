@@ -1,16 +1,21 @@
 import { requestRcAccount } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import RcAutoSetup from './RcAutoSetup';
 
-jest.mock('@librechat/client', () => ({
-  Button: ({
-    children,
-    ...props
-  }: React.PropsWithChildren<React.ButtonHTMLAttributes<HTMLButtonElement>>) => (
-    <button {...props}>{children}</button>
-  ),
-}));
+jest.mock(
+  '@librechat/client',
+  () => ({
+    Button: ({
+      children,
+      ...props
+    }: React.PropsWithChildren<React.ButtonHTMLAttributes<HTMLButtonElement>>) => (
+      <button {...props}>{children}</button>
+    ),
+  }),
+  { virtual: true },
+);
 jest.mock('librechat-data-provider', () => ({
   QueryKeys: { leafRcAuto: 'leafRcAuto', leafRcAccounts: 'leafRcAccounts' },
   getTokenHeader: () => 'secret-token',
@@ -32,9 +37,11 @@ const renderSetup = (
   client = new QueryClient({ defaultOptions: { mutations: { retry: false } } }),
 ) =>
   render(
-    <QueryClientProvider client={client}>
-      <RcAutoSetup accountId="user" room={room} />
-    </QueryClientProvider>,
+    <MemoryRouter initialEntries={['/assistant']}>
+      <QueryClientProvider client={client}>
+        <RcAutoSetup accountId="user" room={room} />
+      </QueryClientProvider>
+    </MemoryRouter>,
   );
 beforeEach(() => {
   request.mockReset();
@@ -97,8 +104,20 @@ it.each([
   expect(request).not.toHaveBeenCalled();
   expect(screen.getByRole('status').textContent).toContain(label);
   if (!room) {
-    expect(screen.getByRole('status').textContent).toContain('com_ui_rc_auto_onboarding_services');
+    expect(screen.getByRole('status').textContent).not.toContain(
+      'com_ui_rc_auto_onboarding_services',
+    );
   }
+});
+it('does not add the global setup notice above the dedicated setup wizard', () => {
+  render(
+    <MemoryRouter initialEntries={['/setup']}>
+      <QueryClientProvider client={new QueryClient()}>
+        <RcAutoSetup accountId="user" room={null} />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  expect(screen.queryByRole('status')).toBeNull();
 });
 it('shows a retryable failure and retries without leaking a token into mutation variables', async () => {
   let resolve!: (value: { status: number; body: unknown }) => void;
@@ -187,9 +206,11 @@ it('ignores a late failure after switching to another site', async () => {
   await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
   const oldSignal = request.mock.calls[0][2];
   view.rerender(
-    <QueryClientProvider client={client}>
-      <RcAutoSetup accountId="user" room={{ ...oneSite, groupIds: ['other'] }} />
-    </QueryClientProvider>,
+    <MemoryRouter initialEntries={['/assistant']}>
+      <QueryClientProvider client={client}>
+        <RcAutoSetup accountId="user" room={{ ...oneSite, groupIds: ['other'] }} />
+      </QueryClientProvider>
+    </MemoryRouter>,
   );
   await waitFor(() => expect(request).toHaveBeenCalledTimes(3));
   expect(oldSignal.aborted).toBe(true);

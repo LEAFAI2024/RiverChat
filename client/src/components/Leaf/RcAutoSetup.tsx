@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useLocation } from 'react-router-dom';
 import { Button } from '@librechat/client';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
@@ -21,6 +22,7 @@ type Room = { type: 'single' | 'all-group'; groupIds: string[]; state: string } 
 /** Attempts only the server-verified workspace selection, never all accessible projects. */
 export default function RcAutoSetup({ accountId, room }: { accountId: string; room: Room }) {
   const localize = useLocalize();
+  const { pathname } = useLocation();
   const client = useQueryClient();
   const generation = useSyncExternalStore(
     subscribeLeafSession,
@@ -86,26 +88,22 @@ export default function RcAutoSetup({ accountId, room }: { accountId: string; ro
       });
     return () => controller.abort();
   }, [accountId, generation, projectId, attempt, mutateAsync, client]);
+  if (pathname === '/setup') return null;
   if (!projectId)
     return (
       <section
         role="status"
         aria-label={localize('com_ui_rc_auto_onboarding_title')}
-        className="border-border-medium bg-surface-primary text-text-primary mx-3 my-2 rounded-lg border px-4 py-3 text-sm"
+        className="border-border-medium bg-surface-primary text-text-primary mx-3 my-1 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-3 py-2 text-sm"
       >
         <p className="font-semibold">{localize('com_ui_rc_auto_onboarding_title')}</p>
-        <p className="text-text-secondary mt-1">
+        <p className="text-text-secondary">
           {localize(
             room?.type === 'single' && room.groupIds.length === 1
               ? 'com_ui_rc_auto_site_unavailable'
               : 'com_ui_rc_auto_select_site',
           )}
         </p>
-        {!room && (
-          <p className="text-text-secondary mt-1">
-            {localize('com_ui_rc_auto_onboarding_services')}
-          </p>
-        )}
       </section>
     );
   if (!failure) return null;

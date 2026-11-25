@@ -2202,7 +2202,7 @@
   "com_ui_leaf_first_access_checking": "正在確認你的 LEAF 群組權限。確認完成後，可用工作區會顯示在這裡。",
   "com_ui_leaf_first_access_failed": "無法確認你的群組權限。請在此重試；若仍失敗，請管理員檢查 LEAF 權限和 RiverChat 是否已開通。",
   "com_ui_leaf_unavailable_groups_hidden": "系統已隱藏無法確認權限的群組。請聯絡管理員檢查 LEAF 權限。",
-  "com_ui_rc_setup_brand": "RiverChat",
+  "com_ui_rc_setup_brand": "LEAF AI Assistant",
   "com_ui_rc_setup_eyebrow": "帳號已登入",
   "com_ui_rc_setup_title": "先選好你的工作區。",
   "com_ui_rc_setup_intro": "選擇你有權使用的 RiverChat 工作區，再確認 Email 和 WhatsApp 設定。",
