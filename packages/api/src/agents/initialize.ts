@@ -3448,6 +3448,9 @@ export async function initializeAgent(
       agent,
       buildAgentCommunicationInstructions(agent.name ?? 'Agent', {
         role,
+        ...(communicationContext?.canonicalMasterBound === true
+          ? { canonicalMasterBound: true }
+          : {}),
         ...(typeof communicationContext?.userName === 'string'
           ? { userName: communicationContext.userName }
           : {}),

@@ -363,9 +363,39 @@ it('identifies a Special Agent and includes an authorized Master colleague', asy
 
   expect(s.initializeModel.mock.calls[0][1].locals.agentCommunicationContext).toEqual({
     role: 'Special Agent',
+    canonicalMasterBound: true,
     userName: 'Lin',
     colleagues: [{ name: 'Master Agent', role: 'Master Agent' }],
   });
+});
+it('exposes the canonical Master route to a Special Agent and sends through its binding', async () => {
+  const s = setup();
+  s.getAccessibleAgentIds.mockResolvedValue(['resource-agent_staff']);
+
+  await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .send({ ...body, text: 'Find the requested information and report back.' })
+    .expect(204);
+
+  const res = s.initializeModel.mock.calls[0][1];
+  expect(res.locals.agentCommunicationContext.canonicalMasterBound).toBe(true);
+  const sendAgentMessage = res.locals.agentCommunicationSend;
+  await sendAgentMessage({
+    senderAgentId: 'agent_staff',
+    recipientAgentName: 'Master Agent',
+    text: 'Search result: no matching synthetic file.',
+  });
+  expect(s.findAgentsByName).not.toHaveBeenCalledWith('Master Agent');
+  expect(s.authorize).toHaveBeenCalledWith(expect.anything(), 'agent_master', 'view');
+  expect(s.send).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      senderAgentId: 'agent_staff',
+      recipientAgentId: 'agent_master',
+      text: 'Search result: no matching synthetic file.',
+    }),
+  );
 });
 it('does not advertise names that are ambiguous across saved Agents', async () => {
   const s = setup();

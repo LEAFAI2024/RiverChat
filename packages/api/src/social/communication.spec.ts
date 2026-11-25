@@ -20,3 +20,20 @@ it('describes colleagues and natural one-way messaging without an output envelop
   expect(instructions).not.toContain('Output envelope');
   expect(instructions).not.toContain('#DM');
 });
+
+it('names the server-bound Master recipient alias for a Special Agent', () => {
+  const instructions = buildAgentCommunicationInstructions('Staff Agent', {
+    role: 'Special Agent',
+    canonicalMasterBound: true,
+    colleagues: [],
+  });
+  expect(instructions).toContain('recipient label "Master Agent"');
+  expect(instructions).toContain('verifies tenant and view access before sending');
+  expect(
+    buildAgentCommunicationInstructions('LEAF Assistant', {
+      role: 'Master Agent',
+      canonicalMasterBound: true,
+      colleagues: [],
+    }),
+  ).not.toContain('recipient label "Master Agent"');
+});

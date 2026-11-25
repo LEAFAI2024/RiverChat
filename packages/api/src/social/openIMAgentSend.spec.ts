@@ -191,6 +191,75 @@ describe('createOpenIMAgentChatSendPort', () => {
     );
   });
 
+  it('routes the reserved Master Agent label through the server-bound Master identity', async () => {
+    const send = jest.fn().mockResolvedValue({ serverMsgID: 'server-1', clientMsgID: 'client-1' });
+    const findAgentsByName = jest.fn().mockResolvedValue([]);
+    const authorizeAgentResource = jest.fn().mockResolvedValue(true);
+    const port = createOpenIMAgentChatSendPort({
+      tenantId: 'tenant-1',
+      senderAgentId: 'agent_staff',
+      masterAgentId: 'agent_master',
+      turnId: 'turn-1',
+      isSocialAgentTrigger: false,
+      getAgentTenantId: async () => 'tenant-1',
+      findAgentsByName,
+      authorizeAgentResource,
+      send,
+    });
+
+    await expect(
+      port({
+        senderAgentId: 'agent_staff',
+        recipientAgentName: 'Master Agent',
+        text: 'Search result: no matching synthetic file.',
+      }),
+    ).resolves.toMatchObject({ serverMsgID: 'server-1' });
+    expect(findAgentsByName).not.toHaveBeenCalled();
+    expect(authorizeAgentResource).toHaveBeenCalledWith('agent_master', 'view');
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientAgentId: 'agent_master' }),
+    );
+  });
+
+  it('fails closed when the canonical Master binding is absent or unauthorized', async () => {
+    const findAgentsByName = jest
+      .fn()
+      .mockResolvedValue([{ id: 'other-agent', name: 'Master Agent', tenantId: 'tenant-1' }]);
+    const send = jest.fn();
+    const base = {
+      tenantId: 'tenant-1',
+      senderAgentId: 'agent_staff',
+      turnId: 'turn-1',
+      isSocialAgentTrigger: false,
+      getAgentTenantId: async () => 'tenant-1',
+      findAgentsByName,
+      authorizeAgentResource: async () => true,
+      send,
+    };
+    await expect(
+      resolveOpenIMAgentChatRecipient(base, {
+        senderAgentId: 'agent_staff',
+        recipientAgentName: 'Master Agent',
+        text: 'Hello',
+      }),
+    ).rejects.toMatchObject({ message: 'SOCIAL_AGENT_DM_UNAUTHORIZED' });
+    expect(findAgentsByName).not.toHaveBeenCalled();
+
+    const unauthorized = createOpenIMAgentChatSendPort({
+      ...base,
+      masterAgentId: 'agent_master',
+      authorizeAgentResource: async (_id, permission) => permission !== 'view',
+    });
+    await expect(
+      unauthorized({
+        senderAgentId: 'agent_staff',
+        recipientAgentName: 'Master Agent',
+        text: 'Hello',
+      }),
+    ).rejects.toMatchObject({ message: 'SOCIAL_AGENT_DM_UNAUTHORIZED' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('rejects ambiguous recipient names without sending', async () => {
     const send = jest.fn();
     const port = createOpenIMAgentChatSendPort({

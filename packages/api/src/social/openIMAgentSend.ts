@@ -46,6 +46,8 @@ function makeClientMessageId(parts: readonly string[]): string {
 export type OpenIMAgentChatDependencies = {
   tenantId: string | undefined;
   senderAgentId: string;
+  /** Server-bound canonical Master identity for the reserved "Master Agent" recipient label. */
+  masterAgentId?: string;
   turnId: string | undefined;
   isSocialAgentTrigger: boolean;
   getAgentTenantId: (agentId: string) => Promise<string | undefined>;
@@ -85,14 +87,19 @@ export async function resolveOpenIMAgentChatRecipient(
 
   let recipientAgentId = request.recipientAgentId;
   if (!recipientAgentId && request.recipientAgentName) {
-    const matches = await input.findAgentsByName(request.recipientAgentName);
-    const exactMatches = matches.filter(
-      (agent) =>
-        agent.id &&
-        agent.name?.toLocaleLowerCase() === request.recipientAgentName?.toLocaleLowerCase() &&
-        (agent.tenantId == null || agent.tenantId === input.tenantId),
-    );
-    recipientAgentId = exactMatches.length === 1 ? exactMatches[0].id : undefined;
+    if (request.recipientAgentName.trim().toLocaleLowerCase('en-US') === 'master agent') {
+      recipientAgentId = input.masterAgentId;
+    } else {
+      const matches = await input.findAgentsByName(request.recipientAgentName);
+      const exactMatches = matches.filter(
+        (agent) =>
+          agent.id &&
+          agent.name?.toLocaleLowerCase('en-US') ===
+            request.recipientAgentName?.toLocaleLowerCase('en-US') &&
+          (agent.tenantId == null || agent.tenantId === input.tenantId),
+      );
+      recipientAgentId = exactMatches.length === 1 ? exactMatches[0].id : undefined;
+    }
   }
   if (
     !recipientAgentId ||

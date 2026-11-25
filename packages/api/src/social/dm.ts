@@ -325,6 +325,7 @@ export function createDirectMessageHandler(deps: {
       masterAgentId: res.locals.leafMasterAgentId,
       specialAgentId: res.locals.leafSpecialAgentId,
     });
+    const currentMasterAgentId = res.locals.leafMasterAgentId;
     if (
       deps.enabled &&
       currentSenderId &&
@@ -358,6 +359,7 @@ export function createDirectMessageHandler(deps: {
       res.locals.agentCommunicationSend = createOpenIMAgentChatSendPort({
         tenantId: deps.tenantId,
         senderAgentId: currentSenderId,
+        masterAgentId: currentMasterAgentId,
         turnId: req.body?.messageId ?? req.body?.overrideUserMessageId,
         isSocialAgentTrigger: false,
         getAgentTenantId: deps.getAgentTenantId,
@@ -366,9 +368,13 @@ export function createDirectMessageHandler(deps: {
         reserveMessage,
         send: (message) => deps.send(req, message),
       });
-      const currentMasterAgentId = res.locals.leafMasterAgentId;
       const communicationContext: AgentCommunicationContext = {
         role: currentSenderId === currentMasterAgentId ? 'Master Agent' : 'Special Agent',
+        ...(currentSenderId !== currentMasterAgentId &&
+        typeof currentMasterAgentId === 'string' &&
+        currentMasterAgentId.trim() === currentMasterAgentId
+          ? { canonicalMasterBound: true }
+          : {}),
         ...(typeof req.user.name === 'string' && req.user.name.trim() !== ''
           ? { userName: req.user.name.trim() }
           : {}),

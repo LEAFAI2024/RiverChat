@@ -13,6 +13,8 @@ it('describes a handoff as a native tool action and keeps status semantics expli
   const messageTool = createAgentMessageTool(send, 'agent_master');
   expect(messageTool.description).toContain('after other work');
   expect(messageTool.description).toContain('in recipient');
+  expect(messageTool.description).toContain('use "Master Agent"');
+  expect(messageTool.description).toContain('server-bound canonical Master');
   expect(messageTool.description).toContain('does not send it');
   expect(messageTool.description).toContain('Unknown means the outcome is unconfirmed');
 });
@@ -67,6 +69,45 @@ it('reports not sent when the real authorization preflight rejects before transp
   const result = await createAgentMessageTool(port, 'agent_master').invoke(call('call-1'));
   expect(result.content).toBe(JSON.stringify({ status: 'not_sent' }));
   expect(remote).not.toHaveBeenCalled();
+});
+
+it('sends a Staff tool result to the server-bound canonical Master', async () => {
+  const remote = jest.fn(async (message: { clientMsgID: string }) => ({
+    serverMsgID: 'server',
+    clientMsgID: message.clientMsgID,
+  }));
+  const findAgentsByName = jest.fn().mockResolvedValue([]);
+  const authorizeAgentResource = jest.fn().mockResolvedValue(true);
+  const port = createOpenIMAgentChatSendPort({
+    tenantId: 'tenant',
+    senderAgentId: 'agent_staff',
+    masterAgentId: 'agent_master',
+    turnId: 'turn',
+    isSocialAgentTrigger: false,
+    getAgentTenantId: async () => 'tenant',
+    findAgentsByName,
+    authorizeAgentResource,
+    reserveMessage: async () => ({ release: async () => true }),
+    send: remote,
+  });
+
+  const result = await createAgentMessageTool(port, 'agent_staff').invoke({
+    type: 'tool_call',
+    name: 'send_agent_message',
+    id: 'call-master',
+    args: { recipient: 'Master Agent', message: 'Search result: no matching synthetic file.' },
+  });
+
+  expect(result.content).toBe(JSON.stringify({ status: 'accepted' }));
+  expect(findAgentsByName).not.toHaveBeenCalled();
+  expect(authorizeAgentResource).toHaveBeenCalledWith('agent_master', 'view');
+  expect(remote).toHaveBeenCalledWith(
+    expect.objectContaining({
+      senderAgentId: 'agent_staff',
+      recipientAgentId: 'agent_master',
+      text: 'Search result: no matching synthetic file.',
+    }),
+  );
 });
 
 it('does not send without a trusted tool call identity or with blank text', async () => {

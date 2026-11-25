@@ -1406,6 +1406,53 @@ it('gives Agent communication one clear route alongside LEAF service discovery',
   });
 });
 
+it('passes the canonical Master recipient alias to a bound Special Agent prompt', async () => {
+  const { agent, req, res, loadTools, db } = createMocks();
+  agent.name = 'Staff Agent';
+  req.user = {
+    ...req.user,
+    id: '507f1f77bcf86cd799439011',
+    provider: 'leaf',
+  } as ServerRequest['user'];
+  req.config = {
+    endpoints: {
+      agents: {
+        leafToolDiscovery: true,
+        capabilities: [AgentCapabilities.deferred_tools],
+      },
+    },
+  } as ServerRequest['config'];
+  res.locals = {
+    agentCommunicationSend: jest.fn(),
+    agentCommunicationSenderId: 'staff-agent',
+    agentCommunicationContext: {
+      role: 'Special Agent',
+      canonicalMasterBound: true,
+      colleagues: [],
+    },
+    workspacePort: jest.fn().mockResolvedValue({ rows: [] }),
+  };
+
+  const result = await initializeAgent(
+    {
+      req,
+      res,
+      agent,
+      loadTools,
+      isInitialAgent: true,
+      conversationId: 'special-agent-canonical-master-recipient',
+      endpointOption: { endpoint: EModelEndpoint.agents },
+      allowedProviders: new Set([Providers.OPENAI]),
+    },
+    db,
+  );
+
+  expect(result.additional_instructions).toContain(
+    'For this account’s server-bound canonical Master, use the recipient label "Master Agent" with send_agent_message. The tool verifies tenant and view access before sending.',
+  );
+  expect(result.tools.some((entry) => entry.name === 'send_agent_message')).toBe(true);
+});
+
 describe('initializeAgent — Notebook execution binding', () => {
   test.each([
     ['leaf', true, 2],
