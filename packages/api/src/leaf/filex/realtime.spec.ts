@@ -10,12 +10,18 @@ import { createFilexRealtimeHandlers } from './realtime';
 // Real HTTP and WebSocket transports; only the external FileX service is simulated here.
 async function fixture() {
   const headers: Record<string, string | string[] | undefined>[] = [];
+  let providerTicketStatus = 200;
   const provider = createServer((req, res) => {
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/api/auth/me') {
       res.end(JSON.stringify({ user: { email: 'test@example.com' }, realm: 'test-project' }));
     } else if (req.url === '/api/files/ws-ticket' && req.method === 'POST') {
       headers.push(req.headers);
+      if (providerTicketStatus !== 200) {
+        res.statusCode = providerTicketStatus;
+        res.end('opaque-provider-secret');
+        return;
+      }
       res.end(
         JSON.stringify({
           ticket: 'external-service-test-ticket',
@@ -41,22 +47,24 @@ async function fixture() {
   provider.listen(0, '127.0.0.1');
   await once(provider, 'listening');
   const providerPort = (provider.address() as AddressInfo).port;
-  const config = configSchema.shape.filex.parse({
-    allowedAddresses: [`127.0.0.1:${providerPort}`],
-    realtimeRecheckMs: 1_000,
-    resources: [
-      {
-        id: 'test',
-        revision: 1,
-        tenantId: 'test-tenant',
-        groupId: '764',
-        serverUrl: `http://127.0.0.1:${providerPort}`,
-        realm: 'test-project',
-        rootPath: 'Documents://project',
-        displayName: 'Test project',
-      },
-    ],
-  });
+  const config = Object.assign(
+    configSchema.shape.filex.parse({
+      allowedAddresses: [`127.0.0.1:${providerPort}`],
+      resources: [
+        {
+          id: 'test',
+          revision: 1,
+          tenantId: 'test-tenant',
+          groupId: '764',
+          serverUrl: `http://127.0.0.1:${providerPort}`,
+          realm: 'test-project',
+          rootPath: 'Documents://project',
+          displayName: 'Test project',
+        },
+      ],
+    }),
+    { realtimeRecheckMs: 1_000 },
+  );
   let authorized = true;
   let tokenValid = true;
   let currentRole = 'USER';
@@ -124,6 +132,9 @@ async function fixture() {
     },
     providerClient: () => providerClient,
     logError,
+    rejectProviderTicket: (status: number) => {
+      providerTicketStatus = status;
+    },
     retireToken: () => {
       tokenValid = false;
     },
@@ -165,6 +176,24 @@ it('relays native presence and keeps upstream ticket, identity and routing serve
   });
 });
 
+it('preserves upstream ticket failure status and logs only safe realtime diagnostics', async () => {
+  active.rejectProviderTicket(503);
+  const result = await active.mint();
+  const client = active.socket(result.data);
+  const [, response] = await once(client, 'unexpected-response');
+
+  expect(active.logError).toHaveBeenCalledWith(
+    '[filex] Realtime provider ticket rejected',
+    { type: 'FilexUpstreamResponse', status: 503 },
+  );
+  expect(active.logError).toHaveBeenCalledWith(
+    '[filex] Realtime connection failed',
+    { type: 'Error', status: 502, error_code: 'FILEX_REALTIME_UNAVAILABLE' },
+  );
+  expect(JSON.stringify(active.logError.mock.calls)).not.toContain('opaque-provider-secret');
+  expect(response.statusCode).toBe(502);
+});
+
 it('consumes relay tickets once and rejects another Origin', async () => {
   const result = await active.mint();
   const bad = active.socket(result.data, 'http://another.invalid');
@@ -182,7 +211,7 @@ it('rejects expired tickets and resource revision changes before upgrade', async
   const another = await active.mint();
   active.config.resources[0].revision++;
   const changed = active.socket(another.data);
-  expect((await once(changed, 'unexpected-response'))[1].statusCode).toBe(403);
+  expect((await once(changed, 'unexpected-response'))[1].statusCode).toBe(409);
 });
 
 it('closes both sides after current RiverChat admission is revoked', async () => {

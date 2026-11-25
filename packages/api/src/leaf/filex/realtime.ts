@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { STATUS_CODES } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { Request, Response, RequestHandler } from 'express';
@@ -32,6 +33,13 @@ type PassportPort = {
     callback: (error: Error | null, user?: FilexActorRequest['user'] | false) => void,
   ) => RequestHandler;
 };
+
+function safeRealtimeErrorMetadata(error: unknown) {
+  return {
+    ...getSafeErrorMetadata(error),
+    ...(error instanceof FilexAccessError && { error_code: error.code }),
+  };
+}
 
 /** Reuse the JWT strategy's expiry, account state and bearer-retirement checks. */
 export function createFilexRealtimeAuthenticator(passport: PassportPort): Reauthenticate {
@@ -127,7 +135,7 @@ export function createFilexRealtimeHandlers(
         ws_url: `${origin.replace(/^http/, 'ws')}/api/filex/native/${groupId}/api/ws`,
       });
     } catch (error) {
-      deps.logError('[filex] Realtime admission failed', getSafeErrorMetadata(error));
+      deps.logError('[filex] Realtime admission failed', safeRealtimeErrorMetadata(error));
       return res.status(error instanceof FilexAccessError ? error.status : 503).json({
         success: false,
         error_code: error instanceof FilexAccessError ? error.code : 'FILEX_UNAVAILABLE',
@@ -173,6 +181,10 @@ export function createFilexRealtimeHandlers(
             method: 'POST',
           });
           if (!response.ok) {
+            deps.logError('[filex] Realtime provider ticket rejected', {
+              type: 'FilexUpstreamResponse',
+              status: response.status,
+            });
             await response.body?.cancel();
             throw new FilexAccessError('FILEX_REALTIME_UNAVAILABLE', 502);
           }
@@ -235,7 +247,7 @@ export function createFilexRealtimeHandlers(
             if (!sameAdmission(authorized, latest))
               throw new FilexAccessError('FILEX_RESOURCE_CHANGED', 409);
           } catch (error) {
-            deps.logError('[filex] Realtime upgrade denied', getSafeErrorMetadata(error));
+            deps.logError('[filex] Realtime upgrade denied', safeRealtimeErrorMetadata(error));
             socket.destroy();
             provider.terminate();
             return;
@@ -349,7 +361,7 @@ export function createFilexRealtimeHandlers(
             provider.once('error', stop);
           });
         } catch (error) {
-          deps.logError('[filex] Realtime upgrade failed', getSafeErrorMetadata(error));
+          deps.logError('[filex] Realtime upgrade failed', safeRealtimeErrorMetadata(error));
           socket.destroy();
           provider.terminate();
         }
@@ -357,8 +369,13 @@ export function createFilexRealtimeHandlers(
     } catch (error) {
       upstream?.terminate();
       connecting.delete(socket);
-      deps.logError('[filex] Realtime connection failed', getSafeErrorMetadata(error));
-      if (!socket.destroyed) socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      deps.logError('[filex] Realtime connection failed', safeRealtimeErrorMetadata(error));
+      const status = error instanceof FilexAccessError ? error.status : 502;
+      const statusText = STATUS_CODES[status] ?? 'Bad Gateway';
+      if (!socket.destroyed)
+        socket.end(
+          `HTTP/1.1 ${status} ${statusText}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+        );
     }
   }
 
