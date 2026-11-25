@@ -6,6 +6,7 @@ import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/
 import CameraCaptureDialog from '~/components/Chat/Input/Composer/CameraCaptureDialog';
 import { useWhatsAppGroupInfo } from '~/data-provider/Leaf/whatsappGroup';
 import useLocalize from '~/hooks/useLocalize';
+import FilexAttachmentDialog from './FilexAttachmentDialog';
 
 export function ReplyStrip({
   message,
@@ -94,15 +95,18 @@ export function FileStrip({
 export function FilePicker({
   select,
   disabled,
+  userId,
 }: {
   select: (file: File) => void;
   disabled: boolean;
+  userId: string;
 }) {
   const localize = useLocalize();
   const input = useRef<HTMLInputElement>(null);
   const id = useId();
   const [open, setOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [filexOpen, setFilexOpen] = useState(false);
   const label = localize('com_ui_add_or_search');
   const trigger = (
     <Ariakit.MenuButton
@@ -144,6 +148,12 @@ export function FilePicker({
             onClick: () => input.current?.click(),
           },
           {
+            id: 'whatsapp-filex-file',
+            label: localize('com_ui_whatsapp_filex_pick'),
+            icon: <Paperclip className="size-4" aria-hidden="true" />,
+            onClick: () => setFilexOpen(true),
+          },
+          {
             id: 'whatsapp-take-photo',
             label: localize('com_files_take_photo'),
             icon: <Camera className="size-4" aria-hidden="true" />,
@@ -156,6 +166,16 @@ export function FilePicker({
         onOpenChange={setCameraOpen}
         onCapture={(file) => select(file)}
       />
+      {filexOpen && (
+        <FilexAttachmentDialog
+          userId={userId}
+          select={(file) => {
+            select(file);
+            setFilexOpen(false);
+          }}
+          close={() => setFilexOpen(false)}
+        />
+      )}
     </>
   );
 }

@@ -158,7 +158,10 @@ function SavedRejectedMessage({
   const [busy, setBusy] = useState(false);
   const [forwardVerified, setForwardVerified] = useState(false);
   const showError = () =>
-    showToast({ message: localize('com_ui_whatsapp_send_error'), status: 'error' });
+    showToast({
+      message: localize('com_ui_whatsapp_send_error'),
+      status: 'error',
+    });
   const retry = async () => {
     if (
       busy ||
@@ -294,7 +297,10 @@ function ComposerBody({
   cancelReply,
   send,
   showRejected = true,
-}: ComposerProps & { send: ReturnType<typeof useWhatsAppSend>; showRejected?: boolean }) {
+}: ComposerProps & {
+  send: ReturnType<typeof useWhatsAppSend>;
+  showRejected?: boolean;
+}) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const id = useId();
@@ -302,7 +308,10 @@ function ComposerBody({
   const { text, mentions } = draft;
   const [file, setFile] = useState<File>();
   const [voice, setVoice] = useState(false);
-  const [staged, setStaged] = useState<{ file: File; result: WhatsAppUploadResult }>();
+  const [staged, setStaged] = useState<{
+    file: File;
+    result: WhatsAppUploadResult;
+  }>();
   const [uploadError, setUploadError] = useState<Error>();
   const [sendRefused, setSendRefused] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -314,13 +323,21 @@ function ComposerBody({
   const group = useWhatsAppGroupInfo(userId, accountId, chatId, mentions.length > 0);
   const operationIdentity = JSON.stringify([userId, accountId, chatId, scope.session.generation]);
   const operation = useMemo(
-    () => ({ identity: operationIdentity, retired: false, version: 0, busy: false }),
+    () => ({
+      identity: operationIdentity,
+      retired: false,
+      version: 0,
+      busy: false,
+    }),
     [operationIdentity],
   );
   const replyTo = useMemo(
     () =>
       reply && reply.chatId === chatId && reply.id.trim()
-        ? { messageId: reply.id, ...(reply.senderId ? { senderId: reply.senderId } : {}) }
+        ? {
+            messageId: reply.id,
+            ...(reply.senderId ? { senderId: reply.senderId } : {}),
+          }
         : undefined,
     [reply, chatId],
   );
@@ -467,7 +484,10 @@ function ComposerBody({
         scope.check();
         if (operation.retired || operation.version !== version) return;
         setStaged({ file, result });
-        attachment = { uploadId: result.uploadId, ...(voice ? { voice: true as const } : {}) };
+        attachment = {
+          uploadId: result.uploadId,
+          ...(voice ? { voice: true as const } : {}),
+        };
         uploadReceipt = result;
       }
       if (operation.retired || operation.version !== version) return;
@@ -604,7 +624,9 @@ function ComposerBody({
               size="xs"
               className="max-w-full"
               disabled={!send.active || pending}
-              aria-label={localize('com_ui_whatsapp_mention_remove', { member: memberId })}
+              aria-label={localize('com_ui_whatsapp_mention_remove', {
+                member: memberId,
+              })}
               onClick={() =>
                 setDraft((current) =>
                   selectMentionMembers(
@@ -625,6 +647,7 @@ function ComposerBody({
       </Label>
       <div className="border-border-medium bg-surface-primary rounded-theme-surface flex items-end gap-2 border p-1">
         <FilePicker
+          userId={userId}
           select={selectFile}
           disabled={!send.active || send.isLoading || upload.isLoading || !!file || operation.busy}
         />
@@ -712,7 +735,11 @@ export function Message({
   onExpand,
 }: {
   message: WhatsAppMessage;
-  mediaOwner?: { userId: string; accountId: string; transcriptionEnabled?: boolean };
+  mediaOwner?: {
+    userId: string;
+    accountId: string;
+    transcriptionEnabled?: boolean;
+  };
   album?: WhatsAppMessage[];
   quotedMessage?: WhatsAppMessage;
   onQuote?: (messageId: string) => void;
@@ -766,7 +793,10 @@ export function Message({
         title={timestamp.toLocaleString('en')}
         className="text-text-secondary block text-right text-xs leading-4"
       >
-        {timestamp.toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' })}
+        {timestamp.toLocaleTimeString('en', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })}
       </time>
     </div>
   );
@@ -926,7 +956,11 @@ export function Message({
           }
         >
           {!retrievable && (
-            <p>{localize('com_ui_whatsapp_attachment', { type: message.media.type })}</p>
+            <p>
+              {localize('com_ui_whatsapp_attachment', {
+                type: message.media.type,
+              })}
+            </p>
           )}
           {message.media.caption !== undefined &&
             message.media.caption !== bodyText &&
@@ -1157,7 +1191,10 @@ export default function Conversation({
         void scope.queryClient.invalidateQueries(scope.key);
       },
       onError: () => {
-        showToast({ message: localize('com_ui_whatsapp_delete_failed'), status: 'error' });
+        showToast({
+          message: localize('com_ui_whatsapp_delete_failed'),
+          status: 'error',
+        });
       },
     },
   );
@@ -1177,7 +1214,12 @@ export default function Conversation({
   const nearBottom = useRef(true);
   const anchor = useRef<{ id: string; offset: number } | undefined>();
   const previous = useRef<
-    | { first: string; timestamp: number; headIds: Set<string>; acknowledgedIds: Set<string> }
+    | {
+        first: string;
+        timestamp: number;
+        headIds: Set<string>;
+        acknowledgedIds: Set<string>;
+      }
     | undefined
   >();
   const [showLatest, setShowLatest] = useState(false);
@@ -1290,19 +1332,31 @@ export default function Conversation({
     type Entry =
       | { kind: 'message'; timestamp: string; group: WhatsAppMessage[] }
       | { kind: 'call'; timestamp: string; call: WhatsAppCall }
-      | { kind: 'rejected'; timestamp: string; attempt: (typeof rejectedHistory)[number] }
-      | { kind: 'savedRejected'; timestamp: string; failure: WhatsAppFailedSend };
+      | {
+          kind: 'rejected';
+          timestamp: string;
+          attempt: (typeof rejectedHistory)[number];
+        }
+      | {
+          kind: 'savedRejected';
+          timestamp: string;
+          failure: WhatsAppFailedSend;
+        };
     const rejected: Entry[] = [
-      ...rejectedHistory.map((attempt): Entry => ({
-        kind: 'rejected',
-        timestamp: attempt.rejectedAt,
-        attempt,
-      })),
-      ...savedFailures.map((failure): Entry => ({
-        kind: 'savedRejected',
-        timestamp: failure.rejectedAt,
-        failure,
-      })),
+      ...rejectedHistory.map(
+        (attempt): Entry => ({
+          kind: 'rejected',
+          timestamp: attempt.rejectedAt,
+          attempt,
+        }),
+      ),
+      ...savedFailures.map(
+        (failure): Entry => ({
+          kind: 'savedRejected',
+          timestamp: failure.rejectedAt,
+          failure,
+        }),
+      ),
     ].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
     const entries: Entry[] = [];
     let next = 0;
@@ -1386,7 +1440,10 @@ export default function Conversation({
     for (const row of element.querySelectorAll<HTMLLIElement>('li[data-timeline-id]')) {
       const bounds = row.getBoundingClientRect();
       if (bounds.bottom <= top) continue;
-      anchor.current = { id: row.dataset.timelineId!, offset: bounds.top - top };
+      anchor.current = {
+        id: row.dataset.timelineId!,
+        offset: bounds.top - top,
+      };
       break;
     }
   }, [paging]);
@@ -1661,7 +1718,12 @@ export default function Conversation({
               </Button>
               <Button
                 disabled={deletion.isLoading}
-                onClick={() => deletion.mutate({ message: deleteMessage, identity: deletionScope })}
+                onClick={() =>
+                  deletion.mutate({
+                    message: deleteMessage,
+                    identity: deletionScope,
+                  })
+                }
               >
                 {localize('com_ui_delete')}
               </Button>
@@ -1844,7 +1906,10 @@ export default function Conversation({
                         : ''}
                     </span>
                     <time className="text-text-secondary text-xs" dateTime={entry.timestamp}>
-                      {date.toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' })}
+                      {date.toLocaleTimeString('en', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
                     </time>
                   </div>
                 </li>
