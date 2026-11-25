@@ -5,6 +5,7 @@ export * from './balance';
 export * from './config';
 export * from './adminErrorLogs';
 export * from './adminUsage';
+export * from './usageWorkload';
 export * from './footer';
 export * from './theme';
 export * from './langchain';

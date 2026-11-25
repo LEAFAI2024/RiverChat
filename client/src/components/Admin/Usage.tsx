@@ -1,13 +1,16 @@
 import { useMemo, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { Button, Input, Label } from '@librechat/client';
+import { classifyUsageWorkload, USAGE_WORKLOAD_CATEGORIES } from 'librechat-data-provider';
 import type {
   AdminUsageFilters,
   AdminUsageDay,
   AdminUsageModelCall,
   AdminUsageModelCallJob,
   AdminUsageQuery,
+  AdminUsageSourceBreakdown,
   AdminUsageToolCall,
+  UsageWorkloadAttribution,
 } from 'librechat-data-provider';
 import type { FormEvent, KeyboardEvent } from 'react';
 import { useAdminUsage, useAdminUsageProjects } from '~/data-provider/Admin';
@@ -16,6 +19,49 @@ import { formatDisplayDateTime } from '~/utils/date';
 import { useLocalize } from '~/hooks';
 
 const PAGE_SIZE = 25;
+
+interface WorkloadCost {
+  estimatedCostUsd: number | null;
+  partialEstimatedCostUsd: number;
+  modelCalls: number;
+  transactionRows: number;
+  unpricedRows: number;
+  transactionRowsWithoutCallId: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+function aggregateWorkloadCosts(rows: AdminUsageSourceBreakdown[]) {
+  const categories: UsageWorkloadAttribution[] = [...USAGE_WORKLOAD_CATEGORIES, 'unclassified'];
+  const totals = new Map<UsageWorkloadAttribution, WorkloadCost>();
+  for (const category of categories) {
+    totals.set(category, {
+      estimatedCostUsd: 0,
+      partialEstimatedCostUsd: 0,
+      modelCalls: 0,
+      transactionRows: 0,
+      unpricedRows: 0,
+      transactionRowsWithoutCallId: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+    });
+  }
+
+  for (const row of rows) {
+    const total = totals.get(classifyUsageWorkload(row.moduleCode, row.actionCode));
+    if (!total) continue;
+    if (row.estimatedCostUsd == null) total.estimatedCostUsd = null;
+    else if (total.estimatedCostUsd != null) total.estimatedCostUsd += row.estimatedCostUsd;
+    total.partialEstimatedCostUsd += row.partialEstimatedCostUsd;
+    total.modelCalls += row.modelCalls;
+    total.transactionRows += row.transactionRows;
+    total.unpricedRows += row.unpricedRows;
+    total.transactionRowsWithoutCallId += row.transactionRowsWithoutCallId;
+    total.inputTokens += row.inputTokens;
+    total.outputTokens += row.outputTokens;
+  }
+  return totals;
+}
 
 function utcDay(date: Date) {
   return date.toISOString().slice(0, 10);
@@ -502,8 +548,9 @@ export default function AdminUsage() {
   });
   const [appliedFilters, setAppliedFilters] = useState<AdminUsageFilters>({});
   const [selectedJob, setSelectedJob] = useState<AdminUsageModelCallJob>();
-  const [activeTab, setActiveTab] = useState<'overview' | 'browser'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'workloads' | 'browser'>('workloads');
   const overviewTabRef = useRef<HTMLButtonElement>(null);
+  const workloadsTabRef = useRef<HTMLButtonElement>(null);
   const browserTabRef = useRef<HTMLButtonElement>(null);
   const [modelCallPage, setModelCallPage] = useState(0);
   const [jobPage, setJobPage] = useState(0);
@@ -578,14 +625,35 @@ export default function AdminUsage() {
   function onReportTabKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
-    let nextTab: 'overview' | 'browser' = activeTab === 'overview' ? 'browser' : 'overview';
-    if (event.key === 'Home') nextTab = 'overview';
-    if (event.key === 'End') nextTab = 'browser';
+    const tabs = ['overview', 'workloads', 'browser'] as const;
+    const currentIndex = tabs.indexOf(activeTab);
+    const nextIndex =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? tabs.length - 1
+          : (currentIndex + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+    const nextTab = tabs[nextIndex];
     setActiveTab(nextTab);
-    (nextTab === 'overview' ? overviewTabRef : browserTabRef).current?.focus();
+    const tabRefs = {
+      overview: overviewTabRef,
+      workloads: workloadsTabRef,
+      browser: browserTabRef,
+    };
+    tabRefs[nextTab].current?.focus();
   }
 
   const usage = overview.data;
+  const workloadTotals = aggregateWorkloadCosts(usage?.breakdowns.sourceBreakdowns ?? []);
+  const unclassifiedCosts = workloadTotals.get('unclassified');
+  const hasPendingWorkloadCosts = (unclassifiedCosts?.transactionRows ?? 0) > 0;
+  const workloadChartMax = Math.max(
+    0,
+    ...USAGE_WORKLOAD_CATEGORIES.map((category) => {
+      const totals = workloadTotals.get(category);
+      return totals?.estimatedCostUsd ?? totals?.partialEstimatedCostUsd ?? 0;
+    }),
+  );
   const detailData = selectedJob ? detail.data : undefined;
   const jobPageUsage = jobPage === 0 ? usage : jobPageDetail.data;
   const visibleJobs = jobPageUsage?.breakdowns.modelCallJobs ?? [];
@@ -720,7 +788,6 @@ export default function AdminUsage() {
         <button
           ref={overviewTabRef}
           id="usage-tab-overview"
-          aria-controls="usage-panel-overview"
           type="button"
           role="tab"
           aria-selected={activeTab === 'overview'}
@@ -732,9 +799,21 @@ export default function AdminUsage() {
           {localize('com_ui_usage_title')}
         </button>
         <button
+          ref={workloadsTabRef}
+          id="usage-tab-workloads"
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'workloads'}
+          tabIndex={activeTab === 'workloads' ? 0 : -1}
+          onClick={() => setActiveTab('workloads')}
+          onKeyDown={onReportTabKeyDown}
+          className={`min-h-10 shrink-0 border-b-2 border-transparent px-4 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 ${activeTab === 'workloads' ? 'border-b-text-primary font-semibold' : 'text-text-secondary'}`}
+        >
+          {localize('com_ui_usage_workloads_tab')}
+        </button>
+        <button
           ref={browserTabRef}
           id="usage-tab-browser"
-          aria-controls="usage-panel-browser"
           type="button"
           role="tab"
           aria-selected={activeTab === 'browser'}
@@ -778,6 +857,168 @@ export default function AdminUsage() {
               onSelectJob={selectJobFromBrowser}
             />
           </div>
+        )}
+      </section>
+
+      <section
+        role="tabpanel"
+        id="usage-panel-workloads"
+        aria-labelledby="usage-tab-workloads"
+        hidden={activeTab !== 'workloads'}
+        tabIndex={activeTab === 'workloads' ? 0 : -1}
+      >
+        {usage && activeTab === 'workloads' && (
+          <section aria-labelledby="usage-workloads-heading" className="space-y-3">
+            <h2 id="usage-workloads-heading" className="font-medium">
+              {localize('com_ui_usage_workloads_title')}
+            </h2>
+            <p className="text-text-secondary text-sm">
+              {localize('com_ui_usage_workloads_note')}
+            </p>
+            <div
+              role="group"
+              aria-label={localize('com_ui_usage_workload_chart_title')}
+              className="border-border-light space-y-3 rounded-lg border p-4"
+            >
+              <h3 className="text-sm font-medium">
+                {localize('com_ui_usage_workload_chart_title')}
+              </h3>
+              <p className="text-text-secondary text-xs">
+                {localize('com_ui_usage_workload_chart_note')}
+              </p>
+              <div className="space-y-2">
+                {USAGE_WORKLOAD_CATEGORIES.map((category) => {
+                  const totals = workloadTotals.get(category);
+                  if (!totals) return null;
+                  const hasRows = totals.transactionRows > 0 || totals.modelCalls > 0;
+                  const knownCost = totals.estimatedCostUsd ?? totals.partialEstimatedCostUsd;
+                  const percent =
+                    workloadChartMax > 0 && knownCost > 0
+                      ? Math.max(1, (knownCost / workloadChartMax) * 100)
+                      : 0;
+                  const amountLabel = hasRows
+                    ? formatAggregateUsd(
+                        totals.estimatedCostUsd,
+                        totals.partialEstimatedCostUsd,
+                        localize,
+                      )
+                    : localize('com_ui_usage_no_recorded_usage');
+                  return (
+                    <div
+                      key={category}
+                      className="grid grid-cols-[minmax(8rem,1fr)_minmax(4rem,2fr)_auto] items-center gap-3 text-sm"
+                    >
+                      <span className="truncate">
+                        {localize(`com_ui_usage_workload_${category}`)}
+                      </span>
+                      <div
+                        role="progressbar"
+                        aria-label={localize(`com_ui_usage_workload_${category}`)}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round(percent)}
+                        aria-valuetext={amountLabel}
+                        className="bg-surface-secondary h-3 overflow-hidden rounded-full"
+                      >
+                        <div
+                          className="bg-surface-active h-full rounded-full"
+                          style={{ width: `${percent}%` }}
+                        />
+                      </div>
+                      <span className="text-right whitespace-nowrap tabular-nums">
+                        {amountLabel}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div
+              role="region"
+              tabIndex={0}
+              aria-label={localize('com_ui_usage_workloads_table')}
+              className="border-border-light overflow-x-auto border-y"
+            >
+              <table className="w-full border-collapse text-left text-sm">
+                <caption className="sr-only">{localize('com_ui_usage_workloads_title')}</caption>
+                <thead>
+                  <tr className="border-border-light text-text-secondary border-b">
+                    <th scope="col" className="px-3 py-2 font-medium">
+                      {localize('com_ui_usage_workload_category')}
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">
+                      {localize('com_ui_usage_cost')}
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">
+                      {localize('com_ui_usage_average_per_call')}
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">
+                      {localize('com_ui_usage_model_calls')}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {USAGE_WORKLOAD_CATEGORIES.map((category) => {
+                    const totals = workloadTotals.get(category);
+                    if (!totals) return null;
+                    const hasRows = totals.transactionRows > 0 || totals.modelCalls > 0;
+                    const averageIsReliable =
+                      hasRows &&
+                      totals.estimatedCostUsd != null &&
+                      totals.modelCalls > 0 &&
+                      totals.transactionRowsWithoutCallId === 0;
+                    const averageCostUsd =
+                      averageIsReliable && totals.estimatedCostUsd != null
+                        ? totals.estimatedCostUsd / totals.modelCalls
+                        : null;
+                    return (
+                      <tr key={category} className="border-border-light border-b last:border-0">
+                        <th scope="row" className="px-3 py-2 font-medium">
+                          {localize(`com_ui_usage_workload_${category}`)}
+                        </th>
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          {hasRows
+                            ? formatAggregateUsd(
+                                totals.estimatedCostUsd,
+                                totals.partialEstimatedCostUsd,
+                                localize,
+                              )
+                            : localize('com_ui_usage_no_recorded_usage')}
+                        </td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          {averageCostUsd != null
+                            ? formatUsd(averageCostUsd, localize('com_ui_usage_unknown'))
+                            : hasRows
+                              ? localize('com_ui_usage_unknown')
+                              : '—'}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          {hasRows ? totals.modelCalls.toLocaleString() : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {hasPendingWorkloadCosts ? (
+              <aside className="border-border-light bg-surface-secondary rounded-lg border p-3 text-sm">
+                <p>{localize('com_ui_usage_workloads_pending_note')}</p>
+                {(unclassifiedCosts?.transactionRows ?? 0) > 0 && unclassifiedCosts && (
+                  <p className="mt-2">
+                    {localize('com_ui_usage_workload_unclassified')}:{' '}
+                    {formatAggregateUsd(
+                      unclassifiedCosts.estimatedCostUsd,
+                      unclassifiedCosts.partialEstimatedCostUsd,
+                      localize,
+                    )}{' '}
+                    · {localize('com_ui_usage_transaction_rows')}:{' '}
+                    {unclassifiedCosts.transactionRows.toLocaleString()}
+                  </p>
+                )}
+              </aside>
+            ) : null}
+          </section>
         )}
       </section>
 
