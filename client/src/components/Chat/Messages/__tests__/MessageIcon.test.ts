@@ -71,6 +71,15 @@ describe('MessageIcon arePropsEqual', () => {
     ).toBe(false);
   });
 
+  it('returns false when the conversation Agent binding changes', () => {
+    expect(
+      arePropsEqual(
+        { iconData: baseIconData, conversationAgentId: 'master-id' },
+        { iconData: baseIconData, conversationAgentId: 'staff-id' },
+      ),
+    ).toBe(false);
+  });
+
   it('returns false when agent avatar filepath changes', () => {
     expect(
       arePropsEqual(
