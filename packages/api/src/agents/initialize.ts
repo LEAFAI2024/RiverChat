@@ -64,6 +64,10 @@ import type {
   EndpointTokenConfig,
   InitializeResultBase,
 } from '~/types';
+import type {
+  AgentCommunicationAvailability,
+  AgentCommunicationContext,
+} from '../social/communication';
 import type { ResolveLinkedInstructions, LinkedInstructionsFacts } from './instructions/linked';
 import type { LCAvailableTools, RequestScopedMCPConnectionStore } from '../mcp/types';
 import type { WhatsAppCompanyLineReadPort } from '../leaf/whatsapp/assistant-tools';
@@ -72,7 +76,6 @@ import type { CalendarCapabilityAction } from '../leaf/capabilities/catalog';
 import type { SkillContentInput } from '../protection/adapters/submissions';
 import type { PersonalContactAssistantPort } from './personalContactTools';
 import type { LeafCapabilityHubPort } from '../leaf/capabilities/catalog';
-import type { AgentCommunicationContext } from '../social/communication';
 import type { WhatsAppActionPort } from '../leaf/whatsapp/action-tools';
 import type { RepositoryInstructionSource } from '../code/instructions';
 import type { CommunityToolPort } from '../leaf/work/community-tools';
@@ -1269,6 +1272,18 @@ export async function initializeAgent(
     isInitialAgent &&
     typeof res?.locals?.agentCommunicationSend === 'function' &&
     typeof res?.locals?.agentCommunicationSenderId === 'string';
+  const logAgentCommunicationAvailability = res?.locals?.logAgentCommunicationAvailability;
+  if (typeof logAgentCommunicationAvailability === 'function') {
+    try {
+      logAgentCommunicationAvailability({
+        leafRequest: isLeafRequest,
+        primaryAgent: isInitialAgent,
+        toolAvailable: agentCommunicationAvailable,
+      } satisfies AgentCommunicationAvailability);
+    } catch {
+      // Diagnostic logging must not affect Agent initialization.
+    }
+  }
   if (isLeafRequest && isInitialAgent && res != null && !hasConsumedActionApproval(res, user.id)) {
     bindActionTurn(res, {
       userId: user.id,

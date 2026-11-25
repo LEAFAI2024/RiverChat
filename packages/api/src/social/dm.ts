@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
-import type { AgentCommunicationContext } from './communication';
+import type { AgentCommunicationAvailability, AgentCommunicationContext } from './communication';
 import { createOpenIMAgentChatSendPort, resolveOpenIMAgentSenderId } from './openIMAgentSend';
 import { createAgentMessageFenceHost } from './messageFenceHost';
 import { isDirectSendNotSentError } from './directDelivery';
@@ -267,6 +267,17 @@ export function createDirectMessageHandler(deps: {
     turnIdPresent: boolean;
     channelBound: boolean;
   }) => void;
+  logAgentCommunicationAvailability?: (
+    state: AgentCommunicationAvailability & {
+      enabled: boolean;
+      principal: boolean;
+      senderBound: boolean;
+      tenantMatches: boolean;
+      freshTurn: boolean;
+      turnIdPresent: boolean;
+      channelBound: boolean;
+    },
+  ) => void;
   findAgentsByName: SendDependencies['findAgentsByName'];
   getAgentTenantId: SendDependencies['getAgentTenantId'];
   authorize: (
@@ -303,6 +314,11 @@ export function createDirectMessageHandler(deps: {
   inMessageFenceOwnerScope?: Parameters<typeof createAgentMessageFenceHost>[0]['inOwnerScope'];
 }) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const freshTurn =
+      req.path !== '/resume' &&
+      !req.body?.isRegenerate &&
+      !req.body?.isContinued &&
+      req.body?.editedContent == null;
     const currentSenderId = resolveOpenIMAgentSenderId({
       provider: hasDirectPrincipal(req) ? req.user.provider : undefined,
       isMasterConversation: res.locals.leafMasterConversation === true,
@@ -315,10 +331,7 @@ export function createDirectMessageHandler(deps: {
       hasDirectPrincipal(req) &&
       deps.tenantId &&
       res.locals.leafMasterTenantId === deps.tenantId &&
-      req.path !== '/resume' &&
-      !req.body?.isRegenerate &&
-      !req.body?.isContinued &&
-      req.body?.editedContent == null
+      freshTurn
     ) {
       res.locals.agentCommunicationSenderId = currentSenderId;
       const fenceKey = deps.getMessageFenceKey?.();
@@ -386,6 +399,27 @@ export function createDirectMessageHandler(deps: {
         deps.logCommunicationContextUnavailable?.();
       }
     }
+    // Report the exact initialization gate without recording content or identifiers.
+    if (freshTurn) {
+      res.locals.logAgentCommunicationAvailability = (state: AgentCommunicationAvailability) => {
+        try {
+          deps.logAgentCommunicationAvailability?.({
+            enabled: deps.enabled,
+            principal: hasDirectPrincipal(req),
+            senderBound: Boolean(currentSenderId),
+            tenantMatches: Boolean(
+              deps.tenantId && res.locals.leafMasterTenantId === deps.tenantId,
+            ),
+            freshTurn,
+            turnIdPresent: Boolean(req.body?.messageId ?? req.body?.overrideUserMessageId),
+            channelBound: typeof res.locals.agentCommunicationSend === 'function',
+            ...state,
+          });
+        } catch {
+          // Diagnostics must not change whether the Agent can initialize.
+        }
+      };
+    }
     // Incoming Agent text is content, even when it starts with the direct-send keyword.
     if ('_isSocialAgentTrigger' in req && req._isSocialAgentTrigger === true) {
       try {
@@ -394,11 +428,7 @@ export function createDirectMessageHandler(deps: {
           principal: hasDirectPrincipal(req),
           senderBound: Boolean(currentSenderId),
           tenantMatches: Boolean(deps.tenantId && res.locals.leafMasterTenantId === deps.tenantId),
-          freshTurn:
-            req.path !== '/resume' &&
-            !req.body?.isRegenerate &&
-            !req.body?.isContinued &&
-            req.body?.editedContent == null,
+          freshTurn,
           turnIdPresent: Boolean(req.body?.messageId ?? req.body?.overrideUserMessageId),
           channelBound: typeof res.locals.agentCommunicationSend === 'function',
         });

@@ -4,6 +4,12 @@ export type AgentCommunicationContext = {
   colleagues: Array<{ name: string; role: 'Master Agent' | 'Special Agent' }>;
 };
 
+export type AgentCommunicationAvailability = {
+  leafRequest: boolean;
+  primaryAgent: boolean;
+  toolAvailable: boolean;
+};
+
 /** Builds one shared identity and communication context for user and Agent turns. */
 export function buildAgentCommunicationInstructions(
   agentName: string,
@@ -26,8 +32,7 @@ export function buildAgentCommunicationInstructions(
     userContext,
     colleagueContext,
     'Conversation\nMessages bearing a verified Agent source are that colleague speaking to you. Understand each message together with the conversation, including what has already been asked, answered, and done. Decide from the situation whether a response, a question, or further work would be useful. Speak directly and naturally to the person you are addressing. Contribute an answer, question, or information rather than echoing the other person’s words. Refer back to a detail when it helps resolve uncertainty.',
-    'Capabilities\nYour saved Agent colleagues are individual coworkers you can contact through built-in internal messaging. Email and WhatsApp are communication channels with their own available capabilities; choose the channel according to the intended recipient and context.',
-    'Capabilities can serve internal or external work. Capability Hub discovers authorized capability contracts, and tool_search discovers deferred tools; neither discovery operation executes the discovered capability. Use available tools directly, and discovery when needed. The send_agent_message tool sends a one-way internal message to an Agent colleague. Its message is your natural conversation with that colleague; its result reports the transmission status.',
+    'Capabilities\nTools support internal and external work. Your saved Agent colleagues are individual coworkers with their own work chats; Email and WhatsApp are channels with their own capabilities, so choose according to the intended recipient and context. Capability Hub discovers authorized capability contracts, and tool_search discovers deferred tools; neither discovery operation executes a capability. Use the relevant tools directly, and discover them when needed. When a task requires another saved Agent to act or receive findings, do the prerequisite work with the relevant tools, then call send_agent_message with the colleague name in recipient and the useful, natural-language result in message. If no prerequisite work is needed, call it directly. A chat response that only describes or announces a handoff does not send it; report acceptance only when the tool result says accepted. Internal messaging is one action and does not replace other requested work.',
   ]
     .filter(Boolean)
     .join('\n\n');

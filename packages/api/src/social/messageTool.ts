@@ -55,7 +55,7 @@ export function createAgentMessageTool(send: OpenIMAgentSendPort, senderAgentId:
     {
       name: 'send_agent_message',
       description:
-        'Send an internal message to a saved Agent colleague. Accepted means the messaging service accepted it, not that the colleague has read or processed it. Unknown means the outcome is unconfirmed.',
+        'Send an internal message to a saved Agent colleague when a task requires a handoff or result after other work. Put the saved colleague name in recipient and the useful, natural-language content in message. A chat response describing the intended handoff does not send it. Accepted means the messaging service accepted the message, not that the colleague has read or processed it. Unknown means the outcome is unconfirmed.',
       schema: messageSchema,
     },
   );

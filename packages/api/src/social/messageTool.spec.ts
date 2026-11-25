@@ -8,6 +8,15 @@ const call = (id: string, message = 'Hello') => ({
   args: { recipient: 'Staff Agent', message },
 });
 
+it('describes a handoff as a native tool action and keeps status semantics explicit', async () => {
+  const send = jest.fn().mockResolvedValue({ serverMsgID: 'server', clientMsgID: 'client' });
+  const messageTool = createAgentMessageTool(send, 'agent_master');
+  expect(messageTool.description).toContain('after other work');
+  expect(messageTool.description).toContain('in recipient');
+  expect(messageTool.description).toContain('does not send it');
+  expect(messageTool.description).toContain('Unknown means the outcome is unconfirmed');
+});
+
 it('returns the actual provider acceptance without claiming recipient delivery', async () => {
   const send = jest.fn().mockResolvedValue({ serverMsgID: 'server', clientMsgID: 'client' });
   const result = await createAgentMessageTool(send, 'agent_master').invoke(call('call-1'));

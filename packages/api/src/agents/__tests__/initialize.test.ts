@@ -1356,6 +1356,7 @@ it('gives Agent communication one clear route alongside LEAF service discovery',
   res.locals = {
     agentCommunicationSend: jest.fn(),
     agentCommunicationSenderId: 'master-agent',
+    logAgentCommunicationAvailability: jest.fn(),
     agentCommunicationContext: {
       role: 'Master Agent',
       userName: 'Lin',
@@ -1386,9 +1387,9 @@ it('gives Agent communication one clear route alongside LEAF service discovery',
   expect(workspaceIndex).toBeGreaterThanOrEqual(0);
   expect(directCommunicationIndex).toBeGreaterThan(workspaceIndex);
   expect(instructions.slice(directCommunicationIndex)).toContain(
-    'Capabilities can serve internal or external work.',
+    'Tools support internal and external work.',
   );
-  expect(instructions.slice(directCommunicationIndex)).toContain('send_agent_message tool');
+  expect(instructions.slice(directCommunicationIndex)).toContain('call send_agent_message');
   expect(instructions.slice(directCommunicationIndex)).toContain('"Lin"');
   expect(instructions.slice(directCommunicationIndex)).toContain('"Staff Agent" (Special Agent)');
   expect(instructions).not.toContain(
@@ -1398,6 +1399,11 @@ it('gives Agent communication one clear route alongside LEAF service discovery',
   const installedTools: readonly GenericTool[] = result.tools;
   expect(installedTools.some((entry) => entry.name === 'tool_search')).toBe(true);
   expect(installedTools.some((entry) => entry.name === 'send_agent_message')).toBe(true);
+  expect(res.locals.logAgentCommunicationAvailability).toHaveBeenCalledWith({
+    leafRequest: true,
+    primaryAgent: true,
+    toolAvailable: true,
+  });
 });
 
 describe('initializeAgent — Notebook execution binding', () => {

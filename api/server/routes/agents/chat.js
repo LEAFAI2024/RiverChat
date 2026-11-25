@@ -164,6 +164,10 @@ router.use(
       tenantStorage.run({}, () =>
         logger.info(`[agents/chat] Social communication binding ${JSON.stringify(state)}`),
       ),
+    logAgentCommunicationAvailability: (state) =>
+      tenantStorage.run({}, () =>
+        logger.info(`[agents/chat] Agent communication availability ${JSON.stringify(state)}`),
+      ),
     findAgentsByName: (name) =>
       getAgents(
         {

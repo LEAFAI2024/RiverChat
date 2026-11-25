@@ -73,6 +73,7 @@ function setup(
     );
   const logCommunicationContextUnavailable = jest.fn();
   const logSocialCommunicationBinding = jest.fn();
+  const logAgentCommunicationAvailability = jest.fn();
   const claim = jest.fn().mockResolvedValue({ claimed: true });
   const initializeModel = jest.fn((_req, res) => res.sendStatus(204));
   const app = express();
@@ -96,6 +97,7 @@ function setup(
       listAgents,
       logCommunicationContextUnavailable,
       logSocialCommunicationBinding,
+      logAgentCommunicationAvailability,
       findAgentsByName,
       getAgentTenantId,
       authorize,
@@ -126,6 +128,7 @@ function setup(
     listAgents,
     logCommunicationContextUnavailable,
     logSocialCommunicationBinding,
+    logAgentCommunicationAvailability,
     claim,
     initializeModel,
   };
@@ -201,6 +204,35 @@ it('reports a replay turn without claiming a send channel was bound', async () =
     .expect(204);
   expect(s.logSocialCommunicationBinding).toHaveBeenCalledWith(
     expect.objectContaining({ freshTurn: false, channelBound: false }),
+  );
+});
+it('reports exact normal-turn tool availability using safe facts only', async () => {
+  const s = setup();
+  await request(s.app)
+    .post('/')
+    .send({ ...body, text: 'A private synthetic request.' })
+    .expect(204);
+  const res = s.initializeModel.mock.calls[0][1];
+  expect(res.locals.logAgentCommunicationAvailability).toBeInstanceOf(Function);
+  res.locals.logAgentCommunicationAvailability({
+    leafRequest: true,
+    primaryAgent: true,
+    toolAvailable: true,
+  });
+  expect(s.logAgentCommunicationAvailability).toHaveBeenCalledWith({
+    enabled: true,
+    principal: true,
+    senderBound: true,
+    tenantMatches: true,
+    freshTurn: true,
+    turnIdPresent: true,
+    channelBound: true,
+    leafRequest: true,
+    primaryAgent: true,
+    toolAvailable: true,
+  });
+  expect(JSON.stringify(s.logAgentCommunicationAvailability.mock.calls)).not.toContain(
+    'A private synthetic request.',
   );
 });
 it('continues an incoming Agent turn when diagnostic logging fails', async () => {
