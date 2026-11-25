@@ -14,6 +14,7 @@ import {
   actionGovernanceConfigSchema,
 } from 'librechat-data-provider';
 import {
+  LeafProjectDirectoryStore,
   ProjectServicesStore,
   tenantStorage,
   WhatsAppActionOutbox,
@@ -1332,6 +1333,20 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
     const setRiverchatEnabled = jest
       .spyOn(ProjectServicesStore.prototype, 'setRiverchatEnabled')
       .mockResolvedValue(updatedSetting);
+    const browserListedSetting = {
+      groupId,
+      serviceKey: 'browser' as const,
+      enabled: true,
+      updatedByUserId: actorUserId,
+      updatedAt: '2026-11-23T00:00:00.000Z',
+    };
+    const browserUpdatedSetting = { ...browserListedSetting, enabled: false };
+    const listBrowserSettings = jest
+      .spyOn(ProjectServicesStore.prototype, 'listBrowserSettings')
+      .mockResolvedValue([browserListedSetting]);
+    const setBrowserEnabled = jest
+      .spyOn(ProjectServicesStore.prototype, 'setBrowserEnabled')
+      .mockResolvedValue(browserUpdatedSetting);
     const recordAdminAuditEvent = jest
       .spyOn(WhatsAppCompanyLineStore.prototype, 'recordAdminAuditEvent')
       .mockResolvedValue(undefined);
@@ -1387,6 +1402,31 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
         enabled: false,
         actorUserId,
       });
+
+      await supertest(app)
+        .get('/v2/projects/services/browser')
+        .expect(200)
+        .expect({ projects: [], sourceCoverage: 'verified_user_membership_observations' });
+      expect(listBrowserSettings).toHaveBeenCalledWith(tenantId);
+
+      await supertest(app)
+        .put(`/projects/${groupId}/services/browser`)
+        .send({ enabled: false })
+        .expect(200)
+        .expect({ setting: browserUpdatedSetting });
+      expect(setBrowserEnabled).toHaveBeenCalledWith({
+        tenantId,
+        groupId,
+        enabled: false,
+        actorUserId,
+      });
+      expect(recordAdminAuditEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId,
+          resourceId: groupId,
+          action: 'project.browser_service',
+        }),
+      );
     } finally {
       await fixture?.dispose();
       listProjects.mockRestore();
@@ -1394,7 +1434,86 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
       initializeFilexSettings.mockRestore();
       listRiverchatSettings.mockRestore();
       setRiverchatEnabled.mockRestore();
+      listBrowserSettings.mockRestore();
+      setBrowserEnabled.mockRestore();
       recordAdminAuditEvent.mockRestore();
+    }
+  });
+
+  it('wires Browser access diagnostics through the company-line runtime router', async () => {
+    const tenantId = 'runtime-test-tenant';
+    const riverUserId = 'authenticated-river-user-42';
+    const leafUserId = '00061';
+    const groupId = '901';
+    const identityBinding = jest
+      .spyOn(WhatsAppRegistryStore.prototype, 'getTenantPlatformIdentityBinding')
+      .mockResolvedValue({ riverUserId, leafUserId });
+    const listProjects = jest
+      .spyOn(LeafProjectDirectoryStore.prototype, 'listProjects')
+      .mockResolvedValue([{ groupId, name: 'Hillcrest' }]);
+    const isBrowserEnabled = jest
+      .spyOn(ProjectServicesStore.prototype, 'isBrowserEnabled')
+      .mockResolvedValue(true);
+    const verifyProjectAccess = jest
+      .spyOn(LeafFoundation.prototype, 'verifyDirectoryProjectAccess')
+      .mockResolvedValue(true);
+    const user = {
+      _id: { toString: () => riverUserId },
+      provider: 'leaf',
+      idOnTheSource: leafUserId,
+      tenantId,
+      role: 'USER',
+    };
+    let fixture: WorkRuntimeFixture | undefined;
+
+    try {
+      fixture = await createWorkRuntimeFixture(() => false, {
+        companyLinesEnabled: true,
+        skipWorkContext: true,
+        findNativeUser: async (id) => (id === riverUserId ? user : null),
+        whatsappCompanyLineAdmin: {
+          resolveTrustedContext: async () => ({ tenantId, actorUserId: 'registry-admin' }),
+          authorize: async () => true,
+          isEligiblePlatformUser: async () => true,
+          listEligiblePlatformUsers: async () => [],
+        },
+      });
+      const app = express();
+      app.use(express.json());
+      app.use('/', fixture.runtime.whatsappCompanyLineAdminRouter);
+
+      await supertest(app)
+        .post('/v2/browser-access/diagnostics')
+        .send({ platformUserId: riverUserId, groupId })
+        .expect(200)
+        .expect({
+          platformUserId: riverUserId,
+          groupId,
+          checks: {
+            identityBinding: { result: 'pass' },
+            browserUse: { result: 'pass' },
+            projectAccessRight: { result: 'pass' },
+            projectBrowserEnabled: { result: 'pass' },
+          },
+          overall: 'available',
+        });
+
+      expect(identityBinding).toHaveBeenCalledWith(tenantId, riverUserId);
+      expect(isBrowserEnabled).toHaveBeenCalledWith(tenantId, groupId);
+      expect(verifyProjectAccess).toHaveBeenCalledWith({
+        tenantId,
+        riverUserId,
+        leafUserId,
+        groupId,
+        requireIdentity: true,
+      });
+      expect(listProjects).toHaveBeenCalledWith(tenantId);
+    } finally {
+      await fixture?.dispose();
+      verifyProjectAccess.mockRestore();
+      isBrowserEnabled.mockRestore();
+      listProjects.mockRestore();
+      identityBinding.mockRestore();
     }
   });
 

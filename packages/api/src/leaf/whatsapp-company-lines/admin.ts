@@ -32,8 +32,10 @@ import type {
   LegacyWhatsAppMigrationLedgerEntry,
 } from './migration';
 import type { PendingWhatsAppCompanyLine, VerifiedPhoneIdentityEvidence } from './types';
+import type { BrowserAccessDiagnostics } from './access';
 import { buildLegacyWhatsAppMigrationLedger } from './migration';
 import { verifyWhatsAppCompanyLineIdentity } from './domain';
+import { browserAccessDiagnosticsSchema } from './access';
 import { WhatsAppCompanyLineError } from './types';
 import type { ProjectAssistantAssignmentStore } from '../foundation/projectAssistantAssignments';
 import { ProjectAssistantAssignmentError } from '../foundation/projectAssistantAssignments';
@@ -56,7 +58,8 @@ export type WhatsAppCompanyLineAdminMutationAction =
   | 'company.number_link'
   | 'project.company_link'
   | 'project.filex_service'
-  | 'project.riverchat_service';
+  | 'project.riverchat_service'
+  | 'project.browser_service';
 
 export interface WhatsAppCompanyLineAdminAuditIntent extends CompanyLineAuditInput {
   readonly action: WhatsAppCompanyLineAdminMutationAction;
@@ -121,6 +124,7 @@ export interface WhatsAppCompanyLineAdminOptions {
     | 'listCompanyNumbers'
     | 'listNumberUserAssignments'
     | 'listTenantPlatformIdentities'
+    | 'getTenantPlatformIdentityBinding'
     | 'listProjects'
     | 'listProjectCompanies'
     | 'createCompany'
@@ -136,6 +140,9 @@ export interface WhatsAppCompanyLineAdminOptions {
     | 'setFilexResource'
     | 'listRiverchatSettings'
     | 'setRiverchatEnabled'
+    | 'listBrowserSettings'
+    | 'isBrowserEnabled'
+    | 'setBrowserEnabled'
   >;
   readonly projectAssistantAssignments?: Pick<
     ProjectAssistantAssignmentStore,
@@ -192,6 +199,10 @@ export interface WhatsAppCompanyLineAdminOptions {
     identities: readonly WhatsAppTenantPlatformIdentity[],
     query: WhatsAppCompanyLineAdminUserQuery,
   ) => Promise<readonly WhatsAppCompanyLineAdminPlatformUser[]>;
+  readonly diagnoseBrowserAccess: (
+    context: WhatsAppCompanyLineAdminContext,
+    input: { readonly platformUserId: string; readonly groupId: string },
+  ) => Promise<BrowserAccessDiagnostics>;
   readonly listProviderAccounts: (
     context: WhatsAppCompanyLineAdminContext,
   ) => Promise<readonly WhatsAppCompanyLineProviderAccount[]>;
@@ -219,6 +230,18 @@ class AdminHttpError extends Error {
 }
 
 const uuidSchema = z.string().regex(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/);
+function hasAsciiControlCharacters(value: string): boolean {
+  return Array.from(value).some((character) => {
+    const code = character.charCodeAt(0);
+    return code < 0x20 || code === 0x7f;
+  });
+}
+
+function projectServiceStatus(setting: { enabled: boolean } | undefined) {
+  if (!setting) return 'not_configured' as const;
+  return setting.enabled ? ('enabled' as const) : ('disabled' as const);
+}
+
 const tenantIdSchema = z
   .string()
   .min(1)
@@ -276,7 +299,7 @@ const filexResourceBodySchema = z
           !path.startsWith('/') &&
           !path.includes('//') &&
           !path.includes('\\') &&
-          !/[\u0000-\u001f\u007f]/.test(path) &&
+          !hasAsciiControlCharacters(path) &&
           path.split('/').every((part) => {
             try {
               return decodeURIComponent(part) !== '.' && decodeURIComponent(part) !== '..';
@@ -663,6 +686,28 @@ export function createWhatsAppCompanyLineAdminRouter(
     });
   }
 
+  async function updateBrowserProjectService(request: Request, response: Response): Promise<void> {
+    await execute(request, response, 'manage', async (context) => {
+      const groupId = parseProjectId(request.params.groupId);
+      const input = parseBody(z.object({ enabled: z.boolean() }).strict(), request.body);
+      await options.recordMutationIntent(
+        auditIntent(
+          context,
+          'project.browser_service',
+          groupId,
+          systemAuditNote('project.browser_service'),
+        ),
+      );
+      const setting = await options.projectServices.setBrowserEnabled({
+        tenantId: context.tenantId,
+        groupId,
+        enabled: input.enabled,
+        actorUserId: context.actorUserId,
+      });
+      response.json({ setting });
+    });
+  }
+
   router.get('/lines', async (request, response) => {
     await execute(request, response, 'read', async (context) => {
       parseEmptyQuery(request.query);
@@ -802,7 +847,7 @@ export function createWhatsAppCompanyLineAdminRouter(
             riverchat: (() => {
               const setting = riverchatByProject.get(project.groupId);
               return {
-                status: setting ? (setting.enabled ? 'enabled' : 'disabled') : 'not_configured',
+                status: projectServiceStatus(setting),
                 enabled: setting?.enabled ?? false,
                 updatedByUserId: setting?.updatedByUserId ?? null,
                 updatedAt: setting?.updatedAt ?? null,
@@ -979,7 +1024,7 @@ export function createWhatsAppCompanyLineAdminRouter(
           return {
             groupId: project.groupId,
             service: {
-              status: setting ? (setting.enabled ? 'enabled' : 'disabled') : 'not_configured',
+              status: projectServiceStatus(setting),
               enabled: setting?.enabled ?? false,
               updatedByUserId: setting?.updatedByUserId ?? null,
               updatedAt: setting?.updatedAt ?? null,
@@ -993,6 +1038,64 @@ export function createWhatsAppCompanyLineAdminRouter(
 
   router.put('/projects/:groupId/services/riverchat', updateRiverchatProjectService);
   router.put('/v2/projects/:groupId/services/riverchat', updateRiverchatProjectService);
+
+  router.get('/v2/projects/services/browser', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      parseEmptyQuery(request.query);
+      const [projects, settings] = await Promise.all([
+        options.registryStore.listProjects(context.tenantId),
+        options.projectServices.listBrowserSettings(context.tenantId),
+      ]);
+      const settingByProject = new Map(settings.map((setting) => [setting.groupId, setting]));
+      response.json({
+        projects: projects.map((project) => {
+          const setting = settingByProject.get(project.groupId);
+          return {
+            groupId: project.groupId,
+            name: project.name,
+            service: {
+              status: projectServiceStatus(setting),
+              enabled: setting?.enabled ?? false,
+              updatedByUserId: setting?.updatedByUserId ?? null,
+              updatedAt: setting?.updatedAt ?? null,
+            },
+          };
+        }),
+        sourceCoverage: 'verified_user_membership_observations',
+      });
+    });
+  });
+  router.put('/projects/:groupId/services/browser', updateBrowserProjectService);
+  router.put('/v2/projects/:groupId/services/browser', updateBrowserProjectService);
+
+  router.post('/v2/browser-access/diagnostics', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      parseEmptyQuery(request.query);
+      const input = parseBody(
+        z
+          .object({
+            platformUserId: actorIdSchema,
+            groupId: z.string().min(1).max(256),
+          })
+          .strict(),
+        request.body,
+      );
+      const groupId = parseProjectId(input.groupId);
+      const diagnostics = await options.diagnoseBrowserAccess(context, {
+        platformUserId: input.platformUserId,
+        groupId,
+      });
+      const parsedDiagnostics = browserAccessDiagnosticsSchema.safeParse(diagnostics);
+      if (
+        !parsedDiagnostics.success ||
+        parsedDiagnostics.data.platformUserId !== input.platformUserId ||
+        parsedDiagnostics.data.groupId !== groupId
+      ) {
+        throw new AdminHttpError(503, 'WHATSAPP_COMPANY_LINE_BROWSER_DIAGNOSTICS_UNAVAILABLE');
+      }
+      response.json(parsedDiagnostics.data);
+    });
+  });
 
   router.put('/projects/:groupId/filex', async (request, response) => {
     await execute(request, response, 'manage', async (context) => {

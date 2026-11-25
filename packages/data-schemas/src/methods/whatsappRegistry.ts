@@ -42,6 +42,11 @@ export interface WhatsAppTenantPlatformIdentity {
   readonly displayName: string;
 }
 
+export interface WhatsAppTenantPlatformIdentityBinding {
+  readonly riverUserId: string;
+  readonly leafUserId: string;
+}
+
 export interface WhatsAppNumberUserAssignment {
   readonly lineId: string;
   readonly userId: string | null;
@@ -115,7 +120,8 @@ export type WhatsAppRegistryErrorCode =
   | 'WHATSAPP_REGISTRY_INVALID'
   | 'WHATSAPP_REGISTRY_NOT_FOUND'
   | 'WHATSAPP_REGISTRY_CONFLICT'
-  | 'WHATSAPP_REGISTRY_RECORD_INVALID';
+  | 'WHATSAPP_REGISTRY_RECORD_INVALID'
+  | 'WHATSAPP_REGISTRY_IDENTITY_AMBIGUOUS';
 
 export class WhatsAppRegistryError extends Error {
   constructor(readonly code: WhatsAppRegistryErrorCode) {
@@ -579,6 +585,40 @@ export class WhatsAppRegistryStore {
           displayName: row.name,
         };
       });
+    } finally {
+      client.release();
+    }
+  }
+
+  async getTenantPlatformIdentityBinding(
+    tenantId: string,
+    riverUserId: string,
+  ): Promise<WhatsAppTenantPlatformIdentityBinding | null> {
+    if (!validText(tenantId) || !validText(riverUserId))
+      throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_INVALID');
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<{
+        river_user_id: string;
+        leaf_user_id: string;
+      }>(
+        `SELECT river_user_id,leaf_user_id
+         FROM leaf_foundation.identities
+         WHERE tenant_id=$1 AND river_user_id=$2 AND verified_at IS NOT NULL`,
+        [tenantId, riverUserId],
+      );
+      if (result.rows.length > 1)
+        throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_IDENTITY_AMBIGUOUS');
+      const row = result.rows[0];
+      if (!row) return null;
+      if (
+        !validText(row.river_user_id) ||
+        row.river_user_id !== riverUserId ||
+        !validText(row.leaf_user_id)
+      ) {
+        throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_RECORD_INVALID');
+      }
+      return { riverUserId: row.river_user_id, leafUserId: row.leaf_user_id };
     } finally {
       client.release();
     }

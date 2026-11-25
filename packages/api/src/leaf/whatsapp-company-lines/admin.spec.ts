@@ -123,6 +123,10 @@ function setup() {
     listCompanyNumbers: jest.fn(async () => []),
     listNumberUserAssignments: jest.fn(async () => []),
     listTenantPlatformIdentities: jest.fn(async () => [platformIdentity]),
+    getTenantPlatformIdentityBinding: jest.fn(async () => ({
+      riverUserId: platformIdentity.riverUserId,
+      leafUserId: platformIdentity.leafUserId,
+    })),
     listProjects: jest.fn(async () => []),
     listProjectCompanies: jest.fn(async () => []),
     createCompany: jest.fn(async (input) => ({
@@ -179,6 +183,20 @@ function setup() {
     ReturnType<WhatsAppCompanyLineAdminOptions['listEligiblePlatformUsers']>,
     Parameters<WhatsAppCompanyLineAdminOptions['listEligiblePlatformUsers']>
   >(async () => []);
+  const diagnoseBrowserAccess = jest.fn<
+    ReturnType<WhatsAppCompanyLineAdminOptions['diagnoseBrowserAccess']>,
+    Parameters<WhatsAppCompanyLineAdminOptions['diagnoseBrowserAccess']>
+  >(async (_context, input) => ({
+    platformUserId: input.platformUserId,
+    groupId: input.groupId,
+    checks: {
+      identityBinding: { result: 'pass' },
+      browserUse: { result: 'pass' },
+      projectAccessRight: { result: 'pass' },
+      projectBrowserEnabled: { result: 'pass' },
+    },
+    overall: 'available',
+  }));
   const listProviderAccounts = jest.fn<
     ReturnType<WhatsAppCompanyLineAdminOptions['listProviderAccounts']>,
     Parameters<WhatsAppCompanyLineAdminOptions['listProviderAccounts']>
@@ -220,6 +238,8 @@ function setup() {
   const projectServices: WhatsAppCompanyLineAdminOptions['projectServices'] = {
     listFilexSettings: jest.fn(async () => []),
     listRiverchatSettings: jest.fn(async () => []),
+    listBrowserSettings: jest.fn(async () => []),
+    isBrowserEnabled: jest.fn(async () => false),
     setFilexEnabled: async (input: {
       tenantId: string;
       groupId: string;
@@ -252,6 +272,13 @@ function setup() {
       updatedByUserId: input.actorUserId,
       updatedAt: occurredAt,
     })),
+    setBrowserEnabled: jest.fn(async (input) => ({
+      groupId: input.groupId,
+      serviceKey: 'browser' as const,
+      enabled: input.enabled,
+      updatedByUserId: input.actorUserId,
+      updatedAt: occurredAt,
+    })),
   };
   const options: WhatsAppCompanyLineAdminOptions = {
     store,
@@ -266,6 +293,7 @@ function setup() {
     authorize,
     isEligiblePlatformUser,
     listEligiblePlatformUsers,
+    diagnoseBrowserAccess,
     listProviderAccounts,
     persistMigrationSnapshot,
     listMigrationLedger,
@@ -284,6 +312,7 @@ function setup() {
     authorize,
     isEligiblePlatformUser,
     listEligiblePlatformUsers,
+    diagnoseBrowserAccess,
     listProviderAccounts,
     persistMigrationSnapshot,
     listMigrationLedger,
@@ -619,6 +648,77 @@ test('v2 administrator reads complete RiverChat Project service state independen
     'read',
   );
   expect(state.projectServices.listFilexSettings).not.toHaveBeenCalled();
+});
+
+test('administrator reads and updates the Browser service switch per Project', async () => {
+  const state = setup();
+  jest.mocked(state.registryStore.listProjects).mockResolvedValue([
+    {
+      groupId: '315',
+      name: 'Hillcrest',
+      sourceScope: 'membership_observation',
+      firstObservedAt: occurredAt,
+      lastObservedAt: occurredAt,
+      activeMemberCount: 1,
+      memberUserIds: [platformUserId],
+    },
+  ]);
+  jest.mocked(state.projectServices.listBrowserSettings).mockResolvedValue([
+    {
+      groupId: '315',
+      serviceKey: 'browser',
+      enabled: true,
+      updatedByUserId: actorUserId,
+      updatedAt: occurredAt,
+    },
+  ]);
+  const listed = await request(state.app).get(
+    '/admin/whatsapp-company-lines/v2/projects/services/browser',
+  );
+  expect(listed.status).toBe(200);
+  expect(listed.body.projects).toEqual([
+    {
+      groupId: '315',
+      name: 'Hillcrest',
+      service: {
+        status: 'enabled',
+        enabled: true,
+        updatedByUserId: actorUserId,
+        updatedAt: occurredAt,
+      },
+    },
+  ]);
+  expect(state.projectServices.listBrowserSettings).toHaveBeenCalledWith(tenantId);
+
+  const updated = await request(state.app)
+    .put('/admin/whatsapp-company-lines/v2/projects/315/services/browser')
+    .send({ enabled: false });
+  expect(updated.status).toBe(200);
+  expect(updated.body.setting).toMatchObject({
+    groupId: '315',
+    serviceKey: 'browser',
+    enabled: false,
+    updatedByUserId: actorUserId,
+  });
+  expect(state.authorize).toHaveBeenLastCalledWith(
+    expect.anything(),
+    { tenantId, actorUserId },
+    'manage',
+  );
+  expect(state.projectServices.setBrowserEnabled).toHaveBeenCalledWith({
+    tenantId,
+    groupId: '315',
+    enabled: false,
+    actorUserId,
+  });
+  expect(state.recordMutationIntent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      action: 'project.browser_service',
+      tenantId,
+      resourceId: '315',
+      changedByUserId: actorUserId,
+    }),
+  );
 });
 
 test('administrator records an explicit RiverChat service switch for one Project', async () => {
@@ -1003,6 +1103,98 @@ it('does not resolve a user ID outside the tenant identity list', async () => {
     offset: 0,
     limit: 51,
   });
+});
+
+it('returns only the authorized tenant scoped Browser access diagnostics', async () => {
+  const state = setup();
+  const trustedContext = { tenantId: 'tenant-from-session', actorUserId };
+  state.resolveTrustedContext.mockResolvedValue(trustedContext);
+  state.diagnoseBrowserAccess.mockResolvedValue({
+    platformUserId,
+    groupId: '315',
+    checks: {
+      identityBinding: { result: 'pass' },
+      browserUse: { result: 'fail', reasonCode: 'BROWSER_USE_DENIED' },
+      projectAccessRight: { result: 'pass' },
+      projectBrowserEnabled: { result: 'pass' },
+    },
+    overall: 'denied',
+  });
+
+  const result = await request(state.app)
+    .post('/admin/whatsapp-company-lines/v2/browser-access/diagnostics')
+    .send({ platformUserId, groupId: '315' });
+
+  expect(result.status).toBe(200);
+  expect(result.headers['cache-control']).toBe('no-store');
+  expect(result.body).toEqual({
+    platformUserId,
+    groupId: '315',
+    checks: {
+      identityBinding: { result: 'pass' },
+      browserUse: { result: 'fail', reasonCode: 'BROWSER_USE_DENIED' },
+      projectAccessRight: { result: 'pass' },
+      projectBrowserEnabled: { result: 'pass' },
+    },
+    overall: 'denied',
+  });
+  expect(JSON.stringify(result.body)).not.toContain(platformIdentity.leafUserId);
+  expect(state.diagnoseBrowserAccess).toHaveBeenCalledWith(trustedContext, {
+    platformUserId,
+    groupId: '315',
+  });
+});
+
+it('rejects client tenant and LEAF identity fields in Browser diagnostics', async () => {
+  const state = setup();
+
+  const result = await request(state.app)
+    .post('/admin/whatsapp-company-lines/v2/browser-access/diagnostics')
+    .send({ platformUserId, groupId: '315', tenantId: 'attacker-tenant', leafUserId: 'leaf-x' });
+
+  expect(result.status).toBe(400);
+  expect(result.body.error_code).toBe('WHATSAPP_COMPANY_LINE_ADMIN_REQUEST_INVALID');
+  expect(state.diagnoseBrowserAccess).not.toHaveBeenCalled();
+});
+
+it('rejects diagnostics for another target identity or Project', async () => {
+  const state = setup();
+  state.diagnoseBrowserAccess.mockResolvedValue({
+    platformUserId: 'other-river-user',
+    groupId: 'other-project',
+    checks: {
+      identityBinding: { result: 'pass' },
+      browserUse: { result: 'pass' },
+      projectAccessRight: { result: 'pass' },
+      projectBrowserEnabled: { result: 'pass' },
+    },
+    overall: 'available',
+  });
+
+  const result = await request(state.app)
+    .post('/admin/whatsapp-company-lines/v2/browser-access/diagnostics')
+    .send({ platformUserId, groupId: '315' });
+
+  expect(result.status).toBe(503);
+  expect(result.body.error_code).toBe('WHATSAPP_COMPANY_LINE_BROWSER_DIAGNOSTICS_UNAVAILABLE');
+});
+
+it('does not run Browser access diagnostics without READ_USERS authorization', async () => {
+  const state = setup();
+  state.authorize.mockResolvedValue(false);
+
+  const result = await request(state.app)
+    .post('/admin/whatsapp-company-lines/v2/browser-access/diagnostics')
+    .send({ platformUserId, groupId: '315' });
+
+  expect(result.status).toBe(403);
+  expect(result.body.error_code).toBe('WHATSAPP_COMPANY_LINE_ADMIN_FORBIDDEN');
+  expect(state.authorize).toHaveBeenCalledWith(
+    expect.anything(),
+    { tenantId, actorUserId },
+    'read',
+  );
+  expect(state.diagnoseBrowserAccess).not.toHaveBeenCalled();
 });
 
 it('does not assign a Number to a user without a verified tenant identity', async () => {

@@ -26,6 +26,14 @@ export interface ProjectRiverchatSetting {
   updatedAt: string | null;
 }
 
+export interface ProjectBrowserSetting {
+  groupId: string;
+  serviceKey: 'browser';
+  enabled: boolean;
+  updatedByUserId: string | null;
+  updatedAt: string;
+}
+
 export interface ProjectFilexResource {
   id: string;
   revision: number;
@@ -59,6 +67,13 @@ export class ProjectServicesError extends Error {
   }
 }
 
+function hasAsciiControlCharacters(value: string): boolean {
+  return Array.from(value).some((character) => {
+    const code = character.charCodeAt(0);
+    return code < 0x20 || code === 0x7f;
+  });
+}
+
 function isSafeFilexRootPath(path: string): boolean {
   if (
     path.length > 1024 ||
@@ -66,7 +81,7 @@ function isSafeFilexRootPath(path: string): boolean {
     path.startsWith('//') ||
     path.includes('//') ||
     path.includes('\\') ||
-    /[\u0000-\u001f\u007f]/.test(path)
+    hasAsciiControlCharacters(path)
   )
     return false;
   try {
@@ -74,7 +89,7 @@ function isSafeFilexRootPath(path: string): boolean {
       let decoded = segment;
       for (let depth = 0; depth < 5; depth++) {
         if (decoded === '.' || decoded === '..' || /[\\/]/.test(decoded)) return false;
-        if (/[\u0000-\u001f\u007f]/.test(decoded)) return false;
+        if (hasAsciiControlCharacters(decoded)) return false;
         if (!/%[\da-f]{2}/i.test(decoded)) return true;
         const next = decoded.replace(/(?:%[\da-f]{2})+/gi, (encoded) =>
           decodeURIComponent(encoded),
@@ -218,10 +233,10 @@ export class ProjectServicesStore {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query(
-        `SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2, 0))`,
-        [input.tenantId, input.groupId],
-      );
+      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2, 0))`, [
+        input.tenantId,
+        input.groupId,
+      ]);
       const project = await client.query<{ present: boolean }>(
         `SELECT EXISTS (
            SELECT 1 FROM leaf_foundation.projects WHERE tenant_id=$1 AND group_id=$2
@@ -277,6 +292,146 @@ export class ProjectServicesStore {
         throw new Error('PROJECT_SERVICE_TRANSACTION_FAILED');
       }
       throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listBrowserSettings(tenantId: string): Promise<ProjectBrowserSetting[]> {
+    this.assertIdentifier(tenantId);
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<{
+        group_id: string;
+        service_key: string;
+        enabled: boolean;
+        updated_by_user_id: string | null;
+        updated_at: Date | string;
+      }>(
+        `SELECT group_id,service_key,enabled,updated_by_user_id,updated_at
+         FROM leaf_foundation.project_services
+         WHERE tenant_id=$1 AND service_key='browser' ORDER BY group_id`,
+        [tenantId],
+      );
+      return result.rows.map((row) => {
+        const updatedAt =
+          row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at);
+        if (
+          row.service_key !== 'browser' ||
+          typeof row.group_id !== 'string' ||
+          row.group_id.length === 0 ||
+          typeof row.enabled !== 'boolean' ||
+          (row.updated_by_user_id !== null && typeof row.updated_by_user_id !== 'string') ||
+          !Number.isFinite(updatedAt.valueOf())
+        ) {
+          throw new ProjectServicesError('PROJECT_SERVICE_RECORD_INVALID');
+        }
+        return {
+          groupId: row.group_id,
+          serviceKey: 'browser',
+          enabled: row.enabled,
+          updatedByUserId: row.updated_by_user_id,
+          updatedAt: updatedAt.toISOString(),
+        };
+      });
+    } finally {
+      client.release();
+    }
+  }
+
+  async setBrowserEnabled(input: {
+    tenantId: string;
+    groupId: string;
+    enabled: boolean;
+    actorUserId: string;
+  }): Promise<ProjectBrowserSetting> {
+    this.assertIdentifier(input.tenantId);
+    this.assertIdentifier(input.groupId);
+    this.assertIdentifier(input.actorUserId);
+    if (typeof input.enabled !== 'boolean')
+      throw new ProjectServicesError('PROJECT_SERVICE_SETTING_INVALID');
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2, 0))`, [
+        input.tenantId,
+        input.groupId,
+      ]);
+      const project = await client.query<{ present: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM leaf_foundation.projects WHERE tenant_id=$1 AND group_id=$2
+           UNION ALL SELECT 1 FROM leaf_foundation.memberships
+           WHERE tenant_id=$1 AND group_id=$2 AND revoked_at IS NULL
+         ) AS present`,
+        [input.tenantId, input.groupId],
+      );
+      if (project.rows[0]?.present !== true)
+        throw new ProjectServicesError('PROJECT_SERVICE_PROJECT_NOT_FOUND');
+      const result = await client.query<{
+        group_id: string;
+        service_key: string;
+        enabled: boolean;
+        updated_by_user_id: string | null;
+        updated_at: Date | string;
+      }>(
+        `INSERT INTO leaf_foundation.project_services
+           (tenant_id,group_id,service_key,enabled,updated_by_user_id,service_config,updated_at)
+         VALUES ($1,$2,'browser',$3,$4,NULL,clock_timestamp())
+         ON CONFLICT (tenant_id,group_id,service_key) DO UPDATE SET
+           enabled=EXCLUDED.enabled,
+           updated_by_user_id=EXCLUDED.updated_by_user_id,
+           updated_at=EXCLUDED.updated_at
+         RETURNING group_id,service_key,enabled,updated_by_user_id,updated_at`,
+        [input.tenantId, input.groupId, input.enabled, input.actorUserId],
+      );
+      const row = result.rows[0];
+      const updatedAt =
+        row?.updated_at instanceof Date ? row.updated_at : new Date(row?.updated_at ?? NaN);
+      if (
+        !row ||
+        row.group_id !== input.groupId ||
+        row.service_key !== 'browser' ||
+        row.enabled !== input.enabled ||
+        row.updated_by_user_id !== input.actorUserId ||
+        !Number.isFinite(updatedAt.valueOf())
+      ) {
+        throw new ProjectServicesError('PROJECT_SERVICE_RECORD_INVALID');
+      }
+      await client.query('COMMIT');
+      return {
+        groupId: row.group_id,
+        serviceKey: 'browser',
+        enabled: row.enabled,
+        updatedByUserId: row.updated_by_user_id,
+        updatedAt: updatedAt.toISOString(),
+      };
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        throw new Error('PROJECT_SERVICE_TRANSACTION_FAILED');
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  /** Reads only the project switch; authorization checks current PMS AccessRight separately. */
+  async isBrowserEnabled(tenantId: string, groupId: string): Promise<boolean> {
+    this.assertIdentifier(tenantId);
+    this.assertIdentifier(groupId);
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<{ enabled: boolean }>(
+        `SELECT ps.enabled
+         FROM leaf_foundation.project_services ps
+         WHERE ps.tenant_id=$1 AND ps.group_id=$2 AND ps.service_key='browser'
+        `,
+        [tenantId, groupId],
+      );
+      if (result.rows.length > 1) throw new ProjectServicesError('PROJECT_SERVICE_RECORD_INVALID');
+      return result.rows[0]?.enabled === true;
     } finally {
       client.release();
     }
@@ -433,10 +588,9 @@ export class ProjectServicesStore {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      await client.query(
-        `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
-        [JSON.stringify(['leaf.project-services.filex-resource', input.tenantId])],
-      );
+      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
+        JSON.stringify(['leaf.project-services.filex-resource', input.tenantId]),
+      ]);
       const project = await client.query<{ present: boolean }>(
         `SELECT EXISTS (
            SELECT 1 FROM leaf_foundation.projects WHERE tenant_id=$1 AND group_id=$2
@@ -472,12 +626,9 @@ export class ProjectServicesStore {
         displayName,
       };
       await validateEffectiveResources([
-        ...current.rows
-          .flatMap((row) =>
-            row.group_id !== input.groupId && row.service_config !== null
-              ? [row.service_config]
-              : [],
-          ),
+        ...current.rows.flatMap((row) =>
+          row.group_id !== input.groupId && row.service_config !== null ? [row.service_config] : [],
+        ),
         resource,
       ]);
       const result = await client.query<{

@@ -157,6 +157,7 @@ import {
   registerOutboundCapability,
 } from '../capabilities/outbound';
 import { createAuthorizedWhatsAppConversationLinkResolver } from '../whatsapp/conversationLink';
+import { browserRoleAllowsUse, diagnoseBrowserAccess } from '../whatsapp-company-lines/access';
 import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
 import { createFilexCapabilityTools, requireFilexConversationGroup } from '../filex/runtime';
 import { createPrivateEmailStatusRouter, privateEmailStatusNoStore } from '../email/status';
@@ -260,6 +261,7 @@ type WhatsAppCompanyLineAdminRuntimeOptions = Omit<
   | 'persistMigrationSnapshot'
   | 'listMigrationLedger'
   | 'resolveIdentityConfirmation'
+  | 'diagnoseBrowserAccess'
   | 'ensureReady'
 >;
 
@@ -1756,6 +1758,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       : undefined,
   );
   if (companyLineAdminEnabled && options.whatsappCompanyLineAdmin && companyLineStore) {
+    const companyLineRegistryStore = new WhatsAppRegistryStore(pool);
     whatsappCompanyLineAdminRouter = createWhatsAppCompanyLineAdminRouter({
       ...options.whatsappCompanyLineAdmin,
       store: companyLineStore,
@@ -1766,7 +1769,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           { tenantId, userId: riverUserId, leafUserId },
           groupId,
         ),
-      registryStore: new WhatsAppRegistryStore(pool),
+      registryStore: companyLineRegistryStore,
       projectServices: {
         listFilexSettings: async (scopeTenantId) => {
           await initializeConfiguredFilexSettings(scopeTenantId);
@@ -1787,6 +1790,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         listRiverchatSettings: (scopeTenantId) =>
           projectServices.listRiverchatSettings(scopeTenantId),
         setRiverchatEnabled: (input) => projectServices.setRiverchatEnabled(input),
+        listBrowserSettings: (scopeTenantId) => projectServices.listBrowserSettings(scopeTenantId),
+        setBrowserEnabled: (input) => projectServices.setBrowserEnabled(input),
+        isBrowserEnabled: (scopeTenantId, groupId) =>
+          projectServices.isBrowserEnabled(scopeTenantId, groupId),
         setFilexEnabled: async (input) => {
           if (input.enabled) {
             const filex = await getEffectiveFilexConfig(input.tenantId);
@@ -1817,6 +1824,45 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       ensureReady: () => ready,
       recordMutationIntent: (intent) => companyLineStore.recordAdminAuditEvent(intent),
       listProviderAccounts: (context) => whatsapp.listProviderAccounts(context.tenantId),
+      diagnoseBrowserAccess: async (context, input) => {
+        await ready;
+        if (context.tenantId !== required('LEAF_TENANT_ID'))
+          throw new FoundationError('SESSION_INVALID');
+        return diagnoseBrowserAccess(
+          { tenantId: context.tenantId, ...input },
+          {
+            resolveIdentityBinding: (scopeTenantId, riverUserId) =>
+              companyLineRegistryStore.getTenantPlatformIdentityBinding(scopeTenantId, riverUserId),
+            findUser: async (riverUserId) => {
+              const user = await findNativeUserInSystem(riverUserId);
+              if (user === null) return null;
+              return {
+                id: user._id.toString(),
+                provider: user.provider,
+                leafUserId: user.idOnTheSource,
+                tenantId: user.tenantId,
+                role: user.role,
+              };
+            },
+            hasBrowserUse: async (scopeTenantId, roleName) => {
+              if (!options.getRoleByName) return null;
+              const role = await options.tenantStorage.run(
+                { tenantId: scopeTenantId, userId: input.platformUserId },
+                async () => await options.getRoleByName?.(roleName, 'permissions'),
+              );
+              return browserRoleAllowsUse(role ?? null);
+            },
+            isProjectObserved: async (scopeTenantId, groupId) =>
+              (await leafProjectDirectory.listProjects(scopeTenantId)).some(
+                (project) => project.groupId === groupId,
+              ),
+            isBrowserEnabled: (scopeTenantId, groupId) =>
+              projectServices.isBrowserEnabled(scopeTenantId, groupId),
+            verifyProjectAccess: (accessInput) =>
+              foundation.verifyDirectoryProjectAccess(accessInput),
+          },
+        );
+      },
       persistMigrationSnapshot: (snapshot) =>
         persistLegacyWhatsAppMigrationLedgerSnapshot(pool, snapshot),
       listMigrationLedger: (tenantId) => listLegacyWhatsAppMigrationLedgerSnapshots(pool, tenantId),

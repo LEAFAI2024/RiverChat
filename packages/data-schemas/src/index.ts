@@ -395,6 +395,7 @@ export type {
   WhatsAppProjectCompanyWrite,
   WhatsAppProjectRecord,
   WhatsAppTenantPlatformIdentity,
+  WhatsAppTenantPlatformIdentityBinding,
   WhatsAppRegistryErrorCode,
 } from './methods/whatsappRegistry';
 export {
@@ -451,8 +452,10 @@ export { ProjectServicesStore, ProjectServicesError } from './methods/projectSer
 export type {
   ProjectFilexSetting,
   ProjectRiverchatSetting,
+  ProjectBrowserSetting,
   ProjectFilexResource,
   ProjectFilexResourceInput,
   ProjectServiceClient,
   ProjectServicePool,
 } from './methods/projectServices';
+export type { BrowserPasswordVaultMethods } from './methods/browserPasswordVault';
