@@ -11,13 +11,13 @@ import { checkAccessWithRequestCache } from '../../middleware/access';
 import { FoundationError } from '../foundation/types';
 
 export type LeafFeature = LeafFeaturePermissionType;
-const actionPermissions = {
+const actionPermissions: Record<Exclude<keyof TLeafFeaturePermissions, 'USE'>, Permissions> = {
   READ: Permissions.READ,
   CREATE: Permissions.CREATE,
   UPDATE: Permissions.UPDATE,
   DELETE: Permissions.DELETE,
 } as const;
-export type LeafFeatureAction = 'READ' | 'CREATE' | 'UPDATE' | 'DELETE';
+export type LeafFeatureAction = keyof typeof actionPermissions;
 export interface LeafFeatureRequirement {
   feature: LeafFeature;
   actions: LeafFeatureAction[];
