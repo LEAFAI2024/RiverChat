@@ -11,6 +11,54 @@ const MAX_MODEL_CALL_PAGE = 200;
 const MAX_TOOL_CALL_MESSAGE_REFS = 50;
 const MAX_TOOL_CALL_DETAILS = 200;
 
+function workloadTypeExpression(moduleExpression: string, actionExpression: string) {
+  const normalized = (expression: string) => ({
+    $cond: [{ $eq: [{ $type: expression }, 'string'] }, { $toLower: expression }, ''],
+  });
+  const moduleCode = normalized(moduleExpression);
+  const actionCode = normalized(actionExpression);
+  const isOneOf = (expression: unknown, values: string[]) => ({
+    $in: [expression, values],
+  });
+
+  return {
+    $switch: {
+      branches: [
+        {
+          case: {
+            $and: [isOneOf(moduleCode, ['agent']), isOneOf(actionCode, ['subagent'])],
+          },
+          then: 'background_ai',
+        },
+        {
+          case: isOneOf(moduleCode, ['multi_tool', 'unclassified']),
+          then: 'unclassified',
+        },
+        {
+          case: isOneOf(moduleCode, ['conversation', 'chat']),
+          then: 'conversation',
+        },
+        { case: isOneOf(moduleCode, ['browser']), then: 'browser' },
+        { case: isOneOf(moduleCode, ['filex']), then: 'files' },
+        {
+          case: isOneOf(moduleCode, ['tasks', 'tasks_work', 'work_order']),
+          then: 'tasks',
+        },
+        { case: isOneOf(moduleCode, ['whatsapp']), then: 'whatsapp' },
+        { case: isOneOf(moduleCode, ['email']), then: 'email' },
+        { case: isOneOf(moduleCode, ['calendar']), then: 'calendar' },
+        { case: isOneOf(moduleCode, ['voice']), then: 'voice' },
+        {
+          case: isOneOf(moduleCode, ['image_vision', 'chat.vision']),
+          then: 'image_vision',
+        },
+        { case: isOneOf(moduleCode, ['web_search']), then: 'web_search' },
+      ],
+      default: 'unclassified',
+    },
+  };
+}
+
 export interface UsageMetricsQuery {
   view?: 'overview' | 'model_calls' | 'model_call_jobs';
   scope: UsageMetricsScope;
@@ -155,6 +203,16 @@ export interface UsageMetricsSourceBreakdown {
   unpricedRowsWithoutCallId: number;
 }
 
+export interface UsageMetricsWorkloadRoundBreakdown {
+  workType: string;
+  taskRounds: number;
+  estimatedCostUsd: number | null;
+  partialEstimatedCostUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  unpricedModelCalls: number;
+}
+
 export interface UsageMetricsModelCallJob {
   tenantId: string | null;
   tenantIdMissing: boolean;
@@ -218,6 +276,7 @@ export interface UsageMetricsSnapshot extends UsageMetricsAmount {
     executionsTruncated: boolean;
     modelCalls: UsageMetricsModelCall[];
     sourceBreakdowns: UsageMetricsSourceBreakdown[];
+    workloadRounds: UsageMetricsWorkloadRoundBreakdown[];
     modelCallJobs: UsageMetricsModelCallJob[];
     toolCalls: UsageMetricsToolCall[];
     toolCallsHasMore: boolean;
@@ -356,6 +415,14 @@ interface UsageMetricsFacets {
   toolCallMessageRefs?: AggregateToolCallMessageRef[];
   toolCallDetails?: AggregateToolCall[];
   sourceBreakdowns: AggregateSourceBreakdown[];
+  workloadRounds: Array<{
+    workType: string;
+    taskRounds: number;
+    estimatedCostUsd: number;
+    inputTokens: number;
+    outputTokens: number;
+    unpricedModelCalls: number;
+  }>;
   modelCalls: Array<{
     clientRequestId: string | null;
     capabilityHubRunId: string | null;
@@ -1938,6 +2005,196 @@ export function createUsageMetricsMethods(
               },
             },
           ],
+          workloadRounds: [
+            ...groupFilter,
+            {
+              $match: {
+                modelCallRunId: { $type: 'string', $ne: '' },
+                modelCallSeq: { $type: 'number' },
+              },
+            },
+            {
+              $group: {
+                _id: {
+                  tenantId: { $ifNull: ['$tenantId', null] },
+                  tenantIdMissing: { $eq: [{ $type: '$tenantId' }, 'missing'] },
+                  user: { $ifNull: ['$user', null] },
+                  runId: '$modelCallRunId',
+                  seq: '$modelCallSeq',
+                },
+                hubRunIds: {
+                  $addToSet: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$capabilityHubRunId' }, 'string'] },
+                          { $ne: ['$capabilityHubRunId', ''] },
+                        ],
+                      },
+                      '$capabilityHubRunId',
+                      null,
+                    ],
+                  },
+                },
+                jobAttributionConflict: { $max: '$__callHasJobConflict' },
+                sourceAttributionConflict: { $max: '$__callHasSourceConflict' },
+                moduleCode: { $first: '$moduleCode' },
+                actionCode: { $first: '$actionCode' },
+                attributionConflict: { $max: '$__callHasAttributionConflict' },
+                configuredCallCostUsd: { $max: '$estimatedCallCostUsd' },
+                legacyEstimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                costBases: { $addToSet: '$costBasis' },
+                inputTokens: {
+                  $sum: {
+                    $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0],
+                  },
+                },
+                outputTokens: {
+                  $sum: {
+                    $cond: [{ $eq: ['$tokenType', 'completion'] }, '$__tokens', 0],
+                  },
+                },
+                unpricedRows: { $sum: '$__unpriced' },
+              },
+            },
+            {
+              $set: {
+                capabilityHubRunId: { $arrayElemAt: ['$hubRunIds', 0] },
+                workloadCategory: {
+                  $cond: [
+                    { $gt: ['$sourceAttributionConflict', 0] },
+                    'unclassified',
+                    workloadTypeExpression('$moduleCode', '$actionCode'),
+                  ],
+                },
+                callCostUsd: {
+                  $cond: [
+                    { $gt: ['$attributionConflict', 0] },
+                    0,
+                    {
+                      $cond: [
+                        {
+                          $and: [
+                            { $in: ['configured_rate_estimate', '$costBases'] },
+                            { $isNumber: '$configuredCallCostUsd' },
+                          ],
+                        },
+                        '$configuredCallCostUsd',
+                        {
+                          $cond: [
+                            { $in: ['configured_rate_estimate', '$costBases'] },
+                            0,
+                            '$legacyEstimatedCostUsd',
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+                unpricedCalls: {
+                  $cond: [
+                    {
+                      $or: [
+                        { $gt: ['$attributionConflict', 0] },
+                        { $in: ['unpriced', '$costBases'] },
+                        { $gt: ['$unpricedRows', 0] },
+                        {
+                          $and: [
+                            { $in: ['configured_rate_estimate', '$costBases'] },
+                            { $not: [{ $isNumber: '$configuredCallCostUsd' }] },
+                          ],
+                        },
+                      ],
+                    },
+                    1,
+                    0,
+                  ],
+                },
+              },
+            },
+            {
+              $match: {
+                jobAttributionConflict: 0,
+                'hubRunIds.0': { $type: 'string', $ne: '' },
+                'hubRunIds.1': { $exists: false },
+              },
+            },
+            {
+              $group: {
+                _id: {
+                  tenantId: '$_id.tenantId',
+                  tenantIdMissing: '$_id.tenantIdMissing',
+                  user: '$_id.user',
+                  capabilityHubRunId: '$capabilityHubRunId',
+                },
+                primaryCategories: {
+                  $addToSet: {
+                    $cond: [
+                      { $eq: ['$workloadCategory', 'background_ai'] },
+                      null,
+                      '$workloadCategory',
+                    ],
+                  },
+                },
+                estimatedCostUsd: { $sum: '$callCostUsd' },
+                inputTokens: { $sum: '$inputTokens' },
+                outputTokens: { $sum: '$outputTokens' },
+                unpricedModelCalls: { $sum: '$unpricedCalls' },
+              },
+            },
+            {
+              $set: {
+                workType: {
+                  $let: {
+                    vars: {
+                      primaryCategories: {
+                        $filter: {
+                          input: '$primaryCategories',
+                          as: 'category',
+                          cond: { $ne: ['$$category', null] },
+                        },
+                      },
+                    },
+                    in: {
+                      $cond: [
+                        { $eq: [{ $size: '$$primaryCategories' }, 0] },
+                        'background_ai',
+                        {
+                          $cond: [
+                            { $eq: [{ $size: '$$primaryCategories' }, 1] },
+                            { $arrayElemAt: ['$$primaryCategories', 0] },
+                            'unclassified',
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+            {
+              $group: {
+                _id: '$workType',
+                taskRounds: { $sum: 1 },
+                estimatedCostUsd: { $sum: '$estimatedCostUsd' },
+                inputTokens: { $sum: '$inputTokens' },
+                outputTokens: { $sum: '$outputTokens' },
+                unpricedModelCalls: { $sum: '$unpricedModelCalls' },
+              },
+            },
+            { $sort: { estimatedCostUsd: -1, _id: 1 } },
+            {
+              $project: {
+                _id: 0,
+                workType: '$_id',
+                taskRounds: 1,
+                estimatedCostUsd: 1,
+                inputTokens: 1,
+                outputTokens: 1,
+                unpricedModelCalls: 1,
+              },
+            },
+          ],
           modelCalls: [
             ...groupFilter,
             ...modelCallJobIdentityFilter,
@@ -2654,6 +2911,7 @@ export function createUsageMetricsMethods(
           capabilities: [],
           capabilitiesTruncated: false,
           sourceBreakdowns: [],
+          workloadRounds: [],
           capabilityDays: [],
           subjects: [],
           subjectsTruncated: false,
@@ -2800,6 +3058,16 @@ export function createUsageMetricsMethods(
           transactionRowsWithoutCallId: amount(source.transactionRowsWithoutCallId),
           transactionRowsWithoutOperationId: amount(source.transactionRowsWithoutOperationId),
           unpricedRowsWithoutCallId: amount(source.unpricedRowsWithoutCallId),
+        })),
+        workloadRounds: (facets?.workloadRounds ?? []).map((round) => ({
+          workType: round.workType,
+          taskRounds: amount(round.taskRounds),
+          estimatedCostUsd:
+            amount(round.unpricedModelCalls) > 0 ? null : amount(round.estimatedCostUsd),
+          partialEstimatedCostUsd: amount(round.estimatedCostUsd),
+          inputTokens: amount(round.inputTokens),
+          outputTokens: amount(round.outputTokens),
+          unpricedModelCalls: amount(round.unpricedModelCalls),
         })),
         capabilityDays: (facets?.capabilityDays ?? []).map((entry) => ({
           ...normalizeAmount(entry),

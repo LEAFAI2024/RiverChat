@@ -193,6 +193,7 @@ function createSnapshot(): AdminUsageSnapshot {
           unpricedRowsWithoutCallId: 0,
         },
       ],
+      workloadRounds: [],
       executions: [action, unclassifiedAction],
       executionsTruncated: false,
       days: [],
@@ -485,6 +486,26 @@ describe('AdminUsage', () => {
       modelCalls: 1,
       operationCount: 1,
     });
+    snapshot.breakdowns.workloadRounds.push(
+      {
+        workType: 'conversation',
+        taskRounds: 1,
+        estimatedCostUsd: 0.015,
+        partialEstimatedCostUsd: 0.015,
+        inputTokens: 100,
+        outputTokens: 20,
+        unpricedModelCalls: 0,
+      },
+      {
+        workType: 'unclassified',
+        taskRounds: 1,
+        estimatedCostUsd: 0.01,
+        partialEstimatedCostUsd: 0.01,
+        inputTokens: 50,
+        outputTokens: 10,
+        unpricedModelCalls: 0,
+      },
+    );
     snapshot.breakdowns.sourceBreakdowns.push({
       ...snapshot.breakdowns.sourceBreakdowns[0],
       moduleCode: 'tasks',
@@ -493,6 +514,15 @@ describe('AdminUsage', () => {
       partialEstimatedCostUsd: 0.025,
       transactionRows: 1,
       modelCalls: 1,
+    });
+    snapshot.breakdowns.workloadRounds.push({
+      workType: 'tasks',
+      taskRounds: 1,
+      estimatedCostUsd: 0.025,
+      partialEstimatedCostUsd: 0.025,
+      inputTokens: 100,
+      outputTokens: 20,
+      unpricedModelCalls: 0,
     });
     mockResult({ data: snapshot });
     render(<AdminUsage />);
@@ -509,7 +539,7 @@ describe('AdminUsage', () => {
       name: /com_ui_usage_workload_conversation/,
     });
     expect(within(conversationRow).getAllByText(/0\.015/)).toHaveLength(2);
-    expect(within(conversationRow).getByText('120')).toBeInTheDocument();
+    expect(within(conversationRow).getAllByText('100 / 20')).toHaveLength(2);
     expect(
       within(table).getByRole('columnheader', {
         name: 'com_ui_usage_task_rounds',
@@ -521,7 +551,7 @@ describe('AdminUsage', () => {
     expect(screen.getByText('com_ui_usage_workload_total_tokens')).toBeInTheDocument();
     expect(screen.getByText('com_ui_usage_workload_total_cost')).toBeInTheDocument();
     expect(screen.getByText('com_ui_usage_workload_total_rounds')).toBeInTheDocument();
-    expect(screen.getAllByText('120')).toHaveLength(2);
+    expect(within(conversationRow).getAllByText('100 / 20')).toHaveLength(2);
     const tasksRow = within(table).getByRole('row', {
       name: /com_ui_usage_workload_tasks/,
     });

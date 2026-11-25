@@ -474,6 +474,16 @@ it('counts one task round per tenant, user, and generation job rather than per m
       estimatedCostUsd: 0.1,
     }),
   ]);
+  expect(allUsers.breakdowns.workloadRounds).toEqual([
+    expect.objectContaining({
+      workType: 'browser',
+      taskRounds: 2,
+      estimatedCostUsd: 0.1,
+      inputTokens: 200,
+      outputTokens: 40,
+      unpricedModelCalls: 0,
+    }),
+  ]);
 
   for (const user of [userA, userB]) {
     const perUser = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
@@ -490,6 +500,15 @@ it('counts one task round per tenant, user, and generation job rather than per m
         modelCalls: 1,
         transactionRows: 2,
         estimatedCostUsd: 0.05,
+      }),
+    ]);
+    expect(perUser.breakdowns.workloadRounds).toEqual([
+      expect.objectContaining({
+        workType: 'browser',
+        taskRounds: 1,
+        estimatedCostUsd: 0.05,
+        inputTokens: 100,
+        outputTokens: 20,
       }),
     ]);
   }
@@ -549,6 +568,15 @@ it('keeps mixed-target generation jobs together in the separate not-categorized 
       estimatedCostUsd: 0.1,
     }),
   ]);
+  expect(result.breakdowns.workloadRounds).toEqual([
+    expect.objectContaining({
+      workType: 'unclassified',
+      taskRounds: 1,
+      estimatedCostUsd: 0.1,
+      inputTokens: 20,
+      outputTokens: 10,
+    }),
+  ]);
 });
 
 it('keeps a task round in one broad category when action codes differ', async () => {
@@ -596,6 +624,15 @@ it('keeps a task round in one broad category when action codes differ', async ()
       modelCalls: 2,
       transactionRows: 4,
       estimatedCostUsd: 0.05,
+    }),
+  ]);
+  expect(result.breakdowns.workloadRounds).toEqual([
+    expect.objectContaining({
+      workType: 'email',
+      taskRounds: 1,
+      estimatedCostUsd: 0.05,
+      inputTokens: 20,
+      outputTokens: 10,
     }),
   ]);
 });
@@ -683,6 +720,20 @@ it('keeps background subagent cost with its parent task and counts standalone ba
         actionCode: 'subagent',
         operationCount: 1,
         modelCalls: 1,
+        estimatedCostUsd: 0.05,
+      }),
+    ]),
+  );
+  expect(result.breakdowns.workloadRounds).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        workType: 'email',
+        taskRounds: 1,
+        estimatedCostUsd: 0.1,
+      }),
+      expect.objectContaining({
+        workType: 'background_ai',
+        taskRounds: 1,
         estimatedCostUsd: 0.05,
       }),
     ]),

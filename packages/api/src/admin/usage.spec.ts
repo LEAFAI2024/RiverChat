@@ -56,6 +56,7 @@ function createSnapshot(): UsageMetricsSnapshot {
       capabilities: [],
       capabilitiesTruncated: false,
       sourceBreakdowns: [],
+      workloadRounds: [],
       capabilityDays: [],
       subjects: [],
       subjectsTruncated: false,
@@ -335,7 +336,10 @@ describe('createAdminUsageHandlers', () => {
     await runWithRequestTenant(missingJob, () => handlers.getUsage(missingJob, missingJobResponse));
     expect(missingJobResponse.status).toHaveBeenCalledWith(400);
 
-    const unclassified = createRequest({ view: 'model_calls', unattributedJob: 'true' });
+    const unclassified = createRequest({
+      view: 'model_calls',
+      unattributedJob: 'true',
+    });
     const unclassifiedResponse = createResponse();
     await runWithRequestTenant(unclassified, () =>
       handlers.getUsage(unclassified, unclassifiedResponse),

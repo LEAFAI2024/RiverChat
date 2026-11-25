@@ -87,6 +87,16 @@ export interface AdminUsageSourceBreakdown extends AdminUsageAmount {
   unpricedRowsWithoutCallId: number;
 }
 
+export interface AdminUsageWorkloadRoundBreakdown {
+  workType: string;
+  taskRounds: number;
+  estimatedCostUsd: number | null;
+  partialEstimatedCostUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  unpricedModelCalls: number;
+}
+
 export interface AdminUsageModelCallJob {
   tenantId: string | null;
   tenantIdMissing: boolean;
@@ -182,6 +192,7 @@ export interface AdminUsageSnapshot extends AdminUsageAmount {
     capabilities: AdminUsageCapability[];
     capabilitiesTruncated: boolean;
     sourceBreakdowns: AdminUsageSourceBreakdown[];
+    workloadRounds: AdminUsageWorkloadRoundBreakdown[];
     executions: AdminUsageCapabilityExecution[];
     executionsTruncated: boolean;
     days: AdminUsageDay[];

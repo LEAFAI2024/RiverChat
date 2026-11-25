@@ -6011,7 +6011,7 @@
   "com_ui_usage_workloads_title": "Cost by type of work",
   "com_ui_usage_workloads_tab": "By work type",
   "com_ui_usage_workloads_table": "Cost by type of work table",
-  "com_ui_usage_workloads_note": "Estimated AI model cost for the selected period and user, not a provider invoice. Browser MCP control is counted as Browser; file storage is free, while AI work on files is counted under Files & documents. For now, each counted work round is based on a server-recorded work run. It is an estimate of a user's task, not a proven start-to-finish interval. If a run uses several work types, or an older record has no reliable run link, its cost stays outside the work-type averages so we do not guess.",
+  "com_ui_usage_workloads_note": "Estimated AI model cost for the selected period and user, not a provider invoice. Browser MCP control is counted as Browser; file storage is free, while AI work on files is counted under Files & documents. A task round groups model calls with the same server-recorded run ID, user, and tenant. This is an estimate of a task, not a guaranteed start-to-finish interval. Mixed work types and records without a reliable run ID stay out of category averages so we do not guess.",
   "com_ui_usage_workload_chart_title": "Where the cost went",
   "com_ui_usage_workload_chart_note": "Bars compare the cost we could price. Any requests without a price are listed separately below.",
   "com_ui_usage_workloads_pending_note": "Some saved costs do not include enough information to tell which kind of work they belonged to. They are kept separate so we do not guess.",

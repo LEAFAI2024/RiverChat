@@ -107,6 +107,15 @@ const sourceBreakdownSchema = z.object({
   transactionRowsWithoutOperationId: z.number().int().nonnegative(),
   unpricedRowsWithoutCallId: z.number().int().nonnegative(),
 });
+const workloadRoundSchema = z.object({
+  workType: z.string().min(1),
+  taskRounds: z.number().int().nonnegative(),
+  estimatedCostUsd: amountSchema.nullable(),
+  partialEstimatedCostUsd: amountSchema,
+  inputTokens: amountSchema,
+  outputTokens: amountSchema,
+  unpricedModelCalls: z.number().int().nonnegative(),
+});
 const snapshotSchema = z.object({
   view: z.enum(['overview', 'model_calls', 'model_call_jobs']).optional(),
   estimatedCostUsd: amountSchema.nullable(),
@@ -149,6 +158,7 @@ const snapshotSchema = z.object({
     capabilities: z.array(capabilitySchema),
     capabilitiesTruncated: z.boolean(),
     sourceBreakdowns: z.array(sourceBreakdownSchema),
+    workloadRounds: z.array(workloadRoundSchema),
     executions: z.array(executionSchema),
     executionsTruncated: z.boolean(),
     days: z.array(daySchema),

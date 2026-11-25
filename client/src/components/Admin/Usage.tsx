@@ -8,6 +8,7 @@ import type {
   AdminUsageModelCall,
   AdminUsageModelCallJob,
   AdminUsageQuery,
+  AdminUsageSnapshot,
   AdminUsageSourceBreakdown,
   AdminUsageToolCall,
   UsageWorkloadAttribution,
@@ -25,6 +26,11 @@ interface WorkloadCost {
   partialEstimatedCostUsd: number;
   modelCalls: number;
   operationCount: number;
+  taskRounds: number;
+  taskRoundEstimatedCostUsd: number;
+  taskRoundUnpricedCalls: number;
+  taskRoundInputTokens: number;
+  taskRoundOutputTokens: number;
   transactionRows: number;
   unpricedRows: number;
   transactionRowsWithoutCallId: number;
@@ -33,7 +39,10 @@ interface WorkloadCost {
   outputTokens: number;
 }
 
-function aggregateWorkloadCosts(rows: AdminUsageSourceBreakdown[]) {
+function aggregateWorkloadCosts(
+  rows: AdminUsageSourceBreakdown[],
+  rounds: AdminUsageSnapshot['breakdowns']['workloadRounds'],
+) {
   const categories: UsageWorkloadAttribution[] = [...USAGE_WORKLOAD_CATEGORIES, 'unclassified'];
   const totals = new Map<UsageWorkloadAttribution, WorkloadCost>();
   for (const category of categories) {
@@ -42,6 +51,11 @@ function aggregateWorkloadCosts(rows: AdminUsageSourceBreakdown[]) {
       partialEstimatedCostUsd: 0,
       modelCalls: 0,
       operationCount: 0,
+      taskRounds: 0,
+      taskRoundEstimatedCostUsd: 0,
+      taskRoundUnpricedCalls: 0,
+      taskRoundInputTokens: 0,
+      taskRoundOutputTokens: 0,
       transactionRows: 0,
       unpricedRows: 0,
       transactionRowsWithoutCallId: 0,
@@ -65,6 +79,15 @@ function aggregateWorkloadCosts(rows: AdminUsageSourceBreakdown[]) {
     total.transactionRowsWithoutOperationId += row.transactionRowsWithoutOperationId;
     total.inputTokens += row.inputTokens;
     total.outputTokens += row.outputTokens;
+  }
+  for (const round of rounds) {
+    const total = totals.get(round.workType as UsageWorkloadAttribution);
+    if (!total) continue;
+    total.taskRounds += round.taskRounds;
+    total.taskRoundEstimatedCostUsd += round.partialEstimatedCostUsd;
+    total.taskRoundUnpricedCalls += round.unpricedModelCalls;
+    total.taskRoundInputTokens += round.inputTokens;
+    total.taskRoundOutputTokens += round.outputTokens;
   }
   return totals;
 }
@@ -654,7 +677,10 @@ export default function AdminUsage() {
   }
 
   const usage = overview.data;
-  const workloadTotals = aggregateWorkloadCosts(usage?.breakdowns.sourceBreakdowns ?? []);
+  const workloadTotals = aggregateWorkloadCosts(
+    usage?.breakdowns.sourceBreakdowns ?? [],
+    usage?.breakdowns.workloadRounds ?? [],
+  );
   const unclassifiedCosts = workloadTotals.get('unclassified');
   const hasPendingWorkloadCosts = (unclassifiedCosts?.transactionRows ?? 0) > 0;
   const allWorkloadTotals = [...workloadTotals.values()];
@@ -664,7 +690,7 @@ export default function AdminUsage() {
     0,
   );
   const totalWorkloadTokens = totalWorkloadInputTokens + totalWorkloadOutputTokens;
-  const totalWorkloadRounds = allWorkloadTotals.reduce((sum, row) => sum + row.operationCount, 0);
+  const totalWorkloadRounds = allWorkloadTotals.reduce((sum, row) => sum + row.taskRounds, 0);
   const workloadChartMax = Math.max(
     0,
     ...USAGE_WORKLOAD_CATEGORIES.map((category) => {
@@ -934,7 +960,8 @@ export default function AdminUsage() {
                 {USAGE_WORKLOAD_CATEGORIES.map((category) => {
                   const totals = workloadTotals.get(category);
                   if (!totals) return null;
-                  const hasRows = totals.transactionRows > 0 || totals.modelCalls > 0;
+                  const hasRows =
+                    totals.transactionRows > 0 || totals.modelCalls > 0 || totals.taskRounds > 0;
                   const knownCost = totals.estimatedCostUsd ?? totals.partialEstimatedCostUsd;
                   const percent =
                     workloadChartMax > 0 && knownCost > 0
@@ -1015,21 +1042,19 @@ export default function AdminUsage() {
                   {USAGE_WORKLOAD_CATEGORIES.map((category) => {
                     const totals = workloadTotals.get(category);
                     if (!totals) return null;
-                    const hasRows = totals.transactionRows > 0 || totals.modelCalls > 0;
-                    const averageIsReliable =
-                      hasRows &&
-                      totals.estimatedCostUsd != null &&
-                      totals.operationCount > 0 &&
-                      totals.transactionRowsWithoutOperationId === 0;
+                    const hasRows =
+                      totals.transactionRows > 0 || totals.modelCalls > 0 || totals.taskRounds > 0;
                     const averageCostUsd =
-                      averageIsReliable && totals.estimatedCostUsd != null
-                        ? totals.estimatedCostUsd / totals.operationCount
+                      totals.taskRounds > 0 && totals.taskRoundUnpricedCalls === 0
+                        ? totals.taskRoundEstimatedCostUsd / totals.taskRounds
                         : null;
-                    const averageTokensPerOperation =
-                      totals.operationCount > 0 && totals.transactionRowsWithoutOperationId === 0
-                        ? Math.round(
-                            (totals.inputTokens + totals.outputTokens) / totals.operationCount,
-                          )
+                    const averageInputTokens =
+                      totals.taskRounds > 0
+                        ? Math.round(totals.taskRoundInputTokens / totals.taskRounds)
+                        : null;
+                    const averageOutputTokens =
+                      totals.taskRounds > 0
+                        ? Math.round(totals.taskRoundOutputTokens / totals.taskRounds)
                         : null;
                     return (
                       <tr key={category} className="border-border-light border-b last:border-0">
@@ -1053,22 +1078,20 @@ export default function AdminUsage() {
                               : '—'}
                         </td>
                         <td className="px-3 py-2 text-right">
-                          {totals.transactionRowsWithoutOperationId > 0
-                            ? localize('com_ui_usage_not_recorded')
-                            : totals.operationCount > 0
-                              ? totals.operationCount.toLocaleString()
-                              : hasRows
-                                ? localize('com_ui_usage_unknown')
-                                : '—'}
+                          {totals.taskRounds > 0
+                            ? totals.taskRounds.toLocaleString()
+                            : hasRows
+                              ? localize('com_ui_usage_unknown')
+                              : '—'}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 text-right">
-                          {hasRows
-                            ? `${totals.inputTokens.toLocaleString()} / ${totals.outputTokens.toLocaleString()}`
+                          {totals.taskRounds > 0
+                            ? `${totals.taskRoundInputTokens.toLocaleString()} / ${totals.taskRoundOutputTokens.toLocaleString()}`
                             : '—'}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 text-right">
-                          {averageTokensPerOperation != null
-                            ? averageTokensPerOperation.toLocaleString()
+                          {averageInputTokens != null && averageOutputTokens != null
+                            ? `${averageInputTokens.toLocaleString()} / ${averageOutputTokens.toLocaleString()}`
                             : hasRows
                               ? localize('com_ui_usage_unknown')
                               : '—'}
@@ -1092,7 +1115,7 @@ export default function AdminUsage() {
                     )}{' '}
                     ·{' '}
                     {localize('com_ui_usage_workload_unclassified_counts', {
-                      rounds: unclassifiedCosts.operationCount.toLocaleString(),
+                      rounds: unclassifiedCosts.taskRounds.toLocaleString(),
                       records: unclassifiedCosts.transactionRowsWithoutOperationId.toLocaleString(),
                     })}
                   </p>
