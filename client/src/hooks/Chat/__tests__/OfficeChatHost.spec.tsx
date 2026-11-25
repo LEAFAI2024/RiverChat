@@ -79,6 +79,7 @@ it('loads the authorized fixed conversation before submitting and rejects a seco
           groupId="764"
           agentId="staff-agent-1"
           conversationId="expected"
+          sourceUrl="/files/open?projectId=764&resourceId=company%3A1&path=report.docx&fileName=report.docx"
           isCurrent={() => true}
           onAccepted={jest.fn()}
           onReply={jest.fn()}
@@ -118,7 +119,9 @@ it('loads the authorized fixed conversation before submitting and rejects a seco
     expect.anything(),
   );
   const submittedText = mockAsk.mock.calls[0][0].text as string;
-  expect(submittedText).toContain('📄 [report.docx](http://localhost:3080/)');
+  expect(submittedText).toContain(
+    '📄 [report.docx](</files/open?projectId=764&resourceId=company%3A1&path=report.docx&fileName=report.docx>)',
+  );
   expect(submittedText).toContain('[File: report.docx]');
 });
 

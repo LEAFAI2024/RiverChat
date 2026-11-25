@@ -500,14 +500,15 @@ const ChatForm = memo(function ChatForm({
     if (agentShare.phase === 'ready') {
       if (isSubmitting || !submissionReady || !canSubmit()) return;
       if (!claimWhatsAppAgentShareAction(agentShare.id, agentShare.index, 'submit')) return;
+      const originalChatLink = `[Open the original WhatsApp conversation](<${agentShare.returnTo}>)`;
       const submitted = submitMessage({
-        text:
-            target.message ??
+        text: [
+          target.message ??
             target.prompt ??
-            'Please read the attached WhatsApp file and summarize its contents and key points.',
-          ...(target.file
-            ? { overrideFiles: [target.file, ...(target.additionalFiles ?? [])] }
-            : {}),
+            'The user shared a WhatsApp attachment with you. A copy of the original file is attached to this message. Use that attached file if the user asks you to send or email it.',
+          `Original conversation: ${originalChatLink}`,
+        ].join('\n\n'),
+        ...(target.file ? { overrideFiles: [target.file, ...(target.additionalFiles ?? [])] } : {}),
         preserveComposer: true,
       });
       if (submitted === false) {

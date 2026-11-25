@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 're
 import { Pencil } from 'lucide-react';
 import { Button } from '@librechat/client';
 import { useSearchParams, Navigate } from 'react-router-dom';
-import { ContentTypes, dataService } from 'librechat-data-provider';
+import { ContentTypes, dataService, resolveFilexOpenUrl } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type {
   OfficeApplyCommand,
@@ -129,6 +129,11 @@ function OnlyOfficeWorkspaceContent() {
   const resourceId = params.get('resourceId') ?? '';
   const fileName = params.get('fileName') ?? '';
   const isFilex = params.get('sourceKind') === 'filex';
+  const filexSourceUrl = isFilex
+    ? (resolveFilexOpenUrl(
+        `/files/open?${new URLSearchParams({ projectId, resourceId, path: filexPath, fileName })}`,
+      ) ?? undefined)
+    : undefined;
   const isFilexCsv = isFilex && (/\.csv$/i.test(filexPath) || /\.csv$/i.test(fileName));
   const isLeaf = user?.provider === 'leaf';
   const userId = user?.id ?? '';
@@ -448,6 +453,7 @@ function OnlyOfficeWorkspaceContent() {
             groupId={projectId}
             agentId={staffBinding?.agentId ?? ''}
             conversationId={assistantConversationId}
+            sourceUrl={filexSourceUrl}
             isCurrent={chatIsCurrent}
             onAccepted={(requestId) =>
               hostEventRef.current?.({

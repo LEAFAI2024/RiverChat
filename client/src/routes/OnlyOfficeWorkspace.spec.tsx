@@ -332,7 +332,7 @@ it('binds a FileX assistant to the source Group Staff Agent, not a supplied conv
   render(
     <MemoryRouter
       initialEntries={[
-        '/office-preview?sourceKind=filex&projectId=764&path=report.xlsx&resourceId=r1&fileName=report.xlsx&conversationId=other-chat',
+        '/office-preview?sourceKind=filex&projectId=764&path=report.xlsx&resourceId=company%3A1&fileName=report.xlsx&conversationId=other-chat',
       ]}
     >
       <Routes>
@@ -344,6 +344,9 @@ it('binds a FileX assistant to the source Group Staff Agent, not a supplied conv
   expect(useOfficeStaff).toHaveBeenCalledWith('764', 'user-1', true);
   expect(mockPanelProps?.conversationId).toBe('staff-764');
   expect(mockHostProps?.agentId).toBe('staff-agent-1');
+  expect(mockHostProps?.sourceUrl).toBe(
+    '/files/open?projectId=764&resourceId=company%3A1&path=report.xlsx&fileName=report.xlsx',
+  );
   expect(mockPanelProps?.connected).toBe(true);
   expect(mockEditorProps?.conversationId).toBe('filex-764');
   expect(mockEditorProps?.requestInput).not.toHaveProperty('conversationId');
