@@ -20,6 +20,17 @@ type Store = {
   ) => Promise<{ status: 'reserved'; reservationId: string } | { status: 'unconfirmed' }>;
   release: (key: Key, reservationId: string) => Promise<boolean>;
 };
+type AgentMessageFenceRequest = {
+  turnId: string;
+  senderAgentId: string;
+  recipientAgentId: string;
+  text: string;
+  clientMsgID: string;
+};
+type AgentMessageFenceReservation = { release: () => Promise<boolean> };
+type AgentMessageFenceHost = (
+  message: AgentMessageFenceRequest,
+) => Promise<AgentMessageFenceReservation | null>;
 
 /** Request-scoped authorization. Only a held reservation can be released by the caller. */
 export function createAgentMessageFenceHost(input: {
@@ -34,7 +45,7 @@ export function createAgentMessageFenceHost(input: {
     authorize: (key: Readonly<Key>) => Promise<boolean>,
     authorizeRelease: (key: Readonly<Key>, reservationId: string) => Promise<boolean>,
   ) => Store;
-}) {
+}): AgentMessageFenceHost {
   const sign = createAgentMessageFenceSigner(input.signingKey);
   const keyFingerprint = getAgentMessageFenceKeyFingerprint(input.signingKey);
   const allowedReleases = new Set<string>();
@@ -47,13 +58,9 @@ export function createAgentMessageFenceHost(input: {
       (await input.authorize()),
     async (_key, reservationId) => allowedReleases.has(reservationId),
   );
-  return async (message: {
-    turnId: string;
-    senderAgentId: string;
-    recipientAgentId: string;
-    text: string;
-    clientMsgID: string;
-  }) => {
+  return async (
+    message: AgentMessageFenceRequest,
+  ): Promise<AgentMessageFenceReservation | null> => {
     if (message.senderAgentId !== input.senderAgentId)
       throw new Error('AGENT_MESSAGE_FENCE_FORBIDDEN');
     const scope = {
