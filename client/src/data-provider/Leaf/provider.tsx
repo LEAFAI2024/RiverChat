@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import { Button } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { LeafComposerProvider, NativeComposerBoundary } from './composer-provider';
@@ -18,6 +19,7 @@ type Lifecycle = {
 const LifecycleContext = createContext<Lifecycle | null>(null);
 
 function AccountLifecycle({ accountId, children }: { accountId: string; children: ReactNode }) {
+  const { pathname } = useLocation();
   const localize = useLocalize();
   const { logout } = useAuthContext();
   const context = useLeafContext(accountId);
@@ -34,6 +36,18 @@ function AccountLifecycle({ accountId, children }: { accountId: string; children
     return () => window.removeEventListener('leaf:remote-ready', recheck);
   }, []);
   const value = { accountId, context, refresh };
+  const isSetupRoute = pathname.replace(/\/+$/, '') === '/setup';
+  if (
+    isSetupRoute &&
+    (!context.locked || getLeafSessionState() === 'uninitialized') &&
+    (!context.data || getLeafSessionState() === 'uninitialized')
+  ) {
+    return (
+      <LifecycleContext.Provider value={value}>
+        <NativeComposerBoundary>{children}</NativeComposerBoundary>
+      </LifecycleContext.Provider>
+    );
+  }
   let content: ReactNode;
   if (context.locked && getLeafSessionState() === 'uninitialized') {
     content = (

@@ -26,6 +26,8 @@ import ShareRoute from './ShareRoute';
 import FilexOpen from './FilexOpen';
 import Assistant from './Assistant';
 import Root from './Root';
+import LeafWorkspaceGate from './LeafWorkspaceGate';
+import WorkspaceSetup from '~/components/Leaf/WorkspaceSetup';
 
 const loadInlinePromptsView = () =>
   importWithRecovery(() => import('~/components/Prompts/layouts/InlinePromptsView')).then((m) => ({
@@ -180,6 +182,11 @@ export const router = createBrowserRouter(
       errorElement: <RouteErrorBoundary />,
       children: [
         {
+          path: 'setup',
+          element: <WorkspaceSetup />,
+          errorElement: <RouteErrorBoundary />,
+        },
+        {
           errorElement: <RouteErrorBoundary />,
           children: [
             {
@@ -213,7 +220,11 @@ export const router = createBrowserRouter(
             },
             {
               path: '/',
-              element: <Root />,
+              element: (
+                <LeafWorkspaceGate>
+                  <Root />
+                </LeafWorkspaceGate>
+              ),
               children: [
                 {
                   path: 'admin/errors',
