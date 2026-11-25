@@ -16,6 +16,7 @@ import {
 import type { LeafGroup } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { useLeafLifecycle, useSelectLeafRoom, useLeafConversationRoom } from '~/data-provider/Leaf';
+import { useAvailableRiverChatProjects } from '~/data-provider/Leaf/availableProjects';
 import { supersedeNavigation } from '~/hooks/Conversations/useNavigateToConvo';
 import { currentContext } from '~/data-provider/Leaf/context';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
@@ -35,6 +36,7 @@ function AccountGroupSwitch({
   const navigate = useNavigate();
   const { conversationId } = useParams();
   const { context, refresh } = useLeafLifecycle(accountId);
+  const projects = useAvailableRiverChatProjects(accountId, !!context.data && !context.locked);
   const selectRoom = useSelectLeafRoom(accountId);
   const boundRoom = useLeafConversationRoom(
     accountId,
@@ -72,7 +74,10 @@ function AccountGroupSwitch({
   const name = (group: LeafGroup) =>
     group.name || localize('com_ui_leaf_group_id', { id: group.groupId });
   const sortedGroups = sortLeafGroups(groups, name);
-  const availableGroups = sortedGroups.filter(usable);
+  const allowedProjectIds = new Set(projects.data?.map((project) => project.groupId) ?? []);
+  const availableGroups = sortedGroups.filter(
+    (group) => usable(group) && allowedProjectIds.has(group.groupId),
+  );
   const unavailableGroupCount = groups.length - availableGroups.length;
   const missingSelected = selected.filter(
     (id) => !availableGroups.some((group) => group.groupId === id),
@@ -163,7 +168,13 @@ function AccountGroupSwitch({
           </Label>
           <Select
             value={selectedValue}
-            disabled={selectRoom.isLoading || bindingPending || availableGroups.length === 0}
+            disabled={
+              projects.isLoading ||
+              !!projects.error ||
+              selectRoom.isLoading ||
+              bindingPending ||
+              availableGroups.length === 0
+            }
             onValueChange={(value) => {
               if (value === 'all') {
                 setSelected(
@@ -358,6 +369,7 @@ function AccountGroupSwitch({
           {localize('com_ui_leaf_operation_failed')}
         </p>
       )}
+      {projects.error && <p role="alert">{localize('com_ui_rc_setup_projects_unavailable')}</p>}
     </section>
   );
 }
