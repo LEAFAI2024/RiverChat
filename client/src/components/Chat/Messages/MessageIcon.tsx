@@ -88,13 +88,19 @@ const MessageIcon = memo(
     );
 
     if (socialSource?.kind === 'openim') {
+      const sourceAgent =
+        socialAgent?.id === socialSource.agentId
+          ? socialAgent
+          : agent?.id === socialSource.agentId
+            ? agent
+            : undefined;
       return (
         <span
           className="flex size-6 items-center justify-center"
-          title={socialAgent?.name ?? socialSource.agentName}
+          title={sourceAgent?.name ?? socialSource.agentName}
         >
-          {socialAgent ? (
-            <AgentAppearance agent={socialAgent} size="icon" />
+          {sourceAgent ? (
+            <AgentAppearance agent={sourceAgent} size="icon" />
           ) : (
             <AssistantFaceIcon size={20} mood="neutral" className="size-5" />
           )}
@@ -106,10 +112,11 @@ const MessageIcon = memo(
       return <AgentAppearance agent={agent} size="icon" />;
     }
 
+    if (savedMasterAgent && iconData?.isCreatedByUser !== true) {
+      return <AgentAppearance agent={savedMasterAgent} size="icon" />;
+    }
+
     if (user?.provider === 'leaf' && iconData?.isCreatedByUser !== true) {
-      if (savedMasterAgent) {
-        return <AgentAppearance agent={savedMasterAgent} size="icon" />;
-      }
       return <AssistantFaceIcon size={24} mood="neutral" className="size-6" />;
     }
 

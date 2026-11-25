@@ -105,8 +105,8 @@ describe('MessageIcon render cycles', () => {
     expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-size', 'icon');
   });
 
-  it('resolves the Master Agent by its lifecycle ID when the message model is not an Agent ID', () => {
-    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'leaf' } });
+  it('resolves the Master Agent by its lifecycle ID for non-LEAF auth providers', () => {
+    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'local' } });
     const master = makeAgent({ id: 'master-id', name: 'LEAF Assistant' });
     mockMasterAgentId = 'master-id';
     mockAgentsMap['master-id'] = master;
@@ -115,6 +115,17 @@ describe('MessageIcon render cycles', () => {
 
     expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-agent-id', 'master-id');
     expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-size', 'icon');
+  });
+
+  it('does not guess a Master Agent appearance when the lifecycle ID is not authorized', () => {
+    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'local' } });
+    mockMasterAgentId = 'master-not-in-view-map';
+
+    const { container } = render(<MessageIcon iconData={baseIconData} />);
+
+    expect(screen.queryByTestId('agent-appearance')).not.toBeInTheDocument();
+    expect(screen.getByTestId('icon')).toBeInTheDocument();
+    expect(container.querySelector('svg[data-mood="neutral"]')).not.toBeInTheDocument();
   });
 
   it('does not replace the user avatar with the LEAF brand', () => {
@@ -147,6 +158,26 @@ describe('MessageIcon render cycles', () => {
       'data-agent-name',
       'Staff Agent',
     );
+  });
+
+  it('uses the active Agent for an OpenIM message only when its ID matches the trusted sender ID', () => {
+    const staff = makeAgent({ id: 'staff-id', name: 'Staff Agent' });
+
+    render(
+      <MessageIcon
+        iconData={{ ...baseIconData, isCreatedByUser: false }}
+        agent={staff}
+        socialSource={
+          {
+            kind: 'openim',
+            agentId: 'staff-id',
+            agentName: 'Staff Agent',
+          } as TMessage['socialSource']
+        }
+      />,
+    );
+
+    expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-agent-id', 'staff-id');
   });
 
   it('falls back to a neutral face when the social Agent is not in the permitted map', () => {

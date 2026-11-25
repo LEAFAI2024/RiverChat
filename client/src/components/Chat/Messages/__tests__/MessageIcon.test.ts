@@ -8,6 +8,7 @@ jest.mock('librechat-data-provider', () => ({
 }));
 jest.mock('~/components/Endpoints/ConvoIconURL', () => jest.fn());
 jest.mock('~/data-provider', () => ({ useGetEndpointsQuery: jest.fn(() => ({ data: {} })) }));
+jest.mock('~/data-provider/Leaf/provider', () => ({ useOptionalLeafLifecycle: jest.fn() }));
 jest.mock('~/utils', () => ({ getIconEndpoint: jest.fn(), logger: { log: jest.fn() } }));
 jest.mock('~/components/Endpoints/Icon', () => jest.fn());
 jest.mock('~/components/Agents/Appearance', () => jest.fn());
