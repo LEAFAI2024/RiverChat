@@ -3,6 +3,8 @@ import { getEndpointField } from 'librechat-data-provider';
 import type { Assistant, Agent, TMessage } from 'librechat-data-provider';
 import type { TMessageIcon } from '~/common';
 import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
+import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
+import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 import ConvoIconURL from '~/components/Endpoints/ConvoIconURL';
 import AgentAppearance from '~/components/Agents/Appearance';
 import { useShareContext } from '~/Providers/ShareContext';
@@ -57,6 +59,11 @@ const MessageIcon = memo(
     const { isSharedConvo } = useShareContext();
     const { data: endpointsConfig } = useGetEndpointsQuery({ enabled: isSharedConvo !== true });
     const { user } = useAuthContext();
+    const agentsMap = useAgentsMapContext();
+    const lifecycle = useOptionalLeafLifecycle();
+    const masterAgentId = lifecycle?.context.data?.masterAgentId;
+    const masterAgent = masterAgentId ? agentsMap?.[masterAgentId] : undefined;
+    const savedMasterAgent = masterAgent?.id === masterAgentId ? masterAgent : undefined;
 
     const agentName = agent?.name ?? '';
     const agentAvatar = agent?.avatar?.filepath ?? '';
@@ -100,6 +107,9 @@ const MessageIcon = memo(
     }
 
     if (user?.provider === 'leaf' && iconData?.isCreatedByUser !== true) {
+      if (savedMasterAgent) {
+        return <AgentAppearance agent={savedMasterAgent} size="icon" />;
+      }
       return <AssistantFaceIcon size={24} mood="neutral" className="size-6" />;
     }
 

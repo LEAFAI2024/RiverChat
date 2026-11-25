@@ -35,6 +35,16 @@ jest.mock('~/utils', () => ({
 }));
 
 const mockIconRenderCount = { current: 0 };
+const mockAgentsMap: Record<string, Agent> = {};
+let mockMasterAgentId: string | undefined;
+
+jest.mock('~/Providers/AgentsMapContext', () => ({
+  useAgentsMapContext: () => mockAgentsMap,
+}));
+jest.mock('~/data-provider/Leaf/provider', () => ({
+  useOptionalLeafLifecycle: () =>
+    mockMasterAgentId ? { context: { data: { masterAgentId: mockMasterAgentId } } } : null,
+}));
 
 jest.mock('~/components/Endpoints/ConvoIconURL', () => {
   const ConvoIconURL = (props: Record<string, unknown>) => {
@@ -74,6 +84,8 @@ const baseIconData: TMessageIcon = {
 describe('MessageIcon render cycles', () => {
   beforeEach(() => {
     mockIconRenderCount.current = 0;
+    mockMasterAgentId = undefined;
+    Object.keys(mockAgentsMap).forEach((id) => delete mockAgentsMap[id]);
     (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'local' } });
   });
 
@@ -88,6 +100,18 @@ describe('MessageIcon render cycles', () => {
     const master = makeAgent({ id: 'master-id', name: 'LEAF Assistant' });
 
     render(<MessageIcon iconData={baseIconData} agent={master} />);
+
+    expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-agent-id', 'master-id');
+    expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-size', 'icon');
+  });
+
+  it('resolves the Master Agent by its lifecycle ID when the message model is not an Agent ID', () => {
+    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'leaf' } });
+    const master = makeAgent({ id: 'master-id', name: 'LEAF Assistant' });
+    mockMasterAgentId = 'master-id';
+    mockAgentsMap['master-id'] = master;
+
+    render(<MessageIcon iconData={{ ...baseIconData, model: 'provider-model' }} />);
 
     expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-agent-id', 'master-id');
     expect(screen.getByTestId('agent-appearance')).toHaveAttribute('data-size', 'icon');
