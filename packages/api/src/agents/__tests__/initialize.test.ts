@@ -307,14 +307,14 @@ function countUrlContextTools(tools: unknown[] | undefined): number {
 
 describe('initializeAgent — scoped LEAF work tool registration', () => {
   test.each([
-    [true, false, true, false, true],
-    [false, false, true, false, true],
-    [false, true, true, false, true],
-    [true, false, false, false, true],
-    [false, true, false, false, true],
-    [true, true, false, true, true],
-    [true, true, true, false, false],
-    [true, true, false, true, false],
+    [true, false, true, false, true, undefined],
+    [false, false, true, false, true, undefined],
+    [false, true, true, false, true, undefined],
+    [true, false, false, false, true, undefined],
+    [false, true, false, false, true, undefined],
+    [true, true, false, true, true, undefined],
+    [true, true, true, false, false, undefined],
+    [true, true, false, true, false, undefined],
     [true, false, true, false, true, true],
   ])(
     'registers private Email draft when CREATE (%s) or UPDATE (%s) is allowed (folder=%s, deferred=%s, protectedTurn=%s, newConversation=%s)',

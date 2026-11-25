@@ -378,6 +378,8 @@ export {
   AgentQueuedTurnLaneRetiredError,
 };
 
+type AgentMessageFenceErasureMethods = ReturnType<typeof createAgentMessageFenceErasureMethods>;
+
 export type AllMethods = ToolApprovalGrantStorage &
   MemoryCoreMethods &
   UserMethods &
@@ -427,6 +429,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   AgentTriggerDeliveryMethods &
   AgentQueuedTurnMethods &
   AgentConversationDeletionMethods &
+  AgentMessageFenceErasureMethods &
   NotebookMethods &
   CompanyMailboxMethods &
   BrowserPasswordVaultMethods &
