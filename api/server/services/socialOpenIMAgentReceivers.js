@@ -1,7 +1,18 @@
 const path = require('node:path');
+const mongoose = require('mongoose');
 const { spawn } = require('node:child_process');
-const { logger } = require('@librechat/data-schemas');
-const { createOpenIMAgentReceiverSupervisor, registerShutdownTask } = require('@librechat/api');
+const {
+  logger,
+  runAsSystem,
+  tenantStorage,
+  createAgentMessageFenceRecoveryMethods,
+} = require('@librechat/data-schemas');
+const {
+  createOpenIMAgentReceiverSupervisor,
+  createOpenIMRecoveryHost,
+  toDirectPeer,
+  registerShutdownTask,
+} = require('@librechat/api');
 const socialAgents = require('./socialAgents');
 
 const parseAgentIds = (value) => {
@@ -34,6 +45,13 @@ async function startSocialOpenIMAgentReceivers(env = process.env, registerCleanu
     getSession: socialAgents.createOpenIMSessionForSavedAgent,
     processPointer: socialAgents.receiveHubMessageForSavedAgent,
     processDirectMessage: socialAgents.processOpenIMDirectMessage,
+    recovery: createOpenIMRecoveryHost({
+      tenantId,
+      agentIds,
+      inTenantScope: (tenant, fn) => runAsSystem(() => tenantStorage.run({ tenantId: tenant }, fn)),
+      getPeer: (tenant, id) => socialAgents.getOpenIMSavedAgent(tenant, id).then(toDirectPeer),
+      createStore: (authorize) => createAgentMessageFenceRecoveryMethods(mongoose, authorize),
+    }),
     spawn,
     onError: (code) => logger.error(`[Social] ${code}`),
   });

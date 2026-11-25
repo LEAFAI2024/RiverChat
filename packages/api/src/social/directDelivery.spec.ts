@@ -5,17 +5,23 @@ import {
   getDirectReceiveFailureStage,
   isDirectSendNotSentError,
 } from './directDelivery';
+import { createOpenIMAgentChatSendPort } from './openIMAgentSend';
+import { createAgentMessageTool } from './messageTool';
 
 function setup() {
   let attempt: Parameters<
     Parameters<typeof createDirectChatDelivery>[0]['attempts']['begin']
   >[0] & { state: string; messageId?: string };
   const write = jest.fn().mockResolvedValue(undefined);
-  const rawSend = jest.fn().mockResolvedValue({ serverMsgID: 'server-1', clientMsgID: 'client-1' });
+  const rawSend = jest.fn(async (message: { clientMsgID: string }) => ({
+    serverMsgID: 'server-1',
+    clientMsgID: message.clientMsgID,
+  }));
   const getJob = jest.fn().mockResolvedValue(undefined);
   const getMessages = jest.fn().mockResolvedValue([]);
   const verify = jest.fn().mockResolvedValue(true);
   const authorizeRecipient = jest.fn().mockResolvedValue(true);
+  const bindRecovery = jest.fn().mockResolvedValue('missing');
   const resolve = jest.fn().mockResolvedValue({
     userId: 'actual-user',
     conversationId: 'original-staff-chat',
@@ -53,6 +59,7 @@ function setup() {
     getConversation: async () => ({ user: 'actual-user', agent_id: 'agent_staff' }),
     getMessages,
     getJob,
+    bindRecovery,
     schedule: write,
   });
   const send = () =>
@@ -83,11 +90,95 @@ function setup() {
     write,
     verify,
     authorizeRecipient,
+    bindRecovery,
     getJob,
     getMessages,
     resolve,
+    delivery,
   };
 }
+it('sends via the Agent tool and continues the same received event after a busy conversation', async () => {
+  const s = setup();
+  const port = createOpenIMAgentChatSendPort({
+    tenantId: 'tenant-1',
+    senderAgentId: 'agent_master',
+    turnId: 'turn-1',
+    isSocialAgentTrigger: false,
+    getAgentTenantId: async () => 'tenant-1',
+    findAgentsByName: async () => [
+      { id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' },
+    ],
+    authorizeAgentResource: async () => true,
+    reserveMessage: async () => ({ release: async () => true }),
+    send: (message) =>
+      s.delivery.send({ body: { conversationId: 'master-chat' } } as Request, message),
+  });
+  const tool = createAgentMessageTool(port, 'agent_master');
+  const result = await tool.invoke({
+    type: 'tool_call',
+    name: 'send_agent_message',
+    id: 'call-1',
+    args: { recipient: 'Staff Agent', message: 'Hello' },
+  });
+  expect(result.content).toBe(JSON.stringify({ status: 'accepted' }));
+  const replay = await createAgentMessageTool(port, 'agent_master').invoke({
+    type: 'tool_call',
+    name: 'send_agent_message',
+    id: 'call-1',
+    args: { recipient: 'Staff Agent', message: 'Hello' },
+  });
+  expect(replay.content).toBe(JSON.stringify({ status: 'unknown' }));
+  expect(s.rawSend).toHaveBeenCalledTimes(1);
+  const clientMsgID = s.rawSend.mock.calls[0][0].clientMsgID;
+  const receive = () =>
+    s.delivery.receive(
+      { tenantId: 'tenant-1', agentId: 'agent_staff' },
+      {
+        senderOpenIMUserId: 'im-master',
+        recipientOpenIMUserId: 'im-staff',
+        messageId: 'server-1',
+        clientMsgID,
+        correlationId: clientMsgID,
+        occurredAt: 1000,
+        text: 'Hello',
+      },
+    );
+  s.getJob.mockResolvedValueOnce({ status: 'running' });
+  await expect(receive()).rejects.toThrow('SOCIAL_CHAT_BUSY');
+  expect(s.write).not.toHaveBeenCalled();
+  await receive();
+  expect(s.rawSend).toHaveBeenCalledTimes(1);
+  expect(s.write).toHaveBeenCalledTimes(1);
+});
+
+it('releases the durable fence only when delivery proves transport never started', async () => {
+  const s = setup();
+  s.resolve.mockResolvedValueOnce(null);
+  const release = jest.fn().mockResolvedValue(true);
+  const port = createOpenIMAgentChatSendPort({
+    tenantId: 'tenant-1',
+    senderAgentId: 'agent_master',
+    turnId: 'turn-1',
+    isSocialAgentTrigger: false,
+    getAgentTenantId: async () => 'tenant-1',
+    findAgentsByName: async () => [
+      { id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' },
+    ],
+    authorizeAgentResource: async () => true,
+    reserveMessage: async () => ({ release }),
+    send: (message) =>
+      s.delivery.send({ body: { conversationId: 'master-chat' } } as Request, message),
+  });
+  const result = await createAgentMessageTool(port, 'agent_master').invoke({
+    type: 'tool_call',
+    name: 'send_agent_message',
+    id: 'call-1',
+    args: { recipient: 'Staff Agent', message: 'Hello' },
+  });
+  expect(result.content).toBe(JSON.stringify({ status: 'not_sent' }));
+  expect(s.rawSend).not.toHaveBeenCalled();
+  expect(release).toHaveBeenCalledTimes(1);
+});
 it('brands resolver rejection as definitely not sent, but not a network exception', async () => {
   const s = setup();
   s.resolve.mockResolvedValueOnce(null);
@@ -232,9 +323,50 @@ it('allows the same received message after an active recipient turn has complete
   await s.send();
   s.getJob.mockResolvedValueOnce({ status: 'running' }).mockResolvedValueOnce(undefined);
   await expect(s.receive()).rejects.toThrow('SOCIAL_CHAT_BUSY');
+  expect(s.bindRecovery).toHaveBeenCalledWith(
+    expect.objectContaining({
+      clientMsgID: 'client-1',
+      sdkClientMsgID: 'openim-generated-id',
+      senderAgentId: 'agent_master',
+      recipientAgentId: 'agent_staff',
+    }),
+  );
   expect(s.write).not.toHaveBeenCalled();
   await expect(s.receive()).resolves.toBeUndefined();
   expect(s.write).toHaveBeenCalledTimes(1);
+});
+
+it('does not bind an incoming transport ID before recipient authorization succeeds', async () => {
+  const s = setup();
+  await s.send();
+  s.authorizeRecipient.mockResolvedValue(false);
+  await expect(s.receive()).rejects.toThrow('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
+  expect(s.bindRecovery).not.toHaveBeenCalled();
+});
+
+it('does not bind an incoming transport ID when the pinned session no longer matches', async () => {
+  const s = setup();
+  await s.send();
+  s.verify.mockResolvedValue(false);
+  await expect(s.receive()).rejects.toThrow('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
+  expect(s.bindRecovery).not.toHaveBeenCalled();
+});
+
+it('does not schedule a message when its authenticated transport ID conflicts with the durable binding', async () => {
+  const s = setup();
+  await s.send();
+  s.bindRecovery.mockResolvedValue('conflict');
+  await expect(s.receive()).rejects.toThrow('OPENIM_AGENT_RECOVERY_CONFLICT');
+  expect(s.write).not.toHaveBeenCalled();
+});
+
+it('does not treat a failed durable transport-ID binding as received', async () => {
+  const s = setup();
+  await s.send();
+  s.bindRecovery.mockRejectedValue(new Error('database unavailable'));
+  await expect(s.receive()).rejects.toThrow('database unavailable');
+  expect(s.getJob).not.toHaveBeenCalled();
+  expect(s.write).not.toHaveBeenCalled();
 });
 
 it('does not guess a conversation head when a status row and reply are siblings', async () => {

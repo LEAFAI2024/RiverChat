@@ -1,9 +1,11 @@
 import { Readable } from 'node:stream';
-import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
+import { createHash, randomUUID } from 'node:crypto';
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
+import type { OpenIMRecoveryRecord } from './openIMRecovery';
 import { getDirectReceiveFailureStage } from './directDelivery';
+import { createOpenIMRecoveryWorker } from './openIMRecovery';
 
 export type OpenIMAgentSession = {
   tenantId: string;
@@ -134,6 +136,16 @@ export function createOpenIMAgentReceiverSupervisor(input: {
       text: string;
     },
   ) => Promise<unknown>;
+  recovery?: {
+    pageSize?: number;
+    list: (
+      agentId: string,
+      after: string | undefined,
+      limit: number,
+    ) => Promise<OpenIMRecoveryRecord[]>;
+    resolveSender: (record: Readonly<OpenIMRecoveryRecord>) => Promise<string | null>;
+    complete: (record: Readonly<OpenIMRecoveryRecord>) => Promise<boolean>;
+  };
   spawn: SpawnReceiver;
   onError: (code: string) => void;
   startupTimeoutMs?: number;
@@ -153,6 +165,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
     !agentIds.every(validText) ||
     !validText(input.binaryPath) ||
     !validText(input.dataDirectory) ||
+    (input.recovery != null && typeof input.processDirectMessage !== 'function') ||
     !Number.isSafeInteger(startupTimeoutMs) ||
     startupTimeoutMs < 1 ||
     !Number.isSafeInteger(shutdownTimeoutMs) ||
@@ -176,6 +189,12 @@ export function createOpenIMAgentReceiverSupervisor(input: {
   const processTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const processAttempts = new Map<string, number>();
   const retryEvents = new Map<string, { agentId: string; event: AgentMessageEvent }>();
+  const recoveryRequests = new Map<
+    string,
+    { agentId: string; resolve: (event: DirectMessageEvent | null) => void }
+  >();
+  const recoveryTimers = new Set<ReturnType<typeof setTimeout>>();
+  const activeRecovery = new Set<Promise<void>>();
   let running = false;
   let stopping = false;
 
@@ -385,6 +404,17 @@ export function createOpenIMAgentReceiverSupervisor(input: {
         input.onError('OPENIM_AGENT_RECEIVER_INVALID_OUTPUT');
         return;
       }
+      if (event.type === 'receiver.recovery' && typeof event.requestId === 'string') {
+        const pending = recoveryRequests.get(event.requestId);
+        if (!pending || pending.agentId !== state.agentId) return;
+        recoveryRequests.delete(event.requestId);
+        const message =
+          event.message && typeof event.message === 'object' && !Array.isArray(event.message)
+            ? parseDirectMessageEvent(event.message as ReceiverEvent, state.openIMUserId ?? '')
+            : null;
+        pending.resolve(event.status === 'found' ? message : null);
+        return;
+      }
       if (event.type === 'receiver.ready') {
         if (event.userId !== state.openIMUserId) {
           rejectReady(new Error('OPENIM_AGENT_RECEIVER_IDENTITY_MISMATCH'));
@@ -509,6 +539,12 @@ export function createOpenIMAgentReceiverSupervisor(input: {
       if (state.child === child) state.childClosed = true;
       state.ready = false;
       output.close();
+      for (const [id, pending] of recoveryRequests) {
+        if (pending.agentId === state.agentId) {
+          recoveryRequests.delete(id);
+          pending.resolve(null);
+        }
+      }
       if (!settled) {
         const stageError: Record<string, string> = {
           initializing_sdk: 'OPENIM_AGENT_RECEIVER_EXITED_DURING_SDK_INIT',
@@ -570,6 +606,80 @@ export function createOpenIMAgentReceiverSupervisor(input: {
     restartTimers.add(timer);
   }
 
+  const recoveryWorkers = new Map(
+    agentIds.map((agentId) => [
+      agentId,
+      createOpenIMRecoveryWorker<DirectMessageEvent>({
+        tenantId: input.tenantId,
+        recipientAgentId: agentId,
+        pageSize: input.recovery?.pageSize ?? 25,
+        list: (after, limit) => input.recovery!.list(agentId, after, limit),
+        lookup: async (record) => {
+          const state = states.get(agentId);
+          if (!state?.ready || !state.child || !input.recovery) return null;
+          const sender = await input.recovery.resolveSender(record);
+          if (!validText(sender) || !running || stopping || !state.ready || !state.child)
+            return null;
+          const requestId = randomUUID();
+          return new Promise<DirectMessageEvent | null>((resolve) => {
+            const timeout = setTimeout(() => {
+              recoveryRequests.delete(requestId);
+              resolve(null);
+            }, startupTimeoutMs);
+            recoveryRequests.set(requestId, {
+              agentId,
+              resolve: (event) => {
+                clearTimeout(timeout);
+                resolve(
+                  event &&
+                    event.senderOpenIMUserId === sender &&
+                    event.clientMsgID === (record.sdkClientMsgID ?? record.clientMsgID) &&
+                    event.correlationId === record.clientMsgID
+                    ? event
+                    : null,
+                );
+              },
+            });
+            try {
+              state.child!.stdin.write(
+                `${JSON.stringify({ type: 'recover', requestId, senderOpenIMUserId: sender, clientMsgID: record.sdkClientMsgID ?? record.clientMsgID, correlationId: record.clientMsgID, timeoutMs: startupTimeoutMs })}\n`,
+              );
+            } catch {
+              recoveryRequests.delete(requestId);
+              clearTimeout(timeout);
+              resolve(null);
+            }
+          });
+        },
+        receive: async (event) => {
+          await processEvent(agentId, event);
+          const state = states.get(agentId);
+          if (!state?.completed.has(eventKey(agentId, event.type, event.serverMsgID)))
+            throw new Error('OPENIM_RECOVERY_UNCONFIRMED');
+        },
+        complete: (record) => input.recovery!.complete(record),
+        onUnconfirmed: () => input.onError('OPENIM_AGENT_RECEIVER_RECOVERY_UNCONFIRMED'),
+      }),
+    ]),
+  );
+
+  function scheduleRecovery(agentId: string) {
+    if (!input.recovery || !running || stopping) return;
+    const timer = setTimeout(() => {
+      recoveryTimers.delete(timer);
+      const work = recoveryWorkers
+        .get(agentId)!
+        .scan()
+        .catch(() => input.onError('OPENIM_AGENT_RECEIVER_RECOVERY_FAILED'))
+        .finally(() => {
+          activeRecovery.delete(work);
+          scheduleRecovery(agentId);
+        });
+      activeRecovery.add(work);
+    }, processRetryDelayMs);
+    recoveryTimers.add(timer);
+  }
+
   return {
     async start(): Promise<void> {
       if (running) return;
@@ -580,6 +690,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
       try {
         await Promise.all([...states.values()].map((state) => launch(state)));
         flushPending();
+        for (const agentId of agentIds) scheduleRecovery(agentId);
       } catch (error) {
         running = false;
         stopping = true;
@@ -595,6 +706,11 @@ export function createOpenIMAgentReceiverSupervisor(input: {
       restartTimers.clear();
       for (const timer of processTimers.values()) clearTimeout(timer);
       processTimers.clear();
+      for (const timer of recoveryTimers) clearTimeout(timer);
+      recoveryTimers.clear();
+      for (const pending of recoveryRequests.values()) pending.resolve(null);
+      recoveryRequests.clear();
+      await Promise.allSettled([...activeRecovery]);
       await Promise.all([...states.values()].map((state) => stopChild(state)));
       // Child streams are closed before collecting their final queued events.
       await Promise.allSettled([...inFlight.values()]);

@@ -9,6 +9,7 @@ import {
   SYSTEM_TENANT_ID,
   tenantStorage,
   createSkillDeletionPersistenceAdapter,
+  createAgentMessageFenceMethods,
 } from '@librechat/data-schemas';
 import type { AppConfig, IAgentQueuedTurnSequence, IMongoFile } from '@librechat/data-schemas';
 import type { CheckpointDeletion } from '~/agents/checkpoints/deletion';
@@ -488,6 +489,26 @@ describe('eraseUserData', () => {
     const { skillId } = seeded.user;
     const { other } = seeded;
     const { deps, checkpointDeletion, order } = createDeps();
+    const fences = createAgentMessageFenceMethods(
+      mongoose,
+      async () => true,
+      async () => true,
+    );
+    const fence = {
+      tenantId: 'tenant-1',
+      ownerUserId: user,
+      conversationId: `convo-${user}`,
+      turnId: 'turn',
+      senderAgentId: 'master',
+      recipientAgentId: 'staff',
+      payloadHmac: 'a'.repeat(64),
+    };
+    await tenantStorage.run({ tenantId: 'tenant-1' }, () =>
+      fences.reserve(fence, 'b'.repeat(64), 'client-1'),
+    );
+    await tenantStorage.run({ tenantId: 'tenant-1' }, () =>
+      fences.reserve({ ...fence, ownerUserId: otherId.toString() }, 'b'.repeat(64), 'client-2'),
+    );
 
     await eraseUserData(
       {
@@ -505,6 +526,10 @@ describe('eraseUserData', () => {
     expect(checkpointDeletion.remember).toHaveBeenCalledWith([`convo-${user}`]);
     expect(order.slice(0, 3)).toEqual(['remember', 'cleanup', 'acknowledge']);
     expect(await count('Conversation', { user })).toBe(0);
+    expect(await count('AgentMessageFence', { ownerUserId: user })).toBe(0);
+    expect(await count('AgentMessageFenceEpoch', { ownerUserId: user })).toBe(0);
+    expect(await count('AgentMessageFence', { ownerUserId: otherId.toString() })).toBe(1);
+    expect(await count('AgentMessageFenceEpoch', { ownerUserId: otherId.toString() })).toBe(1);
 
     expect(deps.deleteStoredFiles).toHaveBeenCalledTimes(1);
     const storedFiles = (deps.deleteStoredFiles as jest.Mock).mock.calls[0][0];

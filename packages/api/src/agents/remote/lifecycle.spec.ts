@@ -90,6 +90,21 @@ describe('Agent execution enrollment', () => {
     await expect(manager.getJobStore().getJob('chatcmpl-deleting')).resolves.toBeNull();
   });
 
+  it('keeps the conversation deletion refusal distinct for remote Agent execution', async () => {
+    manager.setConversationDeletionGuard(async () => true);
+
+    await expect(
+      enrollAgentExecution(enrollmentParams('chatcmpl-conversation-deleting'), { manager }),
+    ).rejects.toMatchObject<Partial<AgentExecutionAdmissionError>>({
+      code: 'CONVERSATION_DELETION_IN_PROGRESS',
+      status: 409,
+      message: 'Conversation deletion is in progress',
+    });
+    await expect(
+      manager.getJobStore().getJob('chatcmpl-conversation-deleting'),
+    ).resolves.toBeNull();
+  });
+
   it('reports principal-check infrastructure failures with a sanitized error after retiring the run', async () => {
     const infrastructureError = new Error('principal store unavailable');
 

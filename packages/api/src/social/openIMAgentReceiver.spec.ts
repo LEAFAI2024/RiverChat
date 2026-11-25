@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
-import * as directDelivery from './directDelivery';
 import { createOpenIMAgentReceiverSupervisor } from './openIMAgentReceiver';
+import * as directDelivery from './directDelivery';
 
 class FakeChild extends EventEmitter {
   stdin = new PassThrough();
@@ -37,6 +37,7 @@ class FakeChild extends EventEmitter {
 }
 
 const agents = ['agent-a', 'agent-b'];
+const recoveryClientId = '47d66fb3-78ad-4582-bbc6-0c1f427d0240';
 const pointer = {
   schemaVersion: 2 as const,
   hubConversationId: 'conversation-a-b',
@@ -68,6 +69,258 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
 
   afterEach(async () => {
     await rm(dataDirectory, { recursive: true, force: true });
+  });
+
+  it('recovers an exact persisted message through the normal receive path before completing it', async () => {
+    const children: FakeChild[] = [];
+    const receive = jest.fn().mockResolvedValue(undefined);
+    const complete = jest.fn().mockResolvedValue(true);
+    const recoverRequests: Array<{ senderOpenIMUserId: string; clientMsgID: string }> = [];
+    const record = {
+      cursor: '000000000000000000000001',
+      tenantId: 'tenant-1',
+      ownerUserId: 'owner',
+      recipientAgentId: 'agent-b',
+      senderAgentId: 'agent-a',
+      reservationId: 'reservation',
+      clientMsgID: recoveryClientId,
+      sdkClientMsgID: 'sdk-client-1',
+    };
+    const supervisor = createOpenIMAgentReceiverSupervisor({
+      tenantId: 'tenant-1',
+      agentIds: ['agent-b'],
+      binaryPath: '/bin/receiver',
+      dataDirectory,
+      getSession: async ({ agentId }) => ({
+        tenantId: 'tenant-1',
+        agentId,
+        userID: 'agent-b',
+        token: 'token',
+        apiAddr: 'http://api',
+        wsAddr: 'ws://api',
+      }),
+      processPointer: async () => undefined,
+      processDirectMessage: receive,
+      recovery: {
+        list: async () => [record],
+        resolveSender: async () => 'agent-a',
+        complete,
+        pageSize: 10,
+      },
+      spawn: (() => {
+        const child = new FakeChild();
+        children.push(child);
+        child.stdin.on('data', (chunk) => {
+          const request = JSON.parse(chunk.toString());
+          if (request.type === 'recover') {
+            recoverRequests.push(request);
+            child.emitLine({
+              type: 'receiver.recovery',
+              requestId: request.requestId,
+              status: 'found',
+              message: {
+                type: 'openim.direct_message.received',
+                delivery: 'offline',
+                openIMUserId: 'agent-b',
+                senderOpenIMUserId: 'agent-a',
+                clientMsgID: 'sdk-client-1',
+                correlationId: recoveryClientId,
+                serverMsgID: 'server-1',
+                sendTime: 1,
+                text: 'hello',
+              },
+            });
+          }
+        });
+        return child;
+      }) as never,
+      onError: jest.fn(),
+      startupTimeoutMs: 1000,
+      processRetryDelayMs: 10,
+    });
+    const starting = supervisor.start();
+    await waitFor(() => children.length === 1);
+    children[0].emitLine({ type: 'receiver.ready', userId: 'agent-b' });
+    await starting;
+    await waitFor(() => complete.mock.calls.length === 1);
+    expect(receive).toHaveBeenCalledTimes(1);
+    expect(recoverRequests[0]).toMatchObject({
+      senderOpenIMUserId: 'agent-a',
+      clientMsgID: 'sdk-client-1',
+      correlationId: recoveryClientId,
+      timeoutMs: 1000,
+    });
+    expect(complete).toHaveBeenCalledWith(record);
+    await supervisor.stop();
+  });
+
+  it('leaves a busy message pending and recovers it in a new supervisor instance', async () => {
+    let pending = true;
+    const children: FakeChild[] = [];
+    const record = {
+      cursor: '000000000000000000000001',
+      tenantId: 'tenant-1',
+      ownerUserId: 'owner',
+      recipientAgentId: 'agent-b',
+      senderAgentId: 'agent-a',
+      reservationId: 'reservation',
+      clientMsgID: recoveryClientId,
+    };
+    let busy = true;
+    const receive = jest.fn(async () => {
+      if (busy) throw new Error('SOCIAL_CHAT_BUSY');
+    });
+    const make = () =>
+      createOpenIMAgentReceiverSupervisor({
+        tenantId: 'tenant-1',
+        agentIds: ['agent-b'],
+        binaryPath: '/bin/receiver',
+        dataDirectory,
+        getSession: async ({ agentId }) => ({
+          tenantId: 'tenant-1',
+          agentId,
+          userID: 'agent-b',
+          token: 'token',
+          apiAddr: 'http://api',
+          wsAddr: 'ws://api',
+        }),
+        processPointer: async () => undefined,
+        processDirectMessage: receive,
+        recovery: {
+          list: async () => (pending ? [record] : []),
+          resolveSender: async () => 'agent-a',
+          complete: async () => {
+            pending = false;
+            return true;
+          },
+          pageSize: 10,
+        },
+        spawn: (() => {
+          const child = new FakeChild();
+          children.push(child);
+          child.stdin.on('data', (chunk) => {
+            const request = JSON.parse(chunk.toString());
+            if (request.type === 'recover')
+              child.emitLine({
+                type: 'receiver.recovery',
+                requestId: request.requestId,
+                status: 'found',
+                message: {
+                  type: 'openim.direct_message.received',
+                  delivery: 'offline',
+                  openIMUserId: 'agent-b',
+                  senderOpenIMUserId: 'agent-a',
+                  clientMsgID: recoveryClientId,
+                  correlationId: recoveryClientId,
+                  serverMsgID: 'server-1',
+                  sendTime: 1,
+                  text: 'hello',
+                },
+              });
+          });
+          return child;
+        }) as never,
+        onError: jest.fn(),
+        startupTimeoutMs: 1000,
+        processRetryDelayMs: 100,
+      });
+    const first = make();
+    const firstStart = first.start();
+    await waitFor(() => children.length === 1);
+    children[0].emitLine({ type: 'receiver.ready', userId: 'agent-b' });
+    await firstStart;
+    await waitFor(() => receive.mock.calls.length === 1);
+    expect(pending).toBe(true);
+    await expect(first.stop()).rejects.toThrow('OPENIM_AGENT_RECEIVER_DRAIN_UNCONFIRMED');
+    expect(pending).toBe(true);
+    const attemptsBeforeRestart = receive.mock.calls.length;
+    busy = false;
+    const second = make();
+    const secondStart = second.start();
+    await waitFor(() => children.length === 2);
+    children[1].emitLine({ type: 'receiver.ready', userId: 'agent-b' });
+    await secondStart;
+    await waitFor(() => !pending);
+    expect(receive).toHaveBeenCalledTimes(attemptsBeforeRestart + 1);
+    await second.stop();
+  });
+
+  it('does not process or complete a recovery result with a different sender', async () => {
+    const children: FakeChild[] = [];
+    const receive = jest.fn();
+    const complete = jest.fn();
+    const onError = jest.fn();
+    const record = {
+      cursor: '000000000000000000000001',
+      tenantId: 'tenant-1',
+      ownerUserId: 'owner',
+      recipientAgentId: 'agent-b',
+      senderAgentId: 'agent-a',
+      reservationId: 'reservation',
+      clientMsgID: recoveryClientId,
+    };
+    const supervisor = createOpenIMAgentReceiverSupervisor({
+      tenantId: 'tenant-1',
+      agentIds: ['agent-b'],
+      binaryPath: '/bin/receiver',
+      dataDirectory,
+      getSession: async ({ agentId }) => ({
+        tenantId: 'tenant-1',
+        agentId,
+        userID: 'agent-b',
+        token: 'token',
+        apiAddr: 'http://api',
+        wsAddr: 'ws://api',
+      }),
+      processPointer: async () => undefined,
+      processDirectMessage: receive,
+      recovery: {
+        list: async () => [record],
+        resolveSender: async () => 'agent-a',
+        complete,
+        pageSize: 10,
+      },
+      spawn: (() => {
+        const child = new FakeChild();
+        children.push(child);
+        child.stdin.on('data', (chunk) => {
+          const request = JSON.parse(chunk.toString());
+          if (request.type === 'recover')
+            child.emitLine({
+              type: 'receiver.recovery',
+              requestId: request.requestId,
+              status: 'found',
+              message: {
+                type: 'openim.direct_message.received',
+                delivery: 'offline',
+                openIMUserId: 'agent-b',
+                senderOpenIMUserId: 'wrong-sender',
+                clientMsgID: recoveryClientId,
+                correlationId: recoveryClientId,
+                serverMsgID: 'server-1',
+                sendTime: 1,
+                text: 'hello',
+              },
+            });
+        });
+        return child;
+      }) as never,
+      onError,
+      startupTimeoutMs: 1000,
+      processRetryDelayMs: 10,
+    });
+    const starting = supervisor.start();
+    await waitFor(() => children.length === 1);
+    children[0].emitLine({ type: 'receiver.ready', userId: 'agent-b' });
+    await starting;
+    await waitFor(() =>
+      onError.mock.calls.some(([code]) => code === 'OPENIM_AGENT_RECEIVER_RECOVERY_UNCONFIRMED'),
+    );
+    expect(receive).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(JSON.stringify(onError.mock.calls)).not.toContain('wrong-sender');
+    expect(JSON.stringify(onError.mock.calls)).not.toContain('hello');
+    await supervisor.stop();
   });
 
   it('waits for both Agent receivers before processing and forwards pointer metadata only', async () => {

@@ -288,12 +288,6 @@ jest.mock('@librechat/api', () => ({
   isAnnounceableReply: jest.requireActual('@librechat/api').isAnnounceableReply,
   announceReply: jest.requireActual('@librechat/api').announceReply,
   announceErrorTurn: jest.requireActual('@librechat/api').announceErrorTurn,
-  getConversationAgentResponse: jest.requireActual(
-    '../../../../../packages/api/src/social/communication.ts',
-  ).getConversationAgentResponse,
-  logSocialCommunicationTerminal: jest.requireActual(
-    '../../../../../packages/api/src/social/communication.ts',
-  ).logSocialCommunicationTerminal,
   persistedReasoningOverrideFields:
     jest.requireActual('@librechat/api').persistedReasoningOverrideFields,
   logAgentMemorySnapshot: jest.fn(),
@@ -6845,46 +6839,64 @@ describe('ResumableAgentController resume metadata', () => {
     };
 
     it.each([
-      ['Master Agent', 'master-agent', 'Staff Agent'],
-      ['Staff Agent', 'staff-agent', 'Master Agent'],
+      ['Master Agent', 'master-agent'],
+      ['Staff Agent', 'staff-agent'],
     ])(
-      'persists and publishes only the natural message body for %s while dispatch keeps its route',
-      async (_label, senderAgentId, recipientName) => {
-        const body = 'Could you check the latest update?';
-        const rawText = JSON.stringify({
-          kind: 'agent_message',
-          recipients: [recipientName],
-          body,
-        });
+      'persists and publishes the natural reply for %s without a second dispatch',
+      async (_label, senderAgentId) => {
+        const body = 'Thanks, I will check the latest update.';
         mockSaveMessage.mockImplementation(async (_ctx, message) => ({
           ...message,
           _id: message.messageId === 'response-msg' ? 'response-row-id' : 'user-row-id',
         }));
-
         await runFirstTurn({
-          responseContent: [{ type: 'text', text: rawText }],
+          responseContent: [{ type: 'text', text: body }],
           resLocals: {
             agentCommunicationSend: jest.fn(),
             agentCommunicationSenderId: senderAgentId,
           },
         });
-
         const savedResponse = mockSaveMessage.mock.calls
           .map(([, message]) => message)
           .find((message) => message?.messageId === 'response-msg');
         const terminal = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1)?.[1];
         expect(savedResponse.content).toEqual([{ type: 'text', text: body }]);
         expect(terminal.responseMessage.content).toEqual([{ type: 'text', text: body }]);
-        expect(mockDispatchAgentCommunication).toHaveBeenCalledWith(
-          expect.objectContaining({
-            response: expect.objectContaining({
-              content: [{ type: 'text', text: rawText }],
-            }),
-            senderAgentId,
-          }),
-        );
+        expect(mockDispatchAgentCommunication).not.toHaveBeenCalled();
       },
     );
+
+    it('persists and publishes the executed internal-message tool result without a second dispatch', async () => {
+      const executedToolPart = {
+        type: 'tool_call',
+        tool_call: {
+          id: 'send-call-1',
+          name: 'send_agent_message',
+          args: JSON.stringify({ recipient: 'Master Agent', message: 'The report is ready.' }),
+          output: JSON.stringify({ status: 'accepted' }),
+        },
+      };
+      mockSaveMessage.mockImplementation(async (_ctx, message) => ({
+        ...message,
+        _id: message.messageId === 'response-msg' ? 'response-row-id' : 'user-row-id',
+      }));
+
+      await runFirstTurn({
+        responseContent: [executedToolPart],
+        resLocals: {
+          agentCommunicationSend: jest.fn(),
+          agentCommunicationSenderId: 'staff-agent',
+        },
+      });
+
+      const savedResponse = mockSaveMessage.mock.calls
+        .map(([, message]) => message)
+        .find((message) => message?.messageId === 'response-msg');
+      const terminal = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1)?.[1];
+      expect(savedResponse.content).toEqual([executedToolPart]);
+      expect(terminal.responseMessage.content).toEqual([executedToolPart]);
+      expect(mockDispatchAgentCommunication).not.toHaveBeenCalled();
+    });
 
     it('skips deferred title generation when an empty preempt boundary truncates the first turn', async () => {
       resolveTitleTiming.mockReturnValueOnce('final');

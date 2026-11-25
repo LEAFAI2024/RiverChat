@@ -420,6 +420,13 @@ if (cluster.isMaster) {
   // its durable run when the generic approval runtime expires it.
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
+  GenerationJobManager.setConversationDeletionGuard((userId, conversationId, tenantId) =>
+    agentEventMethods.isAgentConversationDeletionPending({
+      ownerUserId: userId,
+      conversationId,
+      tenantId,
+    }),
+  );
   GenerationJobManager.setTerminalHostActionHandler(
     require('./services/TodoWake').withTodoWakeTerminal(
       composeActionTerminalHandler(

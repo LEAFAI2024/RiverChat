@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { createHash, randomUUID } from 'crypto';
-import { logger } from '@librechat/data-schemas';
+import { AGENT_CHECKPOINT_DELETION_COLLECTION, logger } from '@librechat/data-schemas';
 import type { TCheckpointerConfig } from 'librechat-data-provider';
 import type { AgentEventCheckpointReference } from '../checkpointer';
 import type { ResolvedCheckpointerConfig } from './config';
@@ -25,7 +25,7 @@ interface DeletionTarget {
   storage: ResolvedCheckpointerConfig;
 }
 
-const DELETION_COLLECTION = 'agent_checkpoint_deletions';
+const DELETION_COLLECTION = AGENT_CHECKPOINT_DELETION_COLLECTION;
 
 export interface CheckpointDeletion {
   conversationIds(): string[];
@@ -95,6 +95,7 @@ export async function openCheckpointDeletion(
           upsert: true,
         },
       })),
+      { writeConcern: { w: 'majority', j: true } },
     );
     for (const target of batch) targets.set(target._id, target);
   }
@@ -196,18 +197,23 @@ export async function openCheckpointDeletion(
     async acknowledge() {
       const receipts = [...targets.values()];
       for (let offset = 0; offset < receipts.length; offset += batchSize) {
-        await collection.deleteMany({
-          $or: receipts.slice(offset, offset + batchSize).map(({ _id, version: captured }) => ({
-            _id,
-            version: captured,
-          })),
-        });
+        await collection.deleteMany(
+          {
+            $or: receipts
+              .slice(offset, offset + batchSize)
+              .map(({ _id, version: captured }) => ({ _id, version: captured })),
+          },
+          { writeConcern: { w: 'majority', j: true } },
+        );
       }
       if (rootConversationId != null) return;
-      const pending = await collection.findOne(
-        { $or: prefixes.map((prefix) => ({ _id: { $regex: `^${prefix}` } })) },
-        { projection: { _id: 1 } },
-      );
+      const pending = await collection
+        .find(
+          { $or: prefixes.map((prefix) => ({ _id: { $regex: `^${prefix}` } })) },
+          { projection: { _id: 1 }, readConcern: { level: 'majority' } },
+        )
+        .limit(1)
+        .next();
       if (pending != null) throw new Error('Checkpoint deletion intent is still pending');
       // Owner-wide callers retain their deletion fence through acknowledgement.
       const descriptors = [...stores.keys()].flatMap((key) =>
@@ -315,8 +321,12 @@ export function createCheckpointDeletionReclaimer(
           }
         }
         if (await hasPersistence(target)) return 0;
-        return (await collection.deleteOne({ _id: target._id, version: target.version }))
-          .deletedCount;
+        return (
+          await collection.deleteOne(
+            { _id: target._id, version: target.version },
+            { writeConcern: { w: 'majority', j: true } },
+          )
+        ).deletedCount;
       }),
     );
     const failures = results.filter((result) => result.status === 'rejected');

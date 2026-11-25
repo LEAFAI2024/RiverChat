@@ -45,6 +45,7 @@ type ErasureMethods = Pick<
   | 'deleteUserToolFavorites'
   | 'deleteRefreshTokenBridges'
   | 'deleteAllAgentQueuedTurnsForUser'
+  | 'deleteAllAgentMessageFencesForUser'
 >;
 
 export interface UserErasureDeps extends ErasureMethods {
@@ -298,6 +299,7 @@ async function eraseUserDataInScope(
 
   await deps.deleteUserChatProjects(userId);
   await deps.deleteMessages({ user: userId });
+  await deps.deleteAllAgentMessageFencesForUser(userId);
   // Queued work can be owned by the account's identity tenant (for example,
   // To-Do wake jobs) or by a native content namespace. Erase only those exact
   // two scopes; a tenantless scope uses a precise owner + missing-tenant filter.

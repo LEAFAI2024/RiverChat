@@ -36,7 +36,6 @@ const {
   getAttachmentOwnership,
   collectToolCallIds,
   createToolTimingAdapter,
-  createAgentCommunicationStreamFilter,
   stampCommandExecutor,
   isFilexCapabilityToolName,
   recordModelUsageToolResult,
@@ -507,72 +506,6 @@ function getDefaultHandlers({
     publishEventChildActivity(eventData);
     return emitEvent(res, streamId, eventData, jobCreatedAt);
   };
-  const hasAgentCommunication =
-    typeof res.locals?.agentCommunicationSend === 'function' &&
-    typeof res.locals?.agentCommunicationSenderId === 'string';
-  const agentCommunicationStreamFilters = hasAgentCommunication ? new Map() : undefined;
-  const filterAgentCommunicationDelta = (data) => {
-    if (!agentCommunicationStreamFilters) return data;
-    const delta = data?.delta;
-    const content = Array.isArray(delta?.content) ? delta.content : data?.content;
-    if (!Array.isArray(content)) return data;
-    const messageId = typeof data?.id === 'string' ? data.id : '__default__';
-    let entry = agentCommunicationStreamFilters.get(messageId);
-    if (!entry) {
-      entry = {
-        filter: createAgentCommunicationStreamFilter(),
-        lastData: data,
-      };
-      agentCommunicationStreamFilters.set(messageId, entry);
-    }
-    entry.lastData = data;
-
-    let changed = false;
-    const visibleContent = [];
-    for (const part of content) {
-      if (part?.type !== 'text' || typeof part.text !== 'string' || part.text.length === 0) {
-        visibleContent.push(part);
-        continue;
-      }
-      const visibleText = entry.filter(part.text);
-      if (visibleText === undefined) {
-        changed = true;
-        continue;
-      }
-      if (visibleText !== part.text) changed = true;
-      visibleContent.push(visibleText === part.text ? part : { ...part, text: visibleText });
-    }
-
-    if (!changed) return data;
-    if (visibleContent.length === 0) return null;
-    if (Array.isArray(delta?.content)) {
-      return { ...data, delta: { ...delta, content: visibleContent } };
-    }
-    return { ...data, content: visibleContent };
-  };
-  const flushAgentCommunicationDelta = (messageId) => {
-    if (!agentCommunicationStreamFilters) return null;
-    const entry = agentCommunicationStreamFilters.get(messageId);
-    if (!entry) return null;
-    agentCommunicationStreamFilters.delete(messageId);
-    const visibleText = entry.filter.flush();
-    if (visibleText === undefined) return null;
-
-    const data = entry.lastData;
-    const delta = data?.delta;
-    const content = Array.isArray(delta?.content) ? delta.content : data?.content;
-    const lastTextPart = Array.isArray(content)
-      ? [...content].reverse().find((part) => part?.type === 'text')
-      : undefined;
-    const visiblePart = {
-      ...(lastTextPart ?? { type: 'text' }),
-      text: visibleText,
-    };
-    if (Array.isArray(delta?.content)) {
-      return { ...data, delta: { ...delta, content: [visiblePart] } };
-    }
-    return { ...data, content: [visiblePart] };
-  };
   /**
    * Emit a token-usage event, attaching the authoritative per-event USD cost
    * when cost display is enabled. The backend is the single source of truth
@@ -686,19 +619,6 @@ function getDefaultHandlers({
        * @param {RunStepClosedEvent} data - The event data.
        */
       handle: async (event, data) => {
-        if (typeof data?.id === 'string') {
-          const visibleData = flushAgentCommunicationDelta(data.id);
-          if (visibleData != null) {
-            aggregateContent({
-              event: GraphEvents.ON_MESSAGE_DELTA,
-              data: visibleData,
-            });
-            await emitForJob({
-              event: GraphEvents.ON_MESSAGE_DELTA,
-              data: visibleData,
-            });
-          }
-        }
         const stepId = data?.id;
         if (typeof stepId === 'string' && contentParts) {
           /**
@@ -808,11 +728,8 @@ function getDefaultHandlers({
        */
       handle: async (event, data, metadata) => {
         if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
-          const visibleData = filterAgentCommunicationDelta(data);
-          if (visibleData != null) {
-            aggregateContent({ event, data: visibleData });
-            await emitForJob({ event, data: visibleData });
-          }
+          aggregateContent({ event, data });
+          await emitForJob({ event, data });
         } else if (!metadata?.hide_sequential_outputs) {
           aggregateContent({ event, data });
           await emitForJob({ event, data });

@@ -160,6 +160,13 @@ const configureGenerationStreams = () => {
   });
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
+  GenerationJobManager.setConversationDeletionGuard((userId, conversationId, tenantId) =>
+    agentEventMethods.isAgentConversationDeletionPending({
+      ownerUserId: userId,
+      conversationId,
+      tenantId,
+    }),
+  );
   GenerationJobManager.setTerminalHostActionHandler(
     require('./services/TodoWake').withTodoWakeTerminal(
       composeActionTerminalHandler(

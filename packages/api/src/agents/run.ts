@@ -104,10 +104,6 @@ import {
   isSteerTerminalContinuationSupported,
 } from '~/agents/steering/runtime';
 import {
-  agentCommunicationClientOptions,
-  mergeAgentCommunicationModelKwargs,
-} from '../social/communication';
-import {
   ASK_USER_QUESTION_TOOL_NAME,
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
@@ -444,7 +440,6 @@ export function shouldReplayReasoningContent(
 }
 
 type RunAgent = Omit<Agent, 'tools'> & {
-  agentCommunicationEnabled?: boolean;
   provisionState?: ProvisionState;
   fileConsumers?: TurnFileConsumers;
   azureOptions?: t.AzureOptions;
@@ -2488,21 +2483,6 @@ export async function createRun({
       ) as t.RunLLMConfig,
       modelCallbacks,
     );
-    const communicationOptions = agentCommunicationClientOptions(
-      agent.agentCommunicationEnabled === true &&
-        (provider === Providers.OPENAI || provider === Providers.AZURE),
-      llmConfig.useResponsesApi === true,
-    );
-    if ('modelKwargs' in communicationOptions) {
-      const communicationConfig = llmConfig as t.RunLLMConfig & {
-        modelKwargs?: Record<string, unknown>;
-      };
-      communicationConfig.modelKwargs = mergeAgentCommunicationModelKwargs(
-        communicationConfig.modelKwargs,
-        communicationOptions.modelKwargs,
-      );
-    }
-
     const joinInstructionMap = (map?: Record<string, unknown>) =>
       Object.values(map ?? {})
         .filter((value): value is string => typeof value === 'string' && value !== '')
@@ -3105,6 +3085,7 @@ export async function createRun({
         EDIT_FILE_TOOL_NAME,
         Constants.EXECUTE_CODE,
         Constants.BASH_TOOL,
+        'send_agent_message',
         ASK_USER_QUESTION_TOOL_NAME,
         PERSONAL_CONTACT_CARD_TOOL_NAME,
         /**

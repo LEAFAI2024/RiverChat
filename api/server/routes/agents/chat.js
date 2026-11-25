@@ -1,5 +1,10 @@
 const express = require('express');
-const { logger, tenantStorage } = require('@librechat/data-schemas');
+const mongoose = require('mongoose');
+const {
+  logger,
+  tenantStorage,
+  createAgentMessageFenceMethods,
+} = require('@librechat/data-schemas');
 const {
   createMessageFilterPii,
   getPreinspectedPrivateText,
@@ -174,6 +179,10 @@ router.use(
       );
       return agent?.tenantId;
     },
+    getMessageFenceKey: () => process.env.CREDS_KEY ?? '',
+    createMessageFenceStore: (authorize, authorizeRelease) =>
+      createAgentMessageFenceMethods(mongoose, authorize, authorizeRelease),
+    inMessageFenceOwnerScope: socialAgents.withSocialOwnerNativeScope,
     authorize: (req, id, permission) =>
       authorizeAgentResource(
         req,

@@ -25,12 +25,17 @@ import (
 const pointerContentType = 110
 
 type command struct {
-	Type    string `json:"type"`
-	UserID  string `json:"userID"`
-	Token   string `json:"token"`
-	APIAddr string `json:"apiAddr"`
-	WSAddr  string `json:"wsAddr"`
-	DataDir string `json:"dataDir"`
+	Type               string `json:"type"`
+	UserID             string `json:"userID"`
+	Token              string `json:"token"`
+	APIAddr            string `json:"apiAddr"`
+	WSAddr             string `json:"wsAddr"`
+	DataDir            string `json:"dataDir"`
+	RequestID          string `json:"requestId"`
+	SenderOpenIMUserID string `json:"senderOpenIMUserId"`
+	ClientMsgID        string `json:"clientMsgID"`
+	CorrelationID      string `json:"correlationId"`
+	TimeoutMS          int64  `json:"timeoutMs"`
 }
 
 type pointer struct {
@@ -279,7 +284,8 @@ func run(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
 	if err := out.stage("awaiting_start_command"); err != nil {
 		return err
 	}
-	cmd, err := readStart(bufio.NewReader(stdin))
+	reader := bufio.NewReader(stdin)
+	cmd, err := readStart(reader)
 	if err != nil {
 		return fmt.Errorf("read start command: %w", err)
 	}
@@ -337,6 +343,7 @@ func run(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
 	if err := out.write(map[string]string{"type": "receiver.ready", "userId": cmd.UserID}); err != nil {
 		return err
 	}
+	go readRecoveryCommands(sdkContext, reader, out, sdk.Conversation(), cmd.UserID)
 	<-sdkContext.Done()
 	logoutCtx, cancel := context.WithTimeout(sdk.Context(), 10*time.Second)
 	defer cancel()

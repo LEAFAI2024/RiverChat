@@ -69,6 +69,53 @@ describe('GenerationJobManager admission guard', () => {
     });
   });
 
+  it('refuses before durable creation while that conversation is being deleted', async () => {
+    const guard = jest.fn(async () => true);
+    manager.setConversationDeletionGuard(guard);
+
+    await expect(
+      manager.createJob('deleting-conversation', 'user-1', 'conversation-1'),
+    ).rejects.toMatchObject({
+      code: 'CONVERSATION_DELETION_IN_PROGRESS',
+      status: 409,
+      message: 'Conversation deletion is in progress',
+    });
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(guard.mock.calls[0]?.slice(0, 2)).toEqual(['user-1', 'conversation-1']);
+    expect(await store.getJob('deleting-conversation')).toBeNull();
+  });
+
+  it('retires a job committed after conversation deletion begins', async () => {
+    let marker = false;
+    manager.setConversationDeletionGuard(async () => marker);
+    jest.spyOn(store, 'createJob').mockImplementationOnce(async (...args) => {
+      marker = true;
+      return InMemoryJobStore.prototype.createJob.apply(store, args);
+    });
+
+    await expect(
+      manager.createJob('late-conversation-job', 'user-1', 'conversation-1'),
+    ).rejects.toMatchObject({ code: 'CONVERSATION_DELETION_IN_PROGRESS', status: 409 });
+    await expect(store.getJob('late-conversation-job')).resolves.toMatchObject({
+      status: 'error',
+      error: 'Generation stopped because the conversation is being deleted',
+    });
+  });
+
+  it('fails closed if the conversation deletion marker cannot be read', async () => {
+    manager.setConversationDeletionGuard(async () => {
+      throw new Error('mongo internal address');
+    });
+
+    await expect(
+      manager.createJob('conversation-guard-unavailable', 'user-1', 'conversation-1'),
+    ).rejects.toMatchObject({
+      code: 'GENERATION_ADMISSION_UNAVAILABLE',
+      status: 503,
+    });
+    expect(await store.getJob('conversation-guard-unavailable')).toBeNull();
+  });
+
   it('retires a job committed after the marker was set and fails with the stable code', async () => {
     let marker = false;
     manager.setAdmissionGuard(async () => !marker);

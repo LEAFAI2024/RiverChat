@@ -4,14 +4,7 @@ export {
   createDirectRecipientAuthorizer,
 } from './social/directDelivery';
 export { createDirectMessageHandler } from './social/dm';
-export {
-  agentCommunicationInstructions,
-  buildAgentCommunicationInstructions,
-  createAgentCommunicationStreamFilter,
-  dispatchAgentCommunication,
-  getConversationAgentResponse,
-  logSocialCommunicationTerminal,
-} from './social/communication';
+export { buildAgentCommunicationInstructions } from './social/communication';
 export type { AgentCommunicationContext } from './social/communication';
 export * from './app';
 export * from './acl/accessControlService';
@@ -320,3 +313,4 @@ export { createWorkspaceHandlers } from './workspace/handlers';
 
 export { SocialSendStageError, withSocialSendStage } from './social/sendStage';
 export { createUserAgentMiddleware } from './middleware/userAgent';
+export { createOpenIMRecoveryHost } from './social/openIMRecoveryHost';

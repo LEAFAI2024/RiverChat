@@ -32,6 +32,7 @@ export {
   GenerationPublicationFencedError,
   JobPredecessorMismatchError,
   GenerationAdmissionDeniedError,
+  GenerationConversationDeletionDeniedError,
   GenerationAdmissionUnavailableError,
   isPendingActionExpired,
   isPendingActionStale,

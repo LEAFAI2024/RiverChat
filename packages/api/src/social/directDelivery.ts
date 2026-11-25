@@ -120,6 +120,14 @@ export function createDirectChatDelivery(deps: {
   ) => Promise<
     { status?: string; metadata?: { terminalPersistencePending?: boolean } } | undefined
   >;
+  bindRecovery?: (input: {
+    tenantId: string;
+    ownerUserId: string;
+    senderAgentId: string;
+    recipientAgentId: string;
+    clientMsgID: string;
+    sdkClientMsgID: string;
+  }) => Promise<'bound' | 'missing' | 'conflict'>;
   schedule: (input: {
     tenantId: string;
     userId: string;
@@ -269,6 +277,17 @@ export function createDirectChatDelivery(deps: {
             }))
           )
             throw new Error('OPENIM_AGENT_DIRECT_MESSAGE_UNAUTHORIZED');
+          if (deps.bindRecovery) {
+            const binding = await deps.bindRecovery({
+              tenantId: selector.tenantId,
+              ownerUserId: attempt.ownerUserId,
+              senderAgentId: sender.agentId,
+              recipientAgentId: recipient.agentId,
+              clientMsgID: input.correlationId,
+              sdkClientMsgID: input.clientMsgID,
+            });
+            if (binding === 'conflict') throw new Error('OPENIM_AGENT_RECOVERY_CONFLICT');
+          }
           stage = 'CHAT';
           const ownerUserId = attempt.ownerUserId;
           const targetConversationId = route.targetConversationId;

@@ -1,4 +1,5 @@
 const mockGetFiles = jest.fn();
+const mockCreateAgentMessageFenceMethods = jest.fn();
 const mockCreateMessageFilterPii = jest.fn(() => (_req, _res, next) => next());
 const mockDirectMessageHandler = (_req, _res, next) => next();
 const mockModerateText = (_req, _res, next) => next();
@@ -13,6 +14,7 @@ const mockLogger = {
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: mockLogger,
+  createAgentMessageFenceMethods: mockCreateAgentMessageFenceMethods,
 }));
 
 jest.mock('@librechat/api', () => ({
@@ -36,6 +38,8 @@ jest.mock('~/server/middleware', () => ({
 }));
 
 jest.mock('~/server/middleware/validate/subagentThreadTurn', () => (_req, _res, next) => next());
+jest.mock('~/server/services/PermissionService', () => ({ findAccessibleResources: jest.fn() }));
+jest.mock('~/server/middleware/roles/capabilities', () => ({ hasCapability: jest.fn() }));
 
 jest.mock('~/server/controllers/workspace', () => ({
   installTools: (_req, _res, next) => next(),
@@ -44,6 +48,7 @@ jest.mock('~/server/controllers/workspace', () => ({
 jest.mock('~/server/services/socialAgents', () => ({
   sendOpenIMChatMessage: jest.fn(),
   sendHubMessageFromSavedAgent: jest.fn(),
+  withSocialOwnerNativeScope: jest.fn(),
 }));
 
 jest.mock('~/server/services/Endpoints/agents', () => ({
@@ -65,6 +70,19 @@ describe('agents chat content filtering', () => {
     expect(mockCreateMessageFilterPii.mock.calls[0][0]).toMatchObject({
       getFiles: mockGetFiles,
     });
+    const { createDirectMessageHandler } = require('@librechat/api');
+    const config = createDirectMessageHandler.mock.calls[0][0];
+    const authorize = jest.fn();
+    const authorizeRelease = jest.fn();
+    config.createMessageFenceStore(authorize, authorizeRelease);
+    expect(mockCreateAgentMessageFenceMethods).toHaveBeenCalledWith(
+      require('mongoose'),
+      authorize,
+      authorizeRelease,
+    );
+    expect(config.inMessageFenceOwnerScope).toBe(
+      require('~/server/services/socialAgents').withSocialOwnerNativeScope,
+    );
   });
 
   it('keeps OpenIM DM ahead of external moderation and normal model setup', () => {

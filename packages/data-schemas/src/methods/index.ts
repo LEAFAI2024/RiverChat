@@ -247,6 +247,11 @@ import {
   AgentQueuedTurnLaneRetiredError,
   type AgentQueuedTurnMethods,
 } from './queuedTurn';
+import { createAgentMessageFenceErasureMethods } from './agentMessageFence';
+import {
+  createAgentConversationDeletionMethods,
+  type AgentConversationDeletionMethods,
+} from './agentConversationDeletion';
 import {
   createAgentTriggerDeliveryMethods,
   AgentTriggerDeliveryConflictError,
@@ -421,6 +426,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   SkillLifecycleMethods &
   AgentTriggerDeliveryMethods &
   AgentQueuedTurnMethods &
+  AgentConversationDeletionMethods &
   NotebookMethods &
   CompanyMailboxMethods &
   BrowserPasswordVaultMethods &
@@ -754,6 +760,8 @@ export function createMethods(
     ...createSkillLifecycleMethods(mongoose),
     ...agentTriggerDeliveryMethods,
     ...agentQueuedTurnMethods,
+    ...createAgentConversationDeletionMethods(mongoose),
+    ...createAgentMessageFenceErasureMethods(mongoose),
     ...notebookMethods,
     ...createTodoMethods(mongoose),
     ...createCalendarMethods(mongoose),

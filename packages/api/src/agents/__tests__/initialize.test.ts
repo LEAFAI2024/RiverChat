@@ -1355,6 +1355,7 @@ it('gives Agent communication one clear route alongside LEAF service discovery',
   } as ServerRequest['config'];
   res.locals = {
     agentCommunicationSend: jest.fn(),
+    agentCommunicationSenderId: 'master-agent',
     agentCommunicationContext: {
       role: 'Master Agent',
       userName: 'Lin',
@@ -1387,21 +1388,16 @@ it('gives Agent communication one clear route alongside LEAF service discovery',
   expect(instructions.slice(directCommunicationIndex)).toContain(
     'Capabilities can serve internal or external work.',
   );
-  expect(instructions.slice(directCommunicationIndex)).toContain(
-    'Communication and work capabilities can be combined in the same task.',
-  );
-  expect(instructions.slice(directCommunicationIndex)).toContain(
-    'For example, when asking "Staff Agent" to review recent WhatsApp complaints and send you the main points',
-  );
+  expect(instructions.slice(directCommunicationIndex)).toContain('send_agent_message tool');
   expect(instructions.slice(directCommunicationIndex)).toContain('"Lin"');
   expect(instructions.slice(directCommunicationIndex)).toContain('"Staff Agent" (Special Agent)');
   expect(instructions).not.toContain(
     'When a LEAF service tool you need is not available, use tool_search',
   );
-  expect(result.agentCommunicationEnabled).toBe(true);
   expect(instructions).not.toContain('#DM');
   const installedTools: readonly GenericTool[] = result.tools;
   expect(installedTools.some((entry) => entry.name === 'tool_search')).toBe(true);
+  expect(installedTools.some((entry) => entry.name === 'send_agent_message')).toBe(true);
 });
 
 describe('initializeAgent — Notebook execution binding', () => {

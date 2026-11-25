@@ -44,16 +44,16 @@ it('feeds a work-tool result to the model before a separate message-tool call', 
   let turn = 0;
   jest.spyOn(model, '_streamResponseChunks').mockImplementation(async function* (messages) {
     observed.push(messages);
-    const call =
-      turn === 0
-        ? { name: 'search_work', args: {}, id: 'work-call' }
-        : turn === 1
-          ? {
-              name: 'send_agent_message',
-              args: { recipient: 'Master', message: 'Synthetic result' },
-              id: 'send-call',
-            }
-          : null;
+    let call = null;
+    if (turn === 0) {
+      call = { name: 'search_work', args: {}, id: 'work-call' };
+    } else if (turn === 1) {
+      call = {
+        name: 'send_agent_message',
+        args: { recipient: 'Master', message: 'Synthetic result' },
+        id: 'send-call',
+      };
+    }
     turn += 1;
     if (call) {
       yield model._createResponseChunk('', [

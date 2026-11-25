@@ -476,6 +476,17 @@ export class GenerationAdmissionDeniedError extends Error {
   }
 }
 
+/** Thrown when a conversation's durable deletion marker refuses generation admission. */
+export class GenerationConversationDeletionDeniedError extends Error {
+  readonly code = 'CONVERSATION_DELETION_IN_PROGRESS';
+  readonly status = 409;
+
+  constructor() {
+    super('Conversation deletion is in progress');
+    this.name = 'GenerationConversationDeletionDeniedError';
+  }
+}
+
 /** Thrown by `createJob` when the account admission check itself failed; carries no lookup diagnostics. */
 export class GenerationAdmissionUnavailableError extends Error {
   readonly code = 'GENERATION_ADMISSION_UNAVAILABLE';

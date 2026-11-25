@@ -1,6 +1,11 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { emptyCheckpoint, INTERRUPT } from '@langchain/langgraph-checkpoint';
+import {
+  AGENT_CHECKPOINT_DELETION_COLLECTION,
+  createAgentConversationDeletionMethods,
+  tenantStorage,
+} from '@librechat/data-schemas';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import type { Collection } from 'mongodb';
 import {
@@ -34,6 +39,29 @@ afterEach(async () => {
   jest.restoreAllMocks();
   __resetCheckpointerForTests();
   await mongoose.connection.db!.dropDatabase();
+});
+
+test('conversation admission observes the durable marker until checkpoint deletion is acknowledged', async () => {
+  expect(AGENT_CHECKPOINT_DELETION_COLLECTION).toBe('agent_checkpoint_deletions');
+  const deletion = await openCheckpointDeletion('owner', 'tenant', 'conversation', {
+    type: 'memory',
+  });
+  const admission = createAgentConversationDeletionMethods(mongoose);
+  const check = () =>
+    admission.isAgentConversationDeletionPending({
+      ownerUserId: 'owner',
+      tenantId: 'tenant',
+      conversationId: 'conversation',
+    });
+
+  await deletion.remember(['conversation']);
+  await tenantStorage.run({ tenantId: 'tenant' }, async () => {
+    await expect(check()).resolves.toBe(true);
+    await deletion.cleanup();
+    await expect(check()).resolves.toBe(true);
+    await deletion.acknowledge();
+    await expect(check()).resolves.toBe(false);
+  });
 });
 
 async function seed(config: RunnableConfig, storage = cfg) {

@@ -1,15 +1,27 @@
 import type { GenerationJobManagerClass } from '~/stream';
 import type { GenerationJob } from '~/types/stream';
-import { GenerationJobManager, GenerationAdmissionDeniedError } from '~/stream';
+import {
+  GenerationJobManager,
+  GenerationAdmissionDeniedError,
+  GenerationConversationDeletionDeniedError,
+} from '~/stream';
 
 const ACCOUNT_DELETION_ERROR = 'Account deletion is in progress';
+const CONVERSATION_DELETION_ERROR = 'Conversation deletion is in progress';
 const REMOTE_EXECUTION_ERROR = 'Remote agent execution failed';
 
 export class AgentExecutionAdmissionError extends Error {
-  readonly code: 'ACCOUNT_DELETION_IN_PROGRESS' | 'RUN_REPLACED';
+  readonly code:
+    | 'ACCOUNT_DELETION_IN_PROGRESS'
+    | 'CONVERSATION_DELETION_IN_PROGRESS'
+    | 'RUN_REPLACED';
+
   readonly status = 409;
 
-  constructor(message: string, code: 'ACCOUNT_DELETION_IN_PROGRESS' | 'RUN_REPLACED') {
+  constructor(
+    message: string,
+    code: 'ACCOUNT_DELETION_IN_PROGRESS' | 'CONVERSATION_DELETION_IN_PROGRESS' | 'RUN_REPLACED',
+  ) {
     super(message);
     this.name = 'AgentExecutionAdmissionError';
     this.code = code;
@@ -209,6 +221,12 @@ export async function enrollAgentExecution(
       },
     });
   } catch (error) {
+    if (error instanceof GenerationConversationDeletionDeniedError) {
+      throw new AgentExecutionAdmissionError(
+        CONVERSATION_DELETION_ERROR,
+        'CONVERSATION_DELETION_IN_PROGRESS',
+      );
+    }
     if (error instanceof GenerationAdmissionDeniedError) {
       throw new AgentExecutionAdmissionError(
         ACCOUNT_DELETION_ERROR,

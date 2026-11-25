@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { AgentCommunicationContext } from './communication';
 import { createOpenIMAgentChatSendPort, resolveOpenIMAgentSenderId } from './openIMAgentSend';
+import { createAgentMessageFenceHost } from './messageFenceHost';
 import { isDirectSendNotSentError } from './directDelivery';
 
 type DirectMessageRequest = Request & {
@@ -297,6 +298,9 @@ export function createDirectMessageHandler(deps: {
     message: Message,
   ) => Promise<Message | null | undefined>;
   claim: (userId: string, key: string, conversationId: string) => Promise<{ claimed: boolean }>;
+  getMessageFenceKey?: () => string;
+  createMessageFenceStore?: Parameters<typeof createAgentMessageFenceHost>[0]['createStore'];
+  inMessageFenceOwnerScope?: Parameters<typeof createAgentMessageFenceHost>[0]['inOwnerScope'];
 }) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const currentSenderId = resolveOpenIMAgentSenderId({
@@ -317,6 +321,27 @@ export function createDirectMessageHandler(deps: {
       req.body?.editedContent == null
     ) {
       res.locals.agentCommunicationSenderId = currentSenderId;
+      const fenceKey = deps.getMessageFenceKey?.();
+      const conversationId = req.body?.conversationId;
+      const reserveMessage =
+        deps.createMessageFenceStore &&
+        deps.inMessageFenceOwnerScope &&
+        typeof fenceKey === 'string' &&
+        /^[a-fA-F0-9]{64}$/.test(fenceKey) &&
+        typeof conversationId === 'string' &&
+        conversationId.length > 0 &&
+        conversationId.trim() === conversationId
+          ? createAgentMessageFenceHost({
+              tenantId: deps.tenantId,
+              ownerUserId: req.user.id,
+              conversationId,
+              senderAgentId: currentSenderId,
+              signingKey: fenceKey,
+              authorize: () => deps.authorize(req, currentSenderId, 'edit'),
+              createStore: deps.createMessageFenceStore,
+              inOwnerScope: deps.inMessageFenceOwnerScope,
+            })
+          : undefined;
       res.locals.agentCommunicationSend = createOpenIMAgentChatSendPort({
         tenantId: deps.tenantId,
         senderAgentId: currentSenderId,
@@ -325,6 +350,7 @@ export function createDirectMessageHandler(deps: {
         getAgentTenantId: deps.getAgentTenantId,
         findAgentsByName: deps.findAgentsByName,
         authorizeAgentResource: (id, permission) => deps.authorize(req, id, permission),
+        reserveMessage,
         send: (message) => deps.send(req, message),
       });
       const currentMasterAgentId = res.locals.leafMasterAgentId;

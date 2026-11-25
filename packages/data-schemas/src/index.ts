@@ -31,6 +31,15 @@ export type { PrivateEmailConversationCreateResult } from './methods/conversatio
 
 export { createSocialMethods } from './methods/social';
 export { createSocialReplyAttemptMethods } from './methods/socialReplyAttempt';
+export {
+  createAgentMessageFenceMethods,
+  createAgentMessageFenceRecoveryMethods,
+} from './methods/agentMessageFence';
+export {
+  AGENT_CHECKPOINT_DELETION_COLLECTION,
+  createAgentConversationDeletionMethods,
+} from './methods/agentConversationDeletion';
+export type { AgentConversationDeletionMethods } from './methods/agentConversationDeletion';
 export { createSocialChatMessageWriter } from './methods/socialChatMessage';
 export { createSocialAgentPrincipalMethods } from './methods/socialAgentPrincipal';
 export type {

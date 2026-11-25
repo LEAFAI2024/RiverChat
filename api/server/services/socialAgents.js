@@ -9,6 +9,7 @@ const {
   createUserErasurePrincipalReader,
   createSocialAgentPrincipalMethods,
   createSocialReplyAttemptMethods,
+  createAgentMessageFenceRecoveryMethods,
   createSocialChatMessageWriter,
   AGENT_TRIGGER_WORKER_CAPABILITY_SOCIAL_OPENIM_V1,
   logger,
@@ -691,6 +692,10 @@ const directAttempts = createSocialReplyAttemptMethods(
   async () => true,
   async () => true,
 );
+const directRecovery = createAgentMessageFenceRecoveryMethods(
+  mongoose,
+  async (selector) => selector.tenantId === configuredTenantId,
+);
 
 /** Bind OpenIM's background checks to the same server-owned user, ban and Agent ACL as chat. */
 function getOpenIMLeafAdapter() {
@@ -815,6 +820,14 @@ const directChatDelivery = createDirectChatDelivery({
   getConversation: db.getConvo,
   getMessages: db.getMessages,
   getJob: (conversationId) => GenerationJobManager.getJob(conversationId),
+  bindRecovery: (input) =>
+    directRecovery.bindReceived(
+      { tenantId: input.tenantId, recipientAgentId: input.recipientAgentId },
+      input.ownerUserId,
+      input.senderAgentId,
+      input.clientMsgID,
+      input.sdkClientMsgID,
+    ),
   schedule: async (input) => {
     const parentMessageId = await directAttempts.pinReceiveParent({
       tenantId: input.tenantId,
@@ -1693,4 +1706,6 @@ module.exports = {
   sendOpenIMDirectMessage,
   sendOpenIMChatMessage,
   processOpenIMDirectMessage,
+  withSocialOwnerNativeScope,
+  getOpenIMSavedAgent,
 };

@@ -49,6 +49,7 @@ import {
   JobCreationSupersededError,
   JobPredecessorMismatchError,
   GenerationAdmissionDeniedError,
+  GenerationConversationDeletionDeniedError,
   GenerationAdmissionUnavailableError,
   isPendingActionStale,
   isPendingActionExpired,
@@ -148,6 +149,8 @@ const LEGACY_IDEMPOTENCY_TTL_SECONDS = 26 * 60 * 60;
 const OAUTH_TOOL_CALL_PREFIX = `oauth${Constants.mcp_delimiter}`;
 const SHUTDOWN_SUBSCRIBER_ERROR = 'Server is shutting down';
 const ACCOUNT_DELETION_JOB_ERROR = 'Generation stopped because the account is being deleted';
+const CONVERSATION_DELETION_JOB_ERROR =
+  'Generation stopped because the conversation is being deleted';
 const SHUTDOWN_JOB_ERROR = 'Generation interrupted because its server shut down';
 const SHUTTING_DOWN_ERROR = 'Generation job manager is shutting down';
 /** Internal transport signal: durable terminal state exists, but its DONE
@@ -894,6 +897,11 @@ type DeferredDelivery =
  */
 class GenerationJobManagerClass {
   private admissionGuard?: (userId: string) => Promise<boolean>;
+  private conversationDeletionGuard?: (
+    userId: string,
+    conversationId: string,
+    tenantId?: string,
+  ) => Promise<boolean>;
 
   /** Job metadata + content state storage - swappable for Redis, etc. */
   private jobStore: IJobStoreV2;
@@ -1159,28 +1167,50 @@ class GenerationJobManagerClass {
     this.admissionGuard = guard;
   }
 
+  /** Installs the durable conversation deletion check used before and after job creation. */
+  setConversationDeletionGuard(
+    guard?: (userId: string, conversationId: string, tenantId?: string) => Promise<boolean>,
+  ): void {
+    this.conversationDeletionGuard = guard;
+  }
+
   private async assertAdmitted(
     streamId: string,
     userId: string,
+    conversationId: string | undefined,
     options: CreateGenerationJobOptions,
   ): Promise<void> {
     const admissionCheck = options.admissionCheck ?? this.admissionGuard;
-    if (admissionCheck == null) {
-      return;
+    if (admissionCheck != null) {
+      let admitted: boolean;
+      try {
+        admitted = await admissionCheck(userId);
+      } catch (error) {
+        logger.error(
+          `[GenerationJobManager] Admission check failed for ${streamId}:`,
+          getSafeErrorMetadata(error),
+        );
+        throw new GenerationAdmissionUnavailableError();
+      }
+      if (!admitted) {
+        throw new GenerationAdmissionDeniedError();
+      }
     }
-    let admitted: boolean;
+
+    if (conversationId == null || this.conversationDeletionGuard == null) return;
+    const tenantId = getTenantId();
+    const scopedTenantId = tenantId && tenantId !== SYSTEM_TENANT_ID ? tenantId : undefined;
+    let isDeleting: boolean;
     try {
-      admitted = await admissionCheck(userId);
+      isDeleting = await this.conversationDeletionGuard(userId, conversationId, scopedTenantId);
     } catch (error) {
       logger.error(
-        `[GenerationJobManager] Admission check failed for ${streamId}:`,
+        `[GenerationJobManager] Conversation deletion check failed for ${streamId}:`,
         getSafeErrorMetadata(error),
       );
       throw new GenerationAdmissionUnavailableError();
     }
-    if (!admitted) {
-      throw new GenerationAdmissionDeniedError();
-    }
+    if (isDeleting) throw new GenerationConversationDeletionDeniedError();
   }
 
   /** Installs a durable, generation-fenced terminal lifecycle adapter. */
@@ -2587,7 +2617,7 @@ class GenerationJobManagerClass {
     }
 
     /** Refuse before any durable state exists; the common case leaves nothing to clean up. */
-    await this.assertAdmitted(streamId, userId, options);
+    await this.assertAdmitted(streamId, userId, conversationId, options);
 
     const tenantId = getTenantId();
     const safeTenantId = tenantId && tenantId !== SYSTEM_TENANT_ID ? tenantId : undefined;
@@ -2790,7 +2820,7 @@ class GenerationJobManagerClass {
     let postCommitRefusal: Error | undefined;
     if (!this.shuttingDown) {
       try {
-        await this.assertAdmitted(streamId, userId, options);
+        await this.assertAdmitted(streamId, userId, conversationId, options);
       } catch (error) {
         postCommitRefusal = error as Error;
       }
@@ -2806,11 +2836,13 @@ class GenerationJobManagerClass {
         },
       );
       try {
-        await this.completeJob(
-          streamId,
-          postCommitRefusal != null ? ACCOUNT_DELETION_JOB_ERROR : SHUTDOWN_JOB_ERROR,
-          jobData.createdAt,
-        );
+        let retirementError = SHUTDOWN_JOB_ERROR;
+        if (postCommitRefusal instanceof GenerationConversationDeletionDeniedError) {
+          retirementError = CONVERSATION_DELETION_JOB_ERROR;
+        } else if (postCommitRefusal != null) {
+          retirementError = ACCOUNT_DELETION_JOB_ERROR;
+        }
+        await this.completeJob(streamId, retirementError, jobData.createdAt);
         if (jobData.providerExecutionId) {
           await this.markProviderExecutionDrained(
             streamId,

@@ -35,9 +35,6 @@ jest.mock('@librechat/api', () => ({
   collectToolCallIds: jest.requireActual('@librechat/api').collectToolCallIds,
   captureSubagentIdentity: jest.requireActual('@librechat/api').captureSubagentIdentity,
   createToolTimingAdapter: jest.requireActual('@librechat/api').createToolTimingAdapter,
-  createAgentCommunicationStreamFilter: jest.requireActual(
-    '../../../../../packages/api/src/social/communication.ts',
-  ).createAgentCommunicationStreamFilter,
   stampCommandExecutor: jest.requireActual('@librechat/api').stampCommandExecutor,
 }));
 
@@ -648,65 +645,23 @@ describe('Agent message routing stream visibility', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it.each([
-    ['Master', 'master-agent', 'Staff Agent'],
-    ['Staff', 'staff-agent', 'Master Agent'],
+    ['Master', 'master-agent'],
+    ['Staff', 'staff-agent'],
   ])(
-    'keeps the %s route private across split chunks and persists only its natural body',
-    async (_role, senderId, recipientName) => {
+    'streams and persists natural text without transport markup for %s',
+    async (_role, senderId) => {
       const { GenerationJobManager } = require('@librechat/api');
       const { handlers, contentParts } = createHandlers(senderId);
-      const stepId = `${senderId}-message`;
-
-      await openMessageStep(handlers, stepId);
-      const envelope = JSON.stringify({
-        kind: 'agent_message',
-        recipients: [recipientName],
-        body: 'Lin asked me to check the latest update. Thanks.',
-      });
-      await sendDelta(handlers, stepId, envelope.slice(0, 19), senderId);
-      await sendDelta(handlers, stepId, envelope.slice(19, 53), senderId);
-      await sendDelta(handlers, stepId, envelope.slice(53), senderId);
-      await closeMessage(handlers, stepId);
-
-      expect(visibleStreamText(GenerationJobManager)).toBe(
-        'Lin asked me to check the latest update. Thanks.',
-      );
+      await openMessageStep(handlers, 'message');
+      await sendDelta(handlers, 'message', 'Thanks, ', senderId);
+      await sendDelta(handlers, 'message', 'I will check.', senderId);
+      await closeMessage(handlers, 'message');
+      expect(visibleStreamText(GenerationJobManager)).toBe('Thanks, I will check.');
       expect(contentParts).toEqual([
-        expect.objectContaining({
-          type: 'text',
-          text: 'Lin asked me to check the latest update. Thanks.',
-        }),
+        expect.objectContaining({ type: 'text', text: 'Thanks, I will check.' }),
       ]);
-      expect(JSON.stringify(contentParts)).not.toContain('agent_message');
-      expect(JSON.stringify(contentParts)).not.toContain(recipientName);
     },
   );
-
-  it('streams a structured ordinary reply as natural text', async () => {
-    const { GenerationJobManager } = require('@librechat/api');
-    const { handlers, contentParts } = createHandlers('master-agent');
-    const text = 'I checked the latest update and will follow up tomorrow.';
-    const envelope = JSON.stringify({ kind: 'reply', recipients: [], body: text });
-
-    await openMessageStep(handlers, 'plain-message');
-    await sendDelta(handlers, 'plain-message', envelope, 'master-agent');
-    await closeMessage(handlers, 'plain-message');
-
-    expect(visibleStreamText(GenerationJobManager)).toBe(text);
-    expect(contentParts[0]).toMatchObject({ type: 'text', text });
-  });
-
-  it('does not leak an incomplete JSON envelope when its message step closes', async () => {
-    const { GenerationJobManager } = require('@librechat/api');
-    const { handlers, contentParts } = createHandlers('staff-agent');
-
-    await openMessageStep(handlers, 'partial-message');
-    await sendDelta(handlers, 'partial-message', '{"kind":"agent_message"', 'staff-agent');
-    await closeMessage(handlers, 'partial-message');
-
-    expect(visibleStreamText(GenerationJobManager)).toBe('');
-    expect(contentParts).toEqual([]);
-  });
 });
 
 describe('createPtcProgressEmitter', () => {

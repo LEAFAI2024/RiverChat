@@ -5,8 +5,16 @@ import { createDirectMessageHandler, parseDirectMessage } from './dm';
 import { createDirectChatDelivery } from './directDelivery';
 
 const conversationId = 'cf121d42-0cf4-44c5-a1b7-96a752325cc2';
-function setup() {
-  const send = jest.fn().mockResolvedValue({ serverMsgID: 'server-1', clientMsgID: 'client-1' });
+function setup(
+  createMessageFenceStore?: Parameters<
+    typeof createDirectMessageHandler
+  >[0]['createMessageFenceStore'],
+) {
+  const send: jest.MockedFunction<Parameters<typeof createDirectMessageHandler>[0]['send']> =
+    jest.fn(async (_req, message) => ({
+      serverMsgID: 'server-1',
+      clientMsgID: message.clientMsgID,
+    }));
   const getMessages = jest.fn().mockResolvedValue([]);
   const saveUserMessage = jest.fn().mockImplementation(async (_req, message) => message);
   const statuses: Array<{ messageId?: string; socialDelivery?: { state?: string } }> = [];
@@ -96,6 +104,11 @@ function setup() {
       getMessages,
       saveStatus,
       saveUserMessage,
+      ...(createMessageFenceStore && {
+        createMessageFenceStore,
+        getMessageFenceKey: () => 'ab'.repeat(32),
+        inMessageFenceOwnerScope: async (_user, _tenant, fn) => fn(),
+      }),
     }),
   );
   app.post('/', initializeModel);
@@ -123,6 +136,40 @@ const body = {
   messageId: 'user-message-1',
   conversationId,
 };
+it('binds the message fence to the authenticated request and retains it after transport acceptance', async () => {
+  const reserve = jest.fn().mockResolvedValue({ status: 'reserved', reservationId: 'reservation' });
+  const release = jest.fn().mockImplementation(async (_key, id) => id === 'reservation');
+  const createStore = jest.fn().mockReturnValue({ reserve, release });
+  const s = setup(createStore);
+  await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .set('x-test-social', '1')
+    .send({ ...body, text: 'Please check this.' })
+    .expect(204);
+  const port = s.initializeModel.mock.calls[0][1].locals.agentCommunicationSend;
+  await port({
+    senderAgentId: 'agent_staff',
+    recipientAgentName: 'Master Agent',
+    text: 'Hello',
+    toolCallId: 'call-1',
+  });
+  expect(reserve).toHaveBeenCalledWith(
+    expect.objectContaining({
+      tenantId: 'tenant-1',
+      ownerUserId: 'user-1',
+      conversationId,
+      turnId: 'user-message-1',
+      senderAgentId: 'agent_staff',
+      recipientAgentId: 'agent_master',
+    }),
+    expect.stringMatching(/^[a-f0-9]{64}$/),
+    expect.stringMatching(/^[a-f0-9-]{36}$/),
+  );
+  expect(s.send).toHaveBeenCalledTimes(1);
+  expect(release).not.toHaveBeenCalled();
+  expect(JSON.stringify(reserve.mock.calls)).not.toContain('Hello');
+});
 it('reports only safe binding state for an incoming Agent turn', async () => {
   const s = setup();
   await request(s.app)

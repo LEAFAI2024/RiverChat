@@ -73,9 +73,6 @@ const {
   resolveDisconnectSnapshotMode,
   markAbortedCompactionContent,
   captureCompletedTencentTurn,
-  dispatchAgentCommunication,
-  getConversationAgentResponse,
-  logSocialCommunicationTerminal,
   getVerifiedOpenIMSourceStamp,
   logOpenIMFailure,
 } = require('@librechat/api');
@@ -3301,27 +3298,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
          * save resolved falsy. Re-save the terminal row idempotently and require
          * the returned durable row before publishing the normal FINAL. */
         const responseIsUnfinished = terminalWasAborted || preemptIncomplete || stepLimitReached;
-        logSocialCommunicationTerminal(
-          {
-            isSocialAgentTrigger: req._isSocialAgentTrigger,
-            locals: res.locals,
-            response,
-            unfinished: responseIsUnfinished,
-          },
-          (state) =>
-            tenantStorage.run({}, () =>
-              logger.info(`[agent-communication] Social terminal ${JSON.stringify(state)}`),
-            ),
-        );
-        const conversationResponse =
-          typeof res.locals?.agentCommunicationSend === 'function' &&
-          typeof res.locals?.agentCommunicationSenderId === 'string'
-            ? getConversationAgentResponse(response)
-            : response;
         const savedResponseMessage = await saveMessage(
           reqCtx,
           {
-            ...conversationResponse,
+            ...response,
             /** A neutral finish unsets what a disconnect snapshot may have stored. */
             contextMeta: response.contextMeta ?? null,
             user: userId,
@@ -3348,20 +3328,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         }
         /** As for the user message above: a bare `saveMessage` restores the row
          * without telling the conversation about it. */
-        const responseReferenceRecovered = await recoverMessageReference(
+        await recoverMessageReference(
           savedResponseMessage,
           'api/server/controllers/agents/request.js - recovered response message reference',
           { requireConversation: true },
         );
-        await dispatchAgentCommunication({
-          response,
-          unfinished: responseIsUnfinished,
-          durable:
-            convoSignal.recordedMessageReference(savedResponseMessage?._id) ||
-            responseReferenceRecovered,
-          senderAgentId: res.locals?.agentCommunicationSenderId,
-          send: res.locals?.agentCommunicationSend,
-        });
         logAgentMemorySnapshot('after_terminal_save', terminalMemoryContext);
         if (appliedEventActor != null) {
           const recorded = await recordAgentEventActorReconciliation({
@@ -3395,9 +3366,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               conversationId: response.conversationId,
               reply: {
                 messageId: savedResponseMessage.messageId,
-                content: conversationResponse.content,
-                text: conversationResponse.text,
-                attachments: conversationResponse.attachments,
+                content: response.content,
+                text: response.text,
+                attachments: response.attachments,
                 isTemporary: reqCtx.isTemporary,
               },
               context: 'AgentController - skipped terminal persistence',
@@ -3458,7 +3429,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             title: conversation.title,
             requestMessage: sanitizeMessageForTransmit(userMessage),
             responseMessage: {
-              ...conversationResponse,
+              ...response,
               ...(responseIsUnfinished && { unfinished: true }),
               ...(stepLimitReached && {
                 finish_reason: Constants.TOOL_CALL_LIMIT_FINISH_REASON,

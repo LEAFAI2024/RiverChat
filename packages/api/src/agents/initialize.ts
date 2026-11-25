@@ -183,6 +183,7 @@ import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { resolveNativeOwnerTenantId } from '~/middleware/tenant';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
+import { createAgentMessageTool } from '../social/messageTool';
 import { hasFilexWriteApproval } from '../leaf/filex/approval';
 import { createRequestAgentExecutionContext } from './runtime';
 import { resolveTurnDeliveryRouting } from './files/delivery';
@@ -781,8 +782,6 @@ function resolveProviderToolConflicts({
  * Extended agent type with additional fields needed after initialization
  */
 export type InitializedAgent = Agent & {
-  /** Enables the structured reply/internal-message envelope for this request only. */
-  agentCommunicationEnabled?: boolean;
   /** Request-resolved Azure identity for self-summarization; never persisted on the agent. */
   azureOptions?: InitializeResultBase['azureOptions'];
   tools: GenericTool[];
@@ -1266,7 +1265,10 @@ export async function initializeAgent(
   const res = params.res;
   const isLeafRequest = req?.user?.provider === 'leaf' && res != null && user?.id === req.user.id;
   const agentCommunicationAvailable =
-    isLeafRequest && isInitialAgent && typeof res?.locals?.agentCommunicationSend === 'function';
+    isLeafRequest &&
+    isInitialAgent &&
+    typeof res?.locals?.agentCommunicationSend === 'function' &&
+    typeof res?.locals?.agentCommunicationSenderId === 'string';
   if (isLeafRequest && isInitialAgent && res != null && !hasConsumedActionApproval(res, user.id)) {
     bindActionTurn(res, {
       userId: user.id,
@@ -2614,6 +2616,14 @@ export async function initializeAgent(
             maxToolResultCharsResolved,
           )
         : [];
+    if (agentCommunicationAvailable) {
+      workTools.push(
+        createAgentMessageTool(
+          res.locals.agentCommunicationSend,
+          res.locals.agentCommunicationSenderId,
+        ),
+      );
+    }
     const calendarActions = new Set<CalendarCapabilityAction>([
       'list',
       'create',
@@ -3433,7 +3443,6 @@ export async function initializeAgent(
 
   const initializedAgent: InitializedAgent = {
     ...agent,
-    agentCommunicationEnabled: agentCommunicationAvailable,
     azureOptions: options.azureOptions,
     resendFiles,
     imageDetail,
