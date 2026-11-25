@@ -11,6 +11,7 @@ import { createFilexRealtimeHandlers } from './realtime';
 async function fixture() {
   const headers: Record<string, string | string[] | undefined>[] = [];
   let providerTicketStatus = 200;
+  let providerHandshakeStatus: number | undefined;
   const provider = createServer((req, res) => {
     res.setHeader('Content-Type', 'application/json');
     if (req.url === '/api/auth/me') {
@@ -33,7 +34,13 @@ async function fixture() {
       res.end('{}');
     }
   });
-  const providerSockets = new WebSocketServer({ server: provider });
+  const providerSockets = new WebSocketServer({
+    server: provider,
+    verifyClient: (_info, done) => {
+      if (providerHandshakeStatus === undefined) done(true);
+      else done(false, providerHandshakeStatus, 'opaque-provider-secret');
+    },
+  });
   let providerClient: WebSocket | undefined;
   providerSockets.on('connection', (client) => {
     providerClient = client;
@@ -135,6 +142,9 @@ async function fixture() {
     rejectProviderTicket: (status: number) => {
       providerTicketStatus = status;
     },
+    rejectProviderHandshake: (status: number) => {
+      providerHandshakeStatus = status;
+    },
     retireToken: () => {
       tokenValid = false;
     },
@@ -192,6 +202,20 @@ it('preserves upstream ticket failure status and logs only safe realtime diagnos
   );
   expect(JSON.stringify(active.logError.mock.calls)).not.toContain('opaque-provider-secret');
   expect(response.statusCode).toBe(502);
+});
+
+it('records rejected provider WebSocket handshakes without forwarding response content', async () => {
+  active.rejectProviderHandshake(503);
+  const result = await active.mint();
+  const client = active.socket(result.data);
+  const [, response] = await once(client, 'unexpected-response');
+
+  expect(active.logError).toHaveBeenCalledWith(
+    '[filex] Realtime provider handshake rejected',
+    { type: 'FilexUpstreamResponse', status: 503 },
+  );
+  expect(response.statusCode).toBe(502);
+  expect(JSON.stringify(active.logError.mock.calls)).not.toContain('opaque-provider-secret');
 });
 
 it('consumes relay tickets once and rejects another Origin', async () => {

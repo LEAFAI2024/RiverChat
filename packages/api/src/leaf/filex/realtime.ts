@@ -220,14 +220,41 @@ export function createFilexRealtimeHandlers(
         agents.httpAgent.destroy();
         agents.httpsAgent.destroy();
       };
+      let providerOpened = false;
+      const failDownstream = () => {
+        if (socket.destroyed) return;
+        if (!providerOpened && !socket.writableEnded) {
+          socket.end(
+            'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
+          );
+        } else {
+          socket.destroy();
+        }
+      };
       provider.once('close', destroyAgents);
-      provider.once('error', () => {
-        socket.destroy();
+      provider.once('unexpected-response', (_request, response) => {
+        deps.logError('[filex] Realtime provider handshake rejected', {
+          type: 'FilexUpstreamResponse',
+          status: response.statusCode,
+        });
+        response.resume();
+        failDownstream();
+        provider.terminate();
+      });
+      provider.once('error', (error) => {
+        deps.logError(
+          providerOpened
+            ? '[filex] Realtime provider connection failed'
+            : '[filex] Realtime provider handshake failed',
+          safeRealtimeErrorMetadata(error),
+        );
+        failDownstream();
         provider.terminate();
         destroyAgents();
       });
       socket.once('close', () => provider.terminate());
       provider.once('open', async () => {
+        providerOpened = true;
         try {
           if (stopping || socket.destroyed) {
             provider.terminate();
