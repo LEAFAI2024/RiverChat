@@ -39,7 +39,7 @@ const checkResultSchema = <ReasonCode extends readonly [string, ...string[]]>(
     z.object({ result: z.literal('unavailable'), reasonCode: z.enum(reasonCodes) }).strict(),
   ]);
 
-export const browserAccessDiagnosticsSchema: z.ZodType<BrowserAccessDiagnostics> = z
+const browserAccessDiagnosticsSchemaInternal = z
   .object({
     platformUserId: z.string().min(1).max(256),
     groupId: z.string().min(1).max(256),
@@ -85,6 +85,9 @@ export interface BrowserAccessDiagnostics {
   };
   readonly overall: 'available' | 'denied' | 'indeterminate';
 }
+
+export const browserAccessDiagnosticsSchema: z.ZodType<BrowserAccessDiagnostics> =
+  browserAccessDiagnosticsSchemaInternal;
 
 export interface BrowserAccessDiagnosticUser {
   readonly id: string;
@@ -201,12 +204,13 @@ export async function diagnoseBrowserAccess(
   } else {
     try {
       const allowed = await dependencies.hasBrowserUse(tenantId, userOutcome.value.role);
-      browserUse =
-        allowed === null
-          ? { result: 'unavailable', reasonCode: 'BROWSER_ROLE_UNAVAILABLE' }
-          : allowed
-            ? { result: 'pass' }
-            : { result: 'fail', reasonCode: 'BROWSER_USE_DENIED' };
+      if (allowed === null) {
+        browserUse = { result: 'unavailable', reasonCode: 'BROWSER_ROLE_UNAVAILABLE' };
+      } else if (allowed) {
+        browserUse = { result: 'pass' };
+      } else {
+        browserUse = { result: 'fail', reasonCode: 'BROWSER_USE_DENIED' };
+      }
     } catch {
       browserUse = { result: 'unavailable', reasonCode: 'BROWSER_USE_UNAVAILABLE' };
     }
