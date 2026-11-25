@@ -1,5 +1,5 @@
 import { Types } from 'mongoose';
-import { PrincipalType, SystemRoles } from 'librechat-data-provider';
+import { PermissionTypes, PrincipalType, SystemRoles } from 'librechat-data-provider';
 import type { IRole, ISystemGrant, IUser } from '@librechat/data-schemas';
 import type { ClientSession } from 'mongoose';
 import type { Response } from 'express';
@@ -425,30 +425,33 @@ describe('createAdminRolesHandlers', () => {
       );
     });
 
-    it('allows an administrator to grant calendar rights to the selected role', async () => {
-      const role = mockRole({
-        permissions: { LEAF_CALENDAR: { USE: false, READ: false } },
-      } as Partial<IRole>);
-      const updatedRole = mockRole({
-        ...role,
-        permissions: { LEAF_CALENDAR: { USE: true, READ: true } },
-      } as Partial<IRole>);
-      const deps = createDeps({
-        getRoleById: jest.fn().mockResolvedValueOnce(role).mockResolvedValueOnce(updatedRole),
-        recordAuditEntry: jest.fn().mockResolvedValue(undefined),
-      });
-      const { req, res, status } = createReqRes({
-        params: { roleId: role._id.toString() },
-        body: { permissions: { LEAF_CALENDAR: { USE: true, READ: true } } },
-      });
-      await createAdminRolesHandlers(deps).updateRolePermissionsById(req, res);
-      expect(status).toHaveBeenCalledWith(200);
-      expect(deps.updateAccessPermissions).toHaveBeenCalledWith(
-        role.name,
-        { LEAF_CALENDAR: { USE: true, READ: true } },
-        role,
-      );
-    });
+    it.each([PermissionTypes.LEAF_CALENDAR, PermissionTypes.LEAF_MATTER])(
+      'allows an administrator to grant %s rights to the selected role',
+      async (permissionType) => {
+        const role = mockRole({
+          permissions: { [permissionType]: { USE: false, READ: false } },
+        } as Partial<IRole>);
+        const updatedRole = mockRole({
+          ...role,
+          permissions: { [permissionType]: { USE: true, READ: true } },
+        } as Partial<IRole>);
+        const deps = createDeps({
+          getRoleById: jest.fn().mockResolvedValueOnce(role).mockResolvedValueOnce(updatedRole),
+          recordAuditEntry: jest.fn().mockResolvedValue(undefined),
+        });
+        const { req, res, status } = createReqRes({
+          params: { roleId: role._id.toString() },
+          body: { permissions: { [permissionType]: { USE: true, READ: true } } },
+        });
+        await createAdminRolesHandlers(deps).updateRolePermissionsById(req, res);
+        expect(status).toHaveBeenCalledWith(200);
+        expect(deps.updateAccessPermissions).toHaveBeenCalledWith(
+          role.name,
+          { [permissionType]: { USE: true, READ: true } },
+          role,
+        );
+      },
+    );
 
     it('allows an unchanged legacy email write bit without enabling a new one', async () => {
       const role = mockRole({

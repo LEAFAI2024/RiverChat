@@ -152,6 +152,7 @@ export const roleDefaults = defaultRolesSchema.parse({
       [PermissionTypes.LEAF_EMAIL]: {},
       [PermissionTypes.LEAF_VOICE]: {},
       [PermissionTypes.LEAF_WIKI]: {},
+      [PermissionTypes.LEAF_MATTER]: {},
       [PermissionTypes.FILEX_FILES]: {
         [Permissions.USE]: true,
         [Permissions.READ]: true,
@@ -337,6 +338,7 @@ export const roleDefaults = defaultRolesSchema.parse({
         [Permissions.DELETE]: false,
       },
       [PermissionTypes.LEAF_WIKI]: {},
+      [PermissionTypes.LEAF_MATTER]: {},
       [PermissionTypes.FILEX_FILES]: {},
       [PermissionTypes.PROMPTS]: {
         [Permissions.USE]: true,

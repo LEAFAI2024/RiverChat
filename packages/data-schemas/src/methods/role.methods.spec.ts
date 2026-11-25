@@ -1349,6 +1349,9 @@ describe('initializeRoles', () => {
     expect(userRole.permissions[PermissionTypes.AGENTS]?.CREATE).toBeDefined();
     expect(userRole.permissions[PermissionTypes.AGENTS]?.USE).toBeDefined();
     expect(userRole.permissions[PermissionTypes.AGENTS]?.SHARE).toBeDefined();
+    expect(userRole.permissions[PermissionTypes.LEAF_MATTER]).toEqual(
+      roleDefaults[SystemRoles.USER].permissions[PermissionTypes.LEAF_MATTER],
+    );
   });
 
   it('should handle multiple runs without duplicating or modifying data', async () => {

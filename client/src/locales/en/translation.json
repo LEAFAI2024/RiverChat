@@ -3314,6 +3314,7 @@
   "com_ui_role_permission_type_leaf_calendar": "Calendar",
   "com_ui_role_permission_type_leaf_contacts": "Contacts",
   "com_ui_role_permission_type_leaf_email": "Email",
+  "com_ui_role_permission_type_leaf_matter": "Matter Center",
   "com_ui_role_permission_type_leaf_notebook": "Notebook",
   "com_ui_role_permission_type_leaf_tasks": "Tasks",
   "com_ui_role_permission_type_leaf_todos": "To-dos",

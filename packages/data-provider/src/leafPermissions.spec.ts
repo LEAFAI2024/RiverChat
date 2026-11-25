@@ -17,7 +17,14 @@ describe('RiverChat feature role permissions', () => {
       DELETE: false,
     });
   });
-  it.each(leafFeaturePermissionTypes.slice(0, 6))('%s is manageable by ADMIN', (type) => {
+  it.each([
+    PermissionTypes.LEAF_TASKS,
+    PermissionTypes.LEAF_WORK_ORDERS,
+    PermissionTypes.LEAF_TODOS,
+    PermissionTypes.LEAF_NOTEBOOK,
+    PermissionTypes.LEAF_WHATSAPP,
+    PermissionTypes.LEAF_CONTACTS,
+  ])('%s is manageable by ADMIN', (type) => {
     expect(Object.values(roleDefaults[SystemRoles.ADMIN].permissions[type])).toEqual([
       true,
       true,
@@ -26,7 +33,7 @@ describe('RiverChat feature role permissions', () => {
       true,
     ]);
   });
-  it.each([PermissionTypes.LEAF_CALENDAR, PermissionTypes.LEAF_EMAIL])(
+  it.each([PermissionTypes.LEAF_CALENDAR, PermissionTypes.LEAF_EMAIL, PermissionTypes.LEAF_MATTER])(
     '%s remains inactive',
     (type) => {
       expect(Object.values(roleDefaults[SystemRoles.ADMIN].permissions[type])).toEqual([

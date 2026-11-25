@@ -44,6 +44,8 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) => {
     if (key === 'com_ui_role_permission_toggle') return `${values?.[0]}: ${values?.[1]}`;
     if (key === 'com_ui_role_permission_type_leaf_whatsapp') return 'WhatsApp';
+    if (key === 'com_ui_role_permission_type_leaf_matter') return 'Matter Center';
+    if (key === 'com_ui_role_permission_bit_use') return 'Use';
     if (key === 'com_ui_role_permission_bit_read') return 'Read';
     if (key === 'com_ui_role_add_member_named') return `Add ${values?.name} to this role`;
     if (key === 'com_ui_role_remove_member_named') return `Remove ${values?.name} from this role`;
@@ -168,6 +170,26 @@ it('loads a role, edits its description and saves permission changes', async () 
     expect(mockUpdatePermissions).toHaveBeenCalledWith({
       roleId: 'role-user-1',
       permissions: { LEAF_WHATSAPP: { USE: true, READ: false } },
+    }),
+  );
+});
+
+it('shows Matter permissions disabled by default and lets admins grant them', async () => {
+  renderPanel();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_role_management_open' }));
+
+  const usePermission = await screen.findByLabelText('Matter Center: Use');
+  const readPermission = screen.getByLabelText('Matter Center: Read');
+  expect(usePermission).not.toBeChecked();
+  expect(readPermission).not.toBeChecked();
+
+  fireEvent.click(usePermission);
+  fireEvent.click(readPermission);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_role_save_permissions' }));
+  await waitFor(() =>
+    expect(mockUpdatePermissions).toHaveBeenCalledWith({
+      roleId: 'role-user-1',
+      permissions: { LEAF_MATTER: { USE: true, READ: true } },
     }),
   );
 });

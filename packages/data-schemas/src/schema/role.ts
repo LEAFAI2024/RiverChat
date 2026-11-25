@@ -35,6 +35,13 @@ const rolePermissionsSchema = new Schema(
       [Permissions.UPDATE]: { type: Boolean },
       [Permissions.DELETE]: { type: Boolean },
     },
+    [PermissionTypes.LEAF_MATTER]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.READ]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+      [Permissions.UPDATE]: { type: Boolean },
+      [Permissions.DELETE]: { type: Boolean },
+    },
     [PermissionTypes.LEAF_WHATSAPP]: {
       [Permissions.USE]: { type: Boolean },
       [Permissions.READ]: { type: Boolean },
