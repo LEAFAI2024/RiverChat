@@ -6,6 +6,11 @@ WORKDIR /src
 COPY packages/api/scripts/openim-agent-receiver/go.mod packages/api/scripts/openim-agent-receiver/go.sum ./
 RUN go mod download
 COPY packages/api/scripts/openim-agent-receiver/ ./
+RUN go run ./sdklogpatch "$(go env GOMODCACHE)/github.com/openimsdk/openim-sdk-core/v3@v3.8.3-patch.15" /tmp/openim-sdk-log-overlay
+RUN sdkdir="$(go env GOMODCACHE)/github.com/openimsdk/openim-sdk-core/v3@v3.8.3-patch.15/internal/conversation_msg" && \
+    chmod u+w "$sdkdir/api.go" "$sdkdir/conversion.go" && \
+    cp /tmp/openim-sdk-log-overlay/api.go "$sdkdir/api.go" && \
+    cp /tmp/openim-sdk-log-overlay/conversion.go "$sdkdir/conversion.go"
 RUN CGO_ENABLED=1 go build -trimpath -tags sqlite_omit_load_extension -o /out/openim-agent-receiver .
 
 # Base node image
