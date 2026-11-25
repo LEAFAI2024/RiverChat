@@ -349,30 +349,20 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
       }),
     ]),
   );
-  expect(result.breakdowns.sourceBreakdowns).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        moduleCode: 'agent.general',
-        actionCode: 'agent.respond',
-        estimatedCostUsd: 0.25,
-        partialEstimatedCostUsd: 0.25,
-        transactionRows: 2,
-        modelCalls: 1,
-        unpricedModelCalls: 0,
-        transactionRowsWithoutCallId: 0,
-      }),
-      expect.objectContaining({
-        moduleCode: 'unclassified',
-        actionCode: 'unclassified',
-        estimatedCostUsd: null,
-        partialEstimatedCostUsd: 0,
-        transactionRows: 3,
-        modelCalls: 2,
-        unpricedModelCalls: 2,
-        transactionRowsWithoutCallId: 0,
-      }),
-    ]),
-  );
+  expect(result.breakdowns.sourceBreakdowns).toEqual([
+    expect.objectContaining({
+      moduleCode: 'unclassified',
+      actionCode: 'unclassified',
+      estimatedCostUsd: null,
+      partialEstimatedCostUsd: 0.25,
+      transactionRows: 5,
+      modelCalls: 3,
+      operationCount: 2,
+      unpricedModelCalls: 2,
+      transactionRowsWithoutCallId: 0,
+      transactionRowsWithoutOperationId: 0,
+    }),
+  ]);
   expect(
     result.breakdowns.sourceBreakdowns.reduce((sum, row) => sum + row.partialEstimatedCostUsd, 0),
   ).toBeCloseTo(result.partialEstimatedCostUsd);
@@ -428,6 +418,275 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
   expect(nextPage.breakdowns.modelCalls).toHaveLength(1);
   expect(nextPage.breakdowns.modelCalls[0]?.modelCallRunId).toBe('call-priced');
   expect(nextPage.breakdowns.modelCallsHasMore).toBe(false);
+});
+
+it('counts one task round per tenant, user, and generation job rather than per model call', async () => {
+  const userA = new mongoose.Types.ObjectId();
+  const userB = new mongoose.Types.ObjectId();
+  const rows = [userA, userB].flatMap((user, userIndex) => {
+    const modelCallRunId = `same-round-call-${userIndex}`;
+    const common = {
+      tenantId: TENANT_A,
+      user,
+      conversationId: `round-user-${userIndex}`,
+      capabilityHubRunId: 'same-generation-job',
+      moduleCode: 'browser',
+      actionCode: 'browser_related_turn',
+      model: 'gpt-6.1-luna',
+      modelCallRunId,
+      modelCallSeq: 0,
+      provider: 'openai',
+      usage_type: 'message',
+      costBasis: 'configured_rate_estimate',
+      estimatedCallCostUsd: 0.05,
+      createdAt: new Date('2026-10-04T10:00:00.000Z'),
+    };
+    return [
+      {
+        ...common,
+        tokenType: 'prompt',
+        rawAmount: -100,
+        tokenValue: -200_000,
+      },
+      {
+        ...common,
+        tokenType: 'completion',
+        rawAmount: -20,
+        tokenValue: -50_000,
+      },
+    ];
+  });
+  await runAsSystem(async () => Transaction.collection.insertMany(rows));
+
+  const allUsers = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+  expect(allUsers.breakdowns.sourceBreakdowns).toEqual([
+    expect.objectContaining({
+      moduleCode: 'browser',
+      actionCode: 'browser_related_turn',
+      operationCount: 2,
+      modelCalls: 2,
+      transactionRows: 4,
+      transactionRowsWithoutOperationId: 0,
+      inputTokens: 200,
+      outputTokens: 40,
+      estimatedCostUsd: 0.1,
+    }),
+  ]);
+
+  for (const user of [userA, userB]) {
+    const perUser = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+      methods.getUsageMetrics({
+        scope: tenantAScope,
+        from,
+        to,
+        userId: user.toString(),
+      }),
+    );
+    expect(perUser.breakdowns.sourceBreakdowns).toEqual([
+      expect.objectContaining({
+        operationCount: 1,
+        modelCalls: 1,
+        transactionRows: 2,
+        estimatedCostUsd: 0.05,
+      }),
+    ]);
+  }
+});
+
+it('keeps mixed-target generation jobs together in the separate not-categorized total', async () => {
+  const user = new mongoose.Types.ObjectId();
+  await runAsSystem(async () =>
+    Transaction.collection.insertMany(
+      [
+        ['call-email', 'email', 'email_related_turn', 0.03],
+        ['call-browser', 'browser', 'browser_related_turn', 0.07],
+      ].flatMap(([modelCallRunId, moduleCode, actionCode, estimatedCallCostUsd], index) => {
+        const common = {
+          tenantId: TENANT_A,
+          user,
+          conversationId: 'mixed-task-round',
+          capabilityHubRunId: 'mixed-generation-job',
+          modelCallRunId,
+          modelCallSeq: index,
+          moduleCode,
+          actionCode,
+          costBasis: 'configured_rate_estimate',
+          estimatedCallCostUsd,
+          createdAt: new Date('2026-10-04T11:00:00.000Z'),
+        };
+        return [
+          {
+            ...common,
+            tokenType: 'prompt',
+            rawAmount: -10,
+            tokenValue: -100,
+          },
+          {
+            ...common,
+            tokenType: 'completion',
+            rawAmount: -5,
+            tokenValue: -50,
+          },
+        ];
+      }),
+    ),
+  );
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+  expect(result.breakdowns.sourceBreakdowns).toEqual([
+    expect.objectContaining({
+      moduleCode: 'unclassified',
+      actionCode: 'unclassified',
+      operationCount: 1,
+      modelCalls: 2,
+      transactionRows: 4,
+      inputTokens: 20,
+      outputTokens: 10,
+      estimatedCostUsd: 0.1,
+    }),
+  ]);
+});
+
+it('keeps a task round in one broad category when action codes differ', async () => {
+  const user = new mongoose.Types.ObjectId();
+  await runAsSystem(async () =>
+    Transaction.collection.insertMany(
+      [
+        ['email-search-call', 'email.search', 0.03],
+        ['email-read-call', 'email.read', 0.02],
+      ].flatMap(([modelCallRunId, actionCode, estimatedCallCostUsd], index) => {
+        const common = {
+          tenantId: TENANT_A,
+          user,
+          conversationId: 'email-task-round',
+          capabilityHubRunId: 'email-generation-job',
+          modelCallRunId,
+          modelCallSeq: index,
+          moduleCode: 'email',
+          actionCode,
+          costBasis: 'configured_rate_estimate',
+          estimatedCallCostUsd,
+          createdAt: new Date('2026-10-04T11:30:00.000Z'),
+        };
+        return [
+          { ...common, tokenType: 'prompt', rawAmount: -10, tokenValue: -100 },
+          {
+            ...common,
+            tokenType: 'completion',
+            rawAmount: -5,
+            tokenValue: -50,
+          },
+        ];
+      }),
+    ),
+  );
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+  expect(result.breakdowns.sourceBreakdowns).toEqual([
+    expect.objectContaining({
+      moduleCode: 'email',
+      actionCode: 'workload_related_turn',
+      operationCount: 1,
+      modelCalls: 2,
+      transactionRows: 4,
+      estimatedCostUsd: 0.05,
+    }),
+  ]);
+});
+
+it('keeps background subagent cost with its parent task and counts standalone background rounds', async () => {
+  const parentUser = new mongoose.Types.ObjectId();
+  const backgroundUser = new mongoose.Types.ObjectId();
+  const callRows = ({
+    user,
+    capabilityHubRunId,
+    modelCallRunId,
+    moduleCode,
+    actionCode,
+    cost,
+  }: {
+    user: mongoose.Types.ObjectId;
+    capabilityHubRunId: string;
+    modelCallRunId: string;
+    moduleCode: string;
+    actionCode: string;
+    cost: number;
+  }) => {
+    const common = {
+      tenantId: TENANT_A,
+      user,
+      conversationId: `conversation-${user.toString()}`,
+      capabilityHubRunId,
+      modelCallRunId,
+      modelCallSeq: 0,
+      moduleCode,
+      actionCode,
+      costBasis: 'configured_rate_estimate',
+      estimatedCallCostUsd: cost,
+      createdAt: new Date('2026-10-04T12:00:00.000Z'),
+    };
+    return [
+      { ...common, tokenType: 'prompt', rawAmount: -10, tokenValue: -100 },
+      { ...common, tokenType: 'completion', rawAmount: -5, tokenValue: -50 },
+    ];
+  };
+
+  await runAsSystem(async () =>
+    Transaction.collection.insertMany([
+      ...callRows({
+        user: parentUser,
+        capabilityHubRunId: 'parent-task',
+        modelCallRunId: 'email-call',
+        moduleCode: 'email',
+        actionCode: 'email_related_turn',
+        cost: 0.03,
+      }),
+      ...callRows({
+        user: parentUser,
+        capabilityHubRunId: 'parent-task',
+        modelCallRunId: 'subagent-call',
+        moduleCode: 'agent',
+        actionCode: 'subagent',
+        cost: 0.07,
+      }),
+      ...callRows({
+        user: backgroundUser,
+        capabilityHubRunId: 'standalone-background-task',
+        modelCallRunId: 'background-call',
+        moduleCode: 'agent',
+        actionCode: 'subagent',
+        cost: 0.05,
+      }),
+    ]),
+  );
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+  expect(result.breakdowns.sourceBreakdowns).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        moduleCode: 'email',
+        actionCode: 'email_related_turn',
+        operationCount: 1,
+        modelCalls: 2,
+        estimatedCostUsd: 0.1,
+      }),
+      expect.objectContaining({
+        moduleCode: 'agent',
+        actionCode: 'subagent',
+        operationCount: 1,
+        modelCalls: 1,
+        estimatedCostUsd: 0.05,
+      }),
+    ]),
+  );
 });
 
 it('breaks out single-Group, multi-Group, and unattributed usage without double counting', async () => {
@@ -635,7 +894,11 @@ it('reports persisted top-level tool actions for one job without exposing argume
       content: [
         {
           type: 'tool_call',
-          tool_call: { id: 'foreign-call', name: 'other-tenant-tool', runStepStatus: 'failed' },
+          tool_call: {
+            id: 'foreign-call',
+            name: 'other-tenant-tool',
+            runStepStatus: 'failed',
+          },
         },
       ],
     });

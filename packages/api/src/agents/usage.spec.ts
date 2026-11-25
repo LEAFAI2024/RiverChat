@@ -6,6 +6,8 @@ import {
   computeUsageCostUSD,
   aggregateEmittedUsage,
   createBrowserToolResultRecorder,
+  recordModelUsageToolResult,
+  recordModelUsageWorkload,
   createModelUsageAttributionState,
   createDetachedSubagentUsageRecorder,
   createSubagentUsageSink,
@@ -143,10 +145,18 @@ describe('aggregateCollectedUsage', () => {
     ]);
 
     expect(result.total).toEqual(
-      expect.objectContaining({ inputTokens: 160, outputTokens: 65, totalTokens: 225 }),
+      expect.objectContaining({
+        inputTokens: 160,
+        outputTokens: 65,
+        totalTokens: 225,
+      }),
     );
     expect(result.subagent).toEqual(
-      expect.objectContaining({ inputTokens: 60, outputTokens: 25, totalTokens: 85 }),
+      expect.objectContaining({
+        inputTokens: 60,
+        outputTokens: 25,
+        totalTokens: 85,
+      }),
     );
   });
 
@@ -456,11 +466,24 @@ describe('recordCollectedUsage', () => {
 
     it('bills hidden sequential-agent usage but excludes it from reported totals', async () => {
       const collectedUsage: UsageMetadata[] = [
-        { usage_type: 'message', input_tokens: 120, output_tokens: 40, model: 'gpt-4' },
-        { usage_type: 'sequential', input_tokens: 800, output_tokens: 250, model: 'gpt-4' },
+        {
+          usage_type: 'message',
+          input_tokens: 120,
+          output_tokens: 40,
+          model: 'gpt-4',
+        },
+        {
+          usage_type: 'sequential',
+          input_tokens: 800,
+          output_tokens: 250,
+          model: 'gpt-4',
+        },
       ];
 
-      const result = await recordCollectedUsage(deps, { ...baseParams, collectedUsage });
+      const result = await recordCollectedUsage(deps, {
+        ...baseParams,
+        collectedUsage,
+      });
 
       /** Hidden intermediate output stays out of the parent's tokenCount... */
       expect(result).toEqual({ input_tokens: 120, output_tokens: 40 });
@@ -1034,7 +1057,9 @@ describe('recordCollectedUsage', () => {
         { input_tokens: 100, output_tokens: 50, model: 'gpt-4' },
       ];
 
-      const endpointTokenConfig = { 'gpt-4': { prompt: 0.01, completion: 0.03, context: 8192 } };
+      const endpointTokenConfig = {
+        'gpt-4': { prompt: 0.01, completion: 0.03, context: 8192 },
+      };
 
       await recordCollectedUsage(deps, {
         ...baseParams,
@@ -1068,8 +1093,12 @@ describe('recordCollectedUsage', () => {
 
     it('prices each usage with its agent endpoint config (multi-endpoint graph)', async () => {
       /** Two endpoints share a model id but bill at different rates. */
-      const primaryConfig = { 'shared-model': { prompt: 0.01, completion: 0.03, context: 8192 } };
-      const subagentConfig = { 'shared-model': { prompt: 0.05, completion: 0.15, context: 8192 } };
+      const primaryConfig = {
+        'shared-model': { prompt: 0.01, completion: 0.03, context: 8192 },
+      };
+      const subagentConfig = {
+        'shared-model': { prompt: 0.05, completion: 0.15, context: 8192 },
+      };
       const byAgent: Record<string, typeof primaryConfig> = {
         primary: primaryConfig,
         sub: subagentConfig,
@@ -1118,11 +1147,18 @@ describe('recordCollectedUsage', () => {
     });
 
     it('trusts the resolver result, including undefined (built-in pricing for known agents)', async () => {
-      const batch = { 'gpt-4': { prompt: 0.01, completion: 0.03, context: 8192 } };
+      const batch = {
+        'gpt-4': { prompt: 0.01, completion: 0.03, context: 8192 },
+      };
       await recordCollectedUsage(deps, {
         ...baseParams,
         collectedUsage: [
-          { agentId: 'known-openai', input_tokens: 100, output_tokens: 50, model: 'gpt-4' },
+          {
+            agentId: 'known-openai',
+            input_tokens: 100,
+            output_tokens: 50,
+            model: 'gpt-4',
+          },
         ],
         endpointTokenConfig: batch,
         /** A known agent with no configured rates: the resolver returns undefined
@@ -1337,7 +1373,10 @@ describe('recordCollectedUsage', () => {
       expect(insertedDocs).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ tokenType: 'prompt', capabilityHubRunId }),
-          expect.objectContaining({ tokenType: 'completion', capabilityHubRunId }),
+          expect.objectContaining({
+            tokenType: 'completion',
+            capabilityHubRunId,
+          }),
         ]),
       );
     });
@@ -1679,7 +1718,10 @@ describe('recordCollectedUsage', () => {
         },
       ];
 
-      const result = await recordCollectedUsage(deps, { ...baseParams, collectedUsage });
+      const result = await recordCollectedUsage(deps, {
+        ...baseParams,
+        collectedUsage,
+      });
 
       expect(mockSpendStructuredTokens).toHaveBeenCalledWith(
         expect.objectContaining({ model: 'claude-sonnet-4-6' }),
@@ -1705,7 +1747,10 @@ describe('recordCollectedUsage', () => {
         },
       ];
 
-      const result = await recordCollectedUsage(deps, { ...baseParams, collectedUsage });
+      const result = await recordCollectedUsage(deps, {
+        ...baseParams,
+        collectedUsage,
+      });
 
       expect(mockSpendStructuredTokens).toHaveBeenCalledWith(
         expect.objectContaining({ model: 'claude-sonnet-4-6' }),
@@ -1728,7 +1773,10 @@ describe('recordCollectedUsage', () => {
         },
       ];
 
-      const result = await recordCollectedUsage(deps, { ...baseParams, collectedUsage });
+      const result = await recordCollectedUsage(deps, {
+        ...baseParams,
+        collectedUsage,
+      });
 
       expect(result?.output_tokens).toBe(300);
     });
@@ -1898,7 +1946,10 @@ describe('Browser-related turn usage attribution', () => {
   ) => {
     const spendTokens = jest.fn().mockResolvedValue(undefined);
     await recordCollectedUsage(
-      { spendTokens, spendStructuredTokens: jest.fn().mockResolvedValue(undefined) },
+      {
+        spendTokens,
+        spendStructuredTokens: jest.fn().mockResolvedValue(undefined),
+      },
       {
         user: 'user-1',
         conversationId: 'conversation-1',
@@ -1937,7 +1988,7 @@ describe('Browser-related turn usage attribution', () => {
     ]);
   });
 
-  it('keeps an unexecuted or merely proposed Browser tool under agent/general', async () => {
+  it('records a plain chat turn as conversation when no server-side tool ran', async () => {
     const attribution = createModelUsageAttributionState();
     const source = resolveTurnModelUsageSource(
       { moduleCode: 'agent', actionCode: 'general' },
@@ -1945,11 +1996,11 @@ describe('Browser-related turn usage attribution', () => {
     );
 
     await expect(recordPrimaryUsage(source)).resolves.toEqual([
-      { moduleCode: 'agent', actionCode: 'general' },
+      { moduleCode: 'conversation', actionCode: 'conversation_turn' },
     ]);
   });
 
-  it('keeps non-Browser tool turns under agent/general', async () => {
+  it('labels turns without an observed Browser result as conversation', async () => {
     const attribution = createModelUsageAttributionState();
     const source = resolveTurnModelUsageSource(
       { moduleCode: 'agent', actionCode: 'general' },
@@ -1957,11 +2008,91 @@ describe('Browser-related turn usage attribution', () => {
     );
 
     await expect(recordPrimaryUsage(source)).resolves.toEqual([
-      { moduleCode: 'agent', actionCode: 'general' },
+      { moduleCode: 'conversation', actionCode: 'conversation_turn' },
     ]);
   });
 
-  it('keeps agent/general when the Browser transport fails before returning a result', async () => {
+  it.each([
+    ['leaf_private_email_search', 'email', 'email_related_turn'],
+    ['leaf_company_whatsapp_messages', 'whatsapp', 'whatsapp_related_turn'],
+    ['leaf_calendar_update_appointment', 'calendar', 'calendar_related_turn'],
+    ['get_work_orders', 'tasks', 'task_related_turn'],
+    ['web_search', 'web_search', 'web_search_related_turn'],
+    ['image_gen_oai', 'image_vision', 'image_related_turn'],
+    ['file_search', 'filex', 'file_related_turn'],
+  ])(
+    'attributes an executed %s result to one task round',
+    async (toolName, moduleCode, actionCode) => {
+      const attribution = createModelUsageAttributionState();
+      await invokeWithModelUsageSource(
+        { moduleCode: 'agent', actionCode: 'general' },
+        async () => recordModelUsageToolResult(toolName),
+        attribution,
+      );
+
+      expect(
+        resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
+      ).toEqual({ moduleCode, actionCode });
+    },
+  );
+
+  it('keeps a mixed-target task round together without assigning its cost to one category', async () => {
+    const attribution = createModelUsageAttributionState();
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () => {
+        recordModelUsageToolResult('leaf_private_email_search');
+        recordModelUsageToolResult('leaf_private_email_message_read');
+        recordModelUsageToolResult('leaf_company_whatsapp_messages');
+      },
+      attribution,
+    );
+
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
+    ).toEqual({ moduleCode: 'multi_tool', actionCode: 'mixed_task_round' });
+  });
+
+  it('does not assign an unrecognized tool name and records FileX only from its server check', async () => {
+    const unrecognized = createModelUsageAttributionState();
+    const filex = createModelUsageAttributionState();
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () => recordModelUsageToolResult('user_supplied_tool_name'),
+      unrecognized,
+    );
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () =>
+        recordModelUsageWorkload({
+          moduleCode: 'filex',
+          actionCode: 'filex_related_turn',
+        }),
+      filex,
+    );
+
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, unrecognized),
+    ).toEqual({ moduleCode: 'conversation', actionCode: 'conversation_turn' });
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, filex),
+    ).toEqual({ moduleCode: 'filex', actionCode: 'filex_related_turn' });
+  });
+
+  it('keeps an unknown MCP target out of Conversation', async () => {
+    const attribution = createModelUsageAttributionState();
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () => recordModelUsageToolResult('vendor_specific_operation', {}, true),
+      attribution,
+    );
+
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
+    ).toEqual({ moduleCode: 'unclassified', actionCode: 'unclassified' });
+  });
+
+  it('does not mark Browser when its transport fails before returning a result', async () => {
     const attribution = createModelUsageAttributionState();
     await expect(
       invokeWithModelUsageSource(
@@ -1975,7 +2106,7 @@ describe('Browser-related turn usage attribution', () => {
 
     expect(
       resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
-    ).toEqual({ moduleCode: 'agent', actionCode: 'general' });
+    ).toEqual({ moduleCode: 'conversation', actionCode: 'conversation_turn' });
   });
 
   it('isolates Browser result markers between concurrent primary turns', async () => {
@@ -1988,7 +2119,9 @@ describe('Browser-related turn usage attribution', () => {
         { moduleCode: 'agent', actionCode: 'general' },
         async () => {
           await new Promise((resolve) => setTimeout(resolve, 5));
-          recordBrowserToolResult({ content: [{ type: 'text', text: 'executed' }] });
+          recordBrowserToolResult({
+            content: [{ type: 'text', text: 'executed' }],
+          });
         },
         browserAttribution,
       ),
@@ -2009,7 +2142,7 @@ describe('Browser-related turn usage attribution', () => {
     ).toEqual({ moduleCode: 'browser', actionCode: 'browser_related_turn' });
     expect(
       resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, otherAttribution),
-    ).toEqual({ moduleCode: 'agent', actionCode: 'general' });
+    ).toEqual({ moduleCode: 'conversation', actionCode: 'conversation_turn' });
   });
 
   it('labels all primary model calls in a mixed turn as a whole-turn Browser estimate', async () => {
@@ -2017,7 +2150,10 @@ describe('Browser-related turn usage attribution', () => {
     const recordBrowserToolResult = createBrowserToolResultRecorder();
     await invokeWithModelUsageSource(
       { moduleCode: 'agent', actionCode: 'general' },
-      async () => recordBrowserToolResult({ content: [{ type: 'text', text: 'search result' }] }),
+      async () =>
+        recordBrowserToolResult({
+          content: [{ type: 'text', text: 'search result' }],
+        }),
       attribution,
     );
     const source = resolveTurnModelUsageSource(
@@ -2041,7 +2177,10 @@ describe('Browser-related turn usage attribution', () => {
     const recordBrowserToolResult = createBrowserToolResultRecorder();
     await invokeWithModelUsageSource(
       { moduleCode: 'agent', actionCode: 'general' },
-      async () => recordBrowserToolResult({ content: [{ type: 'text', text: 'executed' }] }),
+      async () =>
+        recordBrowserToolResult({
+          content: [{ type: 'text', text: 'executed' }],
+        }),
       attribution,
     );
 
@@ -2063,7 +2202,7 @@ describe('Browser-related turn usage attribution', () => {
 
     expect(
       resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
-    ).toEqual({ moduleCode: 'agent', actionCode: 'general' });
+    ).toEqual({ moduleCode: 'conversation', actionCode: 'conversation_turn' });
   });
 });
 
@@ -2233,7 +2372,11 @@ describe('createSubagentUsageSink', () => {
     const sink = createSubagentUsageSink(collectedUsage);
 
     /** Parent's own call, collected by ModelEndHandler as usual. */
-    collectedUsage.push({ input_tokens: 120, output_tokens: 40, model: 'gpt-4' });
+    collectedUsage.push({
+      input_tokens: 120,
+      output_tokens: 40,
+      model: 'gpt-4',
+    });
     /** Child calls reported through the sink mid-run. */
     sink(makeEvent());
     sink(
@@ -2260,7 +2403,10 @@ describe('createSubagentUsageSink', () => {
     expect(spendTokens).toHaveBeenCalledTimes(3);
     expect(spendTokens).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ context: 'subagent', model: 'claude-haiku-4-5' }),
+      expect.objectContaining({
+        context: 'subagent',
+        model: 'claude-haiku-4-5',
+      }),
       { promptTokens: 900, completionTokens: 700 },
     );
     expect(result).toEqual({ input_tokens: 120, output_tokens: 40 });
@@ -2284,7 +2430,12 @@ describe('computeUsageCostUSD', () => {
 
   it('prices a standard call at base rates', () => {
     const cost = computeUsageCostUSD(
-      { input_tokens: 1000, output_tokens: 500, model: 'gpt-4', provider: 'openAI' },
+      {
+        input_tokens: 1000,
+        output_tokens: 500,
+        model: 'gpt-4',
+        provider: 'openAI',
+      },
       pricing,
     );
     expect(cost).toBeCloseTo((1000 * 3 + 500 * 15) / 1e6);
@@ -2293,7 +2444,12 @@ describe('computeUsageCostUSD', () => {
   it('applies the premium tier when the call exceeds the input threshold', () => {
     /** The exact gap finding A flagged: a long-context call bills premium */
     const cost = computeUsageCostUSD(
-      { input_tokens: 300000, output_tokens: 1000, model: 'gpt-5.5', provider: 'openAI' },
+      {
+        input_tokens: 300000,
+        output_tokens: 1000,
+        model: 'gpt-5.5',
+        provider: 'openAI',
+      },
       pricing,
     );
     expect(cost).toBeCloseTo((300000 * 8 + 1000 * 40) / 1e6);
@@ -2389,9 +2545,19 @@ describe('aggregateEmittedUsage', () => {
 
   it('omits cost when no event carried it (contextCost off)', () => {
     const rollup = aggregateEmittedUsage([
-      { input_tokens: 100, output_tokens: 20, total_tokens: 120, provider: 'openAI' },
+      {
+        input_tokens: 100,
+        output_tokens: 20,
+        total_tokens: 120,
+        provider: 'openAI',
+      },
     ]);
-    expect(rollup).toEqual({ input: 100, output: 20, cacheWrite: 0, cacheRead: 0 });
+    expect(rollup).toEqual({
+      input: 100,
+      output: 20,
+      cacheWrite: 0,
+      cacheRead: 0,
+    });
     expect(rollup?.cost).toBeUndefined();
   });
 
@@ -2439,9 +2605,18 @@ describe('aggregateEmittedUsage', () => {
      *  splitUsage would treat it as additive and leave input at 1000, diverging
      *  from the live display after reload. */
     const rollup = aggregateEmittedUsage([
-      { input_tokens: 1000, output_tokens: 100, input_token_details: { cache_read: 400 } },
+      {
+        input_tokens: 1000,
+        output_tokens: 100,
+        input_token_details: { cache_read: 400 },
+      },
     ]);
-    expect(rollup).toEqual({ input: 600, output: 100, cacheWrite: 0, cacheRead: 400 });
+    expect(rollup).toEqual({
+      input: 600,
+      output: 100,
+      cacheWrite: 0,
+      cacheRead: 400,
+    });
   });
 });
 
@@ -2571,8 +2746,18 @@ describe('buildPersistedContextUsage', () => {
     /** The latest snapshot precedes the final call, so its post-snapshot delta
      *  is that call's output — not the full multi-call response tokenCount. */
     const events: TTokenUsageEvent[] = [
-      { input_tokens: 100, output_tokens: 40, total_tokens: 140, provider: 'openAI' },
-      { input_tokens: 200, output_tokens: 25, total_tokens: 225, provider: 'openAI' },
+      {
+        input_tokens: 100,
+        output_tokens: 40,
+        total_tokens: 140,
+        provider: 'openAI',
+      },
+      {
+        input_tokens: 200,
+        output_tokens: 25,
+        total_tokens: 225,
+        provider: 'openAI',
+      },
       {
         input_tokens: 50,
         output_tokens: 12,
@@ -2591,9 +2776,16 @@ describe('buildPersistedContextUsage', () => {
      *  final call's output, so they ride as their own field — never folded into
      *  the provider-reconciled `messageTokens`. */
     const events: TTokenUsageEvent[] = [
-      { input_tokens: 200, output_tokens: 25, total_tokens: 225, provider: 'openAI' },
+      {
+        input_tokens: 200,
+        output_tokens: 25,
+        total_tokens: 225,
+        provider: 'openAI',
+      },
     ];
-    const result = buildPersistedContextUsage(baseSnapshot, events, { retainedToolTokens: 640 });
+    const result = buildPersistedContextUsage(baseSnapshot, events, {
+      retainedToolTokens: 640,
+    });
     expect(result.retainedToolTokens).toBe(640);
     expect(result.completedOutputTokens).toBe(25);
     /** The provider-reconciled message total is untouched: the retained result is
@@ -2607,13 +2799,19 @@ describe('buildPersistedContextUsage', () => {
     ['the count is negative', -5],
     ['the count is not finite', Number.NaN],
   ])('omits the retained tool figure when %s', (_label, retainedToolTokens) => {
-    const result = buildPersistedContextUsage(baseSnapshot, [], { retainedToolTokens });
+    const result = buildPersistedContextUsage(baseSnapshot, [], {
+      retainedToolTokens,
+    });
     expect(Object.prototype.hasOwnProperty.call(result, 'retainedToolTokens')).toBe(false);
   });
 
   it.each(['openAI', 'bedrock'])('persists the final primary cache split for %s', (provider) => {
     const events: TTokenUsageEvent[] = [
-      { runId: 'run-1', input_tokens: 100, input_token_details: { cache_read: 10 } },
+      {
+        runId: 'run-1',
+        input_tokens: 100,
+        input_token_details: { cache_read: 10 },
+      },
       {
         runId: 'run-1',
         provider,
@@ -2622,9 +2820,21 @@ describe('buildPersistedContextUsage', () => {
         output_tokens: 25,
         input_token_details: { cache_read: 80, cache_creation: 40 },
       },
-      { runId: 'run-2', input_tokens: 900, input_token_details: { cache_read: 900 } },
-      { usage_type: 'summarization', input_tokens: 500, input_token_details: { cache_read: 500 } },
-      { usage_type: 'subagent', input_tokens: 600, input_token_details: { cache_read: 600 } },
+      {
+        runId: 'run-2',
+        input_tokens: 900,
+        input_token_details: { cache_read: 900 },
+      },
+      {
+        usage_type: 'summarization',
+        input_tokens: 500,
+        input_token_details: { cache_read: 500 },
+      },
+      {
+        usage_type: 'subagent',
+        input_tokens: 600,
+        input_token_details: { cache_read: 600 },
+      },
     ];
     const result = buildPersistedContextUsage(baseSnapshot, events);
     expect(result).toMatchObject({
@@ -2731,8 +2941,18 @@ describe('buildPersistedContextUsage', () => {
     /** Events without a runId predate run tagging; they match any snapshot so the
      *  last primary (25) is still recorded. */
     const events: TTokenUsageEvent[] = [
-      { input_tokens: 100, output_tokens: 40, total_tokens: 140, provider: 'openAI' },
-      { input_tokens: 200, output_tokens: 25, total_tokens: 225, provider: 'openAI' },
+      {
+        input_tokens: 100,
+        output_tokens: 40,
+        total_tokens: 140,
+        provider: 'openAI',
+      },
+      {
+        input_tokens: 200,
+        output_tokens: 25,
+        total_tokens: 225,
+        provider: 'openAI',
+      },
     ];
     expect(buildPersistedContextUsage(baseSnapshot, events).completedOutputTokens).toBe(25);
   });
@@ -2772,7 +2992,9 @@ describe('computeSummaryUsedTokens', () => {
   it('returns undefined when the turn did not summarize', () => {
     expect(
       computeSummaryUsedTokens(
-        summarized({ breakdown: { ...summarized().breakdown, summaryTokens: 0 } }),
+        summarized({
+          breakdown: { ...summarized().breakdown, summaryTokens: 0 },
+        }),
       ),
     ).toBeUndefined();
     expect(computeSummaryUsedTokens(null)).toBeUndefined();
@@ -2849,9 +3071,17 @@ describe('buildAbortedResponseMetadata', () => {
 
   it('rebuilds the usage/cost rollup from the job’s persisted emitted usage', () => {
     const events: TTokenUsageEvent[] = [
-      { input_tokens: 100, output_tokens: 20, total_tokens: 120, provider: 'openAI', cost: 0.001 },
+      {
+        input_tokens: 100,
+        output_tokens: 20,
+        total_tokens: 120,
+        provider: 'openAI',
+        cost: 0.001,
+      },
     ];
-    const result = buildAbortedResponseMetadata({ tokenUsage: JSON.stringify(events) });
+    const result = buildAbortedResponseMetadata({
+      tokenUsage: JSON.stringify(events),
+    });
     expect(result?.usage).toEqual({
       input: 100,
       output: 20,
@@ -2863,10 +3093,19 @@ describe('buildAbortedResponseMetadata', () => {
 
   it('never persists a breakdown for a stopped response (avoids final-call over-count)', () => {
     const events: TTokenUsageEvent[] = [
-      { input_tokens: 100, output_tokens: 20, total_tokens: 120, provider: 'openAI' },
+      {
+        input_tokens: 100,
+        output_tokens: 20,
+        total_tokens: 120,
+        provider: 'openAI',
+      },
     ];
-    const result = buildAbortedResponseMetadata({ tokenUsage: JSON.stringify(events) });
-    expect(result).toEqual({ usage: { input: 100, output: 20, cacheWrite: 0, cacheRead: 0 } });
+    const result = buildAbortedResponseMetadata({
+      tokenUsage: JSON.stringify(events),
+    });
+    expect(result).toEqual({
+      usage: { input: 100, output: 20, cacheWrite: 0, cacheRead: 0 },
+    });
     expect((result as { contextUsage?: unknown }).contextUsage).toBeUndefined();
   });
 
@@ -2931,8 +3170,12 @@ describe('buildAbortedResponseMetadata', () => {
 });
 
 describe('resolveAgentTokenConfig', () => {
-  const primary = { 'gpt-4': { prompt: 0.01, completion: 0.03, context: 8192 } };
-  const subagent = { 'gpt-4': { prompt: 0.05, completion: 0.15, context: 8192 } };
+  const primary = {
+    'gpt-4': { prompt: 0.01, completion: 0.03, context: 8192 },
+  };
+  const subagent = {
+    'gpt-4': { prompt: 0.05, completion: 0.15, context: 8192 },
+  };
 
   it('returns the producing agent’s own config', () => {
     const byAgentId = new Map([
@@ -2962,22 +3205,34 @@ describe('resolveAgentTokenConfig', () => {
       ['known-openai', undefined],
     ]);
     expect(
-      resolveAgentTokenConfig({ agentId: 'known-openai', byAgentId, fallback: primary }),
+      resolveAgentTokenConfig({
+        agentId: 'known-openai',
+        byAgentId,
+        fallback: primary,
+      }),
     ).toBeUndefined();
   });
 
   it('falls back to the primary config for an untagged usage', () => {
     const byAgentId = new Map([['primary', primary]]);
-    expect(resolveAgentTokenConfig({ agentId: undefined, byAgentId, fallback: primary })).toBe(
-      primary,
-    );
+    expect(
+      resolveAgentTokenConfig({
+        agentId: undefined,
+        byAgentId,
+        fallback: primary,
+      }),
+    ).toBe(primary);
   });
 
   it('falls back to the primary config for an unknown agent id', () => {
     const byAgentId = new Map([['primary', primary]]);
-    expect(resolveAgentTokenConfig({ agentId: 'ghost', byAgentId, fallback: primary })).toBe(
-      primary,
-    );
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'ghost',
+        byAgentId,
+        fallback: primary,
+      }),
+    ).toBe(primary);
   });
 
   it('returns the fallback when there is no per-agent map (single-endpoint graphs)', () => {
@@ -2988,7 +3243,9 @@ describe('resolveAgentTokenConfig', () => {
 describe('createDetachedSubagentUsageRecorder', () => {
   it('snapshots per-agent pricing and records each call as subagent usage', async () => {
     const spendTokens = jest.fn().mockResolvedValue(undefined);
-    const childConfig = { 'child-model': { prompt: 0.01, completion: 0.02, context: 4096 } };
+    const childConfig = {
+      'child-model': { prompt: 0.01, completion: 0.02, context: 4096 },
+    };
     const configs = new Map([['child-agent', childConfig]]);
     const recorder = createDetachedSubagentUsageRecorder(
       {
@@ -3116,7 +3373,11 @@ describe('recordFallbackTokenUsage', () => {
 
     await recordFallbackTokenUsage(
       { spendTokens },
-      { ...estimate, usage: { input_tokens: 40, output_tokens: 0 }, txMetadata },
+      {
+        ...estimate,
+        usage: { input_tokens: 40, output_tokens: 0 },
+        txMetadata,
+      },
     );
 
     expect(spendTokens).not.toHaveBeenCalled();

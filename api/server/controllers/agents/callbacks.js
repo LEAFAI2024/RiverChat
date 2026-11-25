@@ -39,6 +39,8 @@ const {
   createAgentCommunicationStreamFilter,
   stampCommandExecutor,
   isFilexCapabilityToolName,
+  recordModelUsageToolResult,
+  recordModelUsageWorkload,
 } = require('@librechat/api');
 const { processFileCitations } = require('~/server/services/Files/Citations');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
@@ -75,7 +77,11 @@ async function enqueueCodeOutputBatch({
   codeExecutionContext,
   processEntry,
 }) {
-  const entries = await preflightCodeOutputBatch({ req, artifact, codeExecutionContext });
+  const entries = await preflightCodeOutputBatch({
+    req,
+    artifact,
+    codeExecutionContext,
+  });
   let persistenceChain = Promise.resolve();
   for (const entry of entries) {
     const current = persistenceChain
@@ -167,7 +173,11 @@ class ModelEndHandler {
           : undefined;
       const modelCallSeq = this.collectedUsage.length + 1;
       if (modelCallRunId !== undefined) {
-        taggedUsage = { ...taggedUsage, runId: modelCallRunId, seq: modelCallSeq };
+        taggedUsage = {
+          ...taggedUsage,
+          runId: modelCallRunId,
+          seq: modelCallSeq,
+        };
       }
       /** Hidden intermediate sequential-agent calls are billed but never shown.
        *  Tag them non-primary on the COLLECTED usage too (not just the emit) so
@@ -277,7 +287,9 @@ function checkIfLastAgent(last_agent_id, langgraph_node) {
  */
 async function emitEvent(res, streamId, eventData, expectedCreatedAt) {
   if (streamId) {
-    await GenerationJobManager.emitChunk(streamId, eventData, { expectedCreatedAt });
+    await GenerationJobManager.emitChunk(streamId, eventData, {
+      expectedCreatedAt,
+    });
   } else {
     sendEvent(res, eventData);
   }
@@ -507,7 +519,10 @@ function getDefaultHandlers({
     const messageId = typeof data?.id === 'string' ? data.id : '__default__';
     let entry = agentCommunicationStreamFilters.get(messageId);
     if (!entry) {
-      entry = { filter: createAgentCommunicationStreamFilter(), lastData: data };
+      entry = {
+        filter: createAgentCommunicationStreamFilter(),
+        lastData: data,
+      };
       agentCommunicationStreamFilters.set(messageId, entry);
     }
     entry.lastData = data;
@@ -549,7 +564,10 @@ function getDefaultHandlers({
     const lastTextPart = Array.isArray(content)
       ? [...content].reverse().find((part) => part?.type === 'text')
       : undefined;
-    const visiblePart = { ...(lastTextPart ?? { type: 'text' }), text: visibleText };
+    const visiblePart = {
+      ...(lastTextPart ?? { type: 'text' }),
+      text: visibleText,
+    };
     if (Array.isArray(delta?.content)) {
       return { ...data, delta: { ...delta, content: [visiblePart] } };
     }
@@ -671,8 +689,14 @@ function getDefaultHandlers({
         if (typeof data?.id === 'string') {
           const visibleData = flushAgentCommunicationDelta(data.id);
           if (visibleData != null) {
-            aggregateContent({ event: GraphEvents.ON_MESSAGE_DELTA, data: visibleData });
-            await emitForJob({ event: GraphEvents.ON_MESSAGE_DELTA, data: visibleData });
+            aggregateContent({
+              event: GraphEvents.ON_MESSAGE_DELTA,
+              data: visibleData,
+            });
+            await emitForJob({
+              event: GraphEvents.ON_MESSAGE_DELTA,
+              data: visibleData,
+            });
           }
         }
         const stepId = data?.id;
@@ -1074,8 +1098,13 @@ function createToolEndCallback({ req, res, artifactPromises, streamId = null, jo
     }
 
     // This callback receives server-side tool execution results, not proposed calls.
+    recordModelUsageToolResult(output.name, data?.input);
     if (isFilexCapabilityToolName(output.name)) {
       req._serverFilexToolExecuted = true;
+      recordModelUsageWorkload({
+        moduleCode: 'filex',
+        actionCode: 'filex_related_turn',
+      });
     }
 
     if (!output.artifact) {
@@ -1368,7 +1397,9 @@ function createPtcProgressEmitter({ res, streamId = null, jobCreatedAt }) {
        * surface as an unhandled rejection on every affected inner call
        * instead of being dropped as the telemetry it is. */
       Promise.resolve(
-        GenerationJobManager.emitChunk(streamId, payload, { expectedCreatedAt: jobCreatedAt }),
+        GenerationJobManager.emitChunk(streamId, payload, {
+          expectedCreatedAt: jobCreatedAt,
+        }),
       ).catch(() => {
         /* dropped: the trace is best-effort */
       });
@@ -1451,8 +1482,13 @@ function createResponsesToolEndCallback({ req, res, tracker, artifactPromises })
       return;
     }
 
+    recordModelUsageToolResult(output.name, data?.input);
     if (isFilexCapabilityToolName(output.name)) {
       req._serverFilexToolExecuted = true;
+      recordModelUsageWorkload({
+        moduleCode: 'filex',
+        actionCode: 'filex_related_turn',
+      });
     }
 
     if (!output.artifact) {
@@ -1671,7 +1707,10 @@ function createResponsesToolEndCallback({ req, res, tracker, artifactPromises })
               tracker,
               buildResponsesAttachment(
                 fileMetadata.workspaceChange
-                  ? { ...updated, workspaceChange: fileMetadata.workspaceChange }
+                  ? {
+                      ...updated,
+                      workspaceChange: fileMetadata.workspaceChange,
+                    }
                   : updated,
                 toolCallId,
               ),
@@ -1772,7 +1811,11 @@ const agentLogHandlerObj = { handle: agentLogHandler };
 function buildSummarizationHandlers({ isStreaming, res }) {
   if (!isStreaming) {
     const noop = { handle: () => {} };
-    return { on_summarize_start: noop, on_summarize_delta: noop, on_summarize_complete: noop };
+    return {
+      on_summarize_start: noop,
+      on_summarize_delta: noop,
+      on_summarize_complete: noop,
+    };
   }
   const writeEvent = (name) => ({
     handle: async (_event, data) => {

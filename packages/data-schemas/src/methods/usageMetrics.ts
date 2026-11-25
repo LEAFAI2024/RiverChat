@@ -148,8 +148,10 @@ export interface UsageMetricsSourceBreakdown {
   transactionRows: number;
   unpricedRows: number;
   modelCalls: number;
+  operationCount: number;
   unpricedModelCalls: number;
   transactionRowsWithoutCallId: number;
+  transactionRowsWithoutOperationId: number;
   unpricedRowsWithoutCallId: number;
 }
 
@@ -294,8 +296,10 @@ interface AggregateSourceBreakdown extends AggregateAmount {
   moduleCode: string;
   actionCode: string;
   modelCalls?: number;
+  operationCount?: number;
   unpricedModelCalls?: number;
   transactionRowsWithoutCallId?: number;
+  transactionRowsWithoutOperationId?: number;
   unpricedRowsWithoutCallId?: number;
 }
 
@@ -538,7 +542,10 @@ export function createUsageMetricsMethods(
     if (query.usageUserUnassigned) {
       match.user = null;
     }
-    const reportFilters: Array<{ key: string; expression: Record<string, unknown> }> = [];
+    const reportFilters: Array<{
+      key: string;
+      expression: Record<string, unknown>;
+    }> = [];
     const addExactReportFilter = (key: string, field: string, value: string | number) => {
       reportFilters.push({ key, expression: { $eq: [`$${field}`, value] } });
     };
@@ -611,7 +618,9 @@ export function createUsageMetricsMethods(
     const modelCallJobsIdentityFilter: PipelineStage.Facet['$facet'][string] = [];
     if (query.unattributedJob) {
       modelCallJobIdentityFilter.push({ $match: { __callHasJobConflict: 1 } });
-      modelCallJobsIdentityFilter.push({ $match: { hasJobAttributionConflict: true } });
+      modelCallJobsIdentityFilter.push({
+        $match: { hasJobAttributionConflict: true },
+      });
     } else if (query.capabilityHubRunId) {
       modelCallJobIdentityFilter.push({
         $match: {
@@ -875,7 +884,9 @@ export function createUsageMetricsMethods(
                 capabilityHubRunId: { $ifNull: ['$capabilityHubRunId', null] },
                 clientRequestId: { $ifNull: ['$clientRequestId', null] },
                 capabilityId: { $ifNull: ['$capabilityId', null] },
-                capabilityExecutionId: { $ifNull: ['$capabilityExecutionId', null] },
+                capabilityExecutionId: {
+                  $ifNull: ['$capabilityExecutionId', null],
+                },
                 operationId: { $ifNull: ['$operationId', null] },
                 subjectType: { $ifNull: ['$subjectType', null] },
                 subjectId: { $ifNull: ['$subjectId', null] },
@@ -1536,7 +1547,22 @@ export function createUsageMetricsMethods(
               $group: {
                 _id: {
                   tenantId: { $ifNull: ['$tenantId', null] },
+                  tenantIdMissing: { $eq: [{ $type: '$tenantId' }, 'missing'] },
                   user: { $ifNull: ['$user', null] },
+                  capabilityHubRunId: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: ['$__callHasJobConflict', 0] },
+                          { $eq: [{ $type: '$user' }, 'objectId'] },
+                          { $eq: [{ $type: '$capabilityHubRunId' }, 'string'] },
+                          { $ne: ['$capabilityHubRunId', ''] },
+                        ],
+                      },
+                      '$capabilityHubRunId',
+                      null,
+                    ],
+                  },
                   moduleCode: {
                     $cond: [
                       {
@@ -1600,6 +1626,14 @@ export function createUsageMetricsMethods(
                       { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
                       { $ne: ['$modelCallRunId', ''] },
                       { $isNumber: '$modelCallSeq' },
+                    ],
+                  },
+                  hasOperation: {
+                    $and: [
+                      { $eq: ['$__callHasJobConflict', 0] },
+                      { $eq: [{ $type: '$user' }, 'objectId'] },
+                      { $eq: [{ $type: '$capabilityHubRunId' }, 'string'] },
+                      { $ne: ['$capabilityHubRunId', ''] },
                     ],
                   },
                   runId: {
@@ -1698,8 +1732,12 @@ export function createUsageMetricsMethods(
                             { $gt: ['$unpricedRows', 0] },
                             {
                               $and: [
-                                { $in: ['configured_rate_estimate', '$costBases'] },
-                                { $not: [{ $isNumber: '$configuredCallCostUsd' }] },
+                                {
+                                  $in: ['configured_rate_estimate', '$costBases'],
+                                },
+                                {
+                                  $not: [{ $isNumber: '$configuredCallCostUsd' }],
+                                },
                               ],
                             },
                           ],
@@ -1713,6 +1751,9 @@ export function createUsageMetricsMethods(
                 transactionRowsWithoutCallId: {
                   $cond: ['$_id.hasModelCall', 0, '$transactionRows'],
                 },
+                transactionRowsWithoutOperationId: {
+                  $cond: ['$_id.hasOperation', 0, '$transactionRows'],
+                },
                 unpricedRowsWithoutCallId: {
                   $cond: ['$_id.hasModelCall', 0, '$unpricedRows'],
                 },
@@ -1721,8 +1762,27 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: {
-                  moduleCode: '$_id.moduleCode',
-                  actionCode: '$_id.actionCode',
+                  tenantId: '$_id.tenantId',
+                  tenantIdMissing: '$_id.tenantIdMissing',
+                  user: '$_id.user',
+                  hasOperation: '$_id.hasOperation',
+                  operation: {
+                    $cond: [
+                      '$_id.hasOperation',
+                      '$_id.capabilityHubRunId',
+                      {
+                        runId: '$_id.runId',
+                        seq: '$_id.seq',
+                        legacyRowId: '$_id.legacyRowId',
+                      },
+                    ],
+                  },
+                },
+                sourcePairs: {
+                  $addToSet: {
+                    moduleCode: '$_id.moduleCode',
+                    actionCode: '$_id.actionCode',
+                  },
                 },
                 estimatedCostUsd: { $sum: '$estimatedCostUsd' },
                 inputTokens: { $sum: '$inputTokens' },
@@ -1731,11 +1791,134 @@ export function createUsageMetricsMethods(
                 unpricedRows: { $sum: '$unpricedRows' },
                 modelCalls: { $sum: { $cond: ['$_id.hasModelCall', 1, 0] } },
                 unpricedModelCalls: { $sum: '$unpricedModelCalls' },
-                transactionRowsWithoutCallId: { $sum: '$transactionRowsWithoutCallId' },
-                unpricedRowsWithoutCallId: { $sum: '$unpricedRowsWithoutCallId' },
+                transactionRowsWithoutCallId: {
+                  $sum: '$transactionRowsWithoutCallId',
+                },
+                transactionRowsWithoutOperationId: {
+                  $sum: '$transactionRowsWithoutOperationId',
+                },
+                unpricedRowsWithoutCallId: {
+                  $sum: '$unpricedRowsWithoutCallId',
+                },
               },
             },
-            { $sort: { estimatedCostUsd: -1, '_id.moduleCode': 1, '_id.actionCode': 1 } },
+            {
+              $set: {
+                primarySourcePairs: {
+                  $filter: {
+                    input: '$sourcePairs',
+                    as: 'source',
+                    cond: {
+                      $not: [
+                        {
+                          $and: [
+                            { $eq: ['$$source.moduleCode', 'agent'] },
+                            { $eq: ['$$source.actionCode', 'subagent'] },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+            },
+            {
+              $set: {
+                primaryModuleCodes: {
+                  $setUnion: [
+                    {
+                      $map: {
+                        input: '$primarySourcePairs',
+                        as: 'source',
+                        in: '$$source.moduleCode',
+                      },
+                    },
+                    [],
+                  ],
+                },
+              },
+            },
+            {
+              $set: {
+                moduleCode: {
+                  $cond: [
+                    {
+                      $or: [
+                        { $eq: ['$_id.hasOperation', false] },
+                        { $gt: [{ $size: '$primaryModuleCodes' }, 1] },
+                      ],
+                    },
+                    'unclassified',
+                    {
+                      $cond: [
+                        { $eq: [{ $size: '$primaryModuleCodes' }, 0] },
+                        'agent',
+                        { $arrayElemAt: ['$primaryModuleCodes', 0] },
+                      ],
+                    },
+                  ],
+                },
+                actionCode: {
+                  $cond: [
+                    {
+                      $or: [
+                        { $eq: ['$_id.hasOperation', false] },
+                        { $gt: [{ $size: '$primaryModuleCodes' }, 1] },
+                      ],
+                    },
+                    'unclassified',
+                    {
+                      $cond: [
+                        { $eq: [{ $size: '$primaryModuleCodes' }, 0] },
+                        'subagent',
+                        {
+                          $cond: [
+                            { $eq: [{ $size: '$primarySourcePairs' }, 1] },
+                            {
+                              $arrayElemAt: ['$primarySourcePairs.actionCode', 0],
+                            },
+                            'workload_related_turn',
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+                operationCount: { $cond: ['$_id.hasOperation', 1, 0] },
+                transactionRowsWithoutOperationId: {
+                  $cond: ['$_id.hasOperation', 0, '$transactionRows'],
+                },
+              },
+            },
+            {
+              $group: {
+                _id: { moduleCode: '$moduleCode', actionCode: '$actionCode' },
+                estimatedCostUsd: { $sum: '$estimatedCostUsd' },
+                inputTokens: { $sum: '$inputTokens' },
+                outputTokens: { $sum: '$outputTokens' },
+                transactionRows: { $sum: '$transactionRows' },
+                unpricedRows: { $sum: '$unpricedRows' },
+                modelCalls: { $sum: '$modelCalls' },
+                unpricedModelCalls: { $sum: '$unpricedModelCalls' },
+                operationCount: { $sum: '$operationCount' },
+                transactionRowsWithoutCallId: {
+                  $sum: '$transactionRowsWithoutCallId',
+                },
+                transactionRowsWithoutOperationId: {
+                  $sum: '$transactionRowsWithoutOperationId',
+                },
+                unpricedRowsWithoutCallId: {
+                  $sum: '$unpricedRowsWithoutCallId',
+                },
+              },
+            },
+            {
+              $sort: {
+                estimatedCostUsd: -1,
+                '_id.moduleCode': 1,
+                '_id.actionCode': 1,
+              },
+            },
             {
               $project: {
                 _id: 0,
@@ -1748,7 +1931,9 @@ export function createUsageMetricsMethods(
                 unpricedRows: 1,
                 modelCalls: 1,
                 unpricedModelCalls: 1,
+                operationCount: 1,
                 transactionRowsWithoutCallId: 1,
+                transactionRowsWithoutOperationId: 1,
                 unpricedRowsWithoutCallId: 1,
               },
             },
@@ -1907,7 +2092,12 @@ export function createUsageMetricsMethods(
                 },
                 tenantIdMissing: '$_id.tenantIdMissing',
                 userId: {
-                  $convert: { input: '$_id.user', to: 'string', onError: null, onNull: null },
+                  $convert: {
+                    input: '$_id.user',
+                    to: 'string',
+                    onError: null,
+                    onNull: null,
+                  },
                 },
                 provider: { $ifNull: ['$provider', null] },
                 usageType: { $ifNull: ['$usageType', null] },
@@ -1945,7 +2135,9 @@ export function createUsageMetricsMethods(
                       $or: [
                         {
                           $and: [
-                            { $eq: [{ $type: '$capabilityHubRunId' }, 'string'] },
+                            {
+                              $eq: [{ $type: '$capabilityHubRunId' }, 'string'],
+                            },
                             { $ne: ['$capabilityHubRunId', ''] },
                           ],
                         },
@@ -1988,7 +2180,9 @@ export function createUsageMetricsMethods(
             },
             {
               $set: {
-                hasJobAttributionConflict: { $gt: ['$jobAttributionConflict', 0] },
+                hasJobAttributionConflict: {
+                  $gt: ['$jobAttributionConflict', 0],
+                },
                 estimatedCostUsd: {
                   $cond: [
                     { $gt: ['$attributionConflict', 0] },
@@ -2084,7 +2278,12 @@ export function createUsageMetricsMethods(
                 },
                 tenantIdMissing: '$_id.tenantIdMissing',
                 userId: {
-                  $convert: { input: '$_id.user', to: 'string', onError: null, onNull: null },
+                  $convert: {
+                    input: '$_id.user',
+                    to: 'string',
+                    onError: null,
+                    onNull: null,
+                  },
                 },
                 conversationId: { $ifNull: ['$conversationId', null] },
                 modelCallCount: 1,
@@ -2272,7 +2471,11 @@ export function createUsageMetricsMethods(
             from: messageModel.collection.name,
             localField: 'toolCallMessageRefs._id.messageId',
             foreignField: 'messageId',
-            let: { messageRefs: { $slice: ['$toolCallMessageRefs', MAX_TOOL_CALL_MESSAGE_REFS] } },
+            let: {
+              messageRefs: {
+                $slice: ['$toolCallMessageRefs', MAX_TOOL_CALL_MESSAGE_REFS],
+              },
+            },
             pipeline: [
               {
                 $match: {
@@ -2284,7 +2487,9 @@ export function createUsageMetricsMethods(
                           as: 'ref',
                           in: {
                             $and: [
-                              { $eq: ['$conversationId', '$$ref._id.conversationId'] },
+                              {
+                                $eq: ['$conversationId', '$$ref._id.conversationId'],
+                              },
                               { $eq: ['$user', '$$ref._id.user'] },
                               {
                                 $eq: [{ $ifNull: ['$tenantId', null] }, '$$ref._id.tenantId'],
@@ -2580,6 +2785,7 @@ export function createUsageMetricsMethods(
         sourceBreakdowns: (facets?.sourceBreakdowns ?? []).map((source) => ({
           moduleCode: source.moduleCode,
           actionCode: source.actionCode,
+          operationCount: amount(source.operationCount),
           estimatedCostUsd:
             amount(source.unpricedRows) > 0 || amount(source.unpricedModelCalls) > 0
               ? null
@@ -2592,6 +2798,7 @@ export function createUsageMetricsMethods(
           modelCalls: amount(source.modelCalls),
           unpricedModelCalls: amount(source.unpricedModelCalls),
           transactionRowsWithoutCallId: amount(source.transactionRowsWithoutCallId),
+          transactionRowsWithoutOperationId: amount(source.transactionRowsWithoutOperationId),
           unpricedRowsWithoutCallId: amount(source.unpricedRowsWithoutCallId),
         })),
         capabilityDays: (facets?.capabilityDays ?? []).map((entry) => ({

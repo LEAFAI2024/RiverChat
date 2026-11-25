@@ -24,9 +24,11 @@ interface WorkloadCost {
   estimatedCostUsd: number | null;
   partialEstimatedCostUsd: number;
   modelCalls: number;
+  operationCount: number;
   transactionRows: number;
   unpricedRows: number;
   transactionRowsWithoutCallId: number;
+  transactionRowsWithoutOperationId: number;
   inputTokens: number;
   outputTokens: number;
 }
@@ -39,9 +41,11 @@ function aggregateWorkloadCosts(rows: AdminUsageSourceBreakdown[]) {
       estimatedCostUsd: 0,
       partialEstimatedCostUsd: 0,
       modelCalls: 0,
+      operationCount: 0,
       transactionRows: 0,
       unpricedRows: 0,
       transactionRowsWithoutCallId: 0,
+      transactionRowsWithoutOperationId: 0,
       inputTokens: 0,
       outputTokens: 0,
     });
@@ -54,9 +58,11 @@ function aggregateWorkloadCosts(rows: AdminUsageSourceBreakdown[]) {
     else if (total.estimatedCostUsd != null) total.estimatedCostUsd += row.estimatedCostUsd;
     total.partialEstimatedCostUsd += row.partialEstimatedCostUsd;
     total.modelCalls += row.modelCalls;
+    total.operationCount += row.operationCount;
     total.transactionRows += row.transactionRows;
     total.unpricedRows += row.unpricedRows;
     total.transactionRowsWithoutCallId += row.transactionRowsWithoutCallId;
+    total.transactionRowsWithoutOperationId += row.transactionRowsWithoutOperationId;
     total.inputTokens += row.inputTokens;
     total.outputTokens += row.outputTokens;
   }
@@ -169,7 +175,9 @@ function SourceCostChart({
               >
                 <div
                   className="bg-text-primary h-full rounded-full"
-                  style={{ width: `${maxCost === 0 ? 0 : (row.knownCost / maxCost) * 100}%` }}
+                  style={{
+                    width: `${maxCost === 0 ? 0 : (row.knownCost / maxCost) * 100}%`,
+                  }}
                 />
               </div>
               <span className="text-sm tabular-nums sm:text-right">
@@ -367,7 +375,7 @@ function JobRow({
         )}
       </td>
       <td className="px-3 py-2 text-right">{job.unpricedCalls}</td>
-      <td className="px-3 py-2 whitespace-nowrap">
+      <td className="whitespace-nowrap px-3 py-2">
         {formatDisplayDateTime(new Date(job.latestCallAt))}
       </td>
       <td className="px-3 py-2 text-right">
@@ -436,7 +444,7 @@ function CallRows({
               key={`${call.tenantId ?? 'legacy'}-${call.tenantIdMissing}-${call.userId ?? 'unknown'}-${call.modelCallRunId}-${call.modelCallSeq}`}
               className="border-border-light border-b last:border-0"
             >
-              <td className="px-3 py-2 whitespace-nowrap">
+              <td className="whitespace-nowrap px-3 py-2">
                 {formatDisplayDateTime(new Date(call.createdAt))}
               </td>
               <td className="px-3 py-2">{call.model ?? '—'}</td>
@@ -452,10 +460,10 @@ function CallRows({
                   ? localize('com_ui_usage_unclassified')
                   : call.actionCode}
               </td>
-              <td className="px-3 py-2 text-right whitespace-nowrap">
+              <td className="whitespace-nowrap px-3 py-2 text-right">
                 {call.inputTokens.toLocaleString()} / {call.outputTokens.toLocaleString()}
               </td>
-              <td className="px-3 py-2 text-right whitespace-nowrap">
+              <td className="whitespace-nowrap px-3 py-2 text-right">
                 {formatUsd(call.estimatedCostUsd, localize('com_ui_usage_unknown'))}
                 {call.costBasis === 'configured_rate_estimate' && (
                   <span className="text-text-secondary block text-xs">
@@ -519,13 +527,13 @@ function ToolCallRows({
               key={`${call.messageId}:${call.toolCallId}`}
               className="border-border-light border-b last:border-0"
             >
-              <td className="px-3 py-2 whitespace-nowrap">
+              <td className="whitespace-nowrap px-3 py-2">
                 {formatDisplayDateTime(new Date(call.createdAt))}
               </td>
               <td className="px-3 py-2">{call.name ?? localize('com_ui_usage_unknown')}</td>
               <td className="px-3 py-2">{call.mcpServerName ?? '—'}</td>
               <td className="px-3 py-2">{localize(`com_ui_usage_tool_status_${call.status}`)}</td>
-              <td className="px-3 py-2 text-right whitespace-nowrap">
+              <td className="whitespace-nowrap px-3 py-2 text-right">
                 {formatToolDuration(call.durationMs, localize('com_ui_usage_unknown'))}
               </td>
             </tr>
@@ -575,7 +583,9 @@ export default function AdminUsage() {
             usageUserUnassigned: selectedJob.userId == null,
             ...(selectedJob.jobAttributionConflict
               ? {}
-              : { capabilityHubRunId: selectedJob.capabilityHubRunId ?? undefined }),
+              : {
+                  capabilityHubRunId: selectedJob.capabilityHubRunId ?? undefined,
+                }),
             unattributedJob: selectedJob.jobAttributionConflict,
             view: 'model_calls',
             modelCallPage,
@@ -647,6 +657,14 @@ export default function AdminUsage() {
   const workloadTotals = aggregateWorkloadCosts(usage?.breakdowns.sourceBreakdowns ?? []);
   const unclassifiedCosts = workloadTotals.get('unclassified');
   const hasPendingWorkloadCosts = (unclassifiedCosts?.transactionRows ?? 0) > 0;
+  const allWorkloadTotals = [...workloadTotals.values()];
+  const totalWorkloadInputTokens = allWorkloadTotals.reduce((sum, row) => sum + row.inputTokens, 0);
+  const totalWorkloadOutputTokens = allWorkloadTotals.reduce(
+    (sum, row) => sum + row.outputTokens,
+    0,
+  );
+  const totalWorkloadTokens = totalWorkloadInputTokens + totalWorkloadOutputTokens;
+  const totalWorkloadRounds = allWorkloadTotals.reduce((sum, row) => sum + row.operationCount, 0);
   const workloadChartMax = Math.max(
     0,
     ...USAGE_WORKLOAD_CATEGORIES.map((category) => {
@@ -872,9 +890,35 @@ export default function AdminUsage() {
             <h2 id="usage-workloads-heading" className="font-medium">
               {localize('com_ui_usage_workloads_title')}
             </h2>
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_usage_workloads_note')}
-            </p>
+            <p className="text-text-secondary text-sm">{localize('com_ui_usage_workloads_note')}</p>
+            <div className="grid gap-3 md:grid-cols-3">
+              <SummaryCard
+                label={localize('com_ui_usage_workload_total_cost')}
+                value={formatAggregateUsd(
+                  usage.estimatedCostUsd,
+                  usage.partialEstimatedCostUsd,
+                  localize,
+                )}
+              />
+              <SummaryCard
+                label={localize('com_ui_usage_workload_total_rounds')}
+                value={totalWorkloadRounds.toLocaleString()}
+              />
+              <div className="border-border-light rounded-lg border p-4">
+                <p className="text-text-secondary text-sm">
+                  {localize('com_ui_usage_workload_total_tokens')}
+                </p>
+                <p className="text-xl font-semibold tabular-nums">
+                  {totalWorkloadTokens.toLocaleString()}
+                </p>
+                <p className="text-text-secondary text-xs">
+                  {localize('com_ui_usage_workload_token_split', {
+                    input: totalWorkloadInputTokens.toLocaleString(),
+                    output: totalWorkloadOutputTokens.toLocaleString(),
+                  })}
+                </p>
+              </div>
+            </div>
             <div
               role="group"
               aria-label={localize('com_ui_usage_workload_chart_title')}
@@ -925,9 +969,13 @@ export default function AdminUsage() {
                           style={{ width: `${percent}%` }}
                         />
                       </div>
-                      <span className="text-right whitespace-nowrap tabular-nums">
-                        {amountLabel}
-                      </span>
+                      <div className="whitespace-nowrap text-right tabular-nums">
+                        <span>{amountLabel}</span>
+                        <p className="text-text-secondary text-xs">
+                          {localize('com_ui_usage_tokens')}:{' '}
+                          {(totals.inputTokens + totals.outputTokens).toLocaleString()}
+                        </p>
+                      </div>
                     </div>
                   );
                 })}
@@ -950,10 +998,16 @@ export default function AdminUsage() {
                       {localize('com_ui_usage_cost')}
                     </th>
                     <th scope="col" className="px-3 py-2 text-right font-medium">
-                      {localize('com_ui_usage_average_per_call')}
+                      {localize('com_ui_usage_average_per_task_round')}
                     </th>
                     <th scope="col" className="px-3 py-2 text-right font-medium">
-                      {localize('com_ui_usage_model_calls')}
+                      {localize('com_ui_usage_task_rounds')}
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">
+                      {localize('com_ui_usage_tokens')}
+                    </th>
+                    <th scope="col" className="px-3 py-2 text-right font-medium">
+                      {localize('com_ui_usage_average_tokens_per_operation')}
                     </th>
                   </tr>
                 </thead>
@@ -965,18 +1019,24 @@ export default function AdminUsage() {
                     const averageIsReliable =
                       hasRows &&
                       totals.estimatedCostUsd != null &&
-                      totals.modelCalls > 0 &&
-                      totals.transactionRowsWithoutCallId === 0;
+                      totals.operationCount > 0 &&
+                      totals.transactionRowsWithoutOperationId === 0;
                     const averageCostUsd =
                       averageIsReliable && totals.estimatedCostUsd != null
-                        ? totals.estimatedCostUsd / totals.modelCalls
+                        ? totals.estimatedCostUsd / totals.operationCount
+                        : null;
+                    const averageTokensPerOperation =
+                      totals.operationCount > 0 && totals.transactionRowsWithoutOperationId === 0
+                        ? Math.round(
+                            (totals.inputTokens + totals.outputTokens) / totals.operationCount,
+                          )
                         : null;
                     return (
                       <tr key={category} className="border-border-light border-b last:border-0">
                         <th scope="row" className="px-3 py-2 font-medium">
                           {localize(`com_ui_usage_workload_${category}`)}
                         </th>
-                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                        <td className="whitespace-nowrap px-3 py-2 text-right">
                           {hasRows
                             ? formatAggregateUsd(
                                 totals.estimatedCostUsd,
@@ -985,7 +1045,7 @@ export default function AdminUsage() {
                               )
                             : localize('com_ui_usage_no_recorded_usage')}
                         </td>
-                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                        <td className="whitespace-nowrap px-3 py-2 text-right">
                           {averageCostUsd != null
                             ? formatUsd(averageCostUsd, localize('com_ui_usage_unknown'))
                             : hasRows
@@ -993,7 +1053,25 @@ export default function AdminUsage() {
                               : '—'}
                         </td>
                         <td className="px-3 py-2 text-right">
-                          {hasRows ? totals.modelCalls.toLocaleString() : '—'}
+                          {totals.transactionRowsWithoutOperationId > 0
+                            ? localize('com_ui_usage_not_recorded')
+                            : totals.operationCount > 0
+                              ? totals.operationCount.toLocaleString()
+                              : hasRows
+                                ? localize('com_ui_usage_unknown')
+                                : '—'}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right">
+                          {hasRows
+                            ? `${totals.inputTokens.toLocaleString()} / ${totals.outputTokens.toLocaleString()}`
+                            : '—'}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right">
+                          {averageTokensPerOperation != null
+                            ? averageTokensPerOperation.toLocaleString()
+                            : hasRows
+                              ? localize('com_ui_usage_unknown')
+                              : '—'}
                         </td>
                       </tr>
                     );
@@ -1004,7 +1082,7 @@ export default function AdminUsage() {
             {hasPendingWorkloadCosts ? (
               <aside className="border-border-light bg-surface-secondary rounded-lg border p-3 text-sm">
                 <p>{localize('com_ui_usage_workloads_pending_note')}</p>
-                {(unclassifiedCosts?.transactionRows ?? 0) > 0 && unclassifiedCosts && (
+                {unclassifiedCosts && unclassifiedCosts.transactionRows > 0 && (
                   <p className="mt-2">
                     {localize('com_ui_usage_workload_unclassified')}:{' '}
                     {formatAggregateUsd(
@@ -1012,8 +1090,11 @@ export default function AdminUsage() {
                       unclassifiedCosts.partialEstimatedCostUsd,
                       localize,
                     )}{' '}
-                    · {localize('com_ui_usage_transaction_rows')}:{' '}
-                    {unclassifiedCosts.transactionRows.toLocaleString()}
+                    ·{' '}
+                    {localize('com_ui_usage_workload_unclassified_counts', {
+                      rounds: unclassifiedCosts.operationCount.toLocaleString(),
+                      records: unclassifiedCosts.transactionRowsWithoutOperationId.toLocaleString(),
+                    })}
                   </p>
                 )}
               </aside>
@@ -1138,14 +1219,14 @@ export default function AdminUsage() {
                               ? localize('com_ui_usage_unclassified')
                               : module.capabilityId}
                           </th>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <td className="whitespace-nowrap px-3 py-2 text-right">
                             {formatAggregateUsd(
                               module.estimatedCostUsd,
                               module.partialEstimatedCostUsd,
                               localize,
                             )}
                           </td>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <td className="whitespace-nowrap px-3 py-2 text-right">
                             {formatUsd(
                               module.averageCostPerOperationUsd,
                               localize('com_ui_usage_unknown'),
@@ -1153,7 +1234,7 @@ export default function AdminUsage() {
                           </td>
                           <td className="px-3 py-2 text-right">{module.transactionRows}</td>
                           <td className="px-3 py-2 text-right">{module.unpricedRows}</td>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <td className="whitespace-nowrap px-3 py-2 text-right">
                             {module.inputTokens.toLocaleString()} /{' '}
                             {module.outputTokens.toLocaleString()}
                           </td>
@@ -1224,17 +1305,17 @@ export default function AdminUsage() {
                               ? localize('com_ui_usage_unclassified')
                               : action.capabilityId}
                           </th>
-                          <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">
+                          <td className="whitespace-nowrap px-3 py-2 font-mono text-xs">
                             {action.capabilityExecutionId === 'unclassified'
                               ? localize('com_ui_usage_unclassified')
                               : action.capabilityExecutionId}
                           </td>
-                          <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">
+                          <td className="whitespace-nowrap px-3 py-2 font-mono text-xs">
                             {action.operationId === 'unclassified'
                               ? localize('com_ui_usage_unclassified')
                               : action.operationId}
                           </td>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <td className="whitespace-nowrap px-3 py-2 text-right">
                             {formatAggregateUsd(
                               action.estimatedCostUsd,
                               action.partialEstimatedCostUsd,
@@ -1321,7 +1402,7 @@ export default function AdminUsage() {
                               ? localize('com_ui_usage_unclassified')
                               : source.actionCode}
                           </td>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <td className="whitespace-nowrap px-3 py-2 text-right">
                             {formatAggregateUsd(
                               source.estimatedCostUsd,
                               source.partialEstimatedCostUsd,
@@ -1329,7 +1410,7 @@ export default function AdminUsage() {
                             )}
                           </td>
                           <td className="px-3 py-2 text-right">{source.modelCalls}</td>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <td className="whitespace-nowrap px-3 py-2 text-right">
                             {formatUsd(
                               source.estimatedCostUsd != null &&
                                 source.modelCalls > 0 &&
@@ -1343,7 +1424,7 @@ export default function AdminUsage() {
                           <td className="px-3 py-2 text-right">
                             {source.transactionRowsWithoutCallId}
                           </td>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <td className="whitespace-nowrap px-3 py-2 text-right">
                             {source.inputTokens.toLocaleString()} /{' '}
                             {source.outputTokens.toLocaleString()}
                           </td>
@@ -1407,7 +1488,7 @@ export default function AdminUsage() {
                             )}
                           </td>
                           <td className="px-3 py-2 text-right">{group.unpricedRows}</td>
-                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <td className="whitespace-nowrap px-3 py-2 text-right">
                             {group.inputTokens.toLocaleString()} /{' '}
                             {group.outputTokens.toLocaleString()}
                           </td>

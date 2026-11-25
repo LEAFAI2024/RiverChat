@@ -6,6 +6,7 @@ export const USAGE_WORKLOAD_CATEGORIES = [
   'tasks',
   'whatsapp',
   'email',
+  'calendar',
   'voice',
   'image_vision',
   'web_search',
@@ -23,14 +24,19 @@ export function classifyUsageWorkload(
   const module = moduleCode.toLowerCase();
   const action = actionCode?.toLowerCase();
 
-  // One model bill for a mixed turn stays in Conversation; it is never duplicated across tools.
-  if (module === 'multi_tool') return 'conversation';
+  // A source that combines multiple targets cannot be assigned to one task safely.
+  if (module === 'multi_tool') return 'unclassified';
   if (module === 'unclassified') return 'unclassified';
   if (module === 'agent' && action === 'subagent') return 'background_ai';
-  if (['agent', 'chat', 'agent.general'].includes(module)) return 'conversation';
+  if (['agent', 'agent.general'].includes(module)) return 'unclassified';
+  if (['conversation', 'chat'].includes(module)) return 'conversation';
   if (module === 'browser') return 'browser';
   if (module === 'filex') return 'files';
   if (module === 'whatsapp') return 'whatsapp';
   if (module === 'email') return 'email';
+  if (module === 'calendar') return 'calendar';
+  if (module === 'tasks' || module === 'tasks_work' || module === 'work_order') return 'tasks';
+  if (module === 'chat.vision' || module === 'image_vision') return 'image_vision';
+  if (module === 'web_search') return 'web_search';
   return 'unclassified';
 }

@@ -187,7 +187,9 @@ function createSnapshot(): AdminUsageSnapshot {
           unpricedRows: 0,
           modelCalls: 1,
           unpricedModelCalls: 0,
+          operationCount: 1,
           transactionRowsWithoutCallId: 0,
+          transactionRowsWithoutOperationId: 0,
           unpricedRowsWithoutCallId: 0,
         },
       ],
@@ -229,7 +231,10 @@ function mockResult(overrides: Record<string, unknown> = {}) {
     refetch: jest.fn(),
     ...overrides,
   });
-  mockUseAdminUsageProjects.mockReturnValue({ data: { projects: [] }, error: null });
+  mockUseAdminUsageProjects.mockReturnValue({
+    data: { projects: [] },
+    error: null,
+  });
   mockUseAdminBrowserPayloadUsage.mockReturnValue({
     data: undefined,
     error: null,
@@ -241,7 +246,11 @@ function mockResult(overrides: Record<string, unknown> = {}) {
 
 function createBrowserPayloadSnapshot(): AdminBrowserPayloadUsageSnapshot {
   return {
-    period: { from: '2026-11-01T00:00:00.000Z', to: '2026-11-22T00:00:00.000Z', timeZone: 'UTC' },
+    period: {
+      from: '2026-11-01T00:00:00.000Z',
+      to: '2026-11-22T00:00:00.000Z',
+      timeZone: 'UTC',
+    },
     totals: {
       events: 1,
       metadataPresent: 1,
@@ -335,7 +344,10 @@ describe('AdminUsage', () => {
     const detailQuery = mockUseAdminUsage.mock.calls
       .map(([query]) => query)
       .find((query) => query?.view === 'model_calls');
-    expect(detailQuery).toMatchObject({ capabilityHubRunId: 'job-1', view: 'model_calls' });
+    expect(detailQuery).toMatchObject({
+      capabilityHubRunId: 'job-1',
+      view: 'model_calls',
+    });
     expect(screen.getByRole('heading', { name: 'com_ui_usage_calls_title' })).toBeInTheDocument();
     expect(
       screen.getByRole('heading', { name: 'com_ui_usage_tool_actions_title' }),
@@ -404,8 +416,12 @@ describe('AdminUsage', () => {
     mockResult({ data: snapshot });
     render(<AdminUsage />);
     fireEvent.click(screen.getByRole('tab', { name: 'com_ui_usage_title' }));
-    const table = screen.getByRole('region', { name: 'com_ui_usage_source_costs_table' });
-    const row = within(table).getByRole('row', { name: /agent.general agent.respond/ });
+    const table = screen.getByRole('region', {
+      name: 'com_ui_usage_source_costs_table',
+    });
+    const row = within(table).getByRole('row', {
+      name: /agent.general agent.respond/,
+    });
     expect(within(row).getByText('com_ui_usage_unknown')).toBeInTheDocument();
   });
 
@@ -422,7 +438,9 @@ describe('AdminUsage', () => {
     mockResult({ data: snapshot });
     render(<AdminUsage />);
     fireEvent.click(screen.getByRole('tab', { name: 'com_ui_usage_title' }));
-    const chart = screen.getByRole('region', { name: 'com_ui_usage_source_chart_title' });
+    const chart = screen.getByRole('region', {
+      name: 'com_ui_usage_source_chart_title',
+    });
     expect(within(chart).getByText('agent.general · agent.respond')).toBeInTheDocument();
     expect(within(chart).queryByText('com_ui_usage_no_recorded_usage')).not.toBeInTheDocument();
     expect(within(chart).getByText(/com_ui_usage_unpriced_rows: 2/)).toBeInTheDocument();
@@ -432,8 +450,12 @@ describe('AdminUsage', () => {
     mockResult({ data: createSnapshot() });
     render(<AdminUsage />);
     const overview = screen.getByRole('tab', { name: 'com_ui_usage_title' });
-    const workloads = screen.getByRole('tab', { name: 'com_ui_usage_workloads_tab' });
-    const browser = screen.getByRole('tab', { name: 'com_ui_browser_payload_title' });
+    const workloads = screen.getByRole('tab', {
+      name: 'com_ui_usage_workloads_tab',
+    });
+    const browser = screen.getByRole('tab', {
+      name: 'com_ui_browser_payload_title',
+    });
     expect(workloads).toHaveAttribute('aria-selected', 'true');
     workloads.focus();
     fireEvent.keyDown(workloads, { key: 'ArrowLeft' });
@@ -447,8 +469,22 @@ describe('AdminUsage', () => {
     expect(overview).toHaveFocus();
   });
 
-  it('shows the ten agreed work types without guessing unrecorded sources', () => {
+  it('shows the eleven agreed task types and per-round cost and token usage', () => {
     const snapshot = createSnapshot();
+    snapshot.breakdowns.sourceBreakdowns[0].moduleCode = 'conversation';
+    snapshot.breakdowns.sourceBreakdowns[0].actionCode = 'conversation_turn';
+    snapshot.breakdowns.sourceBreakdowns.push({
+      ...snapshot.breakdowns.sourceBreakdowns[0],
+      moduleCode: 'unclassified',
+      actionCode: 'unclassified',
+      estimatedCostUsd: 0.01,
+      partialEstimatedCostUsd: 0.01,
+      inputTokens: 50,
+      outputTokens: 10,
+      transactionRows: 1,
+      modelCalls: 1,
+      operationCount: 1,
+    });
     snapshot.breakdowns.sourceBreakdowns.push({
       ...snapshot.breakdowns.sourceBreakdowns[0],
       moduleCode: 'tasks',
@@ -465,15 +501,33 @@ describe('AdminUsage', () => {
       'aria-selected',
       'true',
     );
-    const table = screen.getByRole('region', { name: 'com_ui_usage_workloads_table' });
-    expect(within(table).getAllByRole('row')).toHaveLength(11);
+    const table = screen.getByRole('region', {
+      name: 'com_ui_usage_workloads_table',
+    });
+    expect(within(table).getAllByRole('row')).toHaveLength(12);
     const conversationRow = within(table).getByRole('row', {
       name: /com_ui_usage_workload_conversation/,
     });
     expect(within(conversationRow).getAllByText(/0\.015/)).toHaveLength(2);
+    expect(within(conversationRow).getByText('120')).toBeInTheDocument();
     expect(
-      within(table).getByRole('row', { name: /com_ui_usage_workload_tasks/ }),
-    ).toHaveTextContent('com_ui_usage_no_recorded_usage');
+      within(table).getByRole('columnheader', {
+        name: 'com_ui_usage_task_rounds',
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(table).getByRole('columnheader', { name: 'com_ui_usage_tokens' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('com_ui_usage_workload_total_tokens')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_usage_workload_total_cost')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_usage_workload_total_rounds')).toBeInTheDocument();
+    expect(screen.getAllByText('120')).toHaveLength(2);
+    const tasksRow = within(table).getByRole('row', {
+      name: /com_ui_usage_workload_tasks/,
+    });
+    expect(tasksRow).toHaveTextContent('US$0.025');
+    expect(tasksRow).toHaveTextContent('1');
+    expect(tasksRow).toHaveTextContent('100 / 20');
     expect(screen.getByText('com_ui_usage_workloads_pending_note')).toBeInTheDocument();
     expect(screen.getByText(/com_ui_usage_workload_unclassified/)).toBeInTheDocument();
   });
@@ -571,7 +625,9 @@ describe('AdminUsage', () => {
     render(<AdminUsage />);
     fireEvent.click(screen.getByRole('tab', { name: 'com_ui_usage_title' }));
 
-    const viewButtons = screen.getAllByRole('button', { name: 'com_ui_usage_view_calls' });
+    const viewButtons = screen.getAllByRole('button', {
+      name: 'com_ui_usage_view_calls',
+    });
     fireEvent.click(viewButtons[viewButtons.length - 1]);
 
     const detailQuery = mockUseAdminUsage.mock.calls

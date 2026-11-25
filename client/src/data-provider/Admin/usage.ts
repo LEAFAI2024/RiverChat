@@ -101,8 +101,10 @@ const sourceBreakdownSchema = z.object({
   transactionRows: z.number().int().nonnegative(),
   unpricedRows: z.number().int().nonnegative(),
   modelCalls: z.number().int().nonnegative(),
+  operationCount: z.number().int().nonnegative(),
   unpricedModelCalls: z.number().int().nonnegative(),
   transactionRowsWithoutCallId: z.number().int().nonnegative(),
+  transactionRowsWithoutOperationId: z.number().int().nonnegative(),
   unpricedRowsWithoutCallId: z.number().int().nonnegative(),
 });
 const snapshotSchema = z.object({
