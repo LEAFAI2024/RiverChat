@@ -4698,6 +4698,7 @@
   "com_ui_rc_selection_conflict": "Project assignments changed. Refresh and choose again.",
   "com_ui_rc_selection_stale": "The previous project selection is no longer available. Choose again.",
   "com_ui_rc_auto_onboarding_title": "Set up your RiverChat workspace",
+  "com_ui_rc_setup_brand": "RiverChat",
   "com_ui_rc_setup_eyebrow": "Your account is ready",
   "com_ui_rc_setup_title": "Start with the right workspace.",
   "com_ui_rc_setup_intro": "Choose a group from your LEAF membership list and save it as your default workspace.",

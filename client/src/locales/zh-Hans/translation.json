@@ -1590,6 +1590,7 @@
   "com_ui_leaf_first_access_checking": "正在确认你的 LEAF 群组权限。确认完成后，可用工作区会显示在这里。",
   "com_ui_leaf_first_access_failed": "无法确认你的群组权限。请在此重试；若仍失败，请管理员检查 LEAF 权限和 RiverChat 是否已开通。",
   "com_ui_leaf_unavailable_groups_hidden": "系统已隐藏无法确认权限的群组。请联系管理员检查 LEAF 权限。",
+  "com_ui_rc_setup_brand": "RiverChat",
   "com_ui_rc_setup_eyebrow": "账号已登录",
   "com_ui_rc_setup_title": "先选好你的工作区。",
   "com_ui_rc_setup_intro": "请从你的 LEAF 群组成员列表中选择群组，并将它设为默认工作区。",
