@@ -13,6 +13,7 @@ function setup() {
   const write = jest.fn().mockResolvedValue(undefined);
   const rawSend = jest.fn().mockResolvedValue({ serverMsgID: 'server-1', clientMsgID: 'client-1' });
   const getJob = jest.fn().mockResolvedValue(undefined);
+  const getMessages = jest.fn().mockResolvedValue([]);
   const verify = jest.fn().mockResolvedValue(true);
   const authorizeRecipient = jest.fn().mockResolvedValue(true);
   const resolve = jest.fn().mockResolvedValue({
@@ -50,7 +51,7 @@ function setup() {
     getSender: async () => ({ agentId: 'agent_master', openIMUserId: 'im-master', name: 'Master' }),
     authorizeRecipient,
     getConversation: async () => ({ user: 'actual-user', agent_id: 'agent_staff' }),
-    getMessages: async () => [],
+    getMessages,
     getJob,
     schedule: write,
   });
@@ -75,7 +76,17 @@ function setup() {
         text,
       },
     );
-  return { send, receive, rawSend, write, verify, authorizeRecipient, getJob, resolve };
+  return {
+    send,
+    receive,
+    rawSend,
+    write,
+    verify,
+    authorizeRecipient,
+    getJob,
+    getMessages,
+    resolve,
+  };
 }
 it('brands resolver rejection as definitely not sent, but not a network exception', async () => {
   const s = setup();
@@ -212,6 +223,28 @@ it('waits while a completed user turn still has terminal persistence pending', a
     status: 'complete',
     metadata: { terminalPersistencePending: true },
   });
+  await expect(s.receive()).rejects.toThrow('SOCIAL_CHAT_BUSY');
+  expect(s.write).not.toHaveBeenCalled();
+});
+
+it('allows the same received message after an active recipient turn has completed', async () => {
+  const s = setup();
+  await s.send();
+  s.getJob.mockResolvedValueOnce({ status: 'running' }).mockResolvedValueOnce(undefined);
+  await expect(s.receive()).rejects.toThrow('SOCIAL_CHAT_BUSY');
+  expect(s.write).not.toHaveBeenCalled();
+  await expect(s.receive()).resolves.toBeUndefined();
+  expect(s.write).toHaveBeenCalledTimes(1);
+});
+
+it('does not guess a conversation head when a status row and reply are siblings', async () => {
+  const s = setup();
+  await s.send();
+  s.getMessages.mockResolvedValue([
+    { messageId: 'user', parentMessageId: null },
+    { messageId: 'status', parentMessageId: 'user' },
+    { messageId: 'reply', parentMessageId: 'user' },
+  ]);
   await expect(s.receive()).rejects.toThrow('SOCIAL_CHAT_BUSY');
   expect(s.write).not.toHaveBeenCalled();
 });
