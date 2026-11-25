@@ -222,8 +222,8 @@ export function createFilexRealtimeHandlers(
       };
       let providerOpened = false;
       const failDownstream = () => {
-        if (socket.destroyed) return;
-        if (!providerOpened && !socket.writableEnded) {
+        if (socket.destroyed || socket.writableEnded) return;
+        if (!providerOpened) {
           socket.end(
             'HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n',
           );

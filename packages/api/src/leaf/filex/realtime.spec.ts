@@ -215,6 +215,12 @@ it('records rejected provider WebSocket handshakes without forwarding response c
     { type: 'FilexUpstreamResponse', status: 503 },
   );
   expect(response.statusCode).toBe(502);
+  const forwardedBody = await new Promise<Buffer>((resolve) => {
+    const chunks: Buffer[] = [];
+    response.on('data', (chunk: Buffer) => chunks.push(chunk));
+    response.on('end', () => resolve(Buffer.concat(chunks)));
+  });
+  expect(forwardedBody).toHaveLength(0);
   expect(JSON.stringify(active.logError.mock.calls)).not.toContain('opaque-provider-secret');
 });
 
