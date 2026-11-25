@@ -539,6 +539,27 @@ it('does not retry a FileX authorization failure', async () => {
   expect(getSession).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  ['AUTHENTICATED_ACTOR_REQUIRED', 'com_ui_filex_session_expired'],
+  ['FILEX_PROJECT_SERVICE_DISABLED', 'com_ui_filex_project_service_disabled'],
+  ['FILEX_ACCESS_DENIED', 'com_ui_filex_access_denied'],
+  ['FILEX_RESOURCE_UNASSIGNED', 'com_ui_filex_resource_unassigned'],
+  ['FILEX_IDENTITY_UNASSIGNED', 'com_ui_filex_identity_unassigned'],
+  ['FILEX_PROJECT_CONFIGURATION_INVALID', 'com_ui_filex_configuration_invalid'],
+  ['UNRECOGNIZED_PRIVATE_ERROR', 'com_ui_filex_unavailable'],
+])('shows a safe FileX session message for %s', async (errorCode, messageKey) => {
+  jest.mocked(dataService.getFilexNativeSession).mockRejectedValueOnce(
+    Object.assign(new Error('private diagnostic must not be shown'), {
+      isAxiosError: true,
+      response: { status: 403, data: { error_code: errorCode } },
+    }),
+  );
+  mount();
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(messageKey);
+  expect(alert).not.toHaveTextContent('private diagnostic');
+});
+
 it('revokes native write permissions after session revalidation fails', async () => {
   jest.mocked(dataService.getFilexUploadCapability).mockResolvedValue({
     status: 'ready',

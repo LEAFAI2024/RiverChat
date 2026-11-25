@@ -26,6 +26,15 @@ type FilexDownloadErrorKey =
   | 'com_ui_filex_download_resource_changed'
   | 'com_ui_filex_download_too_large';
 
+type FilexSessionErrorKey =
+  | 'com_ui_filex_unavailable'
+  | 'com_ui_filex_session_expired'
+  | 'com_ui_filex_project_service_disabled'
+  | 'com_ui_filex_access_denied'
+  | 'com_ui_filex_resource_unassigned'
+  | 'com_ui_filex_identity_unassigned'
+  | 'com_ui_filex_configuration_invalid';
+
 function openOfficeWorkspace(selection: FileSelection, conversationId?: string): void {
   const url = new URL('/office-preview', window.location.origin);
   url.searchParams.set('sourceKind', 'filex');
@@ -57,12 +66,14 @@ function initialFolderPath(rootPath: string, relativePath: string | null): strin
 export default function FilexWorkspace({
   onShareActionChange,
 }: {
-  onShareActionChange?: (action: {
-    count: number;
-    disabled: boolean;
-    titleKey?: string;
-    onShare: () => void;
-  } | null) => void;
+  onShareActionChange?: (
+    action: {
+      count: number;
+      disabled: boolean;
+      titleKey?: string;
+      onShare: () => void;
+    } | null,
+  ) => void;
 }) {
   const localize = useLocalize();
   const { user, token } = useAuthContext();
@@ -418,7 +429,7 @@ export default function FilexWorkspace({
     );
   const sessionError = (session.isError || failed) && (
     <Alert variant="error" className="m-4">
-      <p>{localize('com_ui_filex_unavailable')}</p>
+      <p>{localize(filexSessionErrorKey(session.error))}</p>
       <Button
         variant="outline"
         className="mt-2"
@@ -599,6 +610,26 @@ function isTransientFilexSessionError(error: unknown): boolean {
   if (!isAxiosError(error)) return false;
   const status = error.response?.status;
   return status == null || status === 408 || status === 429 || status >= 500;
+}
+
+function filexSessionErrorKey(error: unknown): FilexSessionErrorKey {
+  if (!isAxiosError<{ error_code?: string }>(error)) return 'com_ui_filex_unavailable';
+  switch (error.response?.data?.error_code) {
+    case 'AUTHENTICATED_ACTOR_REQUIRED':
+      return 'com_ui_filex_session_expired';
+    case 'FILEX_PROJECT_SERVICE_DISABLED':
+      return 'com_ui_filex_project_service_disabled';
+    case 'FILEX_ACCESS_DENIED':
+      return 'com_ui_filex_access_denied';
+    case 'FILEX_RESOURCE_UNASSIGNED':
+      return 'com_ui_filex_resource_unassigned';
+    case 'FILEX_IDENTITY_UNASSIGNED':
+      return 'com_ui_filex_identity_unassigned';
+    case 'FILEX_PROJECT_CONFIGURATION_INVALID':
+      return 'com_ui_filex_configuration_invalid';
+    default:
+      return 'com_ui_filex_unavailable';
+  }
 }
 
 function filexRelativePathFromManagerPath(rootPath: string, path: string | null): string | null {
