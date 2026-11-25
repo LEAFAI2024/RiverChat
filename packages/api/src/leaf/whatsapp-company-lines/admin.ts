@@ -276,10 +276,7 @@ const filexResourceBodySchema = z
           !path.startsWith('/') &&
           !path.includes('//') &&
           !path.includes('\\') &&
-          !path.split('').some((character) => {
-            const code = character.charCodeAt(0);
-            return code < 0x20 || code === 0x7f;
-          }) &&
+          !/[\u0000-\u001f\u007f]/.test(path) &&
           path.split('/').every((part) => {
             try {
               return decodeURIComponent(part) !== '.' && decodeURIComponent(part) !== '..';
@@ -805,12 +802,7 @@ export function createWhatsAppCompanyLineAdminRouter(
             riverchat: (() => {
               const setting = riverchatByProject.get(project.groupId);
               return {
-                status: (() => {
-                  if (setting == null) {
-                    return 'not_configured';
-                  }
-                  return setting.enabled ? 'enabled' : 'disabled';
-                })(),
+                status: setting ? (setting.enabled ? 'enabled' : 'disabled') : 'not_configured',
                 enabled: setting?.enabled ?? false,
                 updatedByUserId: setting?.updatedByUserId ?? null,
                 updatedAt: setting?.updatedAt ?? null,
@@ -987,12 +979,7 @@ export function createWhatsAppCompanyLineAdminRouter(
           return {
             groupId: project.groupId,
             service: {
-              status: (() => {
-                if (setting == null) {
-                  return 'not_configured';
-                }
-                return setting.enabled ? 'enabled' : 'disabled';
-              })(),
+              status: setting ? (setting.enabled ? 'enabled' : 'disabled') : 'not_configured',
               enabled: setting?.enabled ?? false,
               updatedByUserId: setting?.updatedByUserId ?? null,
               updatedAt: setting?.updatedAt ?? null,

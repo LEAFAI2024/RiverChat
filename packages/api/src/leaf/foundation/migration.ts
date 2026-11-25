@@ -161,7 +161,6 @@ END $$;
 INSERT INTO leaf_foundation.migrations (version) VALUES (7) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (8) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (9) ON CONFLICT DO NOTHING;
-INSERT INTO leaf_foundation.migrations (version) VALUES (10) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (11) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.social_room_revocations (tenant_id, river_user_id, group_id, revoked_at)
 SELECT tenant_id, river_user_id, group_id, revoked_at
