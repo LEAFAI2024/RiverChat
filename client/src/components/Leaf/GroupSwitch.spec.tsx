@@ -16,6 +16,7 @@ const mockMutation = jest.fn();
 const mockRefreshHook = jest.fn();
 const mockParams = jest.fn();
 const mockBoundRoom = jest.fn();
+const mockAvailableProjects = jest.fn();
 const mockLocalize = jest.fn(
   (key: string, _values?: { groups?: string; total?: string; id?: string; count?: number }) => key,
 );
@@ -34,6 +35,9 @@ jest.mock('~/data-provider/Leaf', () => ({
   useLeafLifecycle: () => ({ context: mockContext(), refresh: mockRefreshHook() }),
   useSelectLeafRoom: () => mockMutation(),
   useLeafConversationRoom: () => mockBoundRoom(),
+}));
+jest.mock('~/data-provider/Leaf/availableProjects', () => ({
+  useAvailableRiverChatProjects: (...args: unknown[]) => mockAvailableProjects(...args),
 }));
 jest.mock('./Drafts', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/data-provider/Leaf/composer-provider', () => ({ LeafComposerStatus: () => null }));
@@ -205,6 +209,14 @@ describe('GroupSwitch shell', () => {
     mockMutation.mockReturnValue({ mutateAsync: mockSelect, isLoading: false, error: null });
     mockRefresh.mockResolvedValue({ success: true });
     mockRefreshHook.mockReturnValue({ refresh: mockRefresh, error: null, isRefreshing: false });
+    mockAvailableProjects.mockReturnValue({
+      data: ['1', '2', '3', 'A1', 'A2', 'beta', 'g10', 'g2', 'z'].map((groupId) => ({
+        groupId,
+        name: groupId,
+      })),
+      isLoading: false,
+      error: null,
+    });
   });
   test('saved chat does not show the removed Related work control', () => {
     mockParams.mockReturnValue({ conversationId: 'existing' });

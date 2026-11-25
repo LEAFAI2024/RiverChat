@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import SidebarGroupSwitch from './SidebarGroupSwitch';
 
 const mockSelect = jest.fn();
+const mockAvailableProjects = jest.fn();
 const mockLifecycle = {
   accountId: 'user',
   context: {
@@ -32,6 +33,9 @@ jest.mock('~/data-provider/Leaf/provider', () => ({
 }));
 jest.mock('~/data-provider/Leaf', () => ({
   useSelectLeafRoom: () => ({ mutateAsync: mockSelect }),
+}));
+jest.mock('~/data-provider/Leaf/availableProjects', () => ({
+  useAvailableRiverChatProjects: (...args: unknown[]) => mockAvailableProjects(...args),
 }));
 jest.mock('~/hooks/useLocalize', () => () => (key: string) => key);
 jest.mock('@librechat/client', () => {
@@ -69,10 +73,18 @@ jest.mock('@librechat/client', () => {
 
 it('switches to an accessible Group before opening its assistant', async () => {
   const onRoomSelected = jest.fn();
+  mockAvailableProjects.mockReturnValue({
+    data: [
+      { groupId: '1', name: 'First' },
+      { groupId: '2', name: 'Second' },
+    ],
+    isLoading: false,
+    error: null,
+  });
   mockSelect.mockResolvedValueOnce({});
   render(<SidebarGroupSwitch onRoomSelected={onRoomSelected} />);
   expect(screen.getByText('First', { selector: 'span' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Unavailable' })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: 'Unavailable' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Second' }));
   await waitFor(() => expect(mockSelect).toHaveBeenCalledWith({ type: 'single', groupIds: ['2'] }));
   await waitFor(() => expect(onRoomSelected).toHaveBeenCalledTimes(1));
@@ -80,6 +92,14 @@ it('switches to an accessible Group before opening its assistant', async () => {
 
 it('does not open an assistant when switching fails', async () => {
   const onRoomSelected = jest.fn();
+  mockAvailableProjects.mockReturnValue({
+    data: [
+      { groupId: '1', name: 'First' },
+      { groupId: '2', name: 'Second' },
+    ],
+    isLoading: false,
+    error: null,
+  });
   mockSelect.mockRejectedValueOnce(new Error('switch failed'));
   render(<SidebarGroupSwitch onRoomSelected={onRoomSelected} />);
   fireEvent.click(screen.getByRole('button', { name: 'Second' }));
