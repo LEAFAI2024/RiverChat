@@ -75,6 +75,59 @@ export const connectionSchema = z
     qrCode: z.string().min(1).max(4096).optional(),
     qrExpiresAt: date.optional(),
     lastConnectedAt: date.optional(),
+    recovery: z
+      .object({
+        status: z.enum([
+          'gap_detected',
+          'replay_pending',
+          'replay_announced',
+          'replay_received',
+          'archive_captured',
+          'capture_failed',
+        ]),
+        coverage: z.literal('unverified'),
+        disconnectedAt: date,
+        reconnectedAt: date.optional(),
+        offlineSyncPreview: z
+          .object({
+            total: z.number().int().nonnegative().safe(),
+            messages: z.number().int().nonnegative().safe(),
+            receipts: z.number().int().nonnegative().safe(),
+            notifications: z.number().int().nonnegative().safe(),
+            appDataChanges: z.number().int().nonnegative().safe(),
+          })
+          .strict()
+          .optional(),
+        offlineSyncCount: z.number().int().nonnegative().safe().optional(),
+        offlineSyncCompletedAt: date.optional(),
+        archiveCapture: z
+          .object({
+            captured: z.number().int().nonnegative().safe(),
+            reconciled: z.number().int().nonnegative().safe(),
+            sourceCursor: z.number().int().nonnegative().safe(),
+            capturedAt: date,
+          })
+          .strict()
+          .optional(),
+        errorCode: z
+          .string()
+          .regex(/^[A-Z0-9_]{1,96}$/)
+          .optional(),
+      })
+      .strict()
+      .optional(),
+    capture: z
+      .object({
+        phase: z.enum(['idle', 'capturing', 'draining', 'drained', 'failed']),
+        sourceCursor: z.number().int().nonnegative().safe().optional(),
+        completedAt: date.optional(),
+        errorCode: z
+          .string()
+          .regex(/^[A-Z0-9_]{1,96}$/)
+          .optional(),
+      })
+      .strict()
+      .optional(),
     errorCode: z.string().min(1).optional(),
   })
   .strict()

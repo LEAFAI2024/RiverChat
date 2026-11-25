@@ -202,6 +202,40 @@ test('QR data is fetched only by the explicit includeQr query', async () => {
   expect(get).toHaveBeenCalledWith(`${base}/connection?includeQr=true`, expect.anything());
 });
 
+test('connection status accepts the capture and recovery fields returned by the API', async () => {
+  const apiConnection = {
+    ...connected,
+    lastConnectedAt: '2026-11-25T12:48:19.302Z',
+    recovery: {
+      status: 'archive_captured',
+      coverage: 'unverified',
+      disconnectedAt: '2026-11-25T12:48:16.307Z',
+      reconnectedAt: '2026-11-25T12:48:19.303Z',
+      offlineSyncCount: 0,
+      offlineSyncCompletedAt: '2026-11-25T12:48:19.311Z',
+      archiveCapture: {
+        captured: 6842,
+        reconciled: 74,
+        sourceCursor: 8059,
+        capturedAt: '2026-11-25T12:48:23.228Z',
+      },
+    },
+    capture: {
+      phase: 'idle',
+      sourceCursor: 8064,
+      completedAt: '2026-11-25T13:16:43.553Z',
+    },
+  };
+  const get = jest.spyOn(axios, 'get').mockResolvedValue({ data: { connection: apiConnection } });
+  const { wrapper } = setup();
+  const { result } = renderHook(() => useWhatsAppConnection(userId, accountId), { wrapper });
+
+  await waitFor(() => expect(result.current.data?.capture?.sourceCursor).toBe(8064));
+  expect(result.current.isError).toBe(false);
+  expect(result.current.data?.recovery?.status).toBe('archive_captured');
+  expect(get).toHaveBeenCalledWith(`${base}/connection`, expect.anything());
+});
+
 test('connection status keeps recovering after repeated transient errors', async () => {
   const failure = transientError('WHATSAPP_STATUS_SERVER_FAILED');
   const get = jest

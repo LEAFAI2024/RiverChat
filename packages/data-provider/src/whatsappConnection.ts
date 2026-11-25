@@ -8,14 +8,7 @@ export interface WhatsAppConnectionConnectInput {
 }
 
 export type WhatsAppConnectionPhase =
-  | 'idle'
-  | 'pairing'
-  | 'connected'
-  | 'reconnecting'
-  | 'stopping'
-  | 'stopped'
-  | 'expired'
-  | 'failed';
+  'idle' | 'pairing' | 'connected' | 'reconnecting' | 'stopping' | 'stopped' | 'expired' | 'failed';
 
 export interface WhatsAppOfflineSyncPreview {
   total: number;
@@ -49,6 +42,15 @@ export interface WhatsAppConnectionRecovery {
   errorCode?: string;
 }
 
+export type WhatsAppCapturePhase = 'idle' | 'capturing' | 'draining' | 'drained' | 'failed';
+
+export interface WhatsAppCaptureStatus {
+  phase: WhatsAppCapturePhase;
+  sourceCursor?: number;
+  completedAt?: string;
+  errorCode?: string;
+}
+
 /** QR codes are credentials: owner-only, no-store, and never persisted in logs. */
 export interface WhatsAppConnectionState {
   accountId: string;
@@ -59,6 +61,7 @@ export interface WhatsAppConnectionState {
   qrExpiresAt?: string;
   lastConnectedAt?: string;
   recovery?: WhatsAppConnectionRecovery;
+  capture?: WhatsAppCaptureStatus;
   errorCode?: string;
 }
 
