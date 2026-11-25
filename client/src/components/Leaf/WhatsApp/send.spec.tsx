@@ -6,12 +6,28 @@ import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { WhatsAppSendRequest } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactElement, ReactNode } from 'react';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
 import Conversation, { Composer } from './Conversation';
 
 jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
+jest.mock('~/components/Chat/Input/Composer/CameraCaptureDialog', () => () => null);
+jest.mock('@ariakit/react', () => {
+  const React = jest.requireActual<typeof import('react')>('react');
+  const actual = jest.requireActual('@ariakit/react');
+  return {
+    ...actual,
+    MenuButton: ({
+      render,
+      children,
+      ...props
+    }: ComponentProps<'button'> & {
+      render: ReactElement;
+      children?: ReactNode;
+    }) => React.cloneElement(render, props, children),
+  };
+});
 const mockShowToast = jest.fn();
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('../../../../../packages/client/src/components/Button'),
@@ -19,6 +35,33 @@ jest.mock('@librechat/client', () => ({
   ...jest.requireActual('../../../../../packages/client/src/components/Label'),
   ...jest.requireActual('../../../../../packages/client/src/components/Textarea'),
   ...jest.requireActual('../../../../../packages/client/src/svgs'),
+  DropdownPopup: ({
+    trigger,
+    items,
+  }: {
+    trigger: ReactElement;
+    items: { id: string; label: string; onClick: () => void }[];
+  }) => {
+    const React = jest.requireActual<typeof import('react')>('react');
+    const [open, setOpen] = React.useState(false);
+    return React.createElement(
+      React.Fragment,
+      null,
+      React.cloneElement(trigger, { onClick: () => setOpen((value) => !value) }),
+      open &&
+        React.createElement(
+          'div',
+          { role: 'menu' },
+          ...items.map((item) =>
+            React.createElement(
+              'button',
+              { key: item.id, role: 'menuitem', onClick: item.onClick },
+              item.label,
+            ),
+          ),
+        ),
+    );
+  },
   useToastContext: () => ({ showToast: mockShowToast }),
 }));
 
@@ -677,6 +720,32 @@ test('inactive connection disables sending without asking the user to open Conne
   });
   expect(input).toHaveValue('Keep this draft until connected');
   await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+  expect(post).not.toHaveBeenCalled();
+});
+
+test('attachment picker stays available when connection status is unavailable while send remains blocked', async () => {
+  const get = jest.mocked(axios.get);
+  const serve = get.getMockImplementation()!;
+  get.mockImplementation(async (url, config) => {
+    if (String(url).endsWith('/connection'))
+      throw denied({ error_code: 'WHATSAPP_CONNECTION_FAILED' }, 503);
+    return serve(url, config);
+  });
+  const post = jest.spyOn(axios, 'post');
+  mount();
+
+  const picker = await screen.findByRole('button', { name: 'Add or search' });
+  await waitFor(() => expect(picker).toBeEnabled());
+  await userEvent.click(picker);
+  expect(await screen.findByRole('menuitem', { name: 'Attach file' })).toBeInTheDocument();
+
+  const fileInput = screen.getByLabelText('Attach file');
+  await userEvent.upload(
+    fileInput,
+    new File(['draft contents'], 'draft.txt', { type: 'text/plain' }),
+  );
+  expect(await screen.findByText('draft.txt')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   expect(post).not.toHaveBeenCalled();
 });
 

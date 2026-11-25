@@ -434,7 +434,7 @@ function ComposerBody({
       send.canSendNew(text, options, file ? staged?.result : undefined));
   const hasComposerContent = !!text.trim() || !!file;
   const selectFile = (selected: File) => {
-    if (!ready || file || operation.busy) return;
+    if (!send.active || send.isLoading || upload.isLoading || file || operation.busy) return;
     setSendRefused(false);
     setFile(selected);
     setVoice(false);
@@ -624,7 +624,10 @@ function ComposerBody({
         {localize('com_ui_whatsapp_message')}
       </Label>
       <div className="border-border-medium bg-surface-primary rounded-theme-surface flex items-end gap-2 border p-1">
-        <FilePicker select={selectFile} disabled={!ready || !!file} />
+        <FilePicker
+          select={selectFile}
+          disabled={!send.active || send.isLoading || upload.isLoading || !!file || operation.busy}
+        />
         {chatId.endsWith('@g.us') && (
           <MemberSelector
             userId={userId}
@@ -1290,12 +1293,16 @@ export default function Conversation({
       | { kind: 'rejected'; timestamp: string; attempt: (typeof rejectedHistory)[number] }
       | { kind: 'savedRejected'; timestamp: string; failure: WhatsAppFailedSend };
     const rejected: Entry[] = [
-      ...rejectedHistory.map(
-        (attempt): Entry => ({ kind: 'rejected', timestamp: attempt.rejectedAt, attempt }),
-      ),
-      ...savedFailures.map(
-        (failure): Entry => ({ kind: 'savedRejected', timestamp: failure.rejectedAt, failure }),
-      ),
+      ...rejectedHistory.map((attempt): Entry => ({
+        kind: 'rejected',
+        timestamp: attempt.rejectedAt,
+        attempt,
+      })),
+      ...savedFailures.map((failure): Entry => ({
+        kind: 'savedRejected',
+        timestamp: failure.rejectedAt,
+        failure,
+      })),
     ].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
     const entries: Entry[] = [];
     let next = 0;
