@@ -176,7 +176,7 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                 <p className="text-sm font-medium text-[#3c765f]">
                   {localize("com_ui_rc_setup_step_count", {
                     current: 1,
-                    total: 2,
+                    total: steps.length,
                   })}
                 </p>
                 <h2
