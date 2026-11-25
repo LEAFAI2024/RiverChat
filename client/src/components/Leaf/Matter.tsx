@@ -40,6 +40,12 @@ export interface MatterDetail {
   manualSourceRef?: string | null;
   intents?: MatterIntentItem[] | null;
   evidence?: MatterEvidenceItem[] | null;
+  timeline?: Array<{
+    id: string;
+    type: 'matter_created';
+    sequence: number;
+    occurredAt: string;
+  }> | null;
 }
 
 export interface ManualMatterInput {
@@ -53,6 +59,8 @@ export interface MatterWorkspaceProps {
   /** Host supplies authorized scopes. Selection is a request, not an authorization grant. */
   scopes: Array<{ id: string; label: string }>;
   selectedScopeId: string;
+  /** When supplied, the host has already selected the active scope in the shell. */
+  scopeDisplay?: string;
   projectsCoverage?: 'available_only';
   selectScope: (id: string) => void;
   /** Counts must be supplied by the authorized host, never inferred from one page. */
@@ -61,6 +69,8 @@ export interface MatterWorkspaceProps {
   selectedId: string | null;
   detail: MatterLoad<MatterDetail> | null;
   selectMatter: (id: string) => void;
+  loadMore?: () => void;
+  loadingMore?: boolean;
   /** Host performs authorized mutation, scoped idempotency, and query invalidation. */
   createMatter?: (scopeId: string, input: ManualMatterInput, requestId: string) => Promise<void>;
   openEvidence: (evidenceId: string) => void;
@@ -116,7 +126,7 @@ function ManualMatterForm({
     }
   };
   return (
-    <form onSubmit={submit} className="mt-4 space-y-2 rounded-lg border border-border-light p-3">
+    <form onSubmit={submit} className="border-border-light mt-4 space-y-2 rounded-lg border p-3">
       <h2 className="font-semibold">{localize('com_ui_matter_create')}</h2>
       <label className="block text-sm" htmlFor="matter-create-title">
         {localize('com_ui_matter_create_title')}
@@ -128,7 +138,7 @@ function ManualMatterForm({
         value={title}
         onChange={(event) => setTitle(event.target.value)}
         disabled={pending}
-        className="w-full rounded-lg border border-border-light bg-surface-primary p-2"
+        className="border-border-light bg-surface-primary w-full rounded-lg border p-2"
       />
       <label className="block text-sm" htmlFor="matter-create-summary">
         {localize('com_ui_matter_create_summary')}
@@ -138,7 +148,7 @@ function ManualMatterForm({
         value={summary}
         onChange={(event) => setSummary(event.target.value)}
         disabled={pending}
-        className="w-full rounded-lg border border-border-light bg-surface-primary p-2"
+        className="border-border-light bg-surface-primary w-full rounded-lg border p-2"
       />
       <label className="block text-sm" htmlFor="matter-create-intent">
         {localize('com_ui_matter_manual_intent')}
@@ -148,7 +158,7 @@ function ManualMatterForm({
         value={intent}
         onChange={(event) => setIntent(event.target.value)}
         disabled={pending}
-        className="w-full rounded-lg border border-border-light bg-surface-primary p-2"
+        className="border-border-light bg-surface-primary w-full rounded-lg border p-2"
       />
       <label className="block text-sm" htmlFor="matter-create-source">
         {localize('com_ui_matter_manual_source')}
@@ -158,7 +168,7 @@ function ManualMatterForm({
         value={source}
         onChange={(event) => setSource(event.target.value)}
         disabled={pending}
-        className="w-full rounded-lg border border-border-light bg-surface-primary p-2"
+        className="border-border-light bg-surface-primary w-full rounded-lg border p-2"
       />
       {failed && <p role="alert">{localize('com_ui_matter_create_failed')}</p>}
       <Button type="submit" disabled={pending || !title.trim()}>
@@ -171,6 +181,7 @@ function ManualMatterForm({
 export default function MatterWorkspace({
   scopes,
   selectedScopeId,
+  scopeDisplay,
   projectsCoverage,
   selectScope,
   statistics,
@@ -178,6 +189,8 @@ export default function MatterWorkspace({
   selectedId,
   detail,
   selectMatter,
+  loadMore,
+  loadingMore,
   createMatter,
   openEvidence,
   chat,
@@ -189,28 +202,34 @@ export default function MatterWorkspace({
         <h1 id="matter-list-heading" className="mb-3 text-lg font-semibold">
           {localize('com_ui_matter_title')}
         </h1>
-        <label htmlFor="matter-scope" className="mb-1 block text-sm font-medium">
-          {localize('com_ui_matter_scope')}
-        </label>
-        <select
-          id="matter-scope"
-          value={selectedScopeId}
-          onChange={(event) => selectScope(event.target.value)}
-          className="mb-2 w-full rounded-lg border border-border-light bg-surface-primary p-2"
-        >
-          {scopes.map((scope) => (
-            <option key={scope.id} value={scope.id}>
-              {scope.label}
-            </option>
-          ))}
-        </select>
+        {scopeDisplay !== undefined ? (
+          <p className="text-text-secondary mb-2 text-sm">{scopeDisplay}</p>
+        ) : (
+          <>
+            <label htmlFor="matter-scope" className="mb-1 block text-sm font-medium">
+              {localize('com_ui_matter_scope')}
+            </label>
+            <select
+              id="matter-scope"
+              value={selectedScopeId}
+              onChange={(event) => selectScope(event.target.value)}
+              className="border-border-light bg-surface-primary mb-2 w-full rounded-lg border p-2"
+            >
+              {scopes.map((scope) => (
+                <option key={scope.id} value={scope.id}>
+                  {scope.label}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
         {projectsCoverage === 'available_only' && (
-          <p className="mb-2 text-sm text-text-secondary">
+          <p className="text-text-secondary mb-2 text-sm">
             {localize('com_ui_matter_projects_limited')}
           </p>
         )}
         {statistics?.scopeId === selectedScopeId && (
-          <p className="mb-2 text-sm text-text-secondary">
+          <p className="text-text-secondary mb-2 text-sm">
             {localize('com_ui_matter_counts', { total: statistics.total, open: statistics.open })}
           </p>
         )}
@@ -237,14 +256,19 @@ export default function MatterWorkspace({
                   type="button"
                   aria-current={selectedId === item.id ? 'true' : undefined}
                   onClick={() => selectMatter(item.id)}
-                  className="w-full rounded-lg border border-border-light p-3 text-left hover:bg-surface-hover focus-visible:outline focus-visible:outline-2"
+                  className="border-border-light hover:bg-surface-hover w-full rounded-lg border p-3 text-left focus-visible:outline focus-visible:outline-2"
                 >
                   <span className="block font-medium">{item.title}</span>
-                  <span className="text-sm text-text-secondary">{item.status}</span>
+                  <span className="text-text-secondary text-sm">{item.status}</span>
                 </button>
               </li>
             ))}
           </ul>
+        )}
+        {loadMore && list.status === 'ready' && list.scopeId === selectedScopeId && (
+          <Button type="button" variant="outline" disabled={loadingMore} onClick={loadMore}>
+            {localize(loadingMore ? 'com_ui_matter_loading' : 'com_ui_matter_load_more')}
+          </Button>
         )}
         {createMatter && selectedScopeId && (
           <ManualMatterForm
@@ -278,7 +302,7 @@ export default function MatterWorkspace({
             <>
               <header>
                 <h2 className="text-xl font-semibold">{detail.data.title}</h2>
-                <p className="text-sm text-text-secondary">{detail.data.status}</p>
+                <p className="text-text-secondary text-sm">{detail.data.status}</p>
               </header>
               <section aria-labelledby="matter-summary-heading" className="space-y-2">
                 <h3 id="matter-summary-heading" className="font-semibold">
@@ -311,6 +335,25 @@ export default function MatterWorkspace({
                   </p>
                 </section>
               )}
+              <section aria-labelledby="matter-timeline-heading" className="space-y-2">
+                <h3 id="matter-timeline-heading" className="font-semibold">
+                  {localize('com_ui_matter_timeline')}
+                </h3>
+                {detail.data.timeline == null ? (
+                  <p>{localize('com_ui_matter_timeline_unavailable')}</p>
+                ) : detail.data.timeline.length === 0 ? (
+                  <p>{localize('com_ui_matter_timeline_empty')}</p>
+                ) : (
+                  <ol className="space-y-2">
+                    {detail.data.timeline.map((event) => (
+                      <li key={event.id}>
+                        <span>{localize('com_ui_matter_created_event')}</span>{' '}
+                        <time dateTime={event.occurredAt}>{event.occurredAt}</time>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </section>
               <section aria-labelledby="matter-intents-heading" className="space-y-2">
                 <h3 id="matter-intents-heading" className="font-semibold">
                   {localize('com_ui_matter_intents')}
@@ -322,13 +365,13 @@ export default function MatterWorkspace({
                 ) : (
                   <ul className="space-y-2">
                     {detail.data.intents.map((intent) => (
-                      <li key={intent.id} className="rounded-lg border border-border-light p-3">
+                      <li key={intent.id} className="border-border-light rounded-lg border p-3">
                         <p>{intent.summary}</p>
                         {intent.stage && (
-                          <p className="text-sm text-text-secondary">{intent.stage}</p>
+                          <p className="text-text-secondary text-sm">{intent.stage}</p>
                         )}
                         {intent.sourceLabel && (
-                          <p className="text-sm text-text-secondary">{intent.sourceLabel}</p>
+                          <p className="text-text-secondary text-sm">{intent.sourceLabel}</p>
                         )}
                       </li>
                     ))}
@@ -356,7 +399,7 @@ export default function MatterWorkspace({
                           {item.label}
                         </Button>
                         {item.state !== 'available' && (
-                          <span className="text-sm text-text-secondary">
+                          <span className="text-text-secondary text-sm">
                             {localize(
                               item.state === 'pending'
                                 ? 'com_ui_matter_evidence_pending'

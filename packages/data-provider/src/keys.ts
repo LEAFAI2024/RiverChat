@@ -47,6 +47,7 @@ export enum QueryKeys {
   calendar = 'calendar',
   leafContext = 'leafContext',
   leafMatterProjects = 'leafMatterProjects',
+  leafMatters = 'leafMatters',
   socialRooms = 'socialRooms',
   socialRoomInvitees = 'socialRoomInvitees',
   socialIMSession = 'socialIMSession',

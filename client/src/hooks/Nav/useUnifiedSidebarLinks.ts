@@ -20,6 +20,7 @@ import {
   ClipboardList,
   ContactRound,
   Folder,
+  FolderOpen,
   Globe,
   ListTodo,
   Mail,
@@ -40,6 +41,7 @@ import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSecti
 import { getBrowserIndicatorDotClass } from '~/components/Chat/browser/indicator';
 import { getActiveRouteLinkId } from '~/components/UnifiedSidebar/route';
 import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
+import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext } from '~/hooks';
@@ -132,6 +134,7 @@ export default function useUnifiedSidebarLinks() {
   const location = useLocation();
   const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
   const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
+  const setMatterPanelOpen = useSetAtom(matterPanelOpenAtom);
   const browserStore = useStore();
   const routeSnapshot = useMemo(
     () => ({
@@ -162,6 +165,7 @@ export default function useUnifiedSidebarLinks() {
   });
   const { isAuthenticated, user } = useAuthContext();
   const hasTasksAccess = useFeatureAccess(PermissionTypes.LEAF_TASKS, true);
+  const hasMatterAccess = useFeatureAccess(PermissionTypes.LEAF_MATTER, true);
   const hasWorkOrdersAccess = useFeatureAccess(PermissionTypes.LEAF_WORK_ORDERS, true);
   const hasTodosAccess = useFeatureAccess(PermissionTypes.LEAF_TODOS);
   const hasNotebookAccess = useFeatureAccess(PermissionTypes.LEAF_NOTEBOOK);
@@ -374,7 +378,29 @@ export default function useUnifiedSidebarLinks() {
         : []),
     ];
     const browserLinks = browserLink ? [browserLink] : [];
-    const baseLinks = [conversationLink, ...featureLinks, ...visibleSideNavLinks, ...browserLinks];
+    const matterLinks: NavLink[] =
+      isLeafNativeUser && hasMatterAccess
+        ? [
+            {
+              title: 'com_ui_matter_title',
+              label: '',
+              icon: FolderOpen,
+              id: 'leaf-matter',
+              onClick: () => {
+                setBrowserViewerConversation(null);
+                setMatterPanelOpen(true);
+                if (!location.pathname.startsWith('/c/')) navigate('/c/new');
+              },
+            },
+          ]
+        : [];
+    const baseLinks = [
+      conversationLink,
+      ...featureLinks,
+      ...visibleSideNavLinks,
+      ...browserLinks,
+      ...matterLinks,
+    ];
 
     if (
       !insightsFeatureEnabled ||
@@ -397,9 +423,11 @@ export default function useUnifiedSidebarLinks() {
     };
     const nextLinks = [...visibleSideNavLinks, insightsLink];
 
-    return [conversationLink, ...featureLinks, ...nextLinks, ...browserLinks];
+    return [conversationLink, ...featureLinks, ...nextLinks, ...browserLinks, ...matterLinks];
   }, [
     hasTasksAccess,
+    hasMatterAccess,
+    setMatterPanelOpen,
     hasWorkOrdersAccess,
     hasTodosAccess,
     hasNotebookAccess,

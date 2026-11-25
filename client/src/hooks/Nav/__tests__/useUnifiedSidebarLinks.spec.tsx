@@ -11,6 +11,7 @@ import {
   browserViewerStateAtom,
 } from '~/components/Chat/browser/state';
 import useUnifiedSidebarLinks from '../useUnifiedSidebarLinks';
+import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
 import { AuthContext } from '~/hooks/AuthContext';
 
 const mockNavigate = jest.fn();
@@ -108,6 +109,27 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
+});
+
+it('opens the authorized Matter panel immediately after Browser without leaving chat', async () => {
+  const permissions = Object.fromEntries(
+    featureTypes.map((type) => [type, { USE: true, READ: true }]),
+  );
+  permissions[PermissionTypes.LEAF_MATTER] = { USE: true, READ: true };
+  mockAuthContext.mockReturnValue(authFor('USER', 'leaf', permissions));
+  jest
+    .spyOn(dataService, 'getBrowserViewerConfig')
+    .mockResolvedValue({ viewerUrl: 'http://browser.test/viewer' });
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  await waitFor(() =>
+    expect(result.current.find((link) => link.id === 'browser-viewer')).toBeDefined(),
+  );
+  const ids = result.current.map((link) => link.id);
+  expect(ids.indexOf('leaf-matter')).toBe(ids.indexOf('browser-viewer') + 1);
+  result.current.find((link) => link.id === 'leaf-matter')?.onClick?.();
+  expect(getDefaultStore().get(matterPanelOpenAtom)).toBe(true);
+  expect(mockNavigate).not.toHaveBeenCalled();
+  getDefaultStore().set(matterPanelOpenAtom, false);
 });
 
 it('uses the server session state to show a green Browser dot while its panel is hidden', async () => {

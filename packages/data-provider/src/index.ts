@@ -14,6 +14,7 @@ export * from './file-config';
 export * from './resolve-llm-delivery-path';
 /* messages  */
 export * from './messages';
+export * from './matter';
 export * from './previews';
 export * from './references';
 export * from './errors';

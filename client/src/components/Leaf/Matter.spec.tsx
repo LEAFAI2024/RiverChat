@@ -17,6 +17,57 @@ describe('Matter workspace', () => {
   const selectMatter = jest.fn();
   const openEvidence = jest.fn();
   beforeEach(() => jest.clearAllMocks());
+  it('renders actual timeline entries when supplied by the host', () => {
+    render(
+      <MatterWorkspace
+        scopes={[]}
+        selectedScopeId="g"
+        scopeDisplay="Project A"
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'g', data: [] }}
+        selectedId="m1"
+        detail={{
+          status: 'ready',
+          scopeId: 'g',
+          data: {
+            id: 'm1',
+            title: 'Matter',
+            status: 'open',
+            summary: null,
+            timeline: [
+              {
+                id: 'event1',
+                type: 'matter_created',
+                sequence: 1,
+                occurredAt: '2026-11-25T00:00:00Z',
+              },
+            ],
+          },
+        }}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+      />,
+    );
+    expect(screen.getByText('com_ui_matter_created_event')).toBeInTheDocument();
+    expect(screen.getByText('2026-11-25T00:00:00Z')).toBeInTheDocument();
+  });
+  it('displays the active shell scope without another selector', () => {
+    render(
+      <MatterWorkspace
+        scopes={[{ id: 'g', label: 'Project A' }]}
+        selectedScopeId="g"
+        scopeDisplay="Project A"
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'g', data: [] }}
+        selectedId={null}
+        detail={null}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+      />,
+    );
+    expect(screen.getByText('Project A')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  });
   it('requests a host-authorized scope and displays supplied aggregate counts', () => {
     const selectScope = jest.fn();
     render(

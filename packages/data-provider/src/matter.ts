@@ -1,0 +1,112 @@
+import { z } from 'zod';
+import { apiBaseUrl } from './api-endpoints';
+import request from './request';
+
+const scopeSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('personal') }),
+  z.object({ type: z.literal('community'), id: z.string().min(1) }),
+]);
+const itemSchema = z.object({
+  id: z.string().min(1),
+  title: z.string(),
+  status: z.string(),
+  version: z.number().int().nonnegative(),
+});
+const listSchema = z.object({
+  scope: scopeSchema,
+  items: z.array(itemSchema),
+  nextCursor: z.string().nullable(),
+  total: z.number().int().nonnegative(),
+  open: z.number().int().nonnegative(),
+});
+const detailSchema = z.object({
+  scope: scopeSchema,
+  item: itemSchema.extend({
+    summary: z.string().nullable(),
+    intentSummary: z.string().nullable(),
+    sourceRef: z.string().nullable(),
+    timeline: z.array(
+      z.object({
+        id: z.string().min(1),
+        type: z.literal('matter_created'),
+        sequence: z.number().int().positive(),
+        occurredAt: z.string().min(1),
+      }),
+    ),
+  }),
+});
+const createdSchema = z.object({
+  scope: scopeSchema,
+  matterId: z.string().min(1),
+  version: z.number().int().nonnegative(),
+});
+
+export type MatterScope = z.infer<typeof scopeSchema>;
+export type MatterList = z.infer<typeof listSchema>;
+export type MatterDetailResponse = z.infer<typeof detailSchema>;
+export type MatterSelection = { mode: 'project'; expectedProject: string } | { mode: 'personal' };
+export type MatterCreateInput = {
+  title: string;
+  summary?: string;
+  intentSummary?: string;
+  sourceRef?: string;
+};
+
+const matterUrl = (selection: MatterSelection) =>
+  `${apiBaseUrl()}/api/auth/leaf/matters/${selection.mode}`;
+const scopeHeaders = (selection: MatterSelection) =>
+  selection.mode === 'project' ? { 'X-Matter-Expected-Project': selection.expectedProject } : {};
+function checkScope(selection: MatterSelection, scope: MatterScope) {
+  if (
+    (selection.mode === 'personal' && scope.type !== 'personal') ||
+    (selection.mode === 'project' &&
+      (scope.type !== 'community' || scope.id !== selection.expectedProject))
+  ) {
+    throw new Error('MATTER_SCOPE_CHANGED');
+  }
+}
+
+export async function getMatterList(
+  selection: MatterSelection,
+  cursor?: string,
+  signal?: AbortSignal,
+) {
+  const suffix = cursor ? `?${new URLSearchParams({ cursor }).toString()}` : '';
+  const result = listSchema.parse(
+    await request.get(`${matterUrl(selection)}${suffix}`, {
+      signal,
+      headers: scopeHeaders(selection),
+    }),
+  );
+  checkScope(selection, result.scope);
+  return result;
+}
+
+export async function getMatterDetail(
+  selection: MatterSelection,
+  id: string,
+  signal?: AbortSignal,
+) {
+  const result = detailSchema.parse(
+    await request.get(`${matterUrl(selection)}/${encodeURIComponent(id)}`, {
+      signal,
+      headers: scopeHeaders(selection),
+    }),
+  );
+  checkScope(selection, result.scope);
+  return result;
+}
+
+export async function createMatter(
+  selection: MatterSelection,
+  input: MatterCreateInput,
+  idempotencyKey: string,
+) {
+  const result = createdSchema.parse(
+    await request.post(matterUrl(selection), input, {
+      headers: { ...scopeHeaders(selection), 'Idempotency-Key': idempotencyKey },
+    }),
+  );
+  checkScope(selection, result.scope);
+  return result;
+}

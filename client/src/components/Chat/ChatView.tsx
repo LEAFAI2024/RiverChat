@@ -5,7 +5,7 @@ import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { Button, Spinner, useMediaQuery } from '@librechat/client';
-import { Constants, buildTree, dataService } from 'librechat-data-provider';
+import { Constants, PermissionTypes, buildTree, dataService } from 'librechat-data-provider';
 import {
   activeGenerationCreatedAtByConvoId,
   useIsSubmitting,
@@ -54,6 +54,9 @@ import { composerLiftFamily } from './Input/Composer/state';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import GroupSwitch from '~/components/Leaf/GroupSwitch';
+import MatterPage from '~/components/Leaf/MatterPage';
+import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
+import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { BrowserViewerPanel } from './browser/Panel';
 import { useLatestMessage } from '~/hooks/Messages';
@@ -151,6 +154,9 @@ function ChatView({
   const isWideBrowserLayout = useMediaQuery('(min-width: 1024px)');
   const openBrowserConversation = useAtomValue(browserViewerConversationAtom);
   const browserViewerState = useAtomValue(browserViewerStateAtom);
+  const matterPanelOpen = useAtomValue(matterPanelOpenAtom);
+  const setMatterPanelOpen = useSetAtom(matterPanelOpenAtom);
+  const hasMatterAccess = useFeatureAccess(PermissionTypes.LEAF_MATTER, true);
   const browserStore = useStore();
   const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
   const { setSidebarOpen } = useSidebarToggle();
@@ -355,6 +361,9 @@ function ChatView({
   );
   const browserViewerOpen =
     index === 0 && openBrowserConversation === (conversationId ?? Constants.NEW_CONVO);
+  useEffect(() => {
+    if (browserViewerOpen) setMatterPanelOpen(false);
+  }, [browserViewerOpen, setMatterPanelOpen]);
   useEffect(() => {
     if (browserViewerOpen) {
       if (!isWideBrowserLayout || sidebarBeforeBrowserOpen.current !== null) return;
@@ -652,6 +661,20 @@ function ChatView({
       onReplyToAssistant={(text) => sendBrowserMessage(text, browserViewerState?.browserRunId)}
     />
   ) : null;
+  const matterOpen = index === 0 && matterPanelOpen && hasMatterAccess && !browserViewerOpen;
+  const matterPanel = matterOpen ? (
+    <section
+      key="matter"
+      className="bg-surface-primary border-border-light flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l"
+    >
+      <div className="flex justify-end p-2">
+        <Button variant="outline" onClick={() => setMatterPanelOpen(false)}>
+          {localize('com_ui_close')}
+        </Button>
+      </div>
+      <MatterPage />
+    </section>
+  ) : null;
 
   return (
     <InteractionHost key={`${user?.id ?? ''}:${conversationId ?? 'new'}`}>
@@ -697,7 +720,7 @@ function ChatView({
                             )}
                             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
                               {[
-                                !isWideBrowserLayout && browserPanel,
+                                !isWideBrowserLayout && (browserPanel || matterPanel),
                                 <div
                                   key="chat"
                                   data-chat-pane={index}
@@ -708,7 +731,7 @@ function ChatView({
                                   }
                                   className={cn(
                                     'flex min-h-0 min-w-0 flex-1 flex-col',
-                                    browserViewerOpen && 'lg:flex-[0_0_43%]',
+                                    (browserViewerOpen || matterOpen) && 'lg:flex-[0_0_43%]',
                                     isLandingPage && 'relative',
                                     isLandingPage
                                       ? /* The gutter is reserved once per state, wherever the
@@ -790,7 +813,7 @@ function ChatView({
                                   />
                                   {fullFooter && <Footer />}
                                 </div>,
-                                isWideBrowserLayout && browserPanel,
+                                isWideBrowserLayout && (browserPanel || matterPanel),
                               ]}
                             </div>
                           </div>
