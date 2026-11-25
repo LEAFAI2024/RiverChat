@@ -473,6 +473,18 @@ describe('AdminUsage', () => {
     const snapshot = createSnapshot();
     snapshot.breakdowns.sourceBreakdowns.push({
       ...snapshot.breakdowns.sourceBreakdowns[0],
+      moduleCode: 'unclassified',
+      actionCode: 'unclassified',
+      estimatedCostUsd: 0.01,
+      partialEstimatedCostUsd: 0.01,
+      inputTokens: 50,
+      outputTokens: 10,
+      transactionRows: 1,
+      modelCalls: 1,
+      operationCount: 1,
+    });
+    snapshot.breakdowns.sourceBreakdowns.push({
+      ...snapshot.breakdowns.sourceBreakdowns[0],
       moduleCode: 'tasks',
       actionCode: 'work_order',
       estimatedCostUsd: 0.025,
@@ -508,9 +520,12 @@ describe('AdminUsage', () => {
     expect(screen.getByText('com_ui_usage_workload_total_cost')).toBeInTheDocument();
     expect(screen.getByText('com_ui_usage_workload_total_rounds')).toBeInTheDocument();
     expect(screen.getAllByText('120')).toHaveLength(2);
-    expect(
-      within(table).getByRole('row', { name: /com_ui_usage_workload_tasks/ }),
-    ).toHaveTextContent('com_ui_usage_no_recorded_usage');
+    const tasksRow = within(table).getByRole('row', {
+      name: /com_ui_usage_workload_tasks/,
+    });
+    expect(tasksRow).toHaveTextContent('US$0.025');
+    expect(tasksRow).toHaveTextContent('1');
+    expect(tasksRow).toHaveTextContent('100 / 20');
     expect(screen.getByText('com_ui_usage_workloads_pending_note')).toBeInTheDocument();
     expect(screen.getByText(/com_ui_usage_workload_unclassified/)).toBeInTheDocument();
   });
