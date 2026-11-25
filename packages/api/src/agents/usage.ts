@@ -25,6 +25,7 @@ import {
   prepareTokenSpend,
 } from './transactions';
 import { collectDetachedSubagentUsage } from './subagentTaskContext';
+import { isFilexCapabilityToolName } from '../leaf/filex/runtime';
 import Tokenizer, { type EncodingName } from '~/utils/tokenizer';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { countRetainedToolTokens } from './client';
@@ -233,7 +234,11 @@ export function computeUsageCostUSD(
       ? prepareStructuredTokenSpend(
           txData,
           {
-            promptTokens: { input: inputOnly, write: cacheCreation, read: cacheRead },
+            promptTokens: {
+              input: inputOnly,
+              write: cacheCreation,
+              read: cacheRead,
+            },
             completionTokens: completion,
           },
           pricing,
@@ -767,7 +772,10 @@ export function hasRecordedPrimaryUsage(
 export interface FallbackTokenUsageParams {
   /** Usage the run already recorded for this response, when it recorded any. */
   usage?:
-    (Pick<UsageMetadata, 'input_tokens' | 'output_tokens'> & { reasoning_tokens?: number }) | null;
+    | (Pick<UsageMetadata, 'input_tokens' | 'output_tokens'> & {
+        reasoning_tokens?: number;
+      })
+    | null;
   /** Every entry the run collected; a billed call the aggregate hides still suppresses the estimate. */
   collectedUsage?: ReadonlyArray<UsageMetadata | null | undefined> | null;
   promptTokens?: number;
@@ -877,12 +885,137 @@ export function resolveAgentRunUsageSource(filexToolExecuted: boolean): ModelUsa
 /** Per-primary-turn signal kept in process memory, outside graph config and checkpoints. */
 export interface ModelUsageAttributionState {
   browserToolResultReceived: boolean;
+  workloadSource: ModelUsageSource | null;
 }
 
 const modelUsageAttributionStorage = new AsyncLocalStorage<ModelUsageAttributionState>();
 
 export function createModelUsageAttributionState(): ModelUsageAttributionState {
-  return { browserToolResultReceived: false };
+  return { browserToolResultReceived: false, workloadSource: null };
+}
+
+const MODEL_USAGE_TOOL_SOURCES: ReadonlyMap<string, ModelUsageSource> = new Map([
+  ...[
+    'leaf_private_email_read',
+    'leaf_private_email_search',
+    'leaf_private_email_message_read',
+    'leaf_private_email_draft',
+    'leaf_private_email_send',
+  ].map(
+    (toolName) => [toolName, { moduleCode: 'email', actionCode: 'email_related_turn' }] as const,
+  ),
+  ...[
+    'leaf_company_whatsapp_lines',
+    'leaf_company_whatsapp_chats',
+    'leaf_company_whatsapp_messages',
+    'leaf_company_whatsapp_send',
+  ].map(
+    (toolName) =>
+      [toolName, { moduleCode: 'whatsapp', actionCode: 'whatsapp_related_turn' }] as const,
+  ),
+  ...[
+    'leaf_calendar_list_appointments',
+    'leaf_calendar_set_appointment',
+    'leaf_calendar_update_appointment',
+    'leaf_calendar_delete_appointment',
+  ].map(
+    (toolName) =>
+      [toolName, { moduleCode: 'calendar', actionCode: 'calendar_related_turn' }] as const,
+  ),
+  ...[
+    'get_work_orders',
+    'get_work_order_assignees',
+    'create_work_order',
+    'update_work_order',
+    'assign_work_order_assignees',
+    'leaf_pms_get_ai_task_details',
+    'leaf_pms_update_ai_task',
+    'leaf_pms_update_ai_subtask',
+    'leaf_todo_create_reminder',
+  ].map(
+    (toolName) => [toolName, { moduleCode: 'tasks', actionCode: 'task_related_turn' }] as const,
+  ),
+  ...['web_search'].map(
+    (toolName) =>
+      [toolName, { moduleCode: 'web_search', actionCode: 'web_search_related_turn' }] as const,
+  ),
+  ...['file_search'].map(
+    (toolName) => [toolName, { moduleCode: 'filex', actionCode: 'file_related_turn' }] as const,
+  ),
+  ...[
+    'dalle',
+    'dall-e',
+    'stable-diffusion',
+    'flux',
+    'gemini_image_gen',
+    'image_gen_oai',
+    'image_edit_oai',
+  ].map(
+    (toolName) =>
+      [toolName, { moduleCode: 'image_vision', actionCode: 'image_related_turn' }] as const,
+  ),
+]);
+
+/** Records a server-observed target; mixed targets stay together without fake cost splits. */
+export function recordModelUsageWorkload(source: ModelUsageSource): void {
+  const attribution = modelUsageAttributionStorage.getStore();
+  if (attribution == null) return;
+  const verifiedSource = assertModelUsageSource(source);
+  if (attribution.workloadSource == null) {
+    attribution.workloadSource = verifiedSource;
+    return;
+  }
+  if (
+    attribution.workloadSource.moduleCode !== verifiedSource.moduleCode ||
+    attribution.workloadSource.actionCode !== verifiedSource.actionCode
+  ) {
+    attribution.workloadSource = {
+      moduleCode: 'multi_tool',
+      actionCode: 'mixed_task_round',
+    };
+  }
+}
+
+/** Records only exact tool names delivered by a server-side execution callback. */
+export function recordModelUsageToolResult(
+  toolName: unknown,
+  input?: unknown,
+  isMcpExecution = false,
+): void {
+  if (typeof toolName !== 'string') return;
+  if (isFilexCapabilityToolName(toolName)) {
+    recordModelUsageWorkload({
+      moduleCode: 'filex',
+      actionCode: 'filex_related_turn',
+    });
+    return;
+  }
+  const source = MODEL_USAGE_TOOL_SOURCES.get(toolName);
+  if (source != null) {
+    recordModelUsageWorkload(source);
+    return;
+  }
+  if (toolName === 'leaf_query_local_work_sql') {
+    const sources =
+      input !== null &&
+      typeof input === 'object' &&
+      Array.isArray((input as { sources?: unknown }).sources)
+        ? (input as { sources: unknown[] }).sources
+        : [];
+    if (sources.some((item) => item === 'tasks' || item === 'work_orders')) {
+      recordModelUsageWorkload({
+        moduleCode: 'tasks',
+        actionCode: 'task_related_turn',
+      });
+      return;
+    }
+  }
+  if (isMcpExecution || toolName.startsWith('leaf_')) {
+    recordModelUsageWorkload({
+      moduleCode: 'unclassified',
+      actionCode: 'unclassified',
+    });
+  }
 }
 
 /** Called only by the server-side callback for an executed, authorized Browser result. */
@@ -896,6 +1029,10 @@ export function createBrowserToolResultRecorder(): (result: object | null | unde
       return;
     }
     attribution.browserToolResultReceived = true;
+    recordModelUsageWorkload({
+      moduleCode: 'browser',
+      actionCode: 'browser_related_turn',
+    });
   };
 }
 
@@ -909,6 +1046,22 @@ export function resolveTurnModelUsageSource(
   attribution: ModelUsageAttributionState | undefined,
 ): ModelUsageSource {
   assertModelUsageSource(fallback);
+  if (attribution?.workloadSource != null) {
+    if (
+      fallback.moduleCode === 'filex' &&
+      fallback.actionCode === 'filex_related_turn' &&
+      attribution.workloadSource.moduleCode !== 'filex'
+    ) {
+      return {
+        moduleCode: 'multi_tool',
+        actionCode:
+          attribution.workloadSource.moduleCode === 'browser'
+            ? 'browser_filex_mixed_turn'
+            : 'mixed_task_round',
+      };
+    }
+    return attribution.workloadSource;
+  }
   if (attribution?.browserToolResultReceived !== true) {
     return fallback;
   }
@@ -1178,8 +1331,12 @@ export async function recordCollectedUsage(
    * `getStreamUsage` consumer), and child output the parent never saw would
    * distort next-turn context accounting by orders of magnitude.
    */
-  processUsageGroup(subagentUsages, 'subagent', allDocs, { excludeFromOutputTotal: true });
-  processUsageGroup(sequentialUsages, 'sequential', allDocs, { excludeFromOutputTotal: true });
+  processUsageGroup(subagentUsages, 'subagent', allDocs, {
+    excludeFromOutputTotal: true,
+  });
+  processUsageGroup(sequentialUsages, 'sequential', allDocs, {
+    excludeFromOutputTotal: true,
+  });
   if (useBulk && allDocs.length > 0) {
     try {
       await bulkWriteTransactions({ user, docs: allDocs }, bulkWriteOps);

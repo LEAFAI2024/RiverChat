@@ -66,6 +66,7 @@ const {
   CapabilityHubError,
   runBrowserPayloadUsageCall,
   createBrowserToolResultRecorder,
+  recordModelUsageToolResult,
 } = require('@librechat/api');
 const {
   Time,
@@ -163,7 +164,11 @@ async function getAppConfigForRequest(req) {
 }
 
 async function getAppConfigForUser(userId, user) {
-  return await getAppConfig({ role: user?.role, tenantId: getTenantId(), userId });
+  return await getAppConfig({
+    role: user?.role,
+    tenantId: getTenantId(),
+    userId,
+  });
 }
 
 /**
@@ -485,7 +490,10 @@ async function resolveCollisionAuditNames({ rawServerNames, accessibleServerName
     const names = await getAccessibleMcpServerNames(userId, role);
     /** The caller's raw config names come from the app-config snapshot and
      *  preserve configured entries the merged registry view does not expose. */
-    return { names: [...new Set([...names, ...rawServerNames])], complete: true };
+    return {
+      names: [...new Set([...names, ...rawServerNames])],
+      complete: true,
+    };
   } catch (error) {
     logger.warn(
       '[MCP] Collision audit unavailable; normalization-sensitive references fail closed:',
@@ -605,7 +613,12 @@ function createRunStepDeltaEmitter({ res, stepId, toolCall, streamId = null, job
    * @returns {Promise<void>}
    */
   return async function (authURL, options) {
-    const eventData = buildMCPAuthRunStepDeltaEvent({ authURL, stepId, toolCall, options });
+    const eventData = buildMCPAuthRunStepDeltaEvent({
+      authURL,
+      stepId,
+      toolCall,
+      options,
+    });
     if (streamId) {
       await GenerationJobManager.emitChunk(streamId, eventData, {
         expectedCreatedAt: jobCreatedAt,
@@ -637,7 +650,12 @@ function createRunStepEmitter({
   jobCreatedAt,
 }) {
   return async function () {
-    const eventData = buildMCPAuthRunStepEvent({ runId, stepId, toolCall, index });
+    const eventData = buildMCPAuthRunStepEvent({
+      runId,
+      stepId,
+      toolCall,
+      index,
+    });
     if (streamId) {
       await GenerationJobManager.emitChunk(streamId, eventData, {
         expectedCreatedAt: jobCreatedAt,
@@ -1421,56 +1439,63 @@ function createToolInstance({
         browserTransport,
         onBrowserToolResult,
       }) => {
-        const invokeMCPTool = (usageCall) =>
-          mcpManager.callTool({
-            scheduledBearerInvocation,
-            scheduledMCPInvocation,
-            serverName,
-            serverConfig: capturedServerConfig,
-            toolName: callToolName,
-            provider,
-            toolArguments: callArguments,
-            options: { signal: callSignal },
-            ...(capabilityGrant != null && { capabilityGrant }),
-            ...(browserTransport && { browserTransport }),
-            ...(onBrowserToolResult && { onBrowserToolResult }),
-            ...(usageCall && {
-              requestMeta: { toolCallId: usageCall.browserCallId },
-              onMCPToolResult: usageCall.onResult,
-            }),
-            user: effectiveUser,
-            requestBody: config?.configurable?.requestBody ?? capturedRequestBody,
-            requestScopedConnections:
-              config?.configurable?.requestScopedConnections ?? capturedRequestScopedConnections,
-            customUserVars,
-            flowManager,
-            tokenMethods: {
-              findToken,
-              createToken,
-              updateToken,
-              deleteTokens,
-            },
-            onOAuthCredentialsChanging: (scope) =>
-              prepareMCPAuthorizationMutation(scope, {
-                invalidateRecoveryGeneration: invalidateCachedTools,
-                persistPublicationRetry: persistMCPAuthorizationFenceRetry,
-                clearPublicationRetry: clearMCPAuthorizationFenceRetry,
-                clearLocalRecovery: (userId, changedServerName) =>
-                  mcpManager.clearCatalogRecoveryState?.(userId, changedServerName),
-                retryDelaysMs: recoveryPolicy?.authorizationFenceRetryMs,
-                attemptTimeoutMs: recoveryPolicy?.authorizationFenceTimeoutMs,
+        const invokeMCPTool = async (usageCall) => {
+          try {
+            return await mcpManager.callTool({
+              scheduledBearerInvocation,
+              scheduledMCPInvocation,
+              serverName,
+              serverConfig: capturedServerConfig,
+              toolName: callToolName,
+              provider,
+              toolArguments: callArguments,
+              options: { signal: callSignal },
+              ...(capabilityGrant != null && { capabilityGrant }),
+              ...(browserTransport && { browserTransport }),
+              ...(onBrowserToolResult && { onBrowserToolResult }),
+              ...(usageCall && {
+                requestMeta: { toolCallId: usageCall.browserCallId },
+                onMCPToolResult: usageCall.onResult,
               }),
-            oauthStart,
-            oauthEnd,
-            graphTokenResolver: getGraphApiToken,
-            oboTokenResolver: exchangeOboToken,
-            oboTrustChecker: createOboTrustChecker(),
-            upstreamTokenProvider: capturedUpstreamTokenProvider,
-            upstreamTokenProviderResolver: capturedUpstreamTokenProviderResolver,
-            oboIdentityContext: capturedOboIdentityContext,
-            // Browser tools use one standard MCP transport regardless of the chat's app options.
-            mcpApps: capabilityHubBinding ? undefined : capturedMCPApps,
-          });
+              user: effectiveUser,
+              requestBody: config?.configurable?.requestBody ?? capturedRequestBody,
+              requestScopedConnections:
+                config?.configurable?.requestScopedConnections ?? capturedRequestScopedConnections,
+              customUserVars,
+              flowManager,
+              tokenMethods: {
+                findToken,
+                createToken,
+                updateToken,
+                deleteTokens,
+              },
+              onOAuthCredentialsChanging: (scope) =>
+                prepareMCPAuthorizationMutation(scope, {
+                  invalidateRecoveryGeneration: invalidateCachedTools,
+                  persistPublicationRetry: persistMCPAuthorizationFenceRetry,
+                  clearPublicationRetry: clearMCPAuthorizationFenceRetry,
+                  clearLocalRecovery: (userId, changedServerName) =>
+                    mcpManager.clearCatalogRecoveryState?.(userId, changedServerName),
+                  retryDelaysMs: recoveryPolicy?.authorizationFenceRetryMs,
+                  attemptTimeoutMs: recoveryPolicy?.authorizationFenceTimeoutMs,
+                }),
+              oauthStart,
+              oauthEnd,
+              graphTokenResolver: getGraphApiToken,
+              oboTokenResolver: exchangeOboToken,
+              oboTrustChecker: createOboTrustChecker(),
+              upstreamTokenProvider: capturedUpstreamTokenProvider,
+              upstreamTokenProviderResolver: capturedUpstreamTokenProviderResolver,
+              oboIdentityContext: capturedOboIdentityContext,
+              // Browser tools use one standard MCP transport regardless of the chat's app options.
+              mcpApps: capabilityHubBinding ? undefined : capturedMCPApps,
+            });
+          } finally {
+            if (!isBrowserMCPServer) {
+              recordModelUsageToolResult(callToolName, callArguments, true);
+            }
+          }
+        };
         if (!isBrowserMCPServer) return invokeMCPTool();
         return runBrowserPayloadUsageCall({
           user: effectiveUser,
@@ -1484,6 +1509,7 @@ function createToolInstance({
             logger.error('[MCP] Browser payload usage receipt could not be stored', {
               code: 'BROWSER_PAYLOAD_USAGE_WRITE_FAILED',
             }),
+          onResultReceived: recordBrowserToolResult,
           invoke: (usageCall) => invokeMCPTool(usageCall),
         });
       };

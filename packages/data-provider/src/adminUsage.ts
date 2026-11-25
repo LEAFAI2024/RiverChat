@@ -80,7 +80,10 @@ export interface AdminUsageSourceBreakdown extends AdminUsageAmount {
   actionCode: string;
   modelCalls: number;
   unpricedModelCalls: number;
+  /** Distinct server generation jobs (one task round), scoped by tenant and user. */
+  operationCount: number;
   transactionRowsWithoutCallId: number;
+  transactionRowsWithoutOperationId: number;
   unpricedRowsWithoutCallId: number;
 }
 

@@ -46,7 +46,9 @@ function recordCall(overrides: Partial<Parameters<typeof runBrowserPayloadUsageC
 
 describe('Browser payload MCP call measurement', () => {
   it('forwards the host call id and records validated Browser measurements without page content', async () => {
+    const onResultReceived = jest.fn();
     const { input, records } = recordCall({
+      onResultReceived,
       invoke: async ({ browserCallId, onResult }) => {
         expect(browserCallId).toBe('host-call-1');
         onResult({
@@ -80,6 +82,10 @@ describe('Browser payload MCP call measurement', () => {
     );
     expect(records[0]).not.toHaveProperty('content');
     expect(records[0]).not.toHaveProperty('arguments');
+    expect(onResultReceived).toHaveBeenCalledTimes(1);
+    expect(onResultReceived).toHaveBeenCalledWith(
+      expect.objectContaining({ _meta: expect.any(Object) }),
+    );
   });
 
   it('stores missing measurements as null instead of filling in zeroes', async () => {
@@ -163,7 +169,10 @@ describe('Browser payload MCP call measurement', () => {
   it('records MCP errors while preserving the tool error result', async () => {
     const { input, records } = recordCall({
       invoke: async ({ onResult }) => {
-        onResult({ isError: true, content: [{ type: 'text', text: 'MCP_TOOL_ERROR' }] });
+        onResult({
+          isError: true,
+          content: [{ type: 'text', text: 'MCP_TOOL_ERROR' }],
+        });
         return ['MCP_TOOL_ERROR'];
       },
     });

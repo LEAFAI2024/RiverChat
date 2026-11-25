@@ -24,6 +24,8 @@ const {
   discoverConnectedAgents,
   resolveAgentTokenConfig,
   isFilexCapabilityToolName,
+  recordModelUsageToolResult,
+  recordModelUsageWorkload,
   resolveAgentScopedSkillIds,
   resolveMasterSharedSkills,
   resolveModelSpecSkillIds,
@@ -339,7 +341,11 @@ const initializeClientWithProvider = async ({
    *  off, since both flags are false either way. One lookup answers both. */
   const toolRoleGrantsPromise =
     codeCapabilityEnabled || fileSearchCapabilityEnabled
-      ? resolveToolRoleGrants({ req, getRoleByName: db.getRoleByName, context: 'initializeClient' })
+      ? resolveToolRoleGrants({
+          req,
+          getRoleByName: db.getRoleByName,
+          context: 'initializeClient',
+        })
       : null;
   const backgroundToolsAvailable = enabledCapabilities.has(AgentCapabilities.run_in_background);
   const toolIntentsAvailable = enabledCapabilities.has(AgentCapabilities.tool_intents);
@@ -510,8 +516,13 @@ const initializeClientWithProvider = async ({
    * server-owned per-agent map. This covers both traditional TOOL_END events
    * and event-driven ON_TOOL_EXECUTE callbacks. */
   const toolEndCallback = async (data, metadata = {}) => {
+    recordModelUsageToolResult(data?.output?.name, data?.input);
     if (isFilexCapabilityToolName(data?.output?.name)) {
       req._serverFilexToolExecuted = true;
+      recordModelUsageWorkload({
+        moduleCode: 'filex',
+        actionCode: 'filex_related_turn',
+      });
     }
     /** Event-actor action receipt: recorded in graph context at execution time
      * so fork classification never races the asynchronously populated run-step
@@ -701,7 +712,10 @@ const initializeClientWithProvider = async ({
    *  custom-endpoint agents price with their configured rates, not defaults. */
   const usageCost = {
     enabled: appConfig?.interfaceConfig?.contextCost === true,
-    pricing: { getMultiplier: db.getMultiplier, getCacheMultiplier: db.getCacheMultiplier },
+    pricing: {
+      getMultiplier: db.getMultiplier,
+      getCacheMultiplier: db.getCacheMultiplier,
+    },
   };
 
   /** Latest visible context snapshot + every emitted usage payload for this
@@ -714,7 +728,12 @@ const initializeClientWithProvider = async ({
   const usageEmitSink = [];
 
   const chatProjectContextPromise = resolveInitializationProjectContext(
-    { req, endpointOption, conversationId, conversationPromise: requestConversationPromise },
+    {
+      req,
+      endpointOption,
+      conversationId,
+      conversationPromise: requestConversationPromise,
+    },
     {
       getConvo: db.getConvo,
       getChatProject: db.getChatProject,
@@ -1522,7 +1541,10 @@ const initializeClientWithProvider = async ({
             conversationId,
             parentMessageId,
             requestBody: runtimeRequestBody,
-            endpointOption: { ...endpointOption, endpoint: EModelEndpoint.agents },
+            endpointOption: {
+              ...endpointOption,
+              endpoint: EModelEndpoint.agents,
+            },
             allowedProviders,
             accessibleSkillIds: scopedSkillIds,
             skillAuthoringAvailable: canAuthorSkillFiles({
@@ -2273,7 +2295,11 @@ function createInitializeClient(dependencies = {}) {
             registerSettlement: (input) =>
               require('~/server/services/Schedules').registerMCPSettlement(input),
           },
-          () => initializeClientWithProvider({ ...params, upstreamTokenProviderResolver }),
+          () =>
+            initializeClientWithProvider({
+              ...params,
+              upstreamTokenProviderResolver,
+            }),
         ),
       (identity) =>
         retainScheduleMCPCompletion(

@@ -37,6 +37,7 @@ export interface BrowserPayloadUsageCallInput {
     browserCallId: string;
     onResult: (result: unknown) => void;
   }) => Promise<unknown>;
+  onResultReceived?: (result: unknown) => void;
   createCallId?: () => string;
   now?: () => number;
 }
@@ -133,7 +134,10 @@ export function readBrowserPayloadMetrics(rawResult: unknown): ParsedBrowserPayl
   };
 }
 
-function serializedUtf8Bytes(value: unknown): { bytes: number | null; errorCode: string | null } {
+function serializedUtf8Bytes(value: unknown): {
+  bytes: number | null;
+  errorCode: string | null;
+} {
   try {
     const serialized = JSON.stringify(value);
     return {
@@ -162,6 +166,7 @@ export async function runBrowserPayloadUsageCall(
       browserCallId,
       onResult: (result) => {
         rawResult = result;
+        input.onResultReceived?.(result);
       },
     });
   } catch (error) {
