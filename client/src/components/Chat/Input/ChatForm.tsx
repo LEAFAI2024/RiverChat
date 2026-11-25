@@ -535,7 +535,75 @@ const ChatForm = memo(function ChatForm({
       return;
     }
     if (agentShare.phase === 'starting' && isSubmitting) {
+      if (agentShare.chatId === 'filex') return;
       setAgentShare({ ...agentShare, phase: 'running' });
+      return;
+    }
+    if (
+      agentShare.chatId === 'filex' &&
+      agentShare.phase === 'starting' &&
+      !isSubmitting &&
+      chatStatus === 'error'
+    ) {
+      clearWhatsAppAgentShareActions(agentShare.id);
+      setAgentShare(null);
+      setAgentShareCompletion({
+        accountId: agentShare.accountId,
+        chatId: agentShare.chatId,
+        returnTo: agentShare.returnTo,
+        delivered: agentShare.targets.slice(0, agentShare.index),
+        pending: agentShare.targets.slice(agentShare.index),
+        sendFailed: true,
+        ...(agentShare.masterAgentId ? { masterAgentId: agentShare.masterAgentId } : {}),
+      });
+      navigate(agentShare.returnTo);
+      return;
+    }
+    if (agentShare.chatId === 'filex' && agentShare.phase === 'accepted') {
+      /** FileX shares return as soon as the server's created event confirms the prompt.
+       * The resumable stream detaches on navigation and resumes if the user opens that chat. */
+      const nextIndex = agentShare.index + 1;
+      if (nextIndex >= agentShare.targets.length) {
+        if (!claimWhatsAppAgentShareAction(agentShare.id, agentShare.index, 'complete')) return;
+        clearWhatsAppAgentShareActions(agentShare.id);
+        setAgentShare(null);
+        setAgentShareCompletion({
+          accountId: agentShare.accountId,
+          chatId: agentShare.chatId,
+          returnTo: agentShare.returnTo,
+          delivered: agentShare.targets,
+          pending: [],
+          ...(agentShare.masterAgentId ? { masterAgentId: agentShare.masterAgentId } : {}),
+        });
+        navigate(agentShare.returnTo);
+        return;
+      }
+
+      if (!claimWhatsAppAgentShareAction(agentShare.id, nextIndex, 'open')) return;
+      const nextTarget = agentShare.targets[nextIndex];
+      setAgentShare({ ...agentShare, index: nextIndex, phase: 'opening' });
+      if (nextTarget.agentId === agentShare.masterAgentId) {
+        window.dispatchEvent(new Event('leaf:open-master'));
+        return;
+      }
+      void openSpecialAgent(nextTarget.agentId)
+        .then((opened) => {
+          if (!opened) throw new Error('SPECIAL_AGENT_CONVERSATION_UNAVAILABLE');
+        })
+        .catch(() => {
+          clearWhatsAppAgentShareActions(agentShare.id);
+          setAgentShare(null);
+          setAgentShareCompletion({
+            accountId: agentShare.accountId,
+            chatId: agentShare.chatId,
+            returnTo: agentShare.returnTo,
+            delivered: agentShare.targets.slice(0, nextIndex),
+            pending: agentShare.targets.slice(nextIndex),
+            openFailed: true,
+            ...(agentShare.masterAgentId ? { masterAgentId: agentShare.masterAgentId } : {}),
+          });
+          navigate(agentShare.returnTo);
+        });
       return;
     }
     if (agentShare.phase !== 'running' || isSubmitting) return;

@@ -35,6 +35,7 @@ const failureText = 'PRIVATE_PROVIDER_ERROR_SHOULD_NOT_BE_SHOWN';
 const accountId = '11111111-1111-4111-8111-111111111111';
 const chatId = 'source-chat@s.whatsapp.net';
 const returnTo = `/whatsapp?${new URLSearchParams({ accountId, chatId, source: 'chat' })}`;
+const filexReturnTo = '/files?projectId=764';
 const file = {
   file_id: 'shared-file',
   temp_file_id: 'shared-temp-file',
@@ -148,6 +149,46 @@ function Harness() {
   );
 }
 
+function renderHarness() {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, staleTime: Infinity },
+      mutations: { retry: false },
+    },
+  });
+  queryClient.setQueryData<TFile[]>([QueryKeys.files], []);
+  queryClient.setQueryData([QueryKeys.fileConfig], {});
+  queryClient.setQueryData([QueryKeys.tokenConfig], {});
+  queryClient.setQueryData([QueryKeys.customConfigSpeech], {});
+  queryClient.setQueryData([QueryKeys.toolFavorites], []);
+  queryClient.setQueryData([QueryKeys.toolAuth, 'web_search'], { authenticated: false });
+  queryClient.setQueryData([QueryKeys.skillStates], {});
+  queryClient.setQueryData(startupConfigKey(true), { modelSpecs: { list: [] } });
+  queryClient.setQueryData(startupConfigKey(false), { modelSpecs: { list: [] } });
+  queryClient.setQueryData([QueryKeys.name, EModelEndpoint.agents], { expiresAt: '' });
+  queryClient.setQueryData([QueryKeys.endpoints], { [EModelEndpoint.agents]: { order: 0 } });
+
+  return render(
+    <I18nextProvider i18n={i18n}>
+      <JotaiProvider store={store}>
+        <QueryClientProvider client={queryClient}>
+          <RecoilRoot initializeState={() => getDefaultStore().set(isSubmittingFamily(0), false)}>
+            <Router>
+              <AuthContextProvider authConfig={{ loginRedirect: '', test: true }}>
+                <ToastContext.Provider value={{ showToast: mockShowToast }}>
+                  <DndProvider backend={HTML5Backend}>
+                    <Harness />
+                  </DndProvider>
+                </ToastContext.Provider>
+              </AuthContextProvider>
+            </Router>
+          </RecoilRoot>
+        </QueryClientProvider>
+      </JotaiProvider>
+    </I18nextProvider>,
+  );
+}
+
 beforeAll(async () => {
   await i18n.init({
     lng: 'en',
@@ -183,48 +224,13 @@ beforeEach(() => {
 afterEach(() => {
   store.set(whatsappAgentShareCompletionAtom, null);
   store.set(whatsappAgentShareAtom, null);
+  store.set(isSubmittingFamily(0), false);
   resetSubmitting(getDefaultStore());
   getDefaultStore().set(filesFamily(0), new Map());
 });
 
 test('stops after an Agent response error and shows a safe incomplete result', async () => {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, staleTime: Infinity },
-      mutations: { retry: false },
-    },
-  });
-  queryClient.setQueryData<TFile[]>([QueryKeys.files], []);
-  queryClient.setQueryData([QueryKeys.fileConfig], {});
-  queryClient.setQueryData([QueryKeys.tokenConfig], {});
-  queryClient.setQueryData([QueryKeys.customConfigSpeech], {});
-  queryClient.setQueryData([QueryKeys.toolFavorites], []);
-  queryClient.setQueryData([QueryKeys.toolAuth, 'web_search'], { authenticated: false });
-  queryClient.setQueryData([QueryKeys.skillStates], {});
-  queryClient.setQueryData(startupConfigKey(true), { modelSpecs: { list: [] } });
-  queryClient.setQueryData(startupConfigKey(false), { modelSpecs: { list: [] } });
-  queryClient.setQueryData([QueryKeys.name, EModelEndpoint.agents], { expiresAt: '' });
-  queryClient.setQueryData([QueryKeys.endpoints], { [EModelEndpoint.agents]: { order: 0 } });
-
-  render(
-    <I18nextProvider i18n={i18n}>
-      <JotaiProvider store={store}>
-        <QueryClientProvider client={queryClient}>
-          <RecoilRoot initializeState={() => getDefaultStore().set(isSubmittingFamily(0), false)}>
-            <Router>
-              <AuthContextProvider authConfig={{ loginRedirect: '', test: true }}>
-                <ToastContext.Provider value={{ showToast: mockShowToast }}>
-                  <DndProvider backend={HTML5Backend}>
-                    <Harness />
-                  </DndProvider>
-                </ToastContext.Provider>
-              </AuthContextProvider>
-            </Router>
-          </RecoilRoot>
-        </QueryClientProvider>
-      </JotaiProvider>
-    </I18nextProvider>,
-  );
+  renderHarness();
 
   await waitFor(() => expect(store.get(whatsappAgentShareAtom)).toBeNull());
   expect(store.get(whatsappAgentShareCompletionAtom)).toMatchObject({
@@ -244,4 +250,40 @@ test('stops after an Agent response error and shows a safe incomplete result', a
     'The Agent could not read the attachment. The conversation has been kept for you to review.',
   );
   expect(screen.queryByText(failureText)).not.toBeInTheDocument();
+});
+
+test('returns to FileX after the server accepts the prompt without waiting for the Agent reply', async () => {
+  store.set(whatsappAgentShareAtom, {
+    id: 'filex-share-1',
+    accountId,
+    chatId: 'filex',
+    returnTo: filexReturnTo,
+    targets: [
+      {
+        agentId: 'special-agent-a',
+        name: 'Finance Agent',
+        message: 'Read the linked FileX document.',
+      },
+    ],
+    index: 0,
+    phase: 'accepted',
+  });
+  store.set(isSubmittingFamily(0), true);
+  useChatActionsMock.mockReturnValue({
+    status: 'submitted',
+    error: undefined,
+  } as unknown as ReturnType<typeof useChatActions>);
+
+  renderHarness();
+
+  expect(
+    await screen.findByRole('heading', { name: 'Attachment shared' }),
+  ).toBeInTheDocument();
+  expect(store.get(whatsappAgentShareAtom)).toBeNull();
+  expect(store.get(whatsappAgentShareCompletionAtom)).toMatchObject({
+    chatId: 'filex',
+    delivered: [{ agentId: 'special-agent-a', name: 'Finance Agent' }],
+    pending: [],
+  });
+  expect(window.location.pathname + window.location.search).toBe(filexReturnTo);
 });

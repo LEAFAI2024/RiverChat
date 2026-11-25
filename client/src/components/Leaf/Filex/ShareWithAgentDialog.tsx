@@ -14,6 +14,7 @@ import { whatsappAgentShareAtom } from '~/data-provider/Leaf/whatsappAgentShare'
 import { useListAgentsQuery } from '~/data-provider/Agents/queries';
 import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import { useLeafContext } from '~/data-provider/Leaf/hooks';
+import { createFilexShareMessage } from './shareMessage';
 import { useAuthContext, useLocalize } from '~/hooks';
 
 export default function ShareWithAgentDialog({
@@ -64,16 +65,7 @@ export default function ShareWithAgentDialog({
     setSending(true);
     setError(undefined);
     const returnTo = `${window.location.pathname}${window.location.search}`;
-    const fileReferences = files
-      .map((file) => `- ${file.path} (name: ${file.name})`)
-      .join('\n');
-    const message = [
-      `The user shared ${files.length === 1 ? 'a file' : `${files.length} files`} from FileX.`,
-      `Project: ${projectName} (project ID ${files[0]?.projectId}).`,
-      'These are references to the originals; do not expect uploaded copies.',
-      fileReferences,
-      'Use the authorized FileX tools for this project to read the named file(s), then help with the user’s request.',
-    ].join('\n');
+    const message = createFilexShareMessage(files, projectName);
     const shareId = crypto.randomUUID();
     const targets = chosen.map(({ id, name }) => ({ agentId: id, name, message }));
     setShareQueue({

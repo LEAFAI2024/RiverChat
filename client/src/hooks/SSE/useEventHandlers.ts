@@ -67,6 +67,10 @@ import {
   pendingQuotesByConvoId,
   pendingReasoningOverrideFamily,
 } from '~/components/Chat/Input/Composer/state';
+import {
+  acknowledgeFilexAgentShare,
+  whatsappAgentShareAtom,
+} from '~/data-provider/Leaf/whatsappAgentShare';
 import useFocusRegeneratedResponse from '~/hooks/Chat/useFocusRegeneratedResponse';
 import { isNativeLeafComposer } from '~/data-provider/Leaf/native-composer';
 import { getFailedCodeDecisionRequest } from '~/hooks/Agents/codeDecision';
@@ -730,6 +734,9 @@ export default function useEventHandlers({
   const createdHandler = useCallback(
     (data: ChatCreatedFrame, submission: EventSubmission) => {
       const { messages, userMessage, isRegenerate = false, isTemporary = false } = submission;
+      reasoningStore.set(whatsappAgentShareAtom, (queue) =>
+        acknowledgeFilexAgentShare(queue, submission.conversation?.agent_id),
+      );
       /**
        * The spread carries `manualSkills` through from
        * `submission.initialResponse`: `useChatFunctions` seeds the field
@@ -820,6 +827,7 @@ export default function useEventHandlers({
       isAddedRequest,
       announcePolite,
       setConversation,
+      reasoningStore,
       applyAgentTemplate,
       focusRegeneratedResponse,
     ],

@@ -47,6 +47,25 @@ export interface FilexOpenTarget {
   directory: boolean;
 }
 
+/** Build the same authenticated, project-scoped open route used by FileX tool results. */
+export function filexOpenUrl(
+  groupId: string,
+  resourceId: string,
+  path: string,
+  name: string,
+  directory = false,
+): string {
+  const query = new URLSearchParams({ projectId: groupId, resourceId, path, fileName: name });
+  if (directory) query.set('kind', 'folder');
+  return `/files/open?${query}`;
+}
+
+/** Markdown link formatter shared by assistant tool results and FileX-to-Agent prompts. */
+export function filexMarkdownLink(name: string, openUrl: string): string {
+  const escapedName = name.replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]');
+  return `[${escapedName}](<${openUrl}>)`;
+}
+
 function hasControlCharacters(value: string): boolean {
   for (const character of value) {
     const code = character.charCodeAt(0);

@@ -13,8 +13,8 @@ import {
   readFilexBytes,
 } from '../filex';
 import { hasControlCharacters, isSafeFilexPath } from './path';
+import { filexMarkdownLink, filexOpenUrl } from './links';
 import { FoundationError } from '../foundation/types';
-import { filexOpenUrl } from './links';
 
 const path = z.string().refine(isSafeFilexPath, 'A relative path inside the assigned folder');
 const scope = { groupId: z.string().regex(/^[1-9]\d{0,15}$/) };
@@ -72,11 +72,6 @@ export interface FilexDocument {
 }
 /** A host document parser returns extracted text; it must not execute document instructions. */
 export type FilexDocumentParser = (document: FilexDocument) => Promise<string>;
-
-function filexMarkdownLink(name: string, openUrl: string): string {
-  const escapedName = name.replace(/\\/g, '\\\\').replace(/\[/g, '\\[').replace(/\]/g, '\\]');
-  return `[${escapedName}](<${openUrl}>)`;
-}
 
 const searchSchema = z.object({
   results: z.array(

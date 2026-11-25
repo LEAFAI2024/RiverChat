@@ -26,8 +26,22 @@ export type WhatsAppAgentShareQueue = {
   origin?: 'whatsapp' | 'email';
   targets: WhatsAppAgentShareTarget[];
   index: number;
-  phase: 'ready' | 'starting' | 'running' | 'opening' | 'error';
+  phase: 'ready' | 'starting' | 'accepted' | 'running' | 'opening' | 'error';
 };
+
+export function acknowledgeFilexAgentShare(
+  queue: WhatsAppAgentShareQueue | null,
+  agentId: string | undefined,
+): WhatsAppAgentShareQueue | null {
+  if (
+    queue?.chatId !== 'filex' ||
+    queue.phase !== 'starting' ||
+    queue.targets[queue.index]?.agentId !== agentId
+  ) {
+    return queue;
+  }
+  return { ...queue, phase: 'accepted' };
+}
 
 /** In-memory handoff from WhatsApp to the standard Agent composer. */
 export const whatsappAgentShareAtom = atom<WhatsAppAgentShareQueue | null>(null);
