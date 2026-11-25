@@ -27,28 +27,10 @@ export function classifyUsageWorkload(
   if (module === 'multi_tool') return 'conversation';
   if (module === 'unclassified') return 'unclassified';
   if (module === 'agent' && action === 'subagent') return 'background_ai';
-  if (
-    ['conversation', 'chat', 'chat.assistant', 'assistant', 'agent', 'agent.general'].includes(
-      module,
-    )
-  ) {
-    return 'conversation';
-  }
-  if (module === 'browser' || module.startsWith('browser.')) return 'browser';
-  if (
-    ['file', 'files', 'filex', 'rag', 'embedding'].includes(module) ||
-    module.startsWith('file.') ||
-    module.startsWith('filex.') ||
-    module.startsWith('files.')
-  ) {
-    return 'files';
-  }
-  if (['tasks', 'tasks_work', 'work_orders'].includes(module)) return 'tasks';
-  if (module === 'whatsapp' || module.startsWith('whatsapp.')) return 'whatsapp';
-  if (module === 'email' || module.startsWith('email.')) return 'email';
-  if (module === 'voice' || module.startsWith('voice.')) return 'voice';
-  if (['image_vision', 'chat.vision'].includes(module)) return 'image_vision';
-  if (['web_search', 'web.search', 'online_research'].includes(module)) return 'web_search';
-  if (['background_ai', 'scheduled_ai', 'scheduled_job'].includes(module)) return 'background_ai';
+  if (['agent', 'chat', 'agent.general'].includes(module)) return 'conversation';
+  if (module === 'browser') return 'browser';
+  if (module === 'filex') return 'files';
+  if (module === 'whatsapp') return 'whatsapp';
+  if (module === 'email') return 'email';
   return 'unclassified';
 }

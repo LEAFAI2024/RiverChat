@@ -316,7 +316,7 @@ describe('AdminUsage', () => {
 
     render(<AdminUsage />);
 
-    expect(screen.getByRole('tab', { name: 'com_ui_usage_title' })).toHaveAttribute(
+    expect(screen.getByRole('tab', { name: 'com_ui_usage_workloads_tab' })).toHaveAttribute(
       'aria-selected',
       'true',
     );
@@ -370,6 +370,7 @@ describe('AdminUsage', () => {
     mockResult({ data: createSnapshot() });
 
     render(<AdminUsage />);
+    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_usage_title' }));
 
     expect(screen.getByRole('region', { name: 'com_ui_usage_modules_table' })).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'com_ui_usage_actions_table' })).toBeInTheDocument();
@@ -402,6 +403,7 @@ describe('AdminUsage', () => {
     snapshot.breakdowns.sourceBreakdowns[0].partialEstimatedCostUsd = 0.03;
     mockResult({ data: snapshot });
     render(<AdminUsage />);
+    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_usage_title' }));
     const table = screen.getByRole('region', { name: 'com_ui_usage_source_costs_table' });
     const row = within(table).getByRole('row', { name: /agent.general agent.respond/ });
     expect(within(row).getByText('com_ui_usage_unknown')).toBeInTheDocument();
@@ -419,6 +421,7 @@ describe('AdminUsage', () => {
     });
     mockResult({ data: snapshot });
     render(<AdminUsage />);
+    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_usage_title' }));
     const chart = screen.getByRole('region', { name: 'com_ui_usage_source_chart_title' });
     expect(within(chart).getByText('agent.general · agent.respond')).toBeInTheDocument();
     expect(within(chart).queryByText('com_ui_usage_no_recorded_usage')).not.toBeInTheDocument();
@@ -429,17 +432,50 @@ describe('AdminUsage', () => {
     mockResult({ data: createSnapshot() });
     render(<AdminUsage />);
     const overview = screen.getByRole('tab', { name: 'com_ui_usage_title' });
+    const workloads = screen.getByRole('tab', { name: 'com_ui_usage_workloads_tab' });
     const browser = screen.getByRole('tab', { name: 'com_ui_browser_payload_title' });
-    overview.focus();
-    fireEvent.keyDown(overview, { key: 'ArrowLeft' });
+    expect(workloads).toHaveAttribute('aria-selected', 'true');
+    workloads.focus();
+    fireEvent.keyDown(workloads, { key: 'ArrowLeft' });
+    expect(overview).toHaveFocus();
+    fireEvent.keyDown(overview, { key: 'ArrowRight' });
+    expect(workloads).toHaveFocus();
+    fireEvent.keyDown(workloads, { key: 'End' });
     expect(browser).toHaveFocus();
     expect(browser).toHaveAttribute('aria-selected', 'true');
-    fireEvent.keyDown(browser, { key: 'ArrowRight' });
-    expect(overview).toHaveFocus();
-    fireEvent.keyDown(overview, { key: 'End' });
-    expect(browser).toHaveFocus();
     fireEvent.keyDown(browser, { key: 'Home' });
     expect(overview).toHaveFocus();
+  });
+
+  it('shows the ten agreed work types without guessing unrecorded sources', () => {
+    const snapshot = createSnapshot();
+    snapshot.breakdowns.sourceBreakdowns.push({
+      ...snapshot.breakdowns.sourceBreakdowns[0],
+      moduleCode: 'tasks',
+      actionCode: 'work_order',
+      estimatedCostUsd: 0.025,
+      partialEstimatedCostUsd: 0.025,
+      transactionRows: 1,
+      modelCalls: 1,
+    });
+    mockResult({ data: snapshot });
+    render(<AdminUsage />);
+
+    expect(screen.getByRole('tab', { name: 'com_ui_usage_workloads_tab' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    const table = screen.getByRole('region', { name: 'com_ui_usage_workloads_table' });
+    expect(within(table).getAllByRole('row')).toHaveLength(11);
+    const conversationRow = within(table).getByRole('row', {
+      name: /com_ui_usage_workload_conversation/,
+    });
+    expect(within(conversationRow).getAllByText(/0\.015/)).toHaveLength(2);
+    expect(
+      within(table).getByRole('row', { name: /com_ui_usage_workload_tasks/ }),
+    ).toHaveTextContent('com_ui_usage_no_recorded_usage');
+    expect(screen.getByText('com_ui_usage_workloads_pending_note')).toBeInTheDocument();
+    expect(screen.getByText(/com_ui_usage_workload_unclassified/)).toBeInTheDocument();
   });
 
   it('shows project names and leaves unknown daily cost dates as chart gaps', () => {
@@ -476,6 +512,7 @@ describe('AdminUsage', () => {
     });
 
     render(<AdminUsage />);
+    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_usage_title' }));
 
     expect(screen.getByRole('option', { name: 'Hillcrest (project-group-1)' })).toBeInTheDocument();
     expect(screen.getByRole('row', { name: /Hillcrest project-group-1/ })).toBeInTheDocument();
@@ -532,6 +569,7 @@ describe('AdminUsage', () => {
     mockResult({ data: snapshot });
 
     render(<AdminUsage />);
+    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_usage_title' }));
 
     const viewButtons = screen.getAllByRole('button', { name: 'com_ui_usage_view_calls' });
     fireEvent.click(viewButtons[viewButtons.length - 1]);
