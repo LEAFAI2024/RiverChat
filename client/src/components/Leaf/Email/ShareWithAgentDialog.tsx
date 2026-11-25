@@ -15,6 +15,7 @@ import {
   getPrivateEmailSourceDetail,
   getPrivateEmailSourceAttachment,
   issuePrivateEmailSearchReference,
+  privateEmailSourcePreviewUrl,
 } from 'librechat-data-provider';
 import { useUploadFileMutation } from '~/data-provider/Files/mutations';
 import { useLeafContext } from '~/data-provider/Leaf/hooks';
@@ -50,7 +51,9 @@ export default function ShareWithAgentDialog({
 }) {
   const localize = useLocalize();
   const context = useLeafContext(accountId);
-  const agents = useListAgentsQuery({ requiredPermission: PermissionBits.VIEW });
+  const agents = useListAgentsQuery({
+    requiredPermission: PermissionBits.VIEW,
+  });
   const upload = useUploadFileMutation();
   const openSpecialAgent = useSpecialAgent();
   const queryClient = useQueryClient();
@@ -69,7 +72,10 @@ export default function ShareWithAgentDialog({
   );
   const agentChoices = [
     ...(masterAgentId ? [{ id: masterAgentId, name: 'Master Agent' }] : []),
-    ...specialAgents.map((agent) => ({ id: agent.id, name: agent.name?.trim() || agent.id })),
+    ...specialAgents.map((agent) => ({
+      id: agent.id,
+      name: agent.name?.trim() || agent.id,
+    })),
   ];
 
   useEffect(() => {
@@ -144,34 +150,56 @@ export default function ShareWithAgentDialog({
         }),
       );
       const fileText = contents
-        .map(({ data: email }) =>
-          [
-            `Subject: ${email.message.subject || '(no subject)'}`,
-            `From: ${email.message.from}`,
-            `To: ${email.message.to}`,
-            `Date: ${email.message.date}`,
-            `Body truncated: ${email.bodyTruncated ? 'yes' : 'no'}`,
-            '',
-            email.body,
-          ].join('\n'),
-        )
+        .map(({ uid, data: email }) => {
+          const sourceUrl = privateEmailSourcePreviewUrl({
+            mailboxId,
+            mailboxRevision,
+            folder: source.folder,
+            uid,
+            uidValidity: source.uidValidity,
+          });
+          return [
+            `Original email: ${new URL(sourceUrl, window.location.origin).href}`,
+            [
+              `Subject: ${email.message.subject || '(no subject)'}`,
+              `From: ${email.message.from}`,
+              `To: ${email.message.to}`,
+              `Date: ${email.message.date}`,
+              `Body truncated: ${email.bodyTruncated ? 'yes' : 'no'}`,
+              '',
+              email.body,
+            ].join('\n'),
+          ].join('\n');
+        })
         .join('\n\n--- Shared email ---\n\n');
       if (new TextEncoder().encode(fileText).byteLength > 120_000) {
         throw new Error('EMAIL_SHARE_TOO_LARGE');
       }
-      const emailSummaries = contents.map(({ data: email }, index) => {
+      const emailSummaries = contents.map(({ uid, data: email }, index) => {
         const subject = email.message.subject?.trim() || '(no subject)';
         const summary = email.body.replace(/\s+/g, ' ').trim().slice(0, 180);
+        const sourceUrl = privateEmailSourcePreviewUrl({
+          mailboxId,
+          mailboxRevision,
+          folder: source.folder,
+          uid,
+          uidValidity: source.uidValidity,
+        });
         return [
           `${index + 1}. ${subject}`,
           `From: ${email.message.from}`,
           `Summary: ${summary}${summary.length === 180 ? '…' : ''}`,
+          `Original email: ${new URL(sourceUrl, window.location.origin).href}`,
         ].join('\n');
       });
       const hasTruncatedBody = contents.some(({ data: email }) => email.bodyTruncated);
       const selectedAttachmentEntries = contents.flatMap((email) =>
         email.data.attachments
-          .filter((attachment) => attachment.partId && selectedAttachments.includes(`${email.uid}:${attachment.partId}`))
+          .filter(
+            (attachment) =>
+              attachment.partId &&
+              selectedAttachments.includes(`${email.uid}:${attachment.partId}`),
+          )
           .map((attachment) => ({ ...email, attachment })),
       );
       let selectedAttachmentBytes = 0;
@@ -183,10 +211,7 @@ export default function ShareWithAgentDialog({
             mailboxId,
           );
           assertCurrent();
-          if (
-            entry.attachment.size !== null &&
-            response.size !== entry.attachment.size
-          ) {
+          if (entry.attachment.size !== null && response.size !== entry.attachment.size) {
             throw new Error('EMAIL_SOURCE_CHANGED');
           }
           selectedAttachmentBytes += response.size;
@@ -197,7 +222,9 @@ export default function ShareWithAgentDialog({
           const safeName = response.filename
             .replace(/[\\/\u0000-\u001f\u007f]/g, '_')
             .slice(0, 180);
-          return new File([bytes], safeName || 'email-attachment', { type: response.mimeType });
+          return new File([bytes], safeName || 'email-attachment', {
+            type: response.mimeType,
+          });
         }),
       );
       const includedAttachmentsText = downloadedAttachments.length
@@ -271,13 +298,13 @@ export default function ShareWithAgentDialog({
       <DialogContent showCloseButton={false} className="max-h-[85vh] max-w-lg overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{localize('com_ui_email_share_title')}</DialogTitle>
-          <DialogDescription>
-            {localize('com_ui_email_share_description')}
-          </DialogDescription>
+          <DialogDescription>{localize('com_ui_email_share_description')}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 px-6 pb-4">
           <p className="text-text-secondary text-sm">
-            {localize('com_ui_email_share_selected_count', { count: source.uids.length })}
+            {localize('com_ui_email_share_selected_count', {
+              count: source.uids.length,
+            })}
           </p>
           {(context.isLoading || agents.isLoading) && (
             <p role="status">{localize('com_ui_email_share_loading_agents')}</p>
@@ -292,53 +319,58 @@ export default function ShareWithAgentDialog({
               {localize('com_ui_email_share_loading_content')}
             </p>
           )}
-          {!sourceLoading && emailContents.map(({ uid, data }) => (
-            <section key={uid} className="space-y-2 rounded-md border p-3">
-              <p className="font-medium break-words">
-                {data.message.subject || localize('com_ui_email_no_subject')}
-              </p>
-              {data.attachments.length > 0 && (
-                <div className="space-y-2">
-                  <p className="text-text-secondary text-sm">
-                    {localize('com_ui_email_share_attachments')}
-                  </p>
-                  {data.attachments.map((attachment, attachmentIndex) => {
-                    const key = `${uid}:${attachment.partId ?? attachmentIndex}`;
-                    const checked = selectedAttachments.includes(key);
-                    const tooLarge = attachment.size !== null && attachment.size > 512_000;
-                    const available = !!attachment.partId && !tooLarge;
-                    return (
-                      <label
-                        key={key}
-                        className={`flex items-center gap-2 text-sm ${available ? 'cursor-pointer' : 'text-text-secondary'}`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          disabled={!available || sending}
-                          onChange={() =>
-                            setSelectedAttachments((current) =>
-                              checked ? current.filter((item) => item !== key) : [...current, key],
-                            )
-                          }
-                        />
-                        <span className="min-w-0 flex-1 break-words">{attachment.filename}</span>
-                        {attachment.size !== null && (
-                          <span className="shrink-0">{Math.ceil(attachment.size / 1024)} KB</span>
-                        )}
-                        {tooLarge && <span>{localize('com_ui_email_share_attachment_limit')}</span>}
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-              {data.attachmentsTruncated && (
-                <p role="status" className="text-text-secondary text-xs">
-                  {localize('com_ui_email_share_attachments_truncated')}
+          {!sourceLoading &&
+            emailContents.map(({ uid, data }) => (
+              <section key={uid} className="space-y-2 rounded-md border p-3">
+                <p className="font-medium break-words">
+                  {data.message.subject || localize('com_ui_email_no_subject')}
                 </p>
-              )}
-            </section>
-          ))}
+                {data.attachments.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-text-secondary text-sm">
+                      {localize('com_ui_email_share_attachments')}
+                    </p>
+                    {data.attachments.map((attachment, attachmentIndex) => {
+                      const key = `${uid}:${attachment.partId ?? attachmentIndex}`;
+                      const checked = selectedAttachments.includes(key);
+                      const tooLarge = attachment.size !== null && attachment.size > 512_000;
+                      const available = !!attachment.partId && !tooLarge;
+                      return (
+                        <label
+                          key={key}
+                          className={`flex items-center gap-2 text-sm ${available ? 'cursor-pointer' : 'text-text-secondary'}`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={!available || sending}
+                            onChange={() =>
+                              setSelectedAttachments((current) =>
+                                checked
+                                  ? current.filter((item) => item !== key)
+                                  : [...current, key],
+                              )
+                            }
+                          />
+                          <span className="min-w-0 flex-1 break-words">{attachment.filename}</span>
+                          {attachment.size !== null && (
+                            <span className="shrink-0">{Math.ceil(attachment.size / 1024)} KB</span>
+                          )}
+                          {tooLarge && (
+                            <span>{localize('com_ui_email_share_attachment_limit')}</span>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+                {data.attachmentsTruncated && (
+                  <p role="status" className="text-text-secondary text-xs">
+                    {localize('com_ui_email_share_attachments_truncated')}
+                  </p>
+                )}
+              </section>
+            ))}
           {agentChoices.map((agent) => (
             <label
               key={agent.id}

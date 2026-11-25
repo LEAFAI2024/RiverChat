@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@librechat/client';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { privateEmailSentPreviewSchema } from 'librechat-data-provider';
+import {
+  privateEmailSentPreviewSchema,
+  readPrivateEmailSourcePreview,
+} from 'librechat-data-provider';
 import type { PrivateEmailSentPreview } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import {
@@ -139,10 +142,16 @@ export default function EmailWorkspace() {
   const mailboxes = usePrivateEmailMailboxes(userId, isAuthenticated && user?.provider === 'leaf');
   const signInTicket = usePrivateEmailSignInTicket();
   const signInWithTicket = signInTicket.mutateAsync;
-  const sourceRequested = location.state?.roundcubeSource !== undefined;
+  const hashSource = useMemo(() => readPrivateEmailSourcePreview(location.hash), [location.hash]);
+  const stateSourceRequested = location.state?.roundcubeSource !== undefined;
+  const hashSourceRequested = location.hash.startsWith('#source=');
+  const sourceRequested = stateSourceRequested || hashSourceRequested;
   const source = useMemo(
-    () => privateEmailSentPreviewSchema.safeParse(location.state?.roundcubeSource).data,
-    [location.state],
+    () =>
+      stateSourceRequested
+        ? privateEmailSentPreviewSchema.safeParse(location.state?.roundcubeSource).data
+        : hashSource,
+    [hashSource, location.state, stateSourceRequested],
   );
   const mailbox = source
     ? mailboxes.data?.mailboxes.find(
@@ -175,7 +184,9 @@ export default function EmailWorkspace() {
     roundcubeAttempt,
     source,
   ]);
-  const [frameState, setFrameState] = useState<RoundcubeFrameState>({ status: 'loading' });
+  const [frameState, setFrameState] = useState<RoundcubeFrameState>({
+    status: 'loading',
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shareSelection, setShareSelection] = useState<EmailShareSelection>();
   useEffect(() => {

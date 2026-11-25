@@ -4,6 +4,8 @@ import {
   isPrivateEmailOpenAISelection,
   formatPrivateEmailSentResult,
   parsePrivateEmailSentResult,
+  privateEmailSourcePreviewUrl,
+  readPrivateEmailSourcePreview,
   privateEmailSentPreviewUrl,
   readPrivateEmailSentPreview,
 } from './private-email';
@@ -11,7 +13,10 @@ import { EModelEndpoint } from './schemas';
 import { Time } from './config';
 import request from './request';
 
-jest.mock('./request', () => ({ __esModule: true, default: { post: jest.fn() } }));
+jest.mock('./request', () => ({
+  __esModule: true,
+  default: { post: jest.fn() },
+}));
 
 const value = {
   data: {
@@ -31,7 +36,10 @@ const value = {
     attachments: [],
     attachmentsTruncated: false,
   },
-  source: { sourceId: 'email:v1:signed', sourceRevision: 'email-rev:v1:signed' },
+  source: {
+    sourceId: 'email:v1:signed',
+    sourceRevision: 'email-rev:v1:signed',
+  },
 };
 
 it('uses the shared endpoint and passes cancellation with only the signed reference', async () => {
@@ -76,7 +84,11 @@ it('accepts only the enforced LEAF OpenAI spec and matching selection', () => {
     preset: { endpoint: 'openAI', model: 'model' },
   };
   const config = { enforce: true, list: [spec] };
-  const selected = { endpoint: EModelEndpoint.openAI, spec: 'leaf-assistant', model: 'model' };
+  const selected = {
+    endpoint: EModelEndpoint.openAI,
+    spec: 'leaf-assistant',
+    model: 'model',
+  };
   expect(isPrivateEmailOpenAISelection('leaf', config, selected)).toBe(true);
   expect(isPrivateEmailOpenAISelection('local', config, selected)).toBe(false);
   expect(isPrivateEmailOpenAISelection('leaf', { ...config, enforce: false }, selected)).toBe(
@@ -85,17 +97,31 @@ it('accepts only the enforced LEAF OpenAI spec and matching selection', () => {
   expect(isPrivateEmailOpenAISelection('leaf', { ...config, list: [spec, spec] }, selected)).toBe(
     false,
   );
-  expect(isPrivateEmailOpenAISelection('leaf', config, { ...selected, model: 'other' })).toBe(
-    false,
-  );
-  expect(isPrivateEmailOpenAISelection('leaf', config, { ...selected, spec: 'other' })).toBe(false);
   expect(
-    isPrivateEmailOpenAISelection('leaf', config, { ...selected, endpoint: EModelEndpoint.agents }),
+    isPrivateEmailOpenAISelection('leaf', config, {
+      ...selected,
+      model: 'other',
+    }),
+  ).toBe(false);
+  expect(
+    isPrivateEmailOpenAISelection('leaf', config, {
+      ...selected,
+      spec: 'other',
+    }),
+  ).toBe(false);
+  expect(
+    isPrivateEmailOpenAISelection('leaf', config, {
+      ...selected,
+      endpoint: EModelEndpoint.agents,
+    }),
   ).toBe(false);
   expect(
     isPrivateEmailOpenAISelection(
       'leaf',
-      { ...config, list: [{ ...spec, preset: { ...spec.preset, agent_id: 'selected-agent' } }] },
+      {
+        ...config,
+        list: [{ ...spec, preset: { ...spec.preset, agent_id: 'selected-agent' } }],
+      },
       selected,
     ),
   ).toBe(false);
@@ -125,6 +151,21 @@ it('round-trips only an accepted, valid Sent result to a same-app preview URL', 
   expect(readPrivateEmailSentPreview(url.hash.replace('42', '4294967296'))).toBeUndefined();
 });
 
+it('round-trips a validated source email link', () => {
+  const source = {
+    folder: 'INBOX',
+    uid: '42',
+    uidValidity: '12',
+    mailboxId: 'a'.repeat(24),
+    mailboxRevision: 2,
+  };
+  const url = new URL(privateEmailSourcePreviewUrl(source), 'https://app.example.test');
+  expect(url.pathname).toBe('/email');
+  expect(readPrivateEmailSourcePreview(url.hash)).toEqual(source);
+  expect(readPrivateEmailSourcePreview('#source=%')).toBeUndefined();
+  expect(readPrivateEmailSourcePreview(url.hash.replace('42', '4294967296'))).toBeUndefined();
+});
+
 it('prepares only an edit bound to the exact source revision', async () => {
   const input = {
     draft: {
@@ -137,9 +178,17 @@ it('prepares only an edit bound to the exact source revision', async () => {
       uidValidity: 2,
     },
     revision: 'b'.repeat(64),
-    edit: { to: ['person@example.test'], cc: [], subject: 'Subject', text: 'Body' },
+    edit: {
+      to: ['person@example.test'],
+      cc: [],
+      subject: 'Subject',
+      text: 'Body',
+    },
   };
-  const response = { sourceRevision: input.revision, editedRevision: 'c'.repeat(64) };
+  const response = {
+    sourceRevision: input.revision,
+    editedRevision: 'c'.repeat(64),
+  };
   jest.mocked(request.post).mockResolvedValueOnce(response);
   await expect(reviewPrivateEmailDraft(input)).resolves.toEqual(response);
   expect(request.post).toHaveBeenLastCalledWith(

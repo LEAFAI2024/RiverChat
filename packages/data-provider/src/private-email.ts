@@ -16,7 +16,9 @@ import request from './request';
 
 export const privateEmailReviewModeSchema = z.enum(['risk_policy', 'manual_review']);
 export type PrivateEmailReviewMode = z.infer<typeof privateEmailReviewModeSchema>;
-const reviewModeResponseSchema = z.strictObject({ mode: privateEmailReviewModeSchema });
+const reviewModeResponseSchema = z.strictObject({
+  mode: privateEmailReviewModeSchema,
+});
 
 export async function getPrivateEmailReviewMode(mailboxId: string) {
   return reviewModeResponseSchema.parse(await request.get(leafPrivateEmailReviewMode(mailboxId)));
@@ -53,7 +55,11 @@ export function isPrivateEmailOpenAISelection(
   );
 }
 
-export type PrivateEmailSentReference = { folder: string; uid: string; uidValidity: string };
+export type PrivateEmailSentReference = {
+  folder: string;
+  uid: string;
+  uidValidity: string;
+};
 
 const sentImapId = z
   .string()
@@ -86,6 +92,7 @@ export const privateEmailSentPreviewSchema: z.ZodType<PrivateEmailSentPreview> =
 
 const sentMarker = 'EMAIL_SENT_REFERENCE ';
 const sentFragment = '#sent=';
+const sourceFragment = '#source=';
 
 export type PrivateEmailDraftPreview = {
   folder: string;
@@ -127,7 +134,10 @@ export type PrivateEmailDraftEdit = {
   text: string;
 };
 
-export type PrivateEmailDraftReview = { sourceRevision: string; editedRevision: string };
+export type PrivateEmailDraftReview = {
+  sourceRevision: string;
+  editedRevision: string;
+};
 
 export async function reviewPrivateEmailDraft(input: {
   draft: PrivateEmailDraftPreview;
@@ -165,7 +175,9 @@ export async function sendManualEmailDraft(ticket: string): Promise<{
   status: 'accepted';
   sent?: PrivateEmailSentPreview;
 }> {
-  const response: unknown = await request.post(leafPrivateEmailManualSend(), { ticket });
+  const response: unknown = await request.post(leafPrivateEmailManualSend(), {
+    ticket,
+  });
   return z
     .strictObject({
       status: z.literal('accepted'),
@@ -219,6 +231,24 @@ export function parsePrivateEmailSentResult(output: string): PrivateEmailSentPre
 
 export function privateEmailSentPreviewUrl(preview: PrivateEmailSentPreview): string {
   return '/email' + sentFragment + encodeURIComponent(JSON.stringify(preview));
+}
+
+/** Build a direct RiverChat link that reopens the exact authorized source email in Roundcube. */
+export function privateEmailSourcePreviewUrl(preview: PrivateEmailSentPreview): string {
+  return (
+    '/email' +
+    sourceFragment +
+    encodeURIComponent(JSON.stringify(privateEmailSentPreviewSchema.parse(preview)))
+  );
+}
+
+export function readPrivateEmailSourcePreview(hash: string): PrivateEmailSentPreview | undefined {
+  if (!hash.startsWith(sourceFragment) || hash.length > 4096) return;
+  try {
+    return parseSentPreview(decodeURIComponent(hash.slice(sourceFragment.length)));
+  } catch {
+    return undefined;
+  }
 }
 
 export function readPrivateEmailSentPreview(hash: string): PrivateEmailSentPreview | undefined {
@@ -288,7 +318,10 @@ export const privateEmailSourceDetailResponseSchema: z.ZodType<PrivateEmailSourc
       ),
       attachmentsTruncated: z.boolean(),
     }),
-    source: z.strictObject({ sourceId: z.string(), sourceRevision: z.string() }),
+    source: z.strictObject({
+      sourceId: z.string(),
+      sourceRevision: z.string(),
+    }),
   });
 
 /** Uses an authenticated, signed reference; callers must render the returned body as text. */
@@ -338,7 +371,9 @@ export type PrivateEmailMailboxSummary = {
   revision: number;
 };
 
-export type PrivateEmailMailboxListResponse = { mailboxes: PrivateEmailMailboxSummary[] };
+export type PrivateEmailMailboxListResponse = {
+  mailboxes: PrivateEmailMailboxSummary[];
+};
 export type PrivateEmailStatusResponse = { configured: boolean };
 export type PrivateEmailConnectRequest = {
   emailAddress: string;
@@ -347,4 +382,7 @@ export type PrivateEmailConnectRequest = {
 };
 export type PrivateEmailConnectResponse = { id: string };
 export type PrivateEmailSignInTicketRequest = { mailboxId: string };
-export type PrivateEmailSignInTicketResponse = { ticket: string; expiresInSeconds: 60 };
+export type PrivateEmailSignInTicketResponse = {
+  ticket: string;
+  expiresInSeconds: 60;
+};

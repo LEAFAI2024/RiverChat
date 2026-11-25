@@ -1,4 +1,4 @@
-import { privateEmailSentPreviewUrl } from 'librechat-data-provider';
+import { privateEmailSentPreviewUrl, privateEmailSourcePreviewUrl } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import EmailWorkspace from './Workspace';
@@ -10,7 +10,9 @@ let mockLocationHash = '';
 let mockSessionCurrent = true;
 let mockLocationState: unknown = null;
 let mockMailboxesQuery: {
-  data?: { mailboxes: Array<{ id: string; emailAddress: string; revision?: number }> };
+  data?: {
+    mailboxes: Array<{ id: string; emailAddress: string; revision?: number }>;
+  };
   isLoading: boolean;
   isError: boolean;
   error?: unknown;
@@ -27,6 +29,13 @@ let mockStartupQuery: {
 const mockNavigate = jest.fn();
 const mockSignInTicket = jest.fn();
 const mockGetDraftPreview = jest.fn();
+jest.mock('@librechat/client', () => {
+  const React = jest.requireActual<typeof import('react')>('react');
+  return {
+    Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
+      React.createElement('button', props, children),
+  };
+});
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   getPrivateEmailDraftPreview: (...args: unknown[]) => mockGetDraftPreview(...args),
@@ -38,6 +47,9 @@ const mockSubmittedForms: Array<{
   method: string;
   target: string;
   ticket: FormDataEntryValue | null;
+  sourceFolder?: FormDataEntryValue | null;
+  sourceUid?: FormDataEntryValue | null;
+  sourceValidity?: FormDataEntryValue | null;
 }> = [];
 const mockLocalize = (key: string) => key;
 jest.mock('react-router-dom', () => ({
@@ -65,7 +77,14 @@ jest.mock('~/components/Chat/Input/Composer/EmailPreview', () => ({
   }) => <p>{[mailboxId, uid, uidValidity].join('/')}</p>,
 }));
 
-jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => mockStartupQuery }));
+jest.mock('./ShareWithAgentDialog', () => ({
+  __esModule: true,
+  default: () => null,
+}));
+
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => mockStartupQuery,
+}));
 
 jest.mock('~/components/Nav/Settings/Dialog', () => ({
   __esModule: true,
@@ -137,12 +156,19 @@ function stubFrameForm() {
       method: this.method,
       target: this.target,
       ticket: new FormData(this).get('ticket'),
+      ...(new FormData(this).has('source_folder')
+        ? {
+            sourceFolder: new FormData(this).get('source_folder'),
+            sourceUid: new FormData(this).get('source_uid'),
+            sourceValidity: new FormData(this).get('source_validity'),
+          }
+        : {}),
     });
   });
 }
 
-function renderConnectedMailbox() {
-  mockMailboxesQuery.data = { mailboxes };
+function renderConnectedMailbox(connectedMailboxes = mailboxes) {
+  mockMailboxesQuery.data = { mailboxes: connectedMailboxes };
   const view = render(<EmailWorkspace />);
   const submit = stubFrameForm();
   return { view, submit };
@@ -259,6 +285,31 @@ it('posts the one-time ticket from a frame with its own origin policy, leaving t
   ]);
 });
 
+it('opens a source-email deep link only in the exact active mailbox revision', async () => {
+  const mailboxId = 'a'.repeat(24);
+  mockLocationHash = new URL(
+    privateEmailSourcePreviewUrl({
+      mailboxId,
+      mailboxRevision: 2,
+      folder: 'INBOX/Projects',
+      uid: '42',
+      uidValidity: '12',
+    }),
+    'https://app.example.test',
+  ).hash;
+  const { submit } = renderConnectedMailbox([
+    { id: mailboxId, emailAddress: 'owner@example.test', revision: 2 },
+  ]);
+
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(mockSignInTicket).toHaveBeenCalledWith({ mailboxId });
+  expect(mockSubmittedForms[0]).toMatchObject({
+    sourceFolder: 'INBOX/Projects',
+    sourceUid: '42',
+    sourceValidity: '12',
+  });
+});
+
 it('starts a fresh frame and requests a new ticket on retry', async () => {
   mockSignInTicket.mockRejectedValueOnce(new Error('Ticket request failed'));
   const { submit } = renderConnectedMailbox();
@@ -277,7 +328,11 @@ it('starts a fresh frame and requests a new ticket on retry', async () => {
 it('hides Roundcube and gives a safe error instead of exposing its login form', async () => {
   renderConnectedMailbox();
 
-  await announceRoundcube({ type: 'riverchat:roundcube:ready', task: 'login', username: null });
+  await announceRoundcube({
+    type: 'riverchat:roundcube:ready',
+    task: 'login',
+    username: null,
+  });
 
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_roundcube_session_missing');
   expect(screen.getByTitle('com_ui_email_title')).toHaveClass('invisible');
@@ -321,7 +376,11 @@ it('covers an established Roundcube frame again when it navigates for a new sess
   fireEvent.load(frame);
   expect(frame).toHaveClass('invisible');
 
-  await announceRoundcube({ type: 'riverchat:roundcube:ready', task: 'login', username: null });
+  await announceRoundcube({
+    type: 'riverchat:roundcube:ready',
+    task: 'login',
+    username: null,
+  });
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_roundcube_session_missing');
   expect(frame).toHaveClass('invisible');
 });
@@ -331,7 +390,10 @@ it.each(['addressbook', 'settings'])(
   async (task) => {
     renderConnectedMailbox();
     const frame = getFrame();
-    const ready = { type: 'riverchat:roundcube:ready', username: 'owner@example.test' };
+    const ready = {
+      type: 'riverchat:roundcube:ready',
+      username: 'owner@example.test',
+    };
     await announceRoundcube({ ...ready, task: 'mail' });
 
     fireEvent.load(frame);
@@ -431,7 +493,13 @@ it('returns to the originating chat and rejects external return paths', () => {
 
 it('opens a Sent link only for the current session and exact active mailbox revision', () => {
   const mailboxId = 'a'.repeat(24);
-  const preview = { mailboxId, mailboxRevision: 2, folder: 'Sent', uid: '42', uidValidity: '12' };
+  const preview = {
+    mailboxId,
+    mailboxRevision: 2,
+    folder: 'Sent',
+    uid: '42',
+    uidValidity: '12',
+  };
   mockLocationHash = new URL(privateEmailSentPreviewUrl(preview), 'https://app.example.test').hash;
   mockMailboxesQuery.data = {
     mailboxes: [{ id: mailboxId, emailAddress: 'owner@example.test', revision: 1 }],
