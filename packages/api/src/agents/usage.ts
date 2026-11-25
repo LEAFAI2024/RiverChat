@@ -894,65 +894,75 @@ export function createModelUsageAttributionState(): ModelUsageAttributionState {
   return { browserToolResultReceived: false, workloadSource: null };
 }
 
+function mapModelUsageTools(
+  toolNames: string[],
+  moduleCode: string,
+  actionCode: string,
+): Array<[string, ModelUsageSource]> {
+  return toolNames.map((toolName) => [toolName, { moduleCode, actionCode }]);
+}
+
 const MODEL_USAGE_TOOL_SOURCES: ReadonlyMap<string, ModelUsageSource> = new Map([
-  ...[
-    'leaf_private_email_read',
-    'leaf_private_email_search',
-    'leaf_private_email_message_read',
-    'leaf_private_email_draft',
-    'leaf_private_email_send',
-  ].map(
-    (toolName) => [toolName, { moduleCode: 'email', actionCode: 'email_related_turn' }] as const,
+  ...mapModelUsageTools(
+    [
+      'leaf_private_email_read',
+      'leaf_private_email_search',
+      'leaf_private_email_message_read',
+      'leaf_private_email_draft',
+      'leaf_private_email_send',
+    ],
+    'email',
+    'email_related_turn',
   ),
-  ...[
-    'leaf_company_whatsapp_lines',
-    'leaf_company_whatsapp_chats',
-    'leaf_company_whatsapp_messages',
-    'leaf_company_whatsapp_send',
-  ].map(
-    (toolName) =>
-      [toolName, { moduleCode: 'whatsapp', actionCode: 'whatsapp_related_turn' }] as const,
+  ...mapModelUsageTools(
+    [
+      'leaf_company_whatsapp_lines',
+      'leaf_company_whatsapp_chats',
+      'leaf_company_whatsapp_messages',
+      'leaf_company_whatsapp_send',
+    ],
+    'whatsapp',
+    'whatsapp_related_turn',
   ),
-  ...[
-    'leaf_calendar_list_appointments',
-    'leaf_calendar_set_appointment',
-    'leaf_calendar_update_appointment',
-    'leaf_calendar_delete_appointment',
-  ].map(
-    (toolName) =>
-      [toolName, { moduleCode: 'calendar', actionCode: 'calendar_related_turn' }] as const,
+  ...mapModelUsageTools(
+    [
+      'leaf_calendar_list_appointments',
+      'leaf_calendar_set_appointment',
+      'leaf_calendar_update_appointment',
+      'leaf_calendar_delete_appointment',
+    ],
+    'calendar',
+    'calendar_related_turn',
   ),
-  ...[
-    'get_work_orders',
-    'get_work_order_assignees',
-    'create_work_order',
-    'update_work_order',
-    'assign_work_order_assignees',
-    'leaf_pms_get_ai_task_details',
-    'leaf_pms_update_ai_task',
-    'leaf_pms_update_ai_subtask',
-    'leaf_todo_create_reminder',
-  ].map(
-    (toolName) => [toolName, { moduleCode: 'tasks', actionCode: 'task_related_turn' }] as const,
+  ...mapModelUsageTools(
+    [
+      'get_work_orders',
+      'get_work_order_assignees',
+      'create_work_order',
+      'update_work_order',
+      'assign_work_order_assignees',
+      'leaf_pms_get_ai_task_details',
+      'leaf_pms_update_ai_task',
+      'leaf_pms_update_ai_subtask',
+      'leaf_todo_create_reminder',
+    ],
+    'tasks',
+    'task_related_turn',
   ),
-  ...['web_search'].map(
-    (toolName) =>
-      [toolName, { moduleCode: 'web_search', actionCode: 'web_search_related_turn' }] as const,
-  ),
-  ...['file_search'].map(
-    (toolName) => [toolName, { moduleCode: 'filex', actionCode: 'file_related_turn' }] as const,
-  ),
-  ...[
-    'dalle',
-    'dall-e',
-    'stable-diffusion',
-    'flux',
-    'gemini_image_gen',
-    'image_gen_oai',
-    'image_edit_oai',
-  ].map(
-    (toolName) =>
-      [toolName, { moduleCode: 'image_vision', actionCode: 'image_related_turn' }] as const,
+  ...mapModelUsageTools(['web_search'], 'web_search', 'web_search_related_turn'),
+  ...mapModelUsageTools(['file_search'], 'filex', 'file_related_turn'),
+  ...mapModelUsageTools(
+    [
+      'dalle',
+      'dall-e',
+      'stable-diffusion',
+      'flux',
+      'gemini_image_gen',
+      'image_gen_oai',
+      'image_edit_oai',
+    ],
+    'image_vision',
+    'image_related_turn',
   ),
 ]);
 
@@ -983,7 +993,8 @@ export function recordModelUsageToolResult(
   isMcpExecution = false,
 ): void {
   if (typeof toolName !== 'string') return;
-  if (isFilexCapabilityToolName(toolName)) {
+  const filexToolName: unknown = toolName;
+  if (isFilexCapabilityToolName(filexToolName)) {
     recordModelUsageWorkload({
       moduleCode: 'filex',
       actionCode: 'filex_related_turn',
