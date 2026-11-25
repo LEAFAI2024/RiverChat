@@ -107,6 +107,47 @@ integration('durable PostgreSQL foundation', () => {
     expect(after.rows).toEqual([{ count: '1' }]);
   });
 
+  test('bootstrap creates project assistant assignment tables and records schema version 11 idempotently', async () => {
+    const columns = await pool.query<{ table_name: string; column_name: string }>(
+      `SELECT table_name,column_name
+      FROM information_schema.columns
+      WHERE table_schema='leaf_foundation'
+        AND table_name IN ('project_assistant_assignments','project_assistant_assignment_events')
+      ORDER BY table_name,ordinal_position`,
+    );
+    expect(columns.rows).toEqual([
+      { table_name: 'project_assistant_assignment_events', column_name: 'event_id' },
+      { table_name: 'project_assistant_assignment_events', column_name: 'tenant_id' },
+      { table_name: 'project_assistant_assignment_events', column_name: 'group_id' },
+      { table_name: 'project_assistant_assignment_events', column_name: 'river_user_id' },
+      { table_name: 'project_assistant_assignment_events', column_name: 'assistant_id' },
+      { table_name: 'project_assistant_assignment_events', column_name: 'previous_assigned' },
+      { table_name: 'project_assistant_assignment_events', column_name: 'previous_enabled' },
+      { table_name: 'project_assistant_assignment_events', column_name: 'assigned' },
+      { table_name: 'project_assistant_assignment_events', column_name: 'enabled' },
+      { table_name: 'project_assistant_assignment_events', column_name: 'revision' },
+      { table_name: 'project_assistant_assignment_events', column_name: 'changed_by_user_id' },
+      { table_name: 'project_assistant_assignment_events', column_name: 'reason' },
+      { table_name: 'project_assistant_assignment_events', column_name: 'occurred_at' },
+      { table_name: 'project_assistant_assignments', column_name: 'tenant_id' },
+      { table_name: 'project_assistant_assignments', column_name: 'group_id' },
+      { table_name: 'project_assistant_assignments', column_name: 'river_user_id' },
+      { table_name: 'project_assistant_assignments', column_name: 'assistant_id' },
+      { table_name: 'project_assistant_assignments', column_name: 'assigned' },
+      { table_name: 'project_assistant_assignments', column_name: 'enabled' },
+      { table_name: 'project_assistant_assignments', column_name: 'revision' },
+      { table_name: 'project_assistant_assignments', column_name: 'updated_by_user_id' },
+      { table_name: 'project_assistant_assignments', column_name: 'updated_at' },
+    ]);
+
+    await replica.bootstrap();
+
+    const version = await pool.query<{ count: string }>(
+      'SELECT count(*)::text AS count FROM leaf_foundation.migrations WHERE version=11',
+    );
+    expect(version.rows).toEqual([{ count: '1' }]);
+  });
+
   test('persists observed PMS Projects independently from each User membership response', async () => {
     const before = await pool.query<{ group_id: string; source_name: string }>(
       `SELECT group_id,source_name FROM leaf_foundation.projects WHERE tenant_id=$1 ORDER BY group_id`,
