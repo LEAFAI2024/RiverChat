@@ -13,14 +13,18 @@ import type {
 import type { TCheckpointerConfig } from 'librechat-data-provider';
 import type { FilterQuery } from 'mongoose';
 import type { Response } from 'express';
+import { z } from 'zod';
 import type { UserGenerationControl } from '~/user/generations';
 import type { UserErasureDeps } from '~/user/erasure';
 import type { ServerRequest } from '~/types/http';
 import { stopUserGenerations } from '~/user/generations';
 import { parsePagination } from './pagination';
 import { eraseUserData } from '~/user/erasure';
+import type { RecordAuditEntry } from './audit';
+import { createAdminAuditEmitter } from './audit';
 
 const MAX_SEARCH_LENGTH = 200;
+const profileUpdateSchema = z.object({ name: z.string().trim().min(1).max(120) }).strict();
 
 const ERASURE_PROFILE_KEYS = [
   'name',
@@ -70,9 +74,14 @@ export interface AdminUsersDeps {
   findUsers: (
     searchCriteria: FilterQuery<IUser>,
     fieldsToSelect?: string | string[] | null,
-    options?: { limit?: number; offset?: number; sort?: Record<string, 1 | -1> },
+    options?: {
+      limit?: number;
+      offset?: number;
+      sort?: Record<string, 1 | -1>;
+    },
   ) => Promise<IUser[]>;
   countUsers: (filter?: FilterQuery<IUser>) => Promise<number>;
+  updateUser: (userId: string, update: Partial<IUser>) => Promise<IUser | null>;
   beginAgentTriggerUserDeletion: (
     userId: string,
     startedAt: Date,
@@ -119,16 +128,20 @@ export interface AdminUsersDeps {
    * keep authentication material and can collide with a later registration.
    */
   deletePasskeysByUser: (userId: string) => Promise<number>;
+  recordAuditEntry?: RecordAuditEntry;
 }
 
 export function createAdminUsersHandlers(deps: AdminUsersDeps): {
   listUsers: (req: ServerRequest, res: Response) => Promise<Response>;
   searchUsers: (req: ServerRequest, res: Response) => Promise<Response>;
+  getUser: (req: ServerRequest, res: Response) => Promise<Response>;
+  updateProfile: (req: ServerRequest, res: Response) => Promise<Response>;
   deleteUser: (req: ServerRequest, res: Response) => Promise<Response>;
 } {
   const {
     findUsers,
     countUsers,
+    updateUser,
     beginAgentTriggerUserDeletion,
     cancelAgentTriggerUserDeletion,
     drainAgentTriggerDeliveriesForUser,
@@ -148,12 +161,32 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
     restoreUserSchedulesFromDeletion,
     generationJobs,
   } = deps;
+  const emitAudit = createAdminAuditEmitter({
+    recordAuditEntry: deps.recordAuditEntry,
+    failClosed: true,
+    logPrefix: '[adminUsers]',
+  });
+
+  function serializeUser(user: IUser) {
+    return {
+      id: user._id?.toString() ?? '',
+      name: user.name ?? '',
+      email: user.email ?? '',
+      role: user.role ?? SystemRoles.USER,
+      username: user.username,
+      avatarUrl: user.avatar,
+    };
+  }
 
   async function listUsersHandler(req: ServerRequest, res: Response) {
     try {
       const { limit, offset } = parsePagination(req.query);
       const [users, total] = await Promise.all([
-        findUsers({}, USER_LIST_FIELDS, { limit, offset, sort: { createdAt: -1 } }),
+        findUsers({}, USER_LIST_FIELDS, {
+          limit,
+          offset,
+          sort: { createdAt: -1 },
+        }),
         countUsers(),
       ]);
 
@@ -193,9 +226,9 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
       }
 
       if (trimmed.length > MAX_SEARCH_LENGTH) {
-        return res
-          .status(400)
-          .json({ error: `Query must not exceed ${MAX_SEARCH_LENGTH} characters` });
+        return res.status(400).json({
+          error: `Query must not exceed ${MAX_SEARCH_LENGTH} characters`,
+        });
       }
 
       const searchLimit = Math.min(Math.max(1, parseInt(limitStr, 10) || 20), 50);
@@ -216,12 +249,75 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         avatarUrl: u.avatar,
       }));
 
-      return res
-        .status(200)
-        .json({ users: results, total: results.length, capped: results.length >= searchLimit });
+      return res.status(200).json({
+        users: results,
+        total: results.length,
+        capped: results.length >= searchLimit,
+      });
     } catch (error) {
       logger.error('[adminUsers] searchUsers error:', error);
       return res.status(500).json({ error: 'Failed to search users' });
+    }
+  }
+
+  async function getUserHandler(req: ServerRequest, res: Response) {
+    const { id } = req.params as { id?: string };
+    if (!id || !isValidObjectIdString(id)) {
+      return res.status(400).json({ error: 'Invalid user ID format' });
+    }
+    try {
+      const [user] = await findUsers({ _id: id }, '_id name email role username avatar', {
+        limit: 1,
+      });
+      if (!user) return res.status(404).json({ error: 'User not found' });
+      return res.status(200).json({ user: serializeUser(user) });
+    } catch (error) {
+      logger.error('[adminUsers] getUser error:', error);
+      return res.status(500).json({ error: 'Failed to fetch user' });
+    }
+  }
+
+  async function updateProfileHandler(req: ServerRequest, res: Response) {
+    const { id } = req.params as { id?: string };
+    if (!id || !isValidObjectIdString(id)) {
+      return res.status(400).json({ error: 'Invalid user ID format' });
+    }
+    const parsed = profileUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Only a non-empty account name can be updated' });
+    }
+    if (!deps.recordAuditEntry) {
+      return res.status(503).json({ code: 'USER_AUDIT_UNAVAILABLE' });
+    }
+    try {
+      const [existing] = await findUsers({ _id: id }, '_id name email role username avatar', {
+        limit: 1,
+      });
+      if (!existing) return res.status(404).json({ error: 'User not found' });
+      if ((existing.name ?? '') === parsed.data.name) {
+        return res.status(200).json({ user: serializeUser(existing) });
+      }
+      const updated = await updateUser(id, { name: parsed.data.name });
+      if (!updated) return res.status(404).json({ error: 'User not found' });
+      const user = serializeUser(updated);
+      try {
+        await emitAudit(req, {
+          action: 'user.profile_updated',
+          target: { type: 'user', id, name: user.name || id },
+          metadata: { changedFields: ['name'] },
+        });
+      } catch (error) {
+        logger.error('[adminUsers] profile update audit failed after commit:', error);
+        return res.status(503).json({
+          code: 'USER_PROFILE_UPDATE_AUDIT_FAILED_AFTER_COMMIT',
+          committed: true,
+          user,
+        });
+      }
+      return res.status(200).json({ user });
+    } catch (error) {
+      logger.error('[adminUsers] updateProfile error:', error);
+      return res.status(500).json({ error: 'Failed to update user profile' });
     }
   }
 
@@ -245,7 +341,9 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         return res.status(403).json({ error: 'Cannot delete your own account' });
       }
 
-      const [targetUser] = await findUsers({ _id: id }, ERASURE_TARGET_FIELDS, { limit: 1 });
+      const [targetUser] = await findUsers({ _id: id }, ERASURE_TARGET_FIELDS, {
+        limit: 1,
+      });
       if (!targetUser) {
         return res.status(404).json({ error: 'User not found' });
       }
@@ -255,6 +353,12 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
           error:
             'ADMIN user deletion is disabled because this deployment cannot guarantee role safety',
         });
+      }
+      if ((targetUser.role ?? '').toUpperCase() !== SystemRoles.USER) {
+        return res.status(403).json({ code: 'USER_DELETE_ROLE_UNSUPPORTED' });
+      }
+      if (!deps.recordAuditEntry) {
+        return res.status(503).json({ code: 'USER_AUDIT_UNAVAILABLE' });
       }
 
       // Resolve target authority and storage before interrupting any running work.
@@ -293,7 +397,10 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
       const cleanupResults = await Promise.allSettled([
         purgeAgentTriggerDeliveriesForUser(id),
         deleteConfig(PrincipalType.USER, id),
-        deleteAclEntries({ principalType: PrincipalType.USER, principalId: objectId }),
+        deleteAclEntries({
+          principalType: PrincipalType.USER,
+          principalId: objectId,
+        }),
       ]);
       const cleanup = {
         triggerDeliveries: cleanupResults[0].status === 'fulfilled' ? 'completed' : 'uncertain',
@@ -357,7 +464,10 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
           code: 'USER_DELETION_CLEANUP_UNCERTAIN',
           error: 'The user remains, but some related cleanup could not be confirmed',
           user: { id, state: 'present' },
-          cleanup: { ...cleanup, schedules: schedulesRestored ? 'restored' : 'uncertain' },
+          cleanup: {
+            ...cleanup,
+            schedules: schedulesRestored ? 'restored' : 'uncertain',
+          },
           reconciliation: {
             principalType: PrincipalType.USER,
             principalId: id,
@@ -372,7 +482,12 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
       // fails, earlier cascade steps may already have completed; the error response must remain
       // a failure so the operator can retry or reconcile the remaining account data.
       await eraseUserData(
-        { userId: id, tenantId: targetUser.tenantId, nativeDataScope, checkpointer },
+        {
+          userId: id,
+          tenantId: targetUser.tenantId,
+          nativeDataScope,
+          checkpointer,
+        },
         erasureDeps,
       );
 
@@ -386,8 +501,19 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         return res.status(404).json({ error: 'User not found' });
       }
       userDeleted = true;
+      let deletionAuditFailed = false;
+      try {
+        await emitAudit(req, {
+          action: 'user.deleted',
+          target: { type: 'user', id, name: targetUser.name || id },
+        });
+      } catch (error) {
+        deletionAuditFailed = true;
+        logger.error('[adminUsers] deletion audit failed after commit:', error);
+      }
       let codeEnvironmentCleanupSafe = true;
       const postDeleteUnresolvedOperations: string[] = [];
+      if (deletionAuditFailed) postDeleteUnresolvedOperations.push('audit');
       try {
         await revokeUserCodeEnvironmentWorkers?.(id);
       } catch (error) {
@@ -407,7 +533,12 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
 
       const postDeleteCleanupOperations = [
         ...(codeEnvironmentCleanupSafe
-          ? [{ name: 'codeEnvironments', operation: deleteUserCodeEnvironments(objectId) }]
+          ? [
+              {
+                name: 'codeEnvironments',
+                operation: deleteUserCodeEnvironments(objectId),
+              },
+            ]
           : []),
         { name: 'passkeys', operation: deletePasskeysByUser(id) },
       ];
@@ -571,6 +702,8 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
   return {
     listUsers: listUsersHandler,
     searchUsers: searchUsersHandler,
+    getUser: getUserHandler,
+    updateProfile: updateProfileHandler,
     deleteUser: deleteUserHandler,
   };
 }
