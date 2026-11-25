@@ -1,0 +1,387 @@
+import { useRef, useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { Button } from '@librechat/client';
+import useLocalize from '~/hooks/useLocalize';
+
+/** Presentation-only contracts. A trusted host supplies authorized results and actions. */
+export type MatterLoad<T> =
+  | { status: 'loading' }
+  | { status: 'error'; retry: () => void }
+  | { status: 'ready'; scopeId: string; data: T };
+
+export interface MatterListItem {
+  id: string;
+  title: string;
+  status: string;
+  priority?: string | null;
+}
+
+export interface MatterIntentItem {
+  id: string;
+  summary: string;
+  stage?: string | null;
+  sourceLabel?: string | null;
+}
+
+export interface MatterEvidenceItem {
+  id: string;
+  label: string;
+  state: 'available' | 'pending' | 'unavailable';
+}
+
+export interface MatterDetail {
+  id: string;
+  title: string;
+  status: string;
+  summary: string | null;
+  pendingEvents?: number | null;
+  /** Manual text: it is neither verified evidence nor an AI-produced intent. */
+  manualIntent?: string | null;
+  manualSourceRef?: string | null;
+  intents?: MatterIntentItem[] | null;
+  evidence?: MatterEvidenceItem[] | null;
+}
+
+export interface ManualMatterInput {
+  title: string;
+  summary?: string;
+  intentSummary?: string;
+  sourceRef?: string;
+}
+
+export interface MatterWorkspaceProps {
+  /** Host supplies authorized scopes. Selection is a request, not an authorization grant. */
+  scopes: Array<{ id: string; label: string }>;
+  selectedScopeId: string;
+  projectsCoverage?: 'available_only';
+  selectScope: (id: string) => void;
+  /** Counts must be supplied by the authorized host, never inferred from one page. */
+  statistics?: { scopeId: string; total: number; open: number } | null;
+  list: MatterLoad<MatterListItem[]>;
+  selectedId: string | null;
+  detail: MatterLoad<MatterDetail> | null;
+  selectMatter: (id: string) => void;
+  /** Host performs authorized mutation, scoped idempotency, and query invalidation. */
+  createMatter?: (scopeId: string, input: ManualMatterInput, requestId: string) => Promise<void>;
+  openEvidence: (evidenceId: string) => void;
+  /** The host owns and authorizes the matter-bound chat. */
+  chat?: { scopeId: string; matterId: string; content: ReactNode };
+}
+
+function ManualMatterForm({
+  scopeId,
+  createMatter,
+}: {
+  scopeId: string;
+  createMatter: NonNullable<MatterWorkspaceProps['createMatter']>;
+}) {
+  const localize = useLocalize();
+  const [title, setTitle] = useState('');
+  const [summary, setSummary] = useState('');
+  const [intent, setIntent] = useState('');
+  const [source, setSource] = useState('');
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const inFlight = useRef(false);
+  const request = useRef<{ payload: string; id: string } | null>(null);
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const value = title.trim();
+    if (!value || inFlight.current) return;
+    inFlight.current = true;
+    setPending(true);
+    setFailed(false);
+    try {
+      const input = {
+        title: value,
+        ...(summary.trim() ? { summary: summary.trim() } : {}),
+        ...(intent.trim() ? { intentSummary: intent.trim() } : {}),
+        ...(source.trim() ? { sourceRef: source.trim() } : {}),
+      };
+      const payload = JSON.stringify(input);
+      if (request.current?.payload !== payload) {
+        request.current = { payload, id: crypto.randomUUID() };
+      }
+      await createMatter(scopeId, input, request.current.id);
+      request.current = null;
+      setTitle('');
+      setSummary('');
+      setIntent('');
+      setSource('');
+    } catch {
+      setFailed(true);
+    } finally {
+      inFlight.current = false;
+      setPending(false);
+    }
+  };
+  return (
+    <form onSubmit={submit} className="mt-4 space-y-2 rounded-lg border border-border-light p-3">
+      <h2 className="font-semibold">{localize('com_ui_matter_create')}</h2>
+      <label className="block text-sm" htmlFor="matter-create-title">
+        {localize('com_ui_matter_create_title')}
+      </label>
+      <input
+        id="matter-create-title"
+        required
+        maxLength={255}
+        value={title}
+        onChange={(event) => setTitle(event.target.value)}
+        disabled={pending}
+        className="w-full rounded-lg border border-border-light bg-surface-primary p-2"
+      />
+      <label className="block text-sm" htmlFor="matter-create-summary">
+        {localize('com_ui_matter_create_summary')}
+      </label>
+      <textarea
+        id="matter-create-summary"
+        value={summary}
+        onChange={(event) => setSummary(event.target.value)}
+        disabled={pending}
+        className="w-full rounded-lg border border-border-light bg-surface-primary p-2"
+      />
+      <label className="block text-sm" htmlFor="matter-create-intent">
+        {localize('com_ui_matter_manual_intent')}
+      </label>
+      <input
+        id="matter-create-intent"
+        value={intent}
+        onChange={(event) => setIntent(event.target.value)}
+        disabled={pending}
+        className="w-full rounded-lg border border-border-light bg-surface-primary p-2"
+      />
+      <label className="block text-sm" htmlFor="matter-create-source">
+        {localize('com_ui_matter_manual_source')}
+      </label>
+      <input
+        id="matter-create-source"
+        value={source}
+        onChange={(event) => setSource(event.target.value)}
+        disabled={pending}
+        className="w-full rounded-lg border border-border-light bg-surface-primary p-2"
+      />
+      {failed && <p role="alert">{localize('com_ui_matter_create_failed')}</p>}
+      <Button type="submit" disabled={pending || !title.trim()}>
+        {localize(pending ? 'com_ui_matter_creating' : 'com_ui_matter_create')}
+      </Button>
+    </form>
+  );
+}
+
+export default function MatterWorkspace({
+  scopes,
+  selectedScopeId,
+  projectsCoverage,
+  selectScope,
+  statistics,
+  list,
+  selectedId,
+  detail,
+  selectMatter,
+  createMatter,
+  openEvidence,
+  chat,
+}: MatterWorkspaceProps) {
+  const localize = useLocalize();
+  return (
+    <main className="flex h-full min-h-0 flex-col gap-4 overflow-auto p-4 md:flex-row">
+      <section aria-labelledby="matter-list-heading" className="w-full shrink-0 md:w-64">
+        <h1 id="matter-list-heading" className="mb-3 text-lg font-semibold">
+          {localize('com_ui_matter_title')}
+        </h1>
+        <label htmlFor="matter-scope" className="mb-1 block text-sm font-medium">
+          {localize('com_ui_matter_scope')}
+        </label>
+        <select
+          id="matter-scope"
+          value={selectedScopeId}
+          onChange={(event) => selectScope(event.target.value)}
+          className="mb-2 w-full rounded-lg border border-border-light bg-surface-primary p-2"
+        >
+          {scopes.map((scope) => (
+            <option key={scope.id} value={scope.id}>
+              {scope.label}
+            </option>
+          ))}
+        </select>
+        {projectsCoverage === 'available_only' && (
+          <p className="mb-2 text-sm text-text-secondary">
+            {localize('com_ui_matter_projects_limited')}
+          </p>
+        )}
+        {statistics?.scopeId === selectedScopeId && (
+          <p className="mb-2 text-sm text-text-secondary">
+            {localize('com_ui_matter_counts', { total: statistics.total, open: statistics.open })}
+          </p>
+        )}
+        {(list.status === 'loading' ||
+          (list.status === 'ready' && list.scopeId !== selectedScopeId)) && (
+          <p role="status">{localize('com_ui_matter_loading')}</p>
+        )}
+        {list.status === 'error' && (
+          <div role="alert" className="space-y-2">
+            <p>{localize('com_ui_matter_list_error')}</p>
+            <Button type="button" variant="outline" onClick={list.retry}>
+              {localize('com_ui_matter_retry')}
+            </Button>
+          </div>
+        )}
+        {list.status === 'ready' && list.scopeId === selectedScopeId && list.data.length === 0 && (
+          <p>{localize('com_ui_matter_empty')}</p>
+        )}
+        {list.status === 'ready' && list.scopeId === selectedScopeId && list.data.length > 0 && (
+          <ul className="space-y-1">
+            {list.data.map((item) => (
+              <li key={item.id}>
+                <button
+                  type="button"
+                  aria-current={selectedId === item.id ? 'true' : undefined}
+                  onClick={() => selectMatter(item.id)}
+                  className="w-full rounded-lg border border-border-light p-3 text-left hover:bg-surface-hover focus-visible:outline focus-visible:outline-2"
+                >
+                  <span className="block font-medium">{item.title}</span>
+                  <span className="text-sm text-text-secondary">{item.status}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {createMatter && selectedScopeId && (
+          <ManualMatterForm
+            key={selectedScopeId}
+            scopeId={selectedScopeId}
+            createMatter={createMatter}
+          />
+        )}
+      </section>
+      <section aria-label={localize('com_ui_matter_details')} className="min-w-0 flex-1 space-y-4">
+        {!selectedId && <p>{localize('com_ui_matter_select')}</p>}
+        {selectedId &&
+          (!detail ||
+            detail.status === 'loading' ||
+            (detail.status === 'ready' &&
+              (detail.scopeId !== selectedScopeId || detail.data.id !== selectedId))) && (
+            <p role="status">{localize('com_ui_matter_loading')}</p>
+          )}
+        {selectedId && detail?.status === 'error' && (
+          <div role="alert" className="space-y-2">
+            <p>{localize('com_ui_matter_detail_error')}</p>
+            <Button type="button" variant="outline" onClick={detail.retry}>
+              {localize('com_ui_matter_retry')}
+            </Button>
+          </div>
+        )}
+        {selectedId &&
+          detail?.status === 'ready' &&
+          detail.scopeId === selectedScopeId &&
+          detail.data.id === selectedId && (
+            <>
+              <header>
+                <h2 className="text-xl font-semibold">{detail.data.title}</h2>
+                <p className="text-sm text-text-secondary">{detail.data.status}</p>
+              </header>
+              <section aria-labelledby="matter-summary-heading" className="space-y-2">
+                <h3 id="matter-summary-heading" className="font-semibold">
+                  {localize('com_ui_matter_summary')}
+                </h3>
+                {detail.data.summary ? (
+                  <p className="whitespace-pre-wrap">{detail.data.summary}</p>
+                ) : (
+                  <p>{localize('com_ui_matter_no_summary')}</p>
+                )}
+                {(detail.data.pendingEvents ?? 0) > 0 && (
+                  <p role="status">
+                    {localize('com_ui_matter_pending', { count: detail.data.pendingEvents ?? 0 })}
+                  </p>
+                )}
+              </section>
+              {detail.data.manualIntent !== undefined && (
+                <section className="space-y-2">
+                  <h3 className="font-semibold">{localize('com_ui_matter_manual_intent')}</h3>
+                  <p className="whitespace-pre-wrap">
+                    {detail.data.manualIntent ?? localize('com_ui_matter_manual_not_provided')}
+                  </p>
+                </section>
+              )}
+              {detail.data.manualSourceRef !== undefined && (
+                <section className="space-y-2">
+                  <h3 className="font-semibold">{localize('com_ui_matter_manual_source')}</h3>
+                  <p className="whitespace-pre-wrap">
+                    {detail.data.manualSourceRef ?? localize('com_ui_matter_manual_not_provided')}
+                  </p>
+                </section>
+              )}
+              <section aria-labelledby="matter-intents-heading" className="space-y-2">
+                <h3 id="matter-intents-heading" className="font-semibold">
+                  {localize('com_ui_matter_intents')}
+                </h3>
+                {detail.data.intents == null ? (
+                  <p>{localize('com_ui_matter_intents_unavailable')}</p>
+                ) : detail.data.intents.length === 0 ? (
+                  <p>{localize('com_ui_matter_no_intents')}</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {detail.data.intents.map((intent) => (
+                      <li key={intent.id} className="rounded-lg border border-border-light p-3">
+                        <p>{intent.summary}</p>
+                        {intent.stage && (
+                          <p className="text-sm text-text-secondary">{intent.stage}</p>
+                        )}
+                        {intent.sourceLabel && (
+                          <p className="text-sm text-text-secondary">{intent.sourceLabel}</p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+              <section aria-labelledby="matter-evidence-heading" className="space-y-2">
+                <h3 id="matter-evidence-heading" className="font-semibold">
+                  {localize('com_ui_matter_evidence')}
+                </h3>
+                {detail.data.evidence == null ? (
+                  <p>{localize('com_ui_matter_evidence_not_connected')}</p>
+                ) : detail.data.evidence.length === 0 ? (
+                  <p>{localize('com_ui_matter_no_evidence')}</p>
+                ) : (
+                  <ul className="space-y-2">
+                    {detail.data.evidence.map((item) => (
+                      <li key={item.id} className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={item.state !== 'available'}
+                          onClick={() => openEvidence(item.id)}
+                        >
+                          {item.label}
+                        </Button>
+                        {item.state !== 'available' && (
+                          <span className="text-sm text-text-secondary">
+                            {localize(
+                              item.state === 'pending'
+                                ? 'com_ui_matter_evidence_pending'
+                                : 'com_ui_matter_evidence_unavailable',
+                            )}
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            </>
+          )}
+      </section>
+      {selectedId &&
+        detail?.status === 'ready' &&
+        detail.scopeId === selectedScopeId &&
+        detail.data.id === selectedId &&
+        chat?.scopeId === selectedScopeId &&
+        chat.matterId === selectedId && (
+          <aside aria-label={localize('com_ui_matter_chat')} className="min-h-64 min-w-0 flex-1">
+            {chat.content}
+          </aside>
+        )}
+    </main>
+  );
+}

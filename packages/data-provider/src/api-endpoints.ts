@@ -280,6 +280,7 @@ export const models = () => `${BASE_URL}/api/models`;
 export const login = () => `${BASE_URL}/api/auth/login`;
 export const leafLogin = () => `${BASE_URL}/api/auth/leaf/login`;
 export const leafContext = () => `${BASE_URL}/api/auth/leaf/context`;
+export const leafAvailableProjects = () => `${BASE_URL}/api/auth/leaf/projects/available`;
 export const whatsappCompanySetup = () => `${BASE_URL}/api/auth/leaf/whatsapp/setup`;
 export const whatsappFailedSends = (accountId: string, chatId: string, cursor?: string) =>
   `${BASE_URL}/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(accountId)}/failed-sends?chatId=${encodeURIComponent(chatId)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;

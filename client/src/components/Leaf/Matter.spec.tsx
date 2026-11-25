@@ -1,0 +1,330 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ComponentProps, ReactNode } from 'react';
+import MatterWorkspace from './Matter';
+
+jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
+jest.mock('@librechat/client', () => ({
+  Button: ({
+    children,
+    variant: _variant,
+    ...props
+  }: { children: ReactNode; variant?: string } & ComponentProps<'button'>) => (
+    <button {...props}>{children}</button>
+  ),
+}));
+
+describe('Matter workspace', () => {
+  const selectMatter = jest.fn();
+  const openEvidence = jest.fn();
+  beforeEach(() => jest.clearAllMocks());
+  it('requests a host-authorized scope and displays supplied aggregate counts', () => {
+    const selectScope = jest.fn();
+    render(
+      <MatterWorkspace
+        scopes={[
+          { id: 'p', label: 'Personal' },
+          { id: 'g', label: 'Community' },
+        ]}
+        selectedScopeId="p"
+        selectScope={selectScope}
+        statistics={{ scopeId: 'p', total: 4, open: 2 }}
+        list={{ status: 'ready', scopeId: 'p', data: [] }}
+        selectedId={null}
+        detail={null}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('com_ui_matter_scope'), { target: { value: 'g' } });
+    expect(selectScope).toHaveBeenCalledWith('g');
+    expect(screen.getByText('com_ui_matter_counts')).toBeInTheDocument();
+  });
+  it('prevents duplicate submissions and clears the form when the scope changes', async () => {
+    let finish: (() => void) | undefined;
+    const createMatter = jest.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const props = {
+      scopes: [
+        { id: 'p', label: 'Personal' },
+        { id: 'g', label: 'Community' },
+      ],
+      selectedScopeId: 'p',
+      selectScope: jest.fn(),
+      list: { status: 'ready' as const, scopeId: 'p', data: [] },
+      selectedId: null,
+      detail: null,
+      selectMatter,
+      openEvidence,
+      createMatter,
+    };
+    const { rerender } = render(<MatterWorkspace {...props} />);
+    const input = screen.getByLabelText('com_ui_matter_create_title');
+    fireEvent.change(input, { target: { value: 'Private title' } });
+    const form = input.closest('form');
+    expect(form).not.toBeNull();
+    fireEvent.submit(form!);
+    fireEvent.submit(form!);
+    expect(createMatter).toHaveBeenCalledTimes(1);
+    rerender(<MatterWorkspace {...props} selectedScopeId="g" />);
+    expect(screen.getByLabelText('com_ui_matter_create_title')).toHaveValue('');
+    finish?.();
+    await waitFor(() => expect(createMatter).toHaveBeenCalledTimes(1));
+  });
+  it('reuses the same request ID on retry after an uncertain create failure', async () => {
+    const createMatter = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce(undefined);
+    render(
+      <MatterWorkspace
+        scopes={[{ id: 'p', label: 'Personal' }]}
+        selectedScopeId="p"
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'p', data: [] }}
+        selectedId={null}
+        detail={null}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+        createMatter={createMatter}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('com_ui_matter_create_title'), {
+      target: { value: 'Vendor' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_matter_create' }));
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent('com_ui_matter_create_failed'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_matter_create' }));
+    await waitFor(() => expect(createMatter).toHaveBeenCalledTimes(2));
+    expect(createMatter.mock.calls[0][2]).toBe(createMatter.mock.calls[1][2]);
+    expect(createMatter.mock.calls[0][0]).toBe('p');
+  });
+  it('shows a failure and invokes retry instead of presenting empty data', () => {
+    const retry = jest.fn();
+    render(
+      <MatterWorkspace
+        scopes={[
+          { id: 'p', label: 'Personal' },
+          { id: 'g', label: 'Community' },
+        ]}
+        selectedScopeId="p"
+        selectScope={jest.fn()}
+        statistics={{ scopeId: 'p', total: 4, open: 2 }}
+        list={{ status: 'error', retry }}
+        selectedId={null}
+        detail={null}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+      />,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_matter_list_error');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_matter_retry' }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('com_ui_matter_empty')).not.toBeInTheDocument();
+  });
+  it('never shows stale details for another selection', () => {
+    render(
+      <MatterWorkspace
+        scopes={[
+          { id: 'p', label: 'Personal' },
+          { id: 'g', label: 'Community' },
+        ]}
+        selectedScopeId="p"
+        selectScope={jest.fn()}
+        statistics={{ scopeId: 'p', total: 4, open: 2 }}
+        list={{ status: 'ready', scopeId: 'p', data: [] }}
+        selectedId="b"
+        detail={{
+          status: 'ready',
+          scopeId: 'p',
+          data: {
+            id: 'a',
+            title: 'Private stale title',
+            status: 'open',
+            summary: 'Old content',
+            pendingEvents: 0,
+            intents: [],
+            evidence: [],
+          },
+        }}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+        chat={{ scopeId: 'p', matterId: 'a', content: <p>Old chat</p> }}
+      />,
+    );
+    expect(screen.queryByText('Private stale title')).not.toBeInTheDocument();
+    expect(screen.queryByText('Old chat')).not.toBeInTheDocument();
+  });
+  it('distinguishes unavailable analysis and evidence from empty results', () => {
+    render(
+      <MatterWorkspace
+        scopes={[{ id: 'p', label: 'Personal' }]}
+        selectedScopeId="p"
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'p', data: [] }}
+        selectedId="a"
+        detail={{
+          status: 'ready',
+          scopeId: 'p',
+          data: { id: 'a', title: 'Matter', status: 'open', summary: null },
+        }}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+      />,
+    );
+    expect(screen.getByText('com_ui_matter_intents_unavailable')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_matter_evidence_not_connected')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_no_intents')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_no_evidence')).not.toBeInTheDocument();
+  });
+  it('shows omitted manual information as not provided', () => {
+    render(
+      <MatterWorkspace
+        scopes={[{ id: 'p', label: 'Personal' }]}
+        selectedScopeId="p"
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'p', data: [] }}
+        selectedId="a"
+        detail={{
+          status: 'ready',
+          scopeId: 'p',
+          data: {
+            id: 'a',
+            title: 'Matter',
+            status: 'open',
+            summary: null,
+            manualIntent: null,
+            manualSourceRef: null,
+          },
+        }}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+      />,
+    );
+    expect(screen.getAllByText('com_ui_matter_manual_not_provided')).toHaveLength(2);
+    expect(screen.getByText('com_ui_matter_no_summary')).toBeInTheDocument();
+  });
+  it('renders manual source as unverified text, never a link', () => {
+    render(
+      <MatterWorkspace
+        scopes={[{ id: 'p', label: 'Personal' }]}
+        selectedScopeId="p"
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'p', data: [] }}
+        selectedId="a"
+        detail={{
+          status: 'ready',
+          scopeId: 'p',
+          data: {
+            id: 'a',
+            title: 'Matter',
+            status: 'open',
+            summary: null,
+            pendingEvents: 0,
+            manualIntent: 'Check price',
+            manualSourceRef: 'https://example.com/quote',
+            intents: [],
+            evidence: [],
+          },
+        }}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+      />,
+    );
+    expect(screen.getByText('com_ui_matter_manual_intent')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_matter_manual_source')).toBeInTheDocument();
+    expect(screen.getByText('https://example.com/quote').tagName).not.toBe('A');
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  });
+  it('hides stale data and chat when scope changes even if matter IDs match', () => {
+    render(
+      <MatterWorkspace
+        scopes={[
+          { id: 'p', label: 'Personal' },
+          { id: 'g', label: 'Community' },
+        ]}
+        selectedScopeId="g"
+        selectScope={jest.fn()}
+        statistics={{ scopeId: 'p', total: 4, open: 2 }}
+        list={{
+          status: 'ready',
+          scopeId: 'p',
+          data: [{ id: 'a', title: 'Private list', status: 'open' }],
+        }}
+        selectedId="a"
+        detail={{
+          status: 'ready',
+          scopeId: 'p',
+          data: {
+            id: 'a',
+            title: 'Private detail',
+            status: 'open',
+            summary: 'Private summary',
+            pendingEvents: 0,
+            intents: [],
+            evidence: [],
+          },
+        }}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+        chat={{ scopeId: 'p', matterId: 'a', content: <p>Private chat</p> }}
+      />,
+    );
+    expect(screen.queryByText('Private list')).not.toBeInTheDocument();
+    expect(screen.queryByText('Private detail')).not.toBeInTheDocument();
+    expect(screen.queryByText('Private chat')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_counts')).not.toBeInTheDocument();
+  });
+  it('shows separate intents sharing one source and prevents opening pending evidence', () => {
+    render(
+      <MatterWorkspace
+        scopes={[
+          { id: 'p', label: 'Personal' },
+          { id: 'g', label: 'Community' },
+        ]}
+        selectedScopeId="p"
+        selectScope={jest.fn()}
+        statistics={{ scopeId: 'p', total: 4, open: 2 }}
+        list={{
+          status: 'ready',
+          scopeId: 'p',
+          data: [{ id: 'a', title: 'Matter A', status: 'open' }],
+        }}
+        selectedId="a"
+        detail={{
+          status: 'ready',
+          scopeId: 'p',
+          data: {
+            id: 'a',
+            title: 'Matter A',
+            status: 'open',
+            summary: null,
+            pendingEvents: 2,
+            intents: [
+              { id: '1', summary: 'Repair lift', sourceLabel: 'Meeting page 2' },
+              { id: '2', summary: 'Arrange payment', sourceLabel: 'Meeting page 2' },
+            ],
+            evidence: [
+              { id: 'e1', label: 'Meeting record', state: 'pending' },
+              { id: 'e2', label: 'Quote', state: 'available' },
+            ],
+          },
+        }}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+      />,
+    );
+    expect(screen.getByText('Repair lift')).toBeInTheDocument();
+    expect(screen.getByText('Arrange payment')).toBeInTheDocument();
+    expect(screen.getAllByText('Meeting page 2')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Meeting record' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Quote' }));
+    expect(openEvidence).toHaveBeenCalledWith('e2');
+    expect(screen.getByText('com_ui_matter_no_summary')).toBeInTheDocument();
+  });
+});
