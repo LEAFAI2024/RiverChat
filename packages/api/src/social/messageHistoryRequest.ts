@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import {
   isNativeGenerationJobOwnedByRequest,
   resolveNativeRequestTenantId,
+  resolveRequestTenantId,
 } from '~/middleware/tenant';
 import { createAgentMessageHistoryHost, registerAgentMessageHistory } from './messageHistory';
 import { getConversationWriteContext } from '~/conversations/save';
@@ -62,7 +63,7 @@ export function createAgentMessageHistoryMiddleware(deps: {
           deps.isPrincipalActive(binding.ownerUserId),
           deps.isConversationDeleting({
             ownerUserId: binding.ownerUserId,
-            tenantId: binding.tenantId,
+            tenantId: resolveRequestTenantId(req),
             conversationId: binding.conversationId,
           }),
         ]);

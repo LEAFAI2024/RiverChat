@@ -1,9 +1,22 @@
 import express from 'express';
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { tenantStorage, createAgentConversationDeletionMethods } from '@librechat/data-schemas';
+import { bindNativeDataScope } from '~/middleware/tenant';
 import request from 'supertest';
 import { createAgentMessageHistoryMiddleware } from './messageHistoryRequest';
 import { prepareAgentMessageHistoryForRequest } from './messageHistory';
 
-function setup() {
+function setup(
+  options: {
+    identityTenantId?: string;
+    deleting?: (scope: {
+      ownerUserId: string;
+      tenantId?: string;
+      conversationId: string;
+    }) => Promise<boolean>;
+  } = {},
+) {
   const prepare = jest.fn().mockResolvedValue({ status: 'prepared' });
   const settle = jest.fn().mockResolvedValue({ status: 'settled' });
   const save = jest.fn().mockResolvedValue({
@@ -23,12 +36,27 @@ function setup() {
   };
   const getJob = jest.fn().mockImplementation(async () => job);
   const active = jest.fn().mockResolvedValue(true);
-  const deleting = jest.fn().mockResolvedValue(false);
+  const deleting = jest.fn().mockImplementation(options.deleting ?? (async () => false));
   const app = express();
   app.use((req, res, next) => {
-    Object.assign(req, { user: { id: 'owner' } });
+    Object.assign(req, {
+      user: {
+        id: 'owner',
+        ...(options.identityTenantId && { tenantId: options.identityTenantId }),
+      },
+    });
     res.locals.agentCommunicationSenderId = 'agent_staff';
-    next();
+    if (options.identityTenantId) {
+      bindNativeDataScope(req, { kind: 'absent' });
+      tenantStorage.run(
+        {
+          tenantId: options.identityTenantId,
+          userId: 'owner',
+          nativeDataScope: { kind: 'absent' },
+        },
+        next,
+      );
+    } else next();
   });
   app.use(
     createAgentMessageHistoryMiddleware({
@@ -122,4 +150,37 @@ it('requires the durable response reference and rejects a mismatched stored row'
   other.save.mockResolvedValue({ messageId: 'response', user: 'other' });
   await request(other.app).post('/').expect(409);
   expect(other.append).not.toHaveBeenCalled();
+});
+
+it('uses the identity tenant for real deletion markers while history stays native absent', async () => {
+  const server = await MongoMemoryServer.create();
+  const db = new mongoose.Mongoose();
+  try {
+    await db.connect(server.getUri());
+    const deletion = createAgentConversationDeletionMethods(db);
+    const clean = setup({
+      identityTenantId: 'identity',
+      deleting: deletion.isAgentConversationDeletionPending,
+    });
+    await request(clean.app).post('/').expect(204);
+    expect(clean.prepare).toHaveBeenCalledWith(expect.objectContaining({ tenantId: undefined }));
+    expect(clean.deleting).toHaveBeenCalledWith({
+      ownerUserId: 'owner',
+      conversationId: 'conversation',
+      tenantId: 'identity',
+    });
+    await db.connection
+      .db!.collection('agent_checkpoint_deletions')
+      .insertOne({ userId: 'owner', tenantId: 'identity', threadId: 'conversation' });
+    const blocked = setup({
+      identityTenantId: 'identity',
+      deleting: deletion.isAgentConversationDeletionPending,
+    });
+    await request(blocked.app).post('/').expect(409);
+    expect(blocked.save).not.toHaveBeenCalled();
+    expect(blocked.prepare).not.toHaveBeenCalled();
+  } finally {
+    await db.disconnect();
+    await server.stop();
+  }
 });
