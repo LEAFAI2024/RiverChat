@@ -20,6 +20,9 @@ try{
  $compose=Join-Path $directory 'source.json';$paths.Add($compose)
  [IO.File]::WriteAllText($compose,($compiled|ConvertTo-Json -Depth 30))
  $profile=@{schemaVersion=1;project='runtime';projectDirectory=$directory;composeFile=$compose;composeSha256=(Get-FileHash $compose -Algorithm SHA256).Hash.ToLowerInvariant();services=@{api=@{image='example:fixed';configHash=('a'*64)}}}
+ $legacyEvidence=Join-Path $directory 'retired-compose-does-not-exist.json'
+ $profile.services.api.migration=@{containerId=('c'*64);configFiles=@($legacyEvidence);configHash=('a'*64);imageRef='example:fixed'}
+ Assert (-not [IO.File]::Exists($legacyEvidence)) 'LEGACY_FILE_UNEXPECTED'
  $lockPath=Join-Path $directory 'private/release-image-update.lock';$paths.Add($lockPath)
  $lock=[IO.File]::Open($lockPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
  $profilePath=Join-Path $directory 'private/runtime-profile.json';$paths.Add($profilePath)
@@ -32,6 +35,11 @@ try{
    try{[IO.File]::WriteAllText($read.Data.composeFile,'changed')}catch [IO.IOException]{$denied=$true}
    Assert $denied 'COMPOSE_INPUT_NOT_PINNED'
   }finally{$read.ComposeInputLock.Dispose();$read.ProfileInputLock.Dispose()}
+  $badProfile=Get-Content -Raw -LiteralPath $profilePath|ConvertFrom-Json -AsHashtable
+  $badProfile.services.api.migration.configHash='b'*64
+  $badPath=Join-Path $directory 'invalid-migration-profile.json'
+  [IO.File]::WriteAllText($badPath,($badProfile|ConvertTo-Json -Depth 30))
+  Reject {Read-RuntimeProfile $badPath {param($p)}} 'RUNTIME_PROFILE_MIGRATION_INVALID'
   Reject {Publish-RuntimeProfile $profile $profilePath ('b'*64) $lock {param($p)} {param($p)} $directory} 'RUNTIME_PROFILE_CAS_MISMATCH'
   Assert ((Get-FileHash $profilePath -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $published.profileSha256) 'POINTER_CHANGED_ON_CAS_FAILURE'
   $failed=$false
