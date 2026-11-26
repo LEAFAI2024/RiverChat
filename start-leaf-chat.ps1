@@ -6,8 +6,7 @@ param(
   [switch]$Stop,
   [string[]]$StopServices,
   [string]$ApiImage,
-  [string]$SourceSha256,
-  [string]$LegacyStopApprovalSha256
+  [string]$SourceSha256
 )
 
 $ErrorActionPreference = 'Stop'
