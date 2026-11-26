@@ -12,6 +12,7 @@ const {
   createPrivateDraftReadGrantStore,
   createPrivateEmailApprovalStore,
   createPrivateDraftFileLookup,
+  createMatterPendingMethods,
 } = require('@librechat/data-schemas');
 const {
   createLeafRuntime,
@@ -186,6 +187,7 @@ const socialSessionResolver = createSocialSessionResolver({
 });
 
 module.exports = createLeafRuntime({
+  matterPending: createMatterPendingMethods(mongoose),
   listTenantLeafDirectoryAccounts,
   getNativeTenantId: resolveNativeRequestTenantId,
   resolveWorkspaceSession: createWorkspaceSessionResolver({

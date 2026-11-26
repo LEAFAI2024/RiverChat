@@ -155,6 +155,8 @@ export type TPayload = Partial<TMessage> &
     privateEmailIntent?: true;
     /** Client selection intent only; the server validates cached memberships before first binding. */
     leafRoom?: import('./leaf').LeafRoomRequest;
+    matterCaptureTarget?: 'project' | 'personal';
+    matterExpectedProject?: string;
     messages?: TMessages;
     isTemporary: boolean;
     ephemeralAgent?: TEphemeralAgent | null;
@@ -209,6 +211,8 @@ export type TEditedContent =
 
 export type TSubmission = {
   userMessage: TMessage;
+  matterCaptureTarget?: 'project' | 'personal';
+  matterExpectedProject?: string;
   privateEmailIntent?: true;
   isEdited?: boolean;
   isContinued?: boolean;

@@ -154,6 +154,8 @@ import {
 } from './time';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
 import { createWorkCatalogTool, createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
+import { createMatterSignalTool } from '../leaf/matter/signal';
+import type { MatterSignalExecutionProof } from '../leaf/matter/capabilities';
 import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
@@ -162,7 +164,10 @@ import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attac
 import { createWorkspaceTools, masterWorkspaceInstructions } from '../workspace/tools';
 import { createWhatsAppCrsScorer } from '../actionGovernance/whatsappCrsScoring';
 import { createCalendarAssistantTools } from '../leaf/calendar/assistant-tools';
-import { todoReminderCreateCapabilityId } from '../leaf/capabilities/catalog';
+import {
+  matterIntentCaptureCapabilityId,
+  todoReminderCreateCapabilityId,
+} from '../leaf/capabilities/catalog';
 import { buildAgentCommunicationInstructions } from '../social/communication';
 import { requireRequestCapabilityScope } from '../leaf/capabilities/request';
 import { createPrivateEmailCapabilities } from '../leaf/email/capabilities';
@@ -2637,6 +2642,25 @@ export async function initializeAgent(
           res.locals.agentCommunicationSend,
           res.locals.agentCommunicationSenderId,
         ),
+      );
+    }
+    const matterCapabilityResolvers = res.locals?.leafCapabilityResolvers;
+    const matterSignalProof = res.locals?.leafMatterSignalProof;
+    const matterIntentSignalRegistered =
+      res.locals?.leafMatterIntentSignalAllowed === true &&
+      typeof res.locals?.leafCapabilityHubPort === 'function' &&
+      matterCapabilityResolvers instanceof Map &&
+      matterCapabilityResolvers.has(matterIntentCaptureCapabilityId) &&
+      typeof matterSignalProof === 'function';
+    if (matterIntentSignalRegistered) {
+      workTools.push(
+        createMatterSignalTool({
+          onExecuted: matterSignalProof as MatterSignalExecutionProof,
+        }),
+      );
+      appendAdditionalInstructions(
+        agent,
+        "On every eligible primary-agent turn, call leaf_report_matter_intents exactly once. Include one item for each distinct actionable Matter; when there is no new intent, call it with issues: []. A missing or repeated call is not a successful registration. The tool records only a signal; the trusted host may capture it only after the real user and assistant messages are saved and authorization is rechecked. Never say a Matter was saved unless the host reports success. Do not provide identity or target fields; Personal/Project capture scope comes from trusted server context and the user's selected target.",
       );
     }
     const calendarActions = new Set<CalendarCapabilityAction>([

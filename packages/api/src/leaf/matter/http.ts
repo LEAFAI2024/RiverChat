@@ -5,6 +5,7 @@ import type { MatterContext } from './context';
 import type { MatterClientCall } from './client';
 import { LeafFeatureError, sendLeafFeatureError } from '../features/permissions';
 import { FoundationError } from '../foundation/types';
+import { detailMatterCandidate, paginateMatterItems } from './candidates';
 
 const id = z.string().uuid();
 const scopeMode = z.enum(['project', 'personal']);
@@ -87,6 +88,10 @@ export function createMatterReadRouter(options: {
     expectedProject?: string,
   ): Promise<MatterContext>;
   call(request: MatterClientCall): Promise<{ status: number; body: unknown }>;
+  projectCandidates?(
+    request: Request,
+    context: MatterContext,
+  ): Promise<Parameters<typeof paginateMatterItems>[1]>;
 }): Router {
   const router = Router();
   router.use(options.requireAuth);
@@ -106,16 +111,54 @@ export function createMatterReadRouter(options: {
       await options.authorize(req);
       const expected = expectedProject(req, mode.data);
       const context = await options.resolve(req, mode.data, expected);
-      const response = await options.call({
+      let projected: Parameters<typeof paginateMatterItems>[1] | undefined;
+      let response = await options.call({
         method: 'GET',
         context,
         ...(req.params.matterId ? { matterId: req.params.matterId } : {}),
-        ...(query.data.cursor ? { cursor: query.data.cursor } : {}),
+        ...(!options.projectCandidates && query.data.cursor ? { cursor: query.data.cursor } : {}),
       });
+      if (
+        options.projectCandidates &&
+        (response.status === 200 || (req.params.matterId && response.status === 404))
+      ) {
+        const ai = await options.projectCandidates(req, context);
+        projected = ai;
+        if (req.params.matterId && response.status === 404) {
+          const found = detailMatterCandidate(ai, req.params.matterId);
+          response = found ? { status: 200, body: found } : response;
+        } else if (!req.params.matterId && response.status === 200) {
+          const manual: z.infer<typeof list>['items'] = [];
+          const cursors = new Set<string>();
+          let page = list.parse(response.body);
+          const total = page.total;
+          if (total > 500) throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+          for (;;) {
+            if (page.total !== total || manual.length + page.items.length > 500)
+              throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+            manual.push(...page.items);
+            if (!page.nextCursor) break;
+            if (cursors.has(page.nextCursor))
+              throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+            cursors.add(page.nextCursor);
+            const next = await options.call({ method: 'GET', context, cursor: page.nextCursor });
+            if (next.status !== 200) throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+            page = list.parse(next.body);
+          }
+          if (manual.length !== total) throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+          response = { status: 200, body: paginateMatterItems(manual, ai, query.data.cursor) };
+        }
+      }
       const current = await options.resolve(req, mode.data, expected);
       await options.authorize(req);
       if (!sameContext(context, current))
         throw new FoundationError('MATTER_PROJECT_CONTEXT_CHANGED');
+      if (
+        projected &&
+        options.projectCandidates &&
+        JSON.stringify(await options.projectCandidates(req, current)) !== JSON.stringify(projected)
+      )
+        throw new FoundationError('MATTER_SOURCE_ACCESS_CHANGED');
       if (response.status === 404) {
         res.status(404).json({ error_code: 'MATTER_NOT_FOUND' });
         return;

@@ -248,6 +248,7 @@ export {
 export { createVerifiedLeafRoleScopeResolver } from './leaf/login/roleScope';
 export type { LeafRoleScopeDependencies } from './leaf/login/roleScope';
 export * from './leaf/features/permissions';
+export { admitMatterTurn } from './leaf/matter/turn';
 export { createTodoHandlers } from './todo/handlers';
 export {
   createTodoReminderCapabilityResolver,

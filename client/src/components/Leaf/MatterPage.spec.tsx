@@ -2,9 +2,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ComponentProps, ReactNode } from 'react';
 import { getMatterList } from 'librechat-data-provider';
+import { getDefaultStore } from 'jotai';
 import MatterPage from './MatterPage';
+import { matterCaptureTargetAtom } from './Matter/target';
 
 let mockActiveGroup = '766';
+afterEach(() => getDefaultStore().set(matterCaptureTargetAtom, null));
 jest.mock('librechat-data-provider', () => ({
   getMatterList: jest.fn(),
   getMatterDetail: jest.fn(),
@@ -87,6 +90,11 @@ it('loads the active Project without another selector and reloads after Project 
     open: 1,
   }));
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_matter_personal' }));
+  expect(getDefaultStore().get(matterCaptureTargetAtom)).toEqual({
+    accountId: 'user-a',
+    generation: 1,
+    target: 'personal',
+  });
   expect(screen.queryByText('Matter 767')).not.toBeInTheDocument();
   await screen.findByText('Personal matter');
   expect(get).toHaveBeenLastCalledWith({ mode: 'personal' }, undefined, expect.any(AbortSignal));

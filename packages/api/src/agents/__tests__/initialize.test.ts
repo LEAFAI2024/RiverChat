@@ -66,6 +66,8 @@ import { DEFAULT_MAX_CONTEXT_TOKENS } from '../initialize';
 import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
 import { resolveLeafMasterAgent } from '../leafMaster';
 import { installRequestCapabilityScope } from '../../leaf/capabilities/request';
+import { matterIntentCaptureCapabilityId } from '../../leaf/capabilities/catalog';
+import { MATTER_SIGNAL_TOOL } from '../../leaf/matter/signal';
 
 // Mock logger — `format` must be a callable factory so @librechat/data-schemas
 // dist module-load completes cleanly; see api/test/__mocks__/logger.js.
@@ -1328,6 +1330,114 @@ it('gives a saved Master the shared LEAF capability hub', async () => {
   expect(catalog).toBeDefined();
   expect(await catalog!.invoke({ groupId: '764' })).toContain('rc.work.work-order.query');
   expect(catalogPort).toHaveBeenCalledWith('764', undefined);
+});
+
+it('adds the Matter intent signal only when the authorized initial request registered it', async () => {
+  const { agent, req, res, loadTools, db } = createMocks();
+  req.user = {
+    ...req.user,
+    provider: 'leaf',
+    tenantId: 'tenant-1',
+    role: 'USER',
+  } as ServerRequest['user'];
+  const resolvers = new Map([[matterIntentCaptureCapabilityId, jest.fn()]]);
+  const leafMatterSignalProof = jest.fn(async () => undefined);
+  res.locals = {
+    leafMatterIntentSignalAllowed: true,
+    leafCapabilityResolvers: resolvers,
+    leafCapabilityHubPort: jest.fn(),
+    leafMatterSignalProof,
+  };
+
+  const result = await initializeAgent(
+    {
+      req,
+      res,
+      agent,
+      loadTools,
+      isInitialAgent: true,
+      conversationId: 'matter-intent-tool-injection',
+      endpointOption: { endpoint: EModelEndpoint.agents },
+      allowedProviders: new Set([Providers.OPENAI]),
+    },
+    db,
+  );
+
+  const installed: readonly GenericTool[] = result.tools;
+  const matterSignal = installed.find((tool) => tool.name === MATTER_SIGNAL_TOOL);
+  expect(matterSignal).toBeDefined();
+  await matterSignal!.invoke(
+    { issues: [] },
+    { toolCall: { id: 'matter-call-1', name: MATTER_SIGNAL_TOOL, args: { issues: [] } } },
+  );
+  expect(leafMatterSignalProof).toHaveBeenCalledWith([], 'matter-call-1');
+  expect(result.additional_instructions).toContain('exactly once');
+  expect(result.additional_instructions).toContain('issues: []');
+  expect(result.additional_instructions).toContain(
+    'A missing or repeated call is not a successful registration',
+  );
+});
+
+it('does not add the Matter intent signal when the request has no registered resolver', async () => {
+  const { agent, req, res, loadTools, db } = createMocks();
+  req.user = {
+    ...req.user,
+    provider: 'leaf',
+    tenantId: 'tenant-1',
+    role: 'USER',
+  } as ServerRequest['user'];
+  res.locals = {
+    leafMatterIntentSignalAllowed: true,
+    leafCapabilityResolvers: new Map(),
+    leafCapabilityHubPort: jest.fn(),
+  };
+
+  const result = await initializeAgent(
+    {
+      req,
+      res,
+      agent,
+      loadTools,
+      isInitialAgent: true,
+      conversationId: 'matter-intent-tool-not-registered',
+      endpointOption: { endpoint: EModelEndpoint.agents },
+      allowedProviders: new Set([Providers.OPENAI]),
+    },
+    db,
+  );
+
+  expect(result.tools.some(({ name }) => name === MATTER_SIGNAL_TOOL)).toBe(false);
+});
+
+it('does not add the Matter intent signal when the trusted execution-proof callback is missing', async () => {
+  const { agent, req, res, loadTools, db } = createMocks();
+  req.user = {
+    ...req.user,
+    provider: 'leaf',
+    tenantId: 'tenant-1',
+    role: 'USER',
+  } as ServerRequest['user'];
+  res.locals = {
+    leafMatterIntentSignalAllowed: true,
+    leafCapabilityResolvers: new Map([[matterIntentCaptureCapabilityId, jest.fn()]]),
+    leafCapabilityHubPort: jest.fn(),
+  };
+
+  const result = await initializeAgent(
+    {
+      req,
+      res,
+      agent,
+      loadTools,
+      isInitialAgent: true,
+      conversationId: 'matter-intent-tool-no-proof',
+      endpointOption: { endpoint: EModelEndpoint.agents },
+      allowedProviders: new Set([Providers.OPENAI]),
+    },
+    db,
+  );
+
+  expect(result.tools.some(({ name }) => name === MATTER_SIGNAL_TOOL)).toBe(false);
 });
 
 it('gives Agent communication one clear route alongside LEAF service discovery', async () => {

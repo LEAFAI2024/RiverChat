@@ -27,6 +27,7 @@ import {
 import { clearComposerDrafts, applyPendingAction, findPendingActionMessageIndex } from '~/utils';
 import { pendingApprovalActionFamily } from '~/components/Chat/approval/state';
 import { captureComposerStream } from '~/data-provider/Leaf/native-composer';
+import { matterCaptureStatusAtom } from '~/components/Leaf/Matter/target';
 import { useGetStartupConfig, useGetUserBalance } from '~/data-provider';
 import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
@@ -53,7 +54,7 @@ export default function useSSE(
   chatHelpers: ChatHelpers,
   isAddedRequest = false,
   runIndex = 0,
-) {
+): void {
   const jotaiStore = useStore();
   const setActiveRunId = useSetRecoilState(store.activeRunFamily(runIndex));
 
@@ -148,6 +149,14 @@ export default function useSSE(
 
     const handleFinal = (data: ChatFinalFrame) => {
       if (!ownsRefresh()) return;
+      if (user?.id && data.matterCaptureStatus) {
+        jotaiStore.set(
+          matterCaptureStatusAtom,
+          data.matterCaptureStatus === 'complete'
+            ? null
+            : { accountId: user.id, status: data.matterCaptureStatus },
+        );
+      }
       /** A queued delta flush reading the older streaming copy must never
        * land on top of the server-final write. */
       cancelPendingDeltaFlush();

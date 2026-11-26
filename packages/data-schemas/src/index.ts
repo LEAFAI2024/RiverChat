@@ -4,6 +4,7 @@ export * from './common';
 export * from './crypto';
 export * from './schema';
 export * from './utils';
+export { createMatterPendingMethods } from './methods/matterPending';
 export { createSocialInboxV2Methods } from './methods/socialInboxV2';
 export type { SocialInboxV2Input, SocialInboxV2Scope } from './methods/socialInboxV2';
 export { createPrivateMailboxModel } from './models/privateMailbox';

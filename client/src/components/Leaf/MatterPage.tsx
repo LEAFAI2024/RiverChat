@@ -1,17 +1,39 @@
-import { useState } from 'react';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useState, type ReactElement } from 'react';
 import { Button } from '@librechat/client';
+import { useAtom, useAtomValue } from 'jotai';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { getMatterDetail, getMatterList, QueryKeys } from 'librechat-data-provider';
 import type { MatterSelection } from 'librechat-data-provider';
-import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
+import type { MatterDetail, MatterLoad, MatterListItem } from './Matter';
+import {
+  captureMatterTarget,
+  matterCaptureTargetAtom,
+  matterCaptureStatusAtom,
+} from './Matter/target';
 import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/session';
+import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import { currentContext } from '~/data-provider/Leaf/context';
 import { useAuthContext, useLocalize } from '~/hooks';
 import MatterWorkspace from './Matter';
-import type { MatterLoad, MatterListItem } from './Matter';
 
-export default function MatterPage() {
-  const [mode, setMode] = useState<'project' | 'personal'>('project');
+const captureStatusLabelKeys = {
+  pending: 'com_ui_matter_capture_pending',
+  signal_invalid: 'com_ui_matter_capture_signal_invalid',
+  unavailable: 'com_ui_matter_capture_unavailable',
+} as const;
+
+export default function MatterPage(): ReactElement {
+  const [selection, setSelection] = useAtom(matterCaptureTargetAtom);
+  const { user } = useAuthContext();
+  const captureStatus = useAtomValue(matterCaptureStatusAtom);
+  const captureStatusLabel = captureStatus ? captureStatusLabelKeys[captureStatus.status] : null;
+  const session = user?.id ? captureLeafSession(user.id) : null;
+  const mode = session
+    ? captureMatterTarget(selection, session.accountId, session.generation)
+    : 'project';
+  const setMode = (target: 'project' | 'personal') => {
+    if (session && isLeafSessionCurrent(session)) setSelection({ ...session, target });
+  };
   const localize = useLocalize();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -33,6 +55,14 @@ export default function MatterPage() {
           {localize('com_ui_matter_personal')}
         </Button>
       </div>
+      <p className="text-text-secondary px-4 pt-1 text-sm">
+        {localize('com_ui_matter_capture_target')}
+      </p>
+      {captureStatus && captureStatus.accountId === user?.id && (
+        <p role="status" className="text-text-secondary px-4 pt-1 text-sm">
+          {captureStatusLabel && localize(captureStatusLabel)}
+        </p>
+      )}
       <MatterContextPage mode={mode} />
     </div>
   );
@@ -112,23 +142,24 @@ function MatterPageScope({
     listState = { status: 'ready', scopeId, data: list.data.pages.flatMap((page) => page.items) };
   }
   const item = detail.isFetching ? undefined : detail.data?.item;
-  const detailState = detail.isError
-    ? { status: 'error' as const, retry: () => void detail.refetch() }
-    : item
-      ? {
-          status: 'ready' as const,
-          scopeId,
-          data: {
-            id: item.id,
-            title: item.title,
-            status: item.status,
-            summary: item.summary,
-            manualIntent: item.intentSummary,
-            manualSourceRef: item.sourceRef,
-            timeline: item.timeline,
-          },
-        }
-      : { status: 'loading' as const };
+  let detailState: MatterLoad<MatterDetail> = { status: 'loading' };
+  if (detail.isError) {
+    detailState = { status: 'error', retry: () => void detail.refetch() };
+  } else if (item) {
+    detailState = {
+      status: 'ready',
+      scopeId,
+      data: {
+        id: item.id,
+        title: item.title,
+        status: item.status,
+        summary: item.summary,
+        manualIntent: item.intentSummary,
+        manualSourceRef: item.sourceRef,
+        timeline: item.timeline,
+      },
+    };
+  }
   return (
     <MatterWorkspace
       scopes={[]}

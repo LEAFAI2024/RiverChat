@@ -3,16 +3,20 @@ import type { MatterContext } from './context';
 export interface MatterClientOptions {
   serviceUrl: string;
   serviceKey: string;
+  captureKey?: string;
   timeoutMs: number;
   fetch: typeof fetch;
 }
 export type MatterClientCall =
   | { method: 'GET'; context: MatterContext; matterId?: string; cursor?: string }
-  | { method: 'POST'; context: MatterContext; idempotencyKey: string; body: unknown };
+  | { method: 'POST'; context: MatterContext; idempotencyKey: string; body: unknown }
+  | { method: 'CAPTURE'; context: MatterContext; body: unknown }
+  | { method: 'CANDIDATES'; context: MatterContext };
+export type MatterClient = (call: MatterClientCall) => Promise<{ status: number; body: unknown }>;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 /** The host supplies verified session context; this client must never be called with browser identity fields. */
-export function createMatterClient(options: MatterClientOptions) {
+export function createMatterClient(options: MatterClientOptions): MatterClient {
   let base: URL;
   try {
     base = new URL(options.serviceUrl);
@@ -50,8 +54,19 @@ export function createMatterClient(options: MatterClientOptions) {
       throw new Error('MATTER_INPUT_INVALID');
     if (call.method === 'POST' && !/^[\x21-\x2b\x2d-\x7e]{1,256}$/u.test(call.idempotencyKey))
       throw new Error('MATTER_INPUT_INVALID');
+    if (
+      (call.method === 'CAPTURE' || call.method === 'CANDIDATES') &&
+      (!options.captureKey ||
+        options.captureKey.length < 32 ||
+        options.captureKey.length > 2048 ||
+        /\s/u.test(options.captureKey) ||
+        options.captureKey === options.serviceKey)
+    )
+      throw new Error('MATTER_CAPTURE_CONFIG_INVALID');
     const url = new URL(
-      `/v1/matters${call.method === 'GET' && call.matterId ? `/${call.matterId}` : ''}`,
+      call.method === 'CAPTURE' || call.method === 'CANDIDATES'
+        ? `/v1/captures/chat${call.method === 'CANDIDATES' ? '/candidates' : ''}`
+        : `/v1/matters${call.method === 'GET' && call.matterId ? `/${call.matterId}` : ''}`,
       base,
     );
     if (call.method === 'GET' && call.cursor) url.searchParams.set('cursor', call.cursor);
@@ -66,15 +81,21 @@ export function createMatterClient(options: MatterClientOptions) {
     let response: Response;
     try {
       response = await options.fetch(url, {
-        method: call.method,
+        method: call.method === 'POST' || call.method === 'CAPTURE' ? 'POST' : 'GET',
         headers: {
           authorization: `Bearer ${options.serviceKey}`,
           'x-matter-context': context,
           ...(call.method === 'POST'
             ? { 'content-type': 'application/json', 'idempotency-key': call.idempotencyKey }
             : {}),
+          ...(call.method === 'CAPTURE'
+            ? { 'content-type': 'application/json', 'x-matter-capture-key': options.captureKey! }
+            : {}),
+          ...(call.method === 'CANDIDATES' ? { 'x-matter-capture-key': options.captureKey! } : {}),
         },
-        ...(call.method === 'POST' ? { body: JSON.stringify(call.body) } : {}),
+        ...(call.method === 'POST' || call.method === 'CAPTURE'
+          ? { body: JSON.stringify(call.body) }
+          : {}),
         redirect: 'error',
         signal: AbortSignal.timeout(options.timeoutMs),
       });
