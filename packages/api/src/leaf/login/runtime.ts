@@ -2407,6 +2407,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         : undefined;
     const matterConfigured =
       options.env.MATTER_ENABLE_READ === 'true' &&
+      options.env.MATTER_ENABLE_CAPTURE === 'true' &&
+      !!res.locals.leafMatterCaptureHost &&
+      (req.body?.matterCaptureTarget === 'personal' || req.body?.matterCaptureTarget === 'project') &&
       !!options.env.MATTER_SERVICE_URL &&
       !!options.env.MATTER_SERVICE_KEY &&
       !!options.env.MATTER_SOURCE_INSTANCE;
@@ -2414,19 +2417,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       try {
         await authorizeMatterIntentSourceProject(sourceGroupId);
         matterIntentSignalAllowed = true;
-      } catch (error) {
-        if (
-          !(
-            error instanceof FoundationError &&
-            new Set<string>([
-              'LEAF_FEATURE_DENIED',
-              'PERMISSION_DENIED',
-              'GROUP_NOT_AUTHORIZED',
-              'CONVERSATION_SCOPE_NOT_USABLE',
-            ]).has(error.code)
-          )
-        )
-          throw error;
+      } catch {
+        reportFailureSafely(options.reportFailure, 'MATTER_SIGNAL_DISCOVERY_UNAVAILABLE');
       }
     }
     res.locals.leafMatterIntentSignalAllowed = matterIntentSignalAllowed;

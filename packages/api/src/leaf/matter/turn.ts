@@ -71,14 +71,14 @@ export async function admitMatterTurn(input: {
   if (eligible && (target === 'personal' || target === 'project')) {
     try {
       if (!host) throw new Error('MATTER_CAPTURE_UNAVAILABLE');
-      pending = await host.admit(input.req, {
+      const admitted = await host.admit(input.req, {
         conversationId: input.conversationId,
         sourceMessageId: input.sourceMessageId,
         responseMessageId: input.responseMessageId,
         target,
         expectedProject: input.req.body?.matterExpectedProject,
       });
-      const admitted = pending;
+      pending = admitted;
       input.res.locals.leafMatterSignalProof = (
         issues: Parameters<MatterHost['prove']>[2],
         callId: string,
