@@ -7,6 +7,9 @@ const {
 } = require('../../../../../../packages/data-schemas/src/methods/message');
 const { createModels } = require('../../../../../../packages/data-schemas/src/models');
 const {
+  createConversationMethods,
+} = require('../../../../../../packages/data-schemas/src/methods/conversation');
+const {
   createSocialReplyAttemptMethods,
 } = require('../../../../../../packages/data-schemas/src/methods/socialReplyAttempt');
 const {
@@ -36,8 +39,13 @@ test('isolated request owner reaches the accepted transport crash boundary', asy
   await mongoose.connect(process.env.RIVERCHAT_MESSAGE_CRASH_URI, { dbName: 'message_crash' });
   createModels(mongoose);
   const methods = createMessageMethods(mongoose);
+  const conversations = createConversationMethods(mongoose);
   const owner = '507f1f77bcf86cd799439011';
-  const conversation = { user: owner, conversationId: 'sender-chat', createdAt: new Date() };
+  const conversation = {
+    user: owner,
+    conversationId: 'a1111111-1111-4111-8111-111111111111',
+    createdAt: new Date(),
+  };
   await mongoose.connection.db.collection('conversations').insertOne(conversation);
   const manager = new GenerationJobManagerClass();
   manager.configure({
@@ -60,11 +68,11 @@ test('isolated request owner reaches the accepted transport crash boundary', asy
   jest.doMock('~/cache', () => ({ logViolation: () => undefined }));
   jest.doMock('~/models', () => ({
     ...methods,
-    getConvo: async () => conversation,
+    getConvo: conversations.getConvo,
     getChatProject: async () => null,
     getProjectFiles: async () => [],
     isSubagentOwnerAdmissible: async () => true,
-    appendConvoMessageReference: async () => true,
+    appendConvoMessageReference: conversations.appendConvoMessageReference,
   }));
   jest.doMock('~/server/services/Schedules', () => ({
     recordScheduleOutcome: async () => true,
@@ -87,7 +95,7 @@ test('isolated request owner reaches the accepted transport crash boundary', asy
     attempts,
     resolve: async () => ({
       userId: owner,
-      conversationId: 'target-chat',
+      conversationId: 'd4444444-4444-4444-8444-444444444444',
       sessionHash: 'a'.repeat(64),
     }),
     send: async (message) => {
@@ -103,8 +111,8 @@ test('isolated request owner reaches the accepted transport crash boundary', asy
     user: { id: owner },
     body: {
       text: 'Perform synthetic work and report to Master.',
-      messageId: 'synthetic-user-turn',
-      conversationId: 'sender-chat',
+      messageId: 'b2222222-2222-4222-8222-222222222222',
+      conversationId: 'a1111111-1111-4111-8111-111111111111',
       endpointOption: { endpoint: 'agents', modelOptions: { model: 'test-model' } },
     },
     config: {},
@@ -127,13 +135,25 @@ test('isolated request owner reaches the accepted transport crash boundary', asy
     sendMessage: async (_text, options) => {
       const userMessage = {
         messageId: req.body.messageId,
-        conversationId: 'sender-chat',
+        conversationId: 'a1111111-1111-4111-8111-111111111111',
         text: req.body.text,
         sender: 'User',
         isCreatedByUser: true,
+        parentMessageId: '00000000-0000-0000-0000-000000000000',
       };
-      await methods.saveMessage({ userId: owner }, userMessage);
-      options.onStart(userMessage, 'synthetic-response');
+      const savedUser = await methods.saveMessage({ userId: owner }, userMessage);
+      expect(savedUser).toMatchObject({
+        messageId: userMessage.messageId,
+        conversationId: userMessage.conversationId,
+        user: owner,
+      });
+      const referenced = await conversations.appendConvoMessageReference(
+        owner,
+        userMessage.conversationId,
+        String(savedUser._id),
+      );
+      expect(referenced.messages.map(String)).toContain(String(savedUser._id));
+      options.onStart(userMessage, 'c3333333-3333-4333-8333-333333333333');
       const port = createOpenIMAgentChatSendPort({
         tenantId: 'synthetic-tenant',
         senderAgentId: 'agent_staff',
@@ -146,7 +166,7 @@ test('isolated request owner reaches the accepted transport crash boundary', asy
         reserveMessage: createAgentMessageFenceHost({
           tenantId: 'synthetic-tenant',
           ownerUserId: owner,
-          conversationId: 'sender-chat',
+          conversationId: 'a1111111-1111-4111-8111-111111111111',
           senderAgentId: 'agent_staff',
           signingKey: 'b'.repeat(64),
           authorize: async () => true,

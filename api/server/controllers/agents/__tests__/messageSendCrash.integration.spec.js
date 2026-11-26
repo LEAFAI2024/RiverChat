@@ -80,8 +80,20 @@ if (process.env.RIVERCHAT_MESSAGE_CRASH_WORKER === '1') {
         }
         const senderRows = await db.connection.db
           .collection('messages')
-          .find({ conversationId: 'sender-chat' })
+          .find({ conversationId: 'a1111111-1111-4111-8111-111111111111' })
           .toArray();
+        expect(senderRows).toHaveLength(1);
+        expect(senderRows[0]).toMatchObject({
+          messageId: 'b2222222-2222-4222-8222-222222222222',
+          user: '507f1f77bcf86cd799439011',
+          text: 'Perform synthetic work and report to Master.',
+          isCreatedByUser: true,
+        });
+        expect(senderRows[0].tenantId).toBeUndefined();
+        const conversation = await db.connection.db
+          .collection('conversations')
+          .findOne({ conversationId: 'a1111111-1111-4111-8111-111111111111' });
+        expect(conversation.messages.map(String)).toContain(String(senderRows[0]._id));
         expect(JSON.stringify(senderRows)).not.toContain('Synthetic crash result');
         expect(JSON.stringify(attempts)).not.toContain('Synthetic crash result');
         const fences = await db.connection.db.collection('agentmessagefences').find({}).toArray();
