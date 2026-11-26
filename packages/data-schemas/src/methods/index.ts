@@ -231,6 +231,9 @@ import { createTodoMethods } from './todo';
 import { createCalendarMethods } from './calendar';
 import { createWorkHandoffMethods, type WorkHandoffMethods } from './handoff';
 import { createWorkHandoffDraftMethods, type WorkHandoffDraftMethods } from './handoffDraft';
+import { createMatterPendingMethods, type MatterPendingMethods } from './matterPending';
+export type { MatterPendingInput, MatterPendingRecord, MatterPendingMethods, MatterCaptureMessage, MatterCaptureMessages } from './matterPending';
+export { createMatterPendingMethods, MatterPendingConflictError } from './matterPending';
 export type {
   WorkHandoffActor,
   WorkHandoffInput,
@@ -382,7 +385,8 @@ export {
 
 type AgentMessageFenceErasureMethods = ReturnType<typeof createAgentMessageFenceErasureMethods>;
 
-export type AllMethods = ToolApprovalGrantStorage &
+export type AllMethods = MatterPendingMethods &
+  ToolApprovalGrantStorage &
   MemoryCoreMethods &
   UserMethods &
   SessionMethods &
@@ -774,6 +778,7 @@ export function createMethods(
     ...createCalendarMethods(mongoose),
     ...createWorkHandoffMethods(mongoose),
     ...createWorkHandoffDraftMethods(mongoose),
+    ...createMatterPendingMethods(mongoose),
     ...createScheduleMethods(mongoose),
     ...createSocialMethods(mongoose, { runAsSystem }),
     ...createSocialAgentMethods(mongoose),

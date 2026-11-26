@@ -1,0 +1,311 @@
+import { randomUUID } from 'node:crypto';
+import { Schema } from 'mongoose';
+import { z } from 'zod';
+import type { Model } from 'mongoose';
+import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
+import { currentTenantScope } from '~/tenant/policy';
+
+const id = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^[^\s\x00-\x1f\x7f]+$/);
+const admission = z
+  .object({
+    tenantId: id,
+    actorId: id,
+    conversationId: id,
+    sourceMessageId: id,
+    responseMessageId: id,
+    sourceInstance: id,
+    sourceProjectId: id,
+    target: z.enum(['personal', 'project']),
+  })
+  .strict()
+  .refine((v) => v.sourceMessageId !== v.responseMessageId);
+const identity = z.object({ tenantId: id, actorId: id, pendingId: z.string().uuid() }).strict();
+const ready = identity
+  .extend({
+    sourceRevision: z.string().regex(/^[a-f0-9]{64}$/),
+    signalDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    toolCallIds: z
+      .array(id)
+      .max(100)
+      .refine((ids) => new Set(ids).size === ids.length),
+  })
+  .strict();
+const complete = identity.extend({ sourceRevision: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+const listing = z
+  .object({
+    tenantId: id,
+    actorId: id,
+    limit: z.number().int().min(1).max(100),
+    state: z.enum(['awaiting', 'ready']),
+  })
+  .strict();
+const messagesInput = z
+  .object({
+    tenantId: id,
+    actorId: id,
+    conversationId: id,
+    sourceMessageId: id,
+    responseMessageId: id,
+  })
+  .strict()
+  .refine((v) => v.sourceMessageId !== v.responseMessageId);
+export type MatterPendingInput = z.infer<typeof admission>;
+export interface MatterPendingRecord extends MatterPendingInput {
+  pendingId: string;
+  state: 'awaiting' | 'ready' | 'completed';
+  sourceRevision?: string;
+  signalDigest?: string;
+  toolCallIds?: string[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+export interface MatterCaptureMessage {
+  tenantId: string;
+  user: string;
+  messageId: string;
+  conversationId: string;
+  parentMessageId?: string;
+  text?: string;
+  privacyRevision?: string;
+  isCreatedByUser: boolean;
+  isTemporary?: boolean;
+  unfinished?: boolean;
+  error?: boolean;
+  content?: unknown[];
+}
+export interface MatterCaptureMessages {
+  source: MatterCaptureMessage;
+  response: MatterCaptureMessage;
+}
+export interface MatterPendingMethods {
+  getMatterCaptureMessages(
+    input: z.infer<typeof messagesInput>,
+  ): Promise<MatterCaptureMessages | null>;
+  enqueueMatterPending(input: MatterPendingInput): Promise<MatterPendingRecord>;
+  markMatterPendingReady(input: z.infer<typeof ready>): Promise<MatterPendingRecord>;
+  listRecoverableMatterPending(input: z.infer<typeof listing>): Promise<MatterPendingRecord[]>;
+  completeMatterPending(input: z.infer<typeof complete>): Promise<MatterPendingRecord>;
+  deferMatterPending(input: z.infer<typeof identity>): Promise<MatterPendingRecord>;
+}
+export class MatterPendingConflictError extends Error {
+  constructor() {
+    super('MATTER_PENDING_CONFLICT');
+    this.name = 'MatterPendingConflictError';
+  }
+}
+const identifier = { type: String, required: true, maxlength: 256 };
+const schema = new Schema(
+  {
+    pendingId: { ...identifier, match: /^[a-f\d-]{36}$/ },
+    tenantId: identifier,
+    actorId: identifier,
+    conversationId: identifier,
+    sourceMessageId: identifier,
+    responseMessageId: identifier,
+    sourceInstance: identifier,
+    sourceProjectId: identifier,
+    target: { type: String, required: true, enum: ['personal', 'project'] },
+    state: { type: String, required: true, enum: ['awaiting', 'ready', 'completed'] },
+    sourceRevision: { type: String, match: /^[a-f0-9]{64}$/ },
+    signalDigest: { type: String, match: /^[a-f0-9]{64}$/ },
+    toolCallIds: { type: [String], default: undefined },
+  },
+  { collection: 'leaf_matter_pending', timestamps: true, strict: 'throw', versionKey: false },
+);
+schema.index(
+  { tenantId: 1, actorId: 1, conversationId: 1, sourceMessageId: 1, responseMessageId: 1 },
+  { unique: true },
+);
+schema.index({ tenantId: 1, actorId: 1, pendingId: 1 }, { unique: true });
+schema.index({ tenantId: 1, actorId: 1, state: 1, updatedAt: 1, pendingId: 1 });
+applyTenantIsolation(schema);
+function tenant(tenantId: string): void {
+  const scope = currentTenantScope();
+  if (scope.kind === 'scoped' && scope.tenantId !== tenantId)
+    throw new Error('MATTER_PENDING_TENANT_MISMATCH');
+}
+function view(row: MatterPendingRecord): MatterPendingRecord {
+  return {
+    pendingId: row.pendingId,
+    tenantId: row.tenantId,
+    actorId: row.actorId,
+    conversationId: row.conversationId,
+    sourceMessageId: row.sourceMessageId,
+    responseMessageId: row.responseMessageId,
+    sourceInstance: row.sourceInstance,
+    sourceProjectId: row.sourceProjectId,
+    target: row.target,
+    state: row.state,
+    ...(row.sourceRevision !== undefined ? { sourceRevision: row.sourceRevision } : {}),
+    ...(row.signalDigest !== undefined ? { signalDigest: row.signalDigest } : {}),
+    ...(row.toolCallIds !== undefined ? { toolCallIds: [...row.toolCallIds] } : {}),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+/** Server-only metadata; host must verify source, scope, live authorization and service receipt. */
+export function createMatterPendingMethods(
+  mongoose: typeof import('mongoose'),
+): MatterPendingMethods {
+  const model = (): Model<MatterPendingRecord> =>
+    (mongoose.models.MatterPending as Model<MatterPendingRecord> | undefined) ??
+    mongoose.model<MatterPendingRecord>('MatterPending', schema);
+  let indexReady: Promise<unknown> | undefined;
+  const ensureIndexes = async (Model: Model<MatterPendingRecord>) => {
+    if (!indexReady)
+      indexReady = Model.createIndexes().catch((error: unknown) => {
+        indexReady = undefined;
+        throw error;
+      });
+    await indexReady;
+  };
+  const key = (v: MatterPendingInput) => ({
+    tenantId: v.tenantId,
+    actorId: v.actorId,
+    conversationId: v.conversationId,
+    sourceMessageId: v.sourceMessageId,
+    responseMessageId: v.responseMessageId,
+  });
+  const byId = (v: { tenantId: string; actorId: string; pendingId: string }) => ({
+    tenantId: v.tenantId,
+    actorId: v.actorId,
+    pendingId: v.pendingId,
+  });
+  return {
+    async getMatterCaptureMessages(raw) {
+      const input = messagesInput.parse(raw);
+      tenant(input.tenantId);
+      const Message = mongoose.models.Message;
+      if (!Message) throw new Error('MATTER_MESSAGE_MODEL_UNAVAILABLE');
+      const rows = await Message.find({
+        tenantId: input.tenantId,
+        user: input.actorId,
+        conversationId: input.conversationId,
+        messageId: { $in: [input.sourceMessageId, input.responseMessageId] },
+        isTemporary: { $ne: true },
+        $or: [
+          { expiredAt: { $exists: false } },
+          { expiredAt: null },
+          { expiredAt: { $gt: new Date() } },
+        ],
+      })
+        .select(
+          '-_id tenantId user messageId conversationId parentMessageId text privacyRevision isCreatedByUser isTemporary unfinished error content',
+        )
+        .lean<MatterCaptureMessage[]>();
+      if (rows.length !== 2) return null;
+      const source = rows.find((v) => v.messageId === input.sourceMessageId);
+      const response = rows.find((v) => v.messageId === input.responseMessageId);
+      if (
+        !source ||
+        !response ||
+        source.isCreatedByUser !== true ||
+        response.isCreatedByUser !== false ||
+        response.parentMessageId !== source.messageId ||
+        source.unfinished === true ||
+        response.unfinished === true ||
+        source.error === true ||
+        response.error === true ||
+        typeof source.text !== 'string' ||
+        !Array.isArray(response.content)
+      )
+        return null;
+      return { source, response };
+    },
+    async enqueueMatterPending(raw) {
+      const input = admission.parse(raw);
+      tenant(input.tenantId);
+      const Model = model();
+      await ensureIndexes(Model);
+      try {
+        await Model.updateOne(
+          key(input),
+          { $setOnInsert: { ...input, pendingId: randomUUID(), state: 'awaiting' } },
+          { upsert: true, runValidators: true },
+        );
+      } catch (error) {
+        if (!(error && typeof error === 'object' && 'code' in error && error.code === 11000))
+          throw error;
+      }
+      const row = await Model.findOne(key(input)).lean<MatterPendingRecord>();
+      if (
+        !row ||
+        row.sourceInstance !== input.sourceInstance ||
+        row.sourceProjectId !== input.sourceProjectId ||
+        row.target !== input.target
+      )
+        throw new MatterPendingConflictError();
+      return view(row);
+    },
+    async markMatterPendingReady(raw) {
+      const input = ready.parse(raw);
+      tenant(input.tenantId);
+      const Model = model();
+      const row = await Model.findOneAndUpdate(
+        { ...byId(input), state: 'awaiting' },
+        {
+          $set: {
+            state: 'ready',
+            sourceRevision: input.sourceRevision,
+            signalDigest: input.signalDigest,
+            toolCallIds: input.toolCallIds,
+          },
+        },
+        { new: true, runValidators: true },
+      ).lean<MatterPendingRecord>();
+      if (row) return view(row);
+      const prior = await Model.findOne(byId(input)).lean<MatterPendingRecord>();
+      if (
+        !prior ||
+        prior.state === 'awaiting' ||
+        prior.sourceRevision !== input.sourceRevision ||
+        prior.signalDigest !== input.signalDigest ||
+        JSON.stringify(prior.toolCallIds) !== JSON.stringify(input.toolCallIds)
+      )
+        throw new MatterPendingConflictError();
+      return view(prior);
+    },
+    async listRecoverableMatterPending(raw) {
+      const input = listing.parse(raw);
+      tenant(input.tenantId);
+      const rows = await model()
+        .find({ tenantId: input.tenantId, actorId: input.actorId, state: input.state })
+        .sort({ updatedAt: 1, pendingId: 1 })
+        .limit(input.limit)
+        .lean<MatterPendingRecord[]>();
+      return rows.map(view);
+    },
+    async deferMatterPending(raw) {
+      const input = identity.parse(raw);
+      tenant(input.tenantId);
+      const row = await model()
+        .findOneAndUpdate(
+          { ...byId(input), state: { $in: ['awaiting', 'ready'] } },
+          { $currentDate: { updatedAt: true } },
+          { new: true },
+        )
+        .lean<MatterPendingRecord>();
+      if (!row) throw new MatterPendingConflictError();
+      return view(row);
+    },
+    async completeMatterPending(raw) {
+      const input = complete.parse(raw);
+      tenant(input.tenantId);
+      const Model = model();
+      const row = await Model.findOneAndUpdate(
+        { ...byId(input), state: 'ready', sourceRevision: input.sourceRevision },
+        { $set: { state: 'completed' } },
+        { new: true, runValidators: true },
+      ).lean<MatterPendingRecord>();
+      if (row) return view(row);
+      const prior = await Model.findOne(byId(input)).lean<MatterPendingRecord>();
+      if (!prior || prior.state !== 'completed' || prior.sourceRevision !== input.sourceRevision)
+        throw new MatterPendingConflictError();
+      return view(prior);
+    },
+  };
+}
