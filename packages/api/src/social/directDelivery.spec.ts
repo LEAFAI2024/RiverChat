@@ -127,7 +127,9 @@ it('sends via the Agent tool and continues the same received event after a busy 
     id: 'call-1',
     args: { recipient: 'Staff Agent', message: 'Hello' },
   });
-  expect(replay.content).toBe(JSON.stringify({ status: 'unknown' }));
+  expect(replay.content).toBe(
+    JSON.stringify({ status: 'unknown', code: 'SEND_OUTCOME_UNCONFIRMED' }),
+  );
   expect(s.rawSend).toHaveBeenCalledTimes(1);
   const clientMsgID = s.rawSend.mock.calls[0][0].clientMsgID;
   const receive = () =>
@@ -175,7 +177,9 @@ it('releases the durable fence only when delivery proves transport never started
     id: 'call-1',
     args: { recipient: 'Staff Agent', message: 'Hello' },
   });
-  expect(result.content).toBe(JSON.stringify({ status: 'not_sent' }));
+  expect(result.content).toBe(
+    JSON.stringify({ status: 'not_sent', code: 'SOCIAL_AGENT_DM_UNAUTHORIZED' }),
+  );
   expect(s.rawSend).not.toHaveBeenCalled();
   expect(release).toHaveBeenCalledTimes(1);
 });
