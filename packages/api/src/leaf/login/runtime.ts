@@ -2161,12 +2161,13 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         req.body?.leafRoom,
       );
       scopeStage = 'master-binding';
-      const masterBinding = await conversations.resolveMasterBinding(owner, conversationId, {
+      const masterBinding = await conversations.resolveMasterContext(owner, conversationId, {
         type: res.locals.leafScope.type,
         groupIds: res.locals.leafScope.groupIds,
       });
       res.locals.leafMasterConversation = masterBinding.isMaster;
       res.locals.leafMasterAgentId = masterBinding.agentId;
+      res.locals.leafCanonicalMasterRecipientId = masterBinding.recipientAgentId;
       res.locals.leafMasterTenantId = owner.tenantId;
       scopeStage = 'agent-binding';
       const specialAgentId = await conversations.resolveAgentBinding(owner, conversationId, {

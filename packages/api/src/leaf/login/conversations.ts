@@ -264,6 +264,20 @@ export class LeafConversationStore {
     conversationId: string,
     admittedRoom: unknown,
   ): Promise<{ isMaster: boolean; agentId: string | null }> {
+    const { isMaster, agentId } = await this.resolveMasterContext(
+      context,
+      conversationId,
+      admittedRoom,
+    );
+    return { isMaster, agentId };
+  }
+
+  /** Separate the current chat identity from its same-scope canonical Master recipient. */
+  async resolveMasterContext(
+    context: AuthContext,
+    conversationId: string,
+    admittedRoom: unknown,
+  ): Promise<{ isMaster: boolean; agentId: string | null; recipientAgentId: string | null }> {
     if (!z.string().uuid().safeParse(conversationId).success)
       throw new FoundationError('INVALID_CONVERSATION_ID');
     const scope = this.masterScope(admittedRoom);
@@ -274,10 +288,11 @@ export class LeafConversationStore {
       [context.tenantId, context.riverUserId, scope.key],
     );
     const row = result.rows[0];
-    if (!row || row.conversation_id !== conversationId) return { isMaster: false, agentId: null };
+    if (!row) return { isMaster: false, agentId: null, recipientAgentId: null };
     if (row.agent_id !== null && typeof row.agent_id !== 'string')
       throw new FoundationError('MASTER_SETTINGS_UNAVAILABLE');
-    return { isMaster: true, agentId: row.agent_id };
+    const isMaster = row.conversation_id === conversationId;
+    return { isMaster, agentId: isMaster ? row.agent_id : null, recipientAgentId: row.agent_id };
   }
 
   /** Native history must constrain its database query before cursor pagination. */

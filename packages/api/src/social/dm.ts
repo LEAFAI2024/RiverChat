@@ -329,7 +329,10 @@ export function createDirectMessageHandler(deps: {
       masterAgentId: res.locals.leafMasterAgentId,
       specialAgentId: res.locals.leafSpecialAgentId,
     });
-    const currentMasterAgentId = res.locals.leafMasterAgentId;
+    const currentMasterAgentId =
+      res.locals.leafMasterConversation === true
+        ? res.locals.leafMasterAgentId
+        : res.locals.leafCanonicalMasterRecipientId;
     const bindCommunication = async (turnId: string | undefined): Promise<void> => {
       if (
         deps.enabled &&

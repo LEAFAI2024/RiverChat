@@ -87,7 +87,9 @@ function setup(
     if (req.headers['x-test-social'] === '1') Object.assign(req, { _isSocialAgentTrigger: true });
     Object.assign(res.locals, {
       leafMasterConversation: req.headers['x-test-special'] !== '1',
-      leafMasterAgentId: 'agent_master',
+      leafMasterAgentId: req.headers['x-test-special'] === '1' ? null : 'agent_master',
+      leafCanonicalMasterRecipientId:
+        req.headers['x-test-no-canonical'] === '1' ? null : 'agent_master',
       leafSpecialAgentId: req.headers['x-test-special'] === '1' ? 'agent_staff' : null,
       leafMasterTenantId: 'tenant-1',
     });
@@ -1206,4 +1208,53 @@ it('rejects mismatched trusted resume identity and keeps regenerated turns witho
   const regenerated = s.initializeModel.mock.calls[1][1].locals;
   expect(regenerated.agentCommunicationSend).toBeUndefined();
   expect(regenerated.bindResumedAgentCommunication).toBeUndefined();
+});
+
+it('resolves the reserved Master alias and saved LEAF Assistant name to the same recipient from a Staff chat', async () => {
+  const s = setup();
+  s.findAgentsByName.mockResolvedValue([
+    { id: 'agent_master', name: 'LEAF Assistant', tenantId: 'tenant-1' },
+  ]);
+  await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .send({ ...body, text: 'Synthetic work' })
+    .expect(204);
+  const locals = s.initializeModel.mock.calls[0][1].locals;
+  expect(locals.leafMasterConversation).toBe(false);
+  expect(locals.leafMasterAgentId).toBeNull();
+  expect(locals.agentCommunicationContext).toMatchObject({
+    role: 'Special Agent',
+    canonicalMasterBound: true,
+  });
+  for (const recipientAgentName of ['Master Agent', 'LEAF Assistant']) {
+    await locals.agentCommunicationSend({
+      senderAgentId: 'agent_staff',
+      recipientAgentName,
+      text: 'Synthetic completed work.',
+    });
+  }
+  expect(s.send).toHaveBeenCalledTimes(2);
+  for (const call of s.send.mock.calls) expect(call[1].recipientAgentId).toBe('agent_master');
+  expect(s.findAgentsByName).toHaveBeenCalledTimes(1);
+});
+
+it('does not resolve an unbound Master alias through a similarly named saved Agent', async () => {
+  const s = setup();
+  await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .set('x-test-no-canonical', '1')
+    .send({ ...body, text: 'Synthetic work' })
+    .expect(204);
+  const locals = s.initializeModel.mock.calls[0][1].locals;
+  await expect(
+    locals.agentCommunicationSend({
+      senderAgentId: 'agent_staff',
+      recipientAgentName: 'Master Agent',
+      text: 'Synthetic result.',
+    }),
+  ).rejects.toThrow('SOCIAL_AGENT_DM_UNAUTHORIZED');
+  expect(s.findAgentsByName).not.toHaveBeenCalled();
+  expect(s.send).not.toHaveBeenCalled();
 });

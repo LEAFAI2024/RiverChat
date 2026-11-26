@@ -285,6 +285,39 @@ describe('conversation GET authenticating committed Group read', () => {
     ).resolves.toEqual({ isMaster: false, agentId: null });
   });
 
+  it('resolves the same-scope canonical recipient without changing a Staff chat identity', async () => {
+    const scope = { type: 'single', groupIds: ['1'] };
+    await store.claimMasterConversation(owner, id, scope);
+    mockMasterAgentId = 'agent_master';
+    const staffConversation = 'a0000000-0000-4000-8000-000000000002';
+    mockQuery.mockClear();
+    await expect(store.resolveMasterContext(owner, staffConversation, scope)).resolves.toEqual({
+      isMaster: false,
+      agentId: null,
+      recipientAgentId: 'agent_master',
+    });
+    expect(mockQuery).toHaveBeenCalledTimes(1);
+    await expect(store.resolveMasterBinding(owner, staffConversation, scope)).resolves.toEqual({
+      isMaster: false,
+      agentId: null,
+    });
+    await expect(store.resolveMasterContext(owner, id, scope)).resolves.toEqual({
+      isMaster: true,
+      agentId: 'agent_master',
+      recipientAgentId: 'agent_master',
+    });
+    await expect(
+      store.resolveMasterContext(
+        { ...owner, riverUserId: 'other-owner' },
+        staffConversation,
+        scope,
+      ),
+    ).resolves.toEqual({ isMaster: false, agentId: null, recipientAgentId: null });
+    await expect(
+      store.resolveMasterContext(owner, staffConversation, { type: 'single', groupIds: ['2'] }),
+    ).resolves.toEqual({ isMaster: false, agentId: null, recipientAgentId: null });
+  });
+
   it('does not treat a failed Master binding lookup as an ordinary conversation', async () => {
     mockQuery.mockRejectedValueOnce(new Error('database unavailable'));
     await expect(

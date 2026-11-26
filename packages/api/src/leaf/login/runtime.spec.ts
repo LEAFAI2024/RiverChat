@@ -755,6 +755,80 @@ it('uses only the original Social recipient session for background role authoriz
   }
 });
 
+it('captures the canonical Master recipient for Staff without changing the current Agent identity', async () => {
+  const fixture = await createWorkRuntimeFixture(() => true, { skipWorkContext: true });
+  const currentConversationId = randomUUID();
+  const canonicalConversationId = randomUUID();
+  const owner = {
+    tenantId: 'runtime-test-tenant',
+    riverUserId: 'authenticated-river-user-42',
+    leafUserId: '00061',
+    sessionId: 'b'.repeat(64),
+  };
+  const context = jest.spyOn(LeafLoginBridge.prototype, 'context').mockResolvedValue(owner);
+  const scope = jest.spyOn(LeafConversationStore.prototype, 'capture');
+  scope.mockResolvedValue({
+    type: 'single',
+    groupIds: ['901'],
+    state: 'READY',
+    updatedAt: new Date().toISOString(),
+  });
+  const special = jest
+    .spyOn(LeafConversationStore.prototype, 'resolveAgentBinding')
+    .mockResolvedValue('agent_staff');
+  const query = jest.spyOn(Pool.prototype, 'query');
+  query.mockImplementation((async (sql: string) => ({
+    rows: sql.includes('SELECT c.conversation_id,s.agent_id')
+      ? [{ conversation_id: canonicalConversationId, agent_id: 'agent_master' }]
+      : [],
+    rowCount: null,
+  })) as never);
+  const connect = jest.spyOn(Pool.prototype, 'connect').mockResolvedValue({
+    query: async () => ({ rows: [] }),
+    release: () => undefined,
+  } as never);
+  fixture.request.headers = {};
+  try {
+    const captured = await tenantStorage.run(
+      { tenantId: owner.tenantId, userId: owner.riverUserId },
+      () =>
+        fixture.runtime.captureConversation(
+          fixture.request,
+          fixture.response,
+          currentConversationId,
+          false,
+          2,
+        ),
+    );
+    expect({ captured, failures: fixture.reportFailure.mock.calls }).toEqual({
+      captured: true,
+      failures: [],
+    });
+    expect(fixture.response.locals).toMatchObject({
+      leafMasterConversation: false,
+      leafMasterAgentId: null,
+      leafCanonicalMasterRecipientId: 'agent_master',
+      leafSpecialAgentId: 'agent_staff',
+    });
+    expect(
+      query.mock.calls.filter(([sql]) =>
+        String(sql).includes('SELECT c.conversation_id,s.agent_id'),
+      ),
+    ).toHaveLength(1);
+    expect(query).toHaveBeenCalledWith(
+      expect.stringContaining('WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.scope_key=$3'),
+      [owner.tenantId, owner.riverUserId, expect.any(String)],
+    );
+  } finally {
+    connect.mockRestore();
+    query.mockRestore();
+    special.mockRestore();
+    scope.mockRestore();
+    context.mockRestore();
+    await fixture.dispose();
+  }
+});
+
 it('binds a Social send to the current user and rechecks the pinned chat on receipt', async () => {
   const canUseSpecialAgent = jest.fn(async () => true);
   const fixture = await createWorkRuntimeFixture(() => true, {
