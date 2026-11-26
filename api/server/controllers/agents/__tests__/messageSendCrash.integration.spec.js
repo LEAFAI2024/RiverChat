@@ -1,6 +1,6 @@
 const path = require('node:path');
 
-// Characterizes an unresolved persistence window, not a repaired delivery guarantee.
+// Verifies the sender history barrier at two process-crash windows.
 // The provider executor is controlled; request, memory jobs, Message writes, attempt
 // records and send fences use candidate source. This does not cover AgentClient/HITL.
 
@@ -11,7 +11,7 @@ if (process.env.RIVERCHAT_MESSAGE_CRASH_WORKER === '1') {
   const mongoose = require('mongoose');
   const { MongoMemoryServer } = require('mongodb-memory-server');
 
-  it.each(['transport_accepted', 'tool_result_accepted'])(
+  it.each(['transport_accepted', 'tool_result_accepted', 'accepted_abort_late_save'])(
     'inspects sender persistence after hard exit at %s',
     async (crashAt) => {
       const systemBinary = process.env.MONGOMS_SYSTEM_BINARY;
@@ -67,6 +67,10 @@ if (process.env.RIVERCHAT_MESSAGE_CRASH_WORKER === '1') {
         if (exit.code !== 77)
           throw new Error(`Worker did not reach crash boundary: ${exit.diagnostic}`);
         const transport = await db.connection.db.collection('test_transport_receipts').findOne({});
+        if (!transport)
+          throw new Error(
+            `Transport was never invoked: ${JSON.stringify(await db.connection.db.collection('test_history_diagnostics').find({}).toArray())}`,
+          );
         expect(transport).toMatchObject({ body: 'Synthetic crash result', accepted: true });
         const attempts = await db.connection.db
           .collection('socialreplyattempts')
@@ -74,7 +78,7 @@ if (process.env.RIVERCHAT_MESSAGE_CRASH_WORKER === '1') {
           .toArray();
         expect(attempts).toHaveLength(1);
         expect(attempts[0].state).toBe(crashAt === 'transport_accepted' ? 'sending' : 'accepted');
-        if (crashAt === 'tool_result_accepted') {
+        if (crashAt !== 'transport_accepted') {
           const result = await db.connection.db.collection('test_model_results').findOne({});
           expect(JSON.parse(result.output)).toEqual({ status: 'accepted' });
         }
@@ -82,19 +86,52 @@ if (process.env.RIVERCHAT_MESSAGE_CRASH_WORKER === '1') {
           .collection('messages')
           .find({ conversationId: 'a1111111-1111-4111-8111-111111111111' })
           .toArray();
-        expect(senderRows).toHaveLength(1);
-        expect(senderRows[0]).toMatchObject({
+        expect(senderRows).toHaveLength(2);
+        const userRow = senderRows.find((row) => row.isCreatedByUser === true);
+        const responseRow = senderRows.find((row) => row.isCreatedByUser === false);
+        expect(userRow).toMatchObject({
           messageId: 'b2222222-2222-4222-8222-222222222222',
           user: '507f1f77bcf86cd799439011',
           text: 'Perform synthetic work and report to Master.',
           isCreatedByUser: true,
         });
-        expect(senderRows[0].tenantId).toBeUndefined();
+        expect(userRow.tenantId).toBeUndefined();
         const conversation = await db.connection.db
           .collection('conversations')
           .findOne({ conversationId: 'a1111111-1111-4111-8111-111111111111' });
-        expect(conversation.messages.map(String)).toContain(String(senderRows[0]._id));
-        expect(JSON.stringify(senderRows)).not.toContain('Synthetic crash result');
+        expect(conversation.messages.map(String)).toEqual(
+          expect.arrayContaining([String(userRow._id), String(responseRow._id)]),
+        );
+        expect(responseRow).toMatchObject({
+          messageId: 'c3333333-3333-4333-8333-333333333333',
+          parentMessageId: userRow.messageId,
+          unfinished: true,
+        });
+        expect(responseRow.agentMessageHistory).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              senderAgentId: 'agent_staff',
+              toolCallId: 'synthetic-send-call',
+            }),
+          ]),
+        );
+        const part = responseRow.content.find(
+          (item) => item.tool_call?.id === 'synthetic-send-call',
+        );
+        expect(JSON.parse(part.tool_call.args)).toEqual({
+          recipient: 'Master Agent',
+          message: 'Synthetic crash result',
+        });
+        if (crashAt !== 'transport_accepted') {
+          expect(JSON.parse(part.tool_call.output)).toEqual({ status: 'accepted' });
+          expect(part.tool_call.runStepStatus).toBe('completed');
+        } else {
+          expect(part.tool_call.runStepStatus).toBe('running');
+          expect(JSON.parse(part.tool_call.output)).toEqual({
+            status: 'unknown',
+            code: 'SEND_OUTCOME_UNCONFIRMED',
+          });
+        }
         expect(JSON.stringify(attempts)).not.toContain('Synthetic crash result');
         const fences = await db.connection.db.collection('agentmessagefences').find({}).toArray();
         expect(fences).toHaveLength(1);

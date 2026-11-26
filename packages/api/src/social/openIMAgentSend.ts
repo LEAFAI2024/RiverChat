@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isEphemeralAgentId } from 'librechat-data-provider';
+import type { AgentMessageHistoryPort, AgentMessageHistoryPreparation } from './messageHistory';
 import { isDirectSendNotSentError } from './directDelivery';
 
 const preflightFailures = new WeakSet<object>();
@@ -44,6 +45,7 @@ function makeClientMessageId(parts: readonly string[]): string {
 
 /** Resolves and authorizes the recipient before handing one direct text to OpenIM. */
 export type OpenIMAgentChatDependencies = {
+  prepareHistory?: AgentMessageHistoryPort;
   tenantId: string | undefined;
   senderAgentId: string;
   /** Server-bound canonical Master identity for the reserved "Master Agent" recipient label. */
@@ -157,47 +159,98 @@ export function createOpenIMAgentChatSendPort(
       recipientAgentId,
       ...(request.toolCallId ? ['tool', request.toolCallId] : [request.text]),
     ]);
-    let reservation: { release: () => Promise<boolean> } | null = null;
-    if (request.toolCallId) {
-      if (!input.reserveMessage) {
-        const error = new Error('SOCIAL_AGENT_DM_FENCE_UNAVAILABLE');
+    let history: Extract<AgentMessageHistoryPreparation, { status: 'prepared' }> | undefined;
+    if (request.toolCallId && input.prepareHistory) {
+      let prepared: AgentMessageHistoryPreparation;
+      try {
+        if (!request.recipientAgentName)
+          throw new Error('AGENT_MESSAGE_HISTORY_RECIPIENT_REQUIRED');
+        prepared = await input.prepareHistory({
+          toolCallId: request.toolCallId,
+          clientMsgID,
+          senderAgentId: request.senderAgentId,
+          recipientAgentId,
+          recipient: request.recipientAgentName,
+          message: request.text,
+        });
+      } catch (cause) {
+        const error = new Error('SOCIAL_AGENT_DM_PRECHECK_FAILED', { cause });
         preflightFailures.add(error);
         throw error;
       }
-      reservation = await input.reserveMessage({
-        turnId: input.turnId,
-        senderAgentId: request.senderAgentId,
-        recipientAgentId,
-        text: request.text,
-        clientMsgID,
-      });
-      if (!reservation) throw new Error('SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED');
+      if (prepared.status === 'existing') throw new Error('SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED');
+      history = prepared;
     }
-    let receipt: { serverMsgID: string; clientMsgID: string };
+    let reservation: { release: () => Promise<boolean> } | null = null;
+    let transportStarted = false;
     try {
-      receipt = await input.send({
+      if (request.toolCallId) {
+        if (!input.reserveMessage) {
+          const error = new Error('SOCIAL_AGENT_DM_FENCE_UNAVAILABLE');
+          preflightFailures.add(error);
+          throw error;
+        }
+        reservation = await input.reserveMessage({
+          turnId: input.turnId,
+          senderAgentId: request.senderAgentId,
+          recipientAgentId,
+          text: request.text,
+          clientMsgID,
+        });
+        if (!reservation) throw new Error('SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED');
+      }
+      if (history && (await resolveOpenIMAgentChatRecipient(input, request)) !== recipientAgentId)
+        throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
+      await history?.assertCanSend();
+      transportStarted = true;
+      const receipt = await input.send({
         tenantId: input.tenantId,
         senderAgentId: request.senderAgentId,
         recipientAgentId,
         clientMsgID,
         text: request.text,
       });
-    } catch (error) {
-      if (reservation && isDirectSendNotSentError(error)) {
-        if (!(await reservation.release())) throw new Error('SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED');
+      if (reservation || history) {
+        if (
+          !receipt ||
+          typeof receipt.serverMsgID !== 'string' ||
+          !receipt.serverMsgID.trim() ||
+          typeof receipt.clientMsgID !== 'string' ||
+          !receipt.clientMsgID.trim()
+        )
+          throw new Error('SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED');
       }
-      throw error;
-    }
-    if (reservation) {
-      if (
-        !receipt ||
-        typeof receipt.serverMsgID !== 'string' ||
-        !receipt.serverMsgID.trim() ||
-        typeof receipt.clientMsgID !== 'string' ||
-        !receipt.clientMsgID.trim()
-      )
+      await history?.settle(JSON.stringify({ status: 'accepted' }));
+      return receipt;
+    } catch (cause) {
+      const previousUnconfirmed =
+        cause instanceof Error && cause.message === 'SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED';
+      const notSent =
+        (!transportStarted && !previousUnconfirmed) || isDirectSendNotSentError(cause);
+      if (history) {
+        try {
+          await history.settle(
+            JSON.stringify({
+              status: notSent ? 'not_sent' : 'unknown',
+              code: notSent ? 'PRECHECK_FAILED' : 'SEND_OUTCOME_UNCONFIRMED',
+            }),
+          );
+        } catch (settlementError) {
+          if (transportStarted)
+            throw new Error('SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED', { cause: settlementError });
+          const error = new Error('SOCIAL_AGENT_DM_PRECHECK_FAILED', { cause: settlementError });
+          preflightFailures.add(error);
+          throw error;
+        }
+      }
+      if (reservation && notSent && !(await reservation.release()))
         throw new Error('SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED');
+      if (!transportStarted && notSent && !isOpenIMAgentPreflightFailure(cause)) {
+        const error = new Error('SOCIAL_AGENT_DM_PRECHECK_FAILED', { cause });
+        preflightFailures.add(error);
+        throw error;
+      }
+      throw cause;
     }
-    return receipt;
   };
 }

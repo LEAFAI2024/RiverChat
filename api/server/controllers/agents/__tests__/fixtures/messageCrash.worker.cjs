@@ -3,6 +3,9 @@ const mongoose = require('mongoose');
 const schema = require('@librechat/data-schemas');
 const api = require('@librechat/api');
 const {
+  createAgentMessageHistoryMethods,
+} = require('../../../../../../packages/data-schemas/src/methods/agentMessageHistory');
+const {
   createMessageMethods,
 } = require('../../../../../../packages/data-schemas/src/methods/message');
 const { createModels } = require('../../../../../../packages/data-schemas/src/models');
@@ -44,6 +47,7 @@ test('isolated request owner reaches the accepted transport crash boundary', asy
   const conversation = {
     user: owner,
     conversationId: 'a1111111-1111-4111-8111-111111111111',
+    agent_id: 'agent_staff',
     createdAt: new Date(),
   };
   await mongoose.connection.db.collection('conversations').insertOne(conversation);
@@ -104,6 +108,9 @@ test('isolated request owner reaches the accepted transport crash boundary', asy
         .collection('test_transport_receipts')
         .insertOne({ body: message.text, accepted: true });
       if (process.env.RIVERCHAT_MESSAGE_CRASH_AT === 'transport_accepted') process.exit(77);
+      if (process.env.RIVERCHAT_MESSAGE_CRASH_AT === 'accepted_abort_late_save') {
+        (await manager.getJob(conversation.conversationId)).abortController.abort();
+      }
       return { serverMsgID: 'synthetic-server-id', clientMsgID: message.clientMsgID };
     },
   });
@@ -119,6 +126,7 @@ test('isolated request owner reaches the accepted transport crash boundary', asy
   };
   const res = new EventEmitter();
   Object.assign(res, {
+    locals: { agentCommunicationSenderId: 'agent_staff' },
     headersSent: false,
     writableEnded: false,
     finished: false,
@@ -130,7 +138,17 @@ test('isolated request owner reaches the accepted transport crash boundary', asy
       return res;
     },
   });
+  api.createAgentMessageHistoryMiddleware({
+    store: createAgentMessageHistoryMethods(mongoose),
+    getJob: (streamId) => manager.getJob(streamId),
+    isPrincipalActive: async () => true,
+    isConversationDeleting:
+      schema.createAgentConversationDeletionMethods(mongoose).isAgentConversationDeletionPending,
+    saveMessage: methods.saveMessage,
+    appendReference: conversations.appendConvoMessageReference,
+  })(req, res, () => undefined);
   const client = {
+    sender: 'Staff Agent',
     options: {},
     sendMessage: async (_text, options) => {
       const userMessage = {
@@ -163,6 +181,16 @@ test('isolated request owner reaches the accepted transport crash boundary', asy
         getAgentTenantId: async () => 'synthetic-tenant',
         findAgentsByName: async () => [],
         authorizeAgentResource: async () => true,
+        prepareHistory: async (payload) => {
+          try {
+            return await api.prepareAgentMessageHistoryForRequest(req, payload);
+          } catch (error) {
+            await mongoose.connection.db
+              .collection('test_history_diagnostics')
+              .insertOne({ code: error.message });
+            throw error;
+          }
+        },
         reserveMessage: createAgentMessageFenceHost({
           tenantId: 'synthetic-tenant',
           ownerUserId: owner,
@@ -183,6 +211,23 @@ test('isolated request owner reaches the accepted transport crash boundary', asy
         id: 'synthetic-send-call',
         args: { recipient: 'Master Agent', message: 'Synthetic crash result' },
       });
+      expect(JSON.parse(result.content)).toEqual({ status: 'accepted' });
+      if (process.env.RIVERCHAT_MESSAGE_CRASH_AT === 'accepted_abort_late_save') {
+        const saved = await methods.saveMessage(
+          { userId: owner },
+          {
+            messageId: 'c3333333-3333-4333-8333-333333333333',
+            conversationId: conversation.conversationId,
+            parentMessageId: req.body.messageId,
+            sender: 'Staff Agent',
+            isCreatedByUser: false,
+            unfinished: true,
+            content: [{ type: 'text', text: 'Stale failure snapshot' }],
+          },
+          api.getAgentMessageHistorySaveOptions(req, 'c3333333-3333-4333-8333-333333333333'),
+        );
+        if (!saved) throw new Error('Late failure snapshot was not saved');
+      }
       await mongoose.connection.db
         .collection('test_model_results')
         .insertOne({ output: result.content });

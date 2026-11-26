@@ -5,6 +5,115 @@ import {
   resolveOpenIMAgentSenderId,
 } from './openIMAgentSend';
 
+describe('Agent message history transport barrier', () => {
+  const request = {
+    senderAgentId: 'agent_staff',
+    recipientAgentName: 'Master Agent',
+    text: 'Synthetic result',
+    toolCallId: 'call-history',
+  };
+  function historySetup() {
+    const settle = jest.fn().mockResolvedValue(undefined);
+    const assertCanSend = jest.fn().mockResolvedValue(undefined);
+    const prepareHistory = jest
+      .fn()
+      .mockResolvedValue({ status: 'prepared', settle, assertCanSend });
+    const release = jest.fn().mockResolvedValue(true);
+    const reserveMessage = jest.fn().mockResolvedValue({ release });
+    const authorize = jest.fn().mockResolvedValue(true);
+    const send = jest.fn(async (message: { clientMsgID: string }) => ({
+      serverMsgID: 'server',
+      clientMsgID: message.clientMsgID,
+    }));
+    const port = createOpenIMAgentChatSendPort({
+      tenantId: 'tenant',
+      senderAgentId: 'agent_staff',
+      masterAgentId: 'agent_master',
+      turnId: 'turn',
+      isSocialAgentTrigger: false,
+      getAgentTenantId: async () => 'tenant',
+      findAgentsByName: async () => [],
+      authorizeAgentResource: authorize,
+      reserveMessage,
+      send,
+      prepareHistory,
+    });
+    return {
+      port,
+      send,
+      prepareHistory,
+      reserveMessage,
+      release,
+      settle,
+      assertCanSend,
+      authorize,
+    };
+  }
+  it('persists canonical payload before transport and receipt before returning accepted', async () => {
+    const s = historySetup();
+    await s.port(request);
+    expect(s.prepareHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        senderAgentId: 'agent_staff',
+        recipientAgentId: 'agent_master',
+        recipient: 'Master Agent',
+        message: 'Synthetic result',
+        toolCallId: 'call-history',
+      }),
+    );
+    expect(s.prepareHistory.mock.invocationCallOrder[0]).toBeLessThan(
+      s.send.mock.invocationCallOrder[0],
+    );
+    expect(s.send.mock.invocationCallOrder[0]).toBeLessThan(s.settle.mock.invocationCallOrder[0]);
+    expect(s.settle).toHaveBeenCalledWith('{"status":"accepted"}');
+    expect(s.authorize).toHaveBeenCalledTimes(4);
+  });
+  it('does not send an already prepared or settled call again', async () => {
+    const s = historySetup();
+    s.prepareHistory.mockResolvedValue({ status: 'existing', output: '{"status":"accepted"}' });
+    await expect(s.port(request)).rejects.toThrow('OUTCOME_UNCONFIRMED');
+    expect(s.send).not.toHaveBeenCalled();
+    expect(s.reserveMessage).not.toHaveBeenCalled();
+  });
+  it('does not send when durable history preparation fails', async () => {
+    const s = historySetup();
+    s.prepareHistory.mockRejectedValue(new Error('private storage failure'));
+    const error = await s.port(request).catch((cause: unknown) => cause);
+    expect(isOpenIMAgentPreflightFailure(error)).toBe(true);
+    expect(s.send).not.toHaveBeenCalled();
+  });
+  it('settles an abort before transport as not sent and releases only its own fence', async () => {
+    const s = historySetup();
+    s.assertCanSend.mockRejectedValue(new Error('aborted'));
+    const error = await s.port(request).catch((cause: unknown) => cause);
+    expect(isOpenIMAgentPreflightFailure(error)).toBe(true);
+    expect(s.send).not.toHaveBeenCalled();
+    expect(s.settle).toHaveBeenCalledWith('{"status":"not_sent","code":"PRECHECK_FAILED"}');
+    expect(s.release).toHaveBeenCalledTimes(1);
+  });
+  it('does not trust history preparation when live Agent access was revoked during persistence', async () => {
+    const s = historySetup();
+    s.prepareHistory.mockImplementation(async () => {
+      s.authorize.mockResolvedValue(false);
+      return { status: 'prepared', settle: s.settle, assertCanSend: s.assertCanSend };
+    });
+    await expect(s.port(request)).rejects.toThrow('PRECHECK_FAILED');
+    expect(s.send).not.toHaveBeenCalled();
+    expect(s.settle).toHaveBeenCalledWith('{"status":"not_sent","code":"PRECHECK_FAILED"}');
+  });
+  it('keeps accepted transport with failed receipt persistence unknown and retains the fence', async () => {
+    const s = historySetup();
+    s.settle.mockRejectedValue(new Error('receipt store unavailable'));
+    const error = await s.port(request).catch((cause: unknown) => cause);
+    expect(isOpenIMAgentPreflightFailure(error)).toBe(false);
+    expect(s.send).toHaveBeenCalledTimes(1);
+    expect(s.release).not.toHaveBeenCalled();
+    expect(s.settle).toHaveBeenLastCalledWith(
+      '{"status":"unknown","code":"SEND_OUTCOME_UNCONFIRMED"}',
+    );
+  });
+});
+
 describe('resolveOpenIMAgentSenderId', () => {
   it('uses the server-bound Master or Special Agent identity', () => {
     expect(

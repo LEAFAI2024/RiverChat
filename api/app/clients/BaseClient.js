@@ -33,6 +33,7 @@ const {
   needsRetentionConversation,
   getConversationWriteContext,
   savePrivateTextMessage,
+  getAgentMessageHistorySaveOptions,
   stampPrivateTextMessage,
   deferPrivateTextStart,
   requirePrivateTextPersistence,
@@ -1390,7 +1391,10 @@ class BaseClient {
         user,
         ...(hasAddedConvo && { addedConvo: true }),
       },
-      { context: 'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage' },
+      {
+        ...getAgentMessageHistorySaveOptions(req, message.messageId),
+        context: 'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
+      },
     );
 
     /** Only a reply that is actually in the message history may light an indicator: a write

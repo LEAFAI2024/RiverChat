@@ -19,6 +19,9 @@ const {
   recordToolApprovalAllows,
   resolveRequestTenantId,
   resolveNativeRequestTenantId,
+  getAgentMessageHistorySaveOptions,
+  finalizeAgentMessageHistoryAfterDrain,
+  applyAgentMessageHistorySavedContent,
   captureCompletedTencentTurn,
   getPluginHookSource,
   resolveAskUserQuestionResume,
@@ -370,7 +373,10 @@ async function persistRePauseProgress({ req, client, job, streamId, conversation
       unfinished: true,
       user: userId,
     },
-    { context: 'api/server/controllers/agents/resume.js - re-pause progress persist' },
+    {
+      ...getAgentMessageHistorySaveOptions(req, responseMessageId),
+      context: 'api/server/controllers/agents/resume.js - re-pause progress persist',
+    },
   );
   if (!savedResponseMessage) {
     throw new Error('Re-pause response progress could not be persisted');
@@ -578,11 +584,15 @@ async function finalizeResumedTurn({
         interfaceConfig: req?.config?.interfaceConfig,
       },
       responseMessage,
-      { context: 'api/server/controllers/agents/resume.js - resumed response end' },
+      {
+        ...getAgentMessageHistorySaveOptions(req, responseMessage.messageId),
+        context: 'api/server/controllers/agents/resume.js - resumed response end',
+      },
     );
     if (!savedResponseMessage) {
       throw new Error('Resumed response could not be persisted before terminal publication');
     }
+    applyAgentMessageHistorySavedContent(req, responseMessage, savedResponseMessage.content);
     await applyForcedRetention(
       { stampForcedRetention },
       {
@@ -2013,6 +2023,13 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         isResume: true,
       });
       client = result.client;
+      res.locals.bindAgentMessageHistoryResponse?.({
+        conversationId: streamId,
+        responseMessageId: job.metadata.responseMessageId,
+        parentMessageId: job.metadata.userMessage?.messageId,
+        sender: client.sender,
+        jobCreatedAt: job.createdAt,
+      });
 
       const reachableAgents = collectReachableAgents([
         client.options?.agent,
@@ -2343,6 +2360,9 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         ).catch((drainError) => {
           logger.warn('[ResumeAgentController] Failed to record provider drain', drainError);
         });
+        await finalizeAgentMessageHistoryAfterDrain(req, (metadata) =>
+          logger.warn('[ResumeAgentController] Agent send history was not finalized', metadata),
+        );
         await releaseEventChildLease?.();
         releaseEventChildLease = undefined;
       }

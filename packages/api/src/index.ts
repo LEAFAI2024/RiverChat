@@ -4,6 +4,14 @@ export {
   createDirectRecipientAuthorizer,
 } from './social/directDelivery';
 export { createDirectMessageHandler } from './social/dm';
+export { createAgentMessageHistoryMiddleware } from './social/messageHistoryRequest';
+export {
+  prepareAgentMessageHistoryForRequest,
+  getAgentMessageHistorySaveOptions,
+  finalizeAgentMessageHistoryAfterDrain,
+  getAgentMessageHistorySavedContent,
+  applyAgentMessageHistorySavedContent,
+} from './social/messageHistory';
 export { buildAgentCommunicationInstructions } from './social/communication';
 export type { AgentCommunicationContext } from './social/communication';
 export * from './app';

@@ -12,6 +12,9 @@ const {
   toPendingSteer,
   buildTenantContext,
   resolveNativeRequestTenantId,
+  getAgentMessageHistorySaveOptions,
+  finalizeAgentMessageHistoryAfterDrain,
+  getAgentMessageHistorySavedContent,
   isNativeGenerationJobOwnedByRequest,
   bindActionPersistence,
   allowLeafGeneration,
@@ -490,6 +493,7 @@ async function saveErrorTurn(
       getMessages,
       saveFinalizedTurn: (message) =>
         saveMessage(reqCtx, message, {
+          ...getAgentMessageHistorySaveOptions(req, message.messageId),
           context: 'api/server/controllers/agents/request.js - finalize failed compaction turn',
         }),
       announceSettledTurn: (messageId) =>
@@ -2151,6 +2155,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             },
             partialMessage,
             {
+              ...getAgentMessageHistorySaveOptions(req, partialMessage.messageId),
               context: 'api/server/controllers/agents/request.js - partial response on disconnect',
             },
           );
@@ -2571,6 +2576,13 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           }
           userMessage = userMsg;
           liveResponseMessageId = respMsgId;
+          res.locals.bindAgentMessageHistoryResponse?.({
+            conversationId,
+            responseMessageId: respMsgId,
+            parentMessageId: userMsg.messageId,
+            sender: client.sender,
+            jobCreatedAt,
+          });
 
           // Store userMessage and responseMessageId upfront for resume capability
           GenerationJobManager.updateMetadata(
@@ -3063,6 +3075,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
                   user: userId,
                 },
                 {
+                  ...getAgentMessageHistorySaveOptions(req, response.messageId),
                   context:
                     'api/server/controllers/agents/request.js - HITL pause (persist unfinished)',
                 },
@@ -3314,6 +3327,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             }),
           },
           {
+            ...getAgentMessageHistorySaveOptions(req, response.messageId),
             context: responseIsUnfinished
               ? 'api/server/controllers/agents/request.js - terminal response unfinished'
               : 'api/server/controllers/agents/request.js - resumable response end',
@@ -3430,6 +3444,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             requestMessage: sanitizeMessageForTransmit(userMessage),
             responseMessage: {
               ...response,
+              ...getAgentMessageHistorySavedContent(
+                req,
+                response.messageId,
+                savedResponseMessage.content,
+              ),
               ...(responseIsUnfinished && { unfinished: true }),
               ...(stepLimitReached && {
                 finish_reason: Constants.TOOL_CALL_LIMIT_FINISH_REASON,
@@ -3716,6 +3735,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             streamId,
             jobCreatedAt,
             providerExecutionId,
+          );
+          await finalizeAgentMessageHistoryAfterDrain(req, (metadata) =>
+            logger.warn(
+              '[ResumableAgentController] Agent send history was not finalized',
+              metadata,
+            ),
           );
         }
         await releaseEventChildLease?.();

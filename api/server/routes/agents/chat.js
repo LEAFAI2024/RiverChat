@@ -4,6 +4,7 @@ const {
   logger,
   tenantStorage,
   createAgentMessageFenceMethods,
+  createAgentConversationDeletionMethods,
 } = require('@librechat/data-schemas');
 const {
   createMessageFilterPii,
@@ -16,6 +17,8 @@ const {
   getSafeErrorMetadata,
   hasManageAgentsCapability,
   createDirectMessageHandler,
+  createAgentMessageHistoryMiddleware,
+  prepareAgentMessageHistoryForRequest,
   savePrivateTextMessage,
   getConfiguredSocialTenantId,
 } = require('@librechat/api');
@@ -46,6 +49,12 @@ const {
   getMessages,
   saveDirectMessageInput,
   saveDirectMessageDeliveryStatus,
+  saveMessage,
+  appendConvoMessageReference,
+  prepareAgentMessageHistory,
+  settleAgentMessageHistory,
+  finalizeAgentMessageHistory,
+  isAgentTriggerPrincipalActive,
 } = require('~/models');
 const socialAgents = require('~/server/services/socialAgents');
 const { findAccessibleResources } = require('~/server/services/PermissionService');
@@ -186,6 +195,7 @@ router.use(
     getMessageFenceKey: () => process.env.CREDS_KEY ?? '',
     createMessageFenceStore: (authorize, authorizeRelease) =>
       createAgentMessageFenceMethods(mongoose, authorize, authorizeRelease),
+    prepareMessageHistory: prepareAgentMessageHistoryForRequest,
     inMessageFenceOwnerScope: socialAgents.withSocialOwnerNativeScope,
     authorize: (req, id, permission) =>
       authorizeAgentResource(
@@ -206,6 +216,17 @@ router.use(
 );
 // #DM is a terminal transport command. Keep moderation on normal model turns,
 // but don't call an external moderation model before the one-way OpenIM send.
+router.use(
+  createAgentMessageHistoryMiddleware({
+    store: { prepareAgentMessageHistory, settleAgentMessageHistory, finalizeAgentMessageHistory },
+    getJob: (streamId) => GenerationJobManager.getJob(streamId),
+    isPrincipalActive: isAgentTriggerPrincipalActive,
+    isConversationDeleting:
+      createAgentConversationDeletionMethods(mongoose).isAgentConversationDeletionPending,
+    saveMessage,
+    appendReference: appendConvoMessageReference,
+  }),
+);
 router.use(moderateText);
 router.use(buildEndpointOption);
 router.use(workspace.installTools);

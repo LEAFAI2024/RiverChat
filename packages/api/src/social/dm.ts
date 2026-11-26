@@ -280,6 +280,10 @@ export function createDirectMessageHandler(deps: {
   ) => void;
   findAgentsByName: SendDependencies['findAgentsByName'];
   getAgentTenantId: SendDependencies['getAgentTenantId'];
+  prepareMessageHistory?: (
+    req: DirectMessageRequest,
+    payload: Parameters<NonNullable<SendDependencies['prepareHistory']>>[0],
+  ) => ReturnType<NonNullable<SendDependencies['prepareHistory']>>;
   authorize: (
     req: DirectMessageRequest,
     agentId: string,
@@ -366,6 +370,9 @@ export function createDirectMessageHandler(deps: {
           findAgentsByName: deps.findAgentsByName,
           authorizeAgentResource: (id, permission) => deps.authorize(req, id, permission),
           reserveMessage,
+          prepareHistory: deps.prepareMessageHistory
+            ? (payload) => deps.prepareMessageHistory!(req, payload)
+            : undefined,
           send: (message) => deps.send(req, message),
         });
         const communicationContext: AgentCommunicationContext = {
