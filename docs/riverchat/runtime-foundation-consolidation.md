@@ -13,6 +13,8 @@ The public entry remains `start-leaf-chat.ps1`. Package commands, the logon
 task, interactive startup, inspection, controlled stop and image activation must
 reach the same implementation. Preparation, image pin updates and storage
 initialization are subordinate operations, not alternative full launchers.
+Confirmed callers are `start:deployed`, `stop:deployed`, `backend:stop` and the
+Windows `LEAF Local Chat Startup` task.
 
 ## Required result
 
@@ -39,8 +41,10 @@ initialization are subordinate operations, not alternative full launchers.
 2. Render each service with its verified authoritative context. Reject conflicting
    shared network, volume, config or secret definitions rather than choosing one.
 3. Compile the resolved configuration into a protected profile. Verify a second
-   render against the original effective configuration, service hashes, mounts,
+   render against the original effective configuration, mounts,
    networks, image digests, ports and service set.
+   Record the old and new Compose hashes explicitly: removing interpolation or
+   changing representation can change a hash despite equivalent service semantics.
 4. Publish profile and manifest atomically with expected prior hashes and ACL
    checks. Record an explicit interrupted state if publication is incomplete.
 5. Run the actual public entry in check-only mode against that installed profile.
@@ -49,6 +53,11 @@ initialization are subordinate operations, not alternative full launchers.
    A real full cold-start exercise needs a scheduled service interruption.
 8. Retire the replaced runtime references. Historical receipts remain evidence;
    unresolved or active worktrees and their contents are not cleanup targets.
+
+The migration command is a one-time configuration conversion, usable before the
+new profile exists. Daily startup never invokes the old implementation to create
+or recover a missing profile. Migration completes only when cold-start inputs
+are self-contained and no executable profile reference points to an old task tree.
 
 ## Acceptance evidence
 
