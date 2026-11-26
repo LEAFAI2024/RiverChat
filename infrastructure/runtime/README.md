@@ -344,12 +344,9 @@ The formal root startup completed with `RUNTIME_READY` using API image
 The API is healthy and the 33080/33090 HTML pairing check passed. The existing
 browser session survived reload; this is not full authentication acceptance.
 
-`scripts/update-runtime-image.ps1` changes only the immutable API image value
-in the protected release file, retaining an exact private backup. Supply the
-current release file SHA256 explicitly and run `-CheckOnly` before applying.
-Startup initializes only the verified upload/log directory roots, then verifies
-their permissions as UID 1000 before Compose starts. It does not recursively
-rewrite existing files or change database contents.
+The previous release.env image writer and implicit storage initialization belonged
+to that historical run. Both are retired from the runtime startup path. Current
+image updates use the sole root entry and protected profile CAS described above.
 
 Storage verification initially failed because Docker omitted the optional
 `Config.Volumes` property. StrictMode-safe inspection and empty cleanup-output
