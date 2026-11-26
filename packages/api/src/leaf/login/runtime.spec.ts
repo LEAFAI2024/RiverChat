@@ -338,6 +338,11 @@ async function createWorkRuntimeFixture(
       .spyOn(VoiceAdmissionsStore.prototype, 'listCleanupDue')
       .mockResolvedValue(options.voiceDue ? ['11111111-1111-4111-8111-111111111111'] : []),
   );
+  track(
+    jest
+      .spyOn(VoiceAdmissionsStore.prototype, 'listExpiredReconciliationCandidates')
+      .mockResolvedValue([]),
+  );
   track(jest.spyOn(WhatsAppStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(WhatsAppSummaryStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   if (options.getFilexRuntimeConfig) {
@@ -1750,8 +1755,8 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
       updatedAt: new Date().toISOString(),
     });
     const master = jest
-      .spyOn(LeafConversationStore.prototype, 'resolveMasterBinding')
-      .mockResolvedValue({ isMaster: false, agentId: null });
+      .spyOn(LeafConversationStore.prototype, 'resolveMasterContext')
+      .mockResolvedValue({ isMaster: false, agentId: null, recipientAgentId: null });
     const agent = jest
       .spyOn(LeafConversationStore.prototype, 'resolveAgentBinding')
       .mockResolvedValue(null);
