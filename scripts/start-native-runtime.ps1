@@ -1131,7 +1131,8 @@ function Assert-CooperativeStopPath {
       if ($hasRelevantWrite -and -not $allowedWrite) { throw 'RUNTIME_STOP_SESSION_ACL_UNSAFE' }
     }
     $first = $false
-    $cursor = $item.Parent.FullName
+    $parent = $item.Parent
+    $cursor = if ($null -ne $parent) { $parent.FullName } else { $null }
   }
   if ($null -ne $leaf -and $leaf -is [IO.FileInfo]) {
     $leafAcl = Get-CooperativeStopAcl $leaf

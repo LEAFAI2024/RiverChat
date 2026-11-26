@@ -234,3 +234,20 @@ if($result.volumes.Count -ne 3 -or $script:networkChecks -ne 1){throw 'NETWORK_C
 $script:missingNetwork=$true
 try{[void](Test-RuntimePrerequisites);throw 'MISSING_NETWORK_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_PROFILE_NETWORK_MISSING'){throw}}
 `+cleanup));
+test('cooperative path checks traverse a real Windows drive root and terminate at its null parent',()=>run(`
+$root=[IO.Path]::GetPathRoot([IO.Path]::GetTempPath())
+$item=Get-Item -LiteralPath $root -Force
+if($item -isnot [IO.DirectoryInfo] -or $null -ne $item.Parent){throw 'DRIVE_ROOT_FIXTURE_INVALID'}
+$acl=Get-CooperativeStopAcl $item
+$script:fixtureTrusted=@{}
+$script:fixtureTrusted[$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value]=$true
+foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){$script:fixtureTrusted[$rule.IdentityReference.Value]=$true}
+function Get-CooperativeStopTrustedSids {return $script:fixtureTrusted}
+$fn=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Assert-CooperativeStopPath'},$false)
+$before=$fn.Extent.Text.Replace('    $parent = $item.Parent'+[char]10+'    $cursor = if ($null -ne $parent) { $parent.FullName } else { $null }','    $cursor = $item.Parent.FullName')
+if($before -ceq $fn.Extent.Text){throw 'REGRESSION_FIXTURE_NOT_REVERTED'}
+. ([scriptblock]::Create($before))
+try{Assert-CooperativeStopPath -Path $root -Directory;throw 'OLD_NULL_PARENT_WAS_ACCEPTED'}catch{if($_.Exception.Message -notmatch 'FullName'){throw}}
+. ([scriptblock]::Create($fn.Extent.Text))
+Assert-CooperativeStopPath -Path $root -Directory
+`));
