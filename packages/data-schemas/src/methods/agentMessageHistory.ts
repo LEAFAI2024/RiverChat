@@ -10,7 +10,15 @@ const id = z
   .min(1)
   .max(255)
   .refine((value) => value.trim() === value);
-const scopeSchema = z.object({
+export type AgentMessageHistoryScope = {
+  ownerUserId: string;
+  tenantId?: string;
+  conversationId: string;
+  responseMessageId: string;
+  parentMessageId: string;
+  senderAgentId: string;
+};
+const scopeSchema: z.ZodType<AgentMessageHistoryScope> = z.object({
   ownerUserId: id,
   tenantId: id.optional(),
   conversationId: z.string().uuid(),
@@ -18,7 +26,6 @@ const scopeSchema = z.object({
   parentMessageId: id,
   senderAgentId: id,
 });
-export type AgentMessageHistoryScope = z.infer<typeof scopeSchema>;
 export type AgentMessageHistoryPayload = {
   toolCallId: string;
   clientMsgID: string;
