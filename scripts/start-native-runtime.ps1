@@ -965,7 +965,7 @@ function Test-RuntimePrerequisites {
   try{$rendered=ConvertFrom-Json (Invoke-Compose @('config','--format','json'))}catch{throw 'RUNTIME_CONFIG_RENDER_INVALID'}
   Assert-RenderedRuntimePorts $rendered
   foreach($network in $rendered.networks.PSObject.Properties){
-    if($network.Value.external -eq $true){
+    if((Get-RuntimeContractProperty $network.Value 'external') -eq $true){
       $name=[string]$network.Value.name
       if([string]::IsNullOrWhiteSpace($name)){throw 'RUNTIME_PROFILE_NETWORK_INVALID'}
       $actual=(Invoke-BoundedCommand 'docker.exe' @('network','inspect','--format','{{.Name}}',$name)).Trim()
@@ -1724,7 +1724,7 @@ function Assert-RuntimePendingApiBaseline {
 
 function Complete-RuntimeApiProfileTransition {
   if(-not $script:runtimeProfile.Data.Contains('transition')){throw 'RUNTIME_PENDING_TRANSITION_MISSING'}
-  $records=@(Get-RuntimeProjectContainers)
+  $records=@(Get-RuntimeProjectContainers|Where-Object Project -CEQ 'riverchat')
   Assert-RuntimePendingApiBaseline $records $script:runtimeProfile.Data.transition
   $api=@($records|Where-Object Service -CEQ 'api')
   if($api.Count -ne 1 -or $api[0].ImageRef -cne $script:runtimeProfile.Data.transition.targetImage -or
@@ -1736,7 +1736,7 @@ function Complete-RuntimeApiProfileTransition {
   $script:runtimeProfile.ProfileInputLock.Dispose()
   [void](Publish-RuntimeProfile -Candidate $candidate -ProfilePath $profilePath -ExpectedProfileSha256 $hash -OperationLock $script:runtimeUpdateLock -TrustedRuntimeRoot $runtimeRoot -AssertProtected {param($p) Assert-RuntimeReleaseProtection $p} -AssertFreshBaseline {
     param($unused)
-    $now=@(Get-RuntimeProjectContainers)
+    $now=@(Get-RuntimeProjectContainers|Where-Object Project -CEQ 'riverchat')
     if(($records|ConvertTo-Json -Depth 30 -Compress) -cne ($now|ConvertTo-Json -Depth 30 -Compress)){throw 'RUNTIME_PROFILE_API_BASELINE_CHANGED'}
   })
 }
@@ -1746,7 +1746,7 @@ function Update-RuntimeStartupApiProfile {
   if($null -eq $script:runtimeUpdateLock -or $null -eq $script:runtimeProfile){throw 'RUNTIME_PROFILE_OPERATION_LOCK_REQUIRED'}
   if($Image -cnotmatch '^sha256:[a-f0-9]{64}$' -or (Get-RuntimeFileHash $profilePath) -cne $ExpectedHash){throw 'RUNTIME_PROFILE_API_CAS_INVALID'}
   [void](Invoke-BoundedCommand 'docker.exe' @('image','inspect','--format','{{.Id}}',$Image))
-  $before=@(Get-RuntimeProjectContainers)
+  $before=@(Get-RuntimeProjectContainers|Where-Object Project -CEQ 'riverchat')
   $old=$script:runtimeProfile.Data
   foreach($record in $before){if(-not (Test-RuntimeServiceComposeFileSet $record.ConfigFiles $record.Service $record)){throw 'RUNTIME_PROFILE_API_BASELINE_INVALID'}}
   Assert-RuntimeApiOnlyBaseline $before
@@ -1781,7 +1781,7 @@ function Update-RuntimeStartupApiProfile {
   $script:runtimeProfile.ProfileInputLock.Dispose()
   [void](Publish-RuntimeProfile -Candidate $candidate -ProfilePath $profilePath -ExpectedProfileSha256 $ExpectedHash -OperationLock $script:runtimeUpdateLock -TrustedRuntimeRoot $runtimeRoot -AssertProtected {param($p) Assert-RuntimeReleaseProtection $p} -AssertFreshBaseline {
     param($unused)
-    $current=@(Get-RuntimeProjectContainers)
+    $current=@(Get-RuntimeProjectContainers|Where-Object Project -CEQ 'riverchat')
     if(($before|ConvertTo-Json -Depth 30 -Compress) -cne ($current|ConvertTo-Json -Depth 30 -Compress)){throw 'RUNTIME_PROFILE_API_BASELINE_CHANGED'}
   })
   Close-RuntimeStartupProfile
