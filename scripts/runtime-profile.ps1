@@ -212,3 +212,49 @@ function Publish-RuntimeProfile {
   return @{profilePath=$ProfilePath;profileSha256=(Get-FileHash -LiteralPath $ProfilePath -Algorithm SHA256).Hash.ToLowerInvariant();published=$true}
   }finally{$candidateInput.Dispose()}
 }
+
+function Get-RuntimeProfileBindInputs {
+  param([System.Collections.IDictionary]$Service)
+  $result=@()
+  if(-not $Service.Contains('volumes')){return $result}
+  foreach($mount in $Service.volumes){
+    if($mount.type -cne 'bind'){continue}
+    $source=[IO.Path]::GetFullPath([string]$mount.source)
+    $item=Get-Item -LiteralPath $source -Force -ErrorAction Stop
+    if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'RUNTIME_PROFILE_BIND_REPARSE'}
+    $acl=Get-Acl -LiteralPath $source
+    $result+=@{source=$source;target=[string]$mount.target;readOnly=($mount.Contains('read_only') -and $mount.read_only -eq $true);kind=if($item.PSIsContainer){'directory'}else{'file'};owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value;sddl=$acl.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner)}
+  }
+  return $result
+}
+
+function Assert-RuntimeProfileMountInputs {
+  param(
+    [Parameter(Mandatory)][System.Collections.IDictionary]$ProfileData,
+    [Parameter(Mandatory)]$RenderedConfiguration,
+    [Parameter(Mandatory)][scriptblock]$AssertPathChain,
+    [Parameter(Mandatory)][scriptblock]$AssertProtected
+  )
+  $render=if($RenderedConfiguration -is [System.Collections.IDictionary]){$RenderedConfiguration}else{$RenderedConfiguration|ConvertTo-Json -Depth 100|ConvertFrom-Json -AsHashtable}
+  $handles=[Collections.Generic.List[IDisposable]]::new()
+  try{
+    foreach($name in $ProfileData.services.Keys){
+      $service=$ProfileData.services[$name]
+      if(-not $service.Contains('bindInputs')){throw 'RUNTIME_PROFILE_BIND_INPUTS_MISSING'}
+      $actual=@(Get-RuntimeProfileBindInputs $render.services[$name])
+      $expected=@($service.bindInputs)
+      if($actual.Count -ne $expected.Count){throw 'RUNTIME_PROFILE_BIND_INPUTS_CHANGED'}
+      foreach($bind in $expected){
+        if($bind.kind -cnotin @('file','directory') -or -not [IO.Path]::IsPathFullyQualified($bind.source)){throw 'RUNTIME_PROFILE_BIND_INPUTS_INVALID'}
+        & $AssertPathChain $bind.source ($bind.kind -ceq 'directory')
+        $matches=@($actual|Where-Object { $_.source -ceq $bind.source -and $_.target -ceq $bind.target })
+        if($matches.Count -ne 1 -or (ConvertTo-RuntimeProfileCanonicalJson $matches[0]) -cne (ConvertTo-RuntimeProfileCanonicalJson $bind)){throw 'RUNTIME_PROFILE_BIND_INPUTS_CHANGED'}
+        if($bind.kind -ceq 'file'){
+          if($bind.target -cmatch '\.(crt|pem|key)$'){& $AssertProtected $bind.source}
+          if($bind.readOnly){$handles.Add([IO.File]::Open($bind.source,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read))}
+        }
+      }
+    }
+    return ,$handles
+  }catch{foreach($handle in $handles){$handle.Dispose()};throw}
+}

@@ -47,6 +47,17 @@ try{
    try{[IO.File]::WriteAllText($read.Data.composeFile,'changed')}catch [IO.IOException]{$denied=$true}
    Assert $denied 'COMPOSE_INPUT_NOT_PINNED'
   }finally{$read.ComposeInputLock.Dispose();$read.ProfileInputLock.Dispose()}
+  $bindFile=Join-Path $directory 'binding.conf';[IO.File]::WriteAllText($bindFile,'synthetic')
+  $bindRender=@{services=@{api=@{volumes=@(@{type='bind';source=$bindFile;target='/synthetic.conf';read_only=$true})}}}
+  $bindProfile=@{services=@{api=@{bindInputs=@(Get-RuntimeProfileBindInputs $bindRender.services.api)}}}
+  $bindHandles=Assert-RuntimeProfileMountInputs $bindProfile $bindRender {param($p,$dir) Assert (Test-Path -LiteralPath $p) 'BIND_MISSING'} ${function:Assert-FixtureProtection}
+  try{$denied=$false;try{[IO.File]::WriteAllText($bindFile,'changed')}catch [IO.IOException]{$denied=$true};Assert $denied 'BIND_NOT_PINNED'}finally{foreach($handle in $bindHandles){$handle.Dispose()}}
+  $bindRender.services.api.volumes[0].read_only=$false
+  Reject {Assert-RuntimeProfileMountInputs $bindProfile $bindRender {param($p,$dir)} {param($p)}} 'RUNTIME_PROFILE_BIND_INPUTS_CHANGED'
+  $bindRender.services.api.volumes[0].read_only=$true
+  $bindProfile.services.api.bindInputs[0].owner='wrong-owner'
+  Reject {Assert-RuntimeProfileMountInputs $bindProfile $bindRender {param($p,$dir)} {param($p)}} 'RUNTIME_PROFILE_BIND_INPUTS_CHANGED'
+  Assert (@(Get-RuntimeProfileBindInputs @{}).Count -eq 0) 'EMPTY_BIND_LIST_INVALID'
   $firstHash=$published.profileSha256
   $published=Publish-RuntimeProfile $profile $profilePath $firstHash $lock ${function:Assert-FixtureProtection} {param($p)} $directory
   Assert ($published.profileSha256 -cne $firstHash) 'EXISTING_POINTER_NOT_REPLACED'
