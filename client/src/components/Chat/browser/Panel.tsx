@@ -259,8 +259,8 @@ export function BrowserViewerPanel({
     }
   }, [bookmarkKey]);
   const config = useQuery({
-    queryKey: [QueryKeys.browserViewer],
-    queryFn: ({ signal }) => dataService.getBrowserViewerConfig(signal),
+    queryKey: [QueryKeys.browserViewer, conversationId],
+    queryFn: ({ signal }) => dataService.getBrowserViewerConfig(conversationId, signal),
     retry: false,
   });
   const serverRunStatus = useQuery({
@@ -272,8 +272,8 @@ export function BrowserViewerPanel({
     staleTime: 0,
   });
   const browserPasswordsQuery = useQuery({
-    queryKey: [QueryKeys.browserPasswords, userId],
-    queryFn: ({ signal }) => dataService.getBrowserPasswords(signal),
+    queryKey: [QueryKeys.browserPasswords, userId, conversationId],
+    queryFn: ({ signal }) => dataService.getBrowserPasswords(conversationId, signal),
     enabled: !!userId,
     retry: false,
     staleTime: 0,
@@ -1317,6 +1317,7 @@ export function BrowserViewerPanel({
             {menuPage === 'passwords' && (
               <PasswordsPanel
                 userId={userId}
+                conversationId={conversationId}
                 entries={browserPasswordEntries}
                 loading={browserPasswordsQuery.isLoading}
                 loadFailed={browserPasswordsQuery.isError}

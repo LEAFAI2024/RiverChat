@@ -158,6 +158,20 @@ export default function useUnifiedSidebarLinks(
   const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
   const setMatterPanelOpen = useSetAtom(matterPanelOpenAtom);
   const browserStore = useStore();
+  const { isAuthenticated, user } = useAuthContext();
+  const routeConversation = location.pathname.match(/^\/c\/([^/]+)/)?.[1];
+  let routeConversationId = routeConversation;
+  if (routeConversationId) {
+    try {
+      routeConversationId = decodeURIComponent(routeConversationId);
+    } catch {
+      routeConversationId = undefined;
+    }
+  }
+  const browserConfigConversationId =
+    user?.provider === 'leaf' && routeConversationId !== 'new'
+      ? routeConversationId
+      : undefined;
   const routeSnapshot = useMemo(
     () => ({
       pathname: location.pathname,
@@ -181,11 +195,15 @@ export default function useUnifiedSidebarLinks(
     );
   }, [browserStore, routeSnapshot, setBrowserViewerState]);
   const browserViewerConfig = useQuery({
-    queryKey: [QueryKeys.browserViewer],
-    queryFn: ({ signal }) => dataService.getBrowserViewerConfig(signal),
+    queryKey: [QueryKeys.browserViewer, user?.provider, browserConfigConversationId],
+    queryFn: ({ signal }) =>
+      dataService.getBrowserViewerConfig(browserConfigConversationId, signal),
+    enabled:
+      isAuthenticated &&
+      (user?.provider !== 'leaf' || !!browserConfigConversationId),
     retry: false,
+    staleTime: 0,
   });
-  const { isAuthenticated, user } = useAuthContext();
   const hasTasksAccess = useFeatureAccess(PermissionTypes.LEAF_TASKS, true);
   const hasMatterAccess = useFeatureAccess(PermissionTypes.LEAF_MATTER, true);
   const hasWorkOrdersAccess = useFeatureAccess(PermissionTypes.LEAF_WORK_ORDERS, true);

@@ -326,6 +326,7 @@ it('shows email and file links from their separate role access', () => {
 });
 
 it('orders communication, work, and Browser links in their sidebar groups', async () => {
+  mockPathname = '/c/conversation-1';
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
     viewerUrl: 'http://127.0.0.1:8325/viewer',
   });
@@ -337,6 +338,10 @@ it('orders communication, work, and Browser links in their sidebar groups', asyn
 
   const { result } = renderHook(() => useUnifiedSidebarLinks());
   await waitFor(() => expect(result.current.at(-1)?.id).toBe('browser-viewer'));
+  expect(dataService.getBrowserViewerConfig).toHaveBeenCalledWith(
+    'conversation-1',
+    expect.any(AbortSignal),
+  );
 
   expect(result.current.map(({ id }) => id)).toEqual([
     'conversations',
@@ -352,6 +357,18 @@ it('orders communication, work, and Browser links in their sidebar groups', asyn
     'prompts',
     'browser-viewer',
   ]);
+});
+
+it('does not expose a LEAF Browser entry without an active Project conversation', () => {
+  mockPathname = '/c/new';
+  jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
+    viewerUrl: 'http://127.0.0.1:8325/viewer',
+  });
+
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+
+  expect(dataService.getBrowserViewerConfig).not.toHaveBeenCalled();
+  expect(result.current.map(({ id }) => id)).not.toContain('browser-viewer');
 });
 
 it('opens Browser beside the current River Chat without navigating away', async () => {
@@ -502,6 +519,7 @@ it('opens a River Chat before showing Browser when clicked outside chat', async 
     viewerUrl: 'http://127.0.0.1:8325/viewer',
   });
   mockPathname = '/email';
+  mockAuthContext.mockReturnValue(authFor('USER', 'local'));
 
   const { result } = renderHook(() => useUnifiedSidebarLinks());
   await waitFor(() => expect(result.current.some(({ id }) => id === 'browser-viewer')).toBe(true));

@@ -12,11 +12,13 @@ import type { ServerRequest } from '~/types';
 import { createBrowserPasswordVaultCryptography } from './passwordVaultCrypto';
 import { readBrowserRole } from './role';
 
+const conversationIdSchema = z.string().trim().min(1).max(256);
 const inputSchema = z
   .object({
     site: z.string().trim().min(1).max(2048),
     username: z.string().trim().min(1).max(256),
     password: z.string().min(1).max(2048).optional(),
+    conversationId: conversationIdSchema.optional(),
   })
   .strict();
 const createSchema = inputSchema.extend({ password: z.string().min(1).max(2048) });
@@ -26,6 +28,16 @@ type VaultScope = BrowserPasswordCredentialScope;
 
 export interface BrowserPasswordVaultHandlerDependencies extends BrowserRoleReader {
   getRoleByName: (roleName: string) => Promise<IRole | null>;
+  authorizeProject?: (
+    req: ServerRequest,
+    res: Response,
+    conversationId: string,
+  ) => Promise<{
+    tenantId: string;
+    riverUserId: string;
+    groupId: string;
+    authorizeBrowserProject: (operation: string) => Promise<boolean>;
+  } | null>;
   methods: BrowserPasswordVaultMethods;
   getEncryptionKey: () => string;
   withTenant: <T>(scope: VaultScope, operation: () => Promise<T>) => Promise<T>;
@@ -89,9 +101,15 @@ export function createBrowserPasswordVaultHandlers(
   ): Promise<AuthorizedRequest | null> {
     const userId = req.user?.id;
     const tenantId = req.user?.tenantId;
+    const isLeafUser = req.user?.provider === 'leaf';
     const localBrowser = req.config?.config.capabilityHub?.localPoc;
     const browserComposition = req.app?.locals?.capabilityHubMCPComposition;
-    if (!userId || !tenantId || localBrowser?.enabled !== true || !browserComposition) {
+    if (
+      !userId ||
+      (!tenantId && !isLeafUser) ||
+      localBrowser?.enabled !== true ||
+      !browserComposition
+    ) {
       res.status(401).json({ code: 'BROWSER_PASSWORD_UNAVAILABLE' });
       return null;
     }
@@ -106,7 +124,59 @@ export function createBrowserPasswordVaultHandlers(
       res.status(403).json({ code: 'BROWSER_PASSWORD_FORBIDDEN' });
       return null;
     }
-    return { scope: { tenantId, userId } };
+    if (!isLeafUser) {
+      if (!tenantId) {
+        res.status(401).json({ code: 'BROWSER_PASSWORD_UNAVAILABLE' });
+        return null;
+      }
+      return { scope: { tenantId, userId } };
+    }
+
+    const conversationId = conversationIdSchema.safeParse(
+      req.method === 'GET' || req.method === 'DELETE'
+        ? req.query?.conversationId
+        : req.body?.conversationId,
+    );
+    if (!conversationId.success || !dependencies.authorizeProject) {
+      res.status(403).json({ code: 'BROWSER_PASSWORD_FORBIDDEN' });
+      return null;
+    }
+
+    let projectScope: Awaited<ReturnType<NonNullable<typeof dependencies.authorizeProject>>>;
+    try {
+      projectScope = await dependencies.authorizeProject(req, res, conversationId.data);
+    } catch {
+      if (!res.headersSent) {
+        res.status(503).json({ code: 'BROWSER_PASSWORD_UNAVAILABLE' });
+      }
+      return null;
+    }
+    if (res.headersSent) return null;
+    if (
+      !projectScope ||
+      !projectScope.tenantId ||
+      !projectScope.authorizeBrowserProject ||
+      (tenantId !== undefined && projectScope.tenantId !== tenantId)
+    ) {
+      res.status(403).json({ code: 'BROWSER_PASSWORD_FORBIDDEN' });
+      return null;
+    }
+
+    let projectAllowed: boolean;
+    try {
+      projectAllowed = await projectScope.authorizeBrowserProject('browser_password_vault');
+    } catch {
+      if (!res.headersSent) {
+        res.status(503).json({ code: 'BROWSER_PASSWORD_UNAVAILABLE' });
+      }
+      return null;
+    }
+    if (res.headersSent) return null;
+    if (!projectAllowed) {
+      res.status(403).json({ code: 'BROWSER_PASSWORD_FORBIDDEN' });
+      return null;
+    }
+    return { scope: { tenantId: projectScope.tenantId, userId } };
   }
 
   async function list(req: ServerRequest, res: Response): Promise<void> {

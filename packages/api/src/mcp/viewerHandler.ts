@@ -15,6 +15,7 @@ const requestSchema = z
     conversationId: z.string().min(1).max(256).optional(),
   })
   .strict();
+const conversationIdSchema = z.string().min(1).max(256);
 
 export function createBrowserViewerHandler(
   dependencies: BrowserRoleReader & {
@@ -23,7 +24,12 @@ export function createBrowserViewerHandler(
       req: ServerRequest,
       res: Response,
       conversationId: string,
-    ) => Promise<{ tenantId: string; riverUserId: string; groupId: string } | null>;
+    ) => Promise<{
+      tenantId: string;
+      riverUserId: string;
+      groupId: string;
+      authorizeBrowserProject: (operation: string) => Promise<boolean>;
+    } | null>;
   },
 ) {
   return async (req: ServerRequest, res: Response): Promise<void> => {
@@ -55,12 +61,12 @@ export function createBrowserViewerHandler(
       return;
     }
     let authorizedTenantId = req.user.tenantId;
-    if (req.user.provider === 'leaf' && req.method !== 'GET') {
-      const parsedConversationId = z
-        .string()
-        .min(1)
-        .max(256)
-      .safeParse(req.method === 'GET' ? req.query?.conversationId : parsed?.success && parsed.data.conversationId);
+    if (req.user.provider === 'leaf') {
+      const parsedConversationId = conversationIdSchema.safeParse(
+        req.method === 'GET'
+          ? req.query?.conversationId
+          : parsed?.success && parsed.data.conversationId,
+      );
       const conversationId = parsedConversationId.success ? parsedConversationId.data : undefined;
       if (
         !conversationId ||
@@ -74,18 +80,36 @@ export function createBrowserViewerHandler(
       try {
         projectScope = await dependencies.authorizeProject(req, res, conversationId);
       } catch {
-        res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
+        if (!res.headersSent) {
+          res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
+        }
         return;
       }
       if (res.headersSent) return;
       if (
         !projectScope ||
+        !projectScope.tenantId ||
+        !projectScope.authorizeBrowserProject ||
         (authorizedTenantId !== undefined && projectScope.tenantId !== authorizedTenantId)
       ) {
         res.status(403).json({ code: 'BROWSER_VIEWER_FORBIDDEN' });
         return;
       }
       authorizedTenantId = projectScope.tenantId;
+      let projectAllowed: boolean;
+      try {
+        projectAllowed = await projectScope.authorizeBrowserProject('browser_viewer');
+      } catch {
+        if (!res.headersSent) {
+          res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
+        }
+        return;
+      }
+      if (res.headersSent) return;
+      if (!projectAllowed) {
+        res.status(403).json({ code: 'BROWSER_VIEWER_FORBIDDEN' });
+        return;
+      }
     }
     if (req.method === 'GET') {
       res.json({ viewerUrl: local.viewerUrl });

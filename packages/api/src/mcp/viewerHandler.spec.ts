@@ -5,7 +5,7 @@ import { createBrowserViewerHandler } from './viewerHandler';
 function makeRequest(method: 'GET' | 'POST' = 'POST') {
   return {
     method,
-    query: {},
+    query: method === 'GET' ? { conversationId: 'conversation-1' } : {},
     body: {
       streamId: 'conversation-1',
       expectedCreatedAt: 1_800_000_000_000,
@@ -40,10 +40,17 @@ function makeResponse() {
 }
 
 describe('Browser Viewer Project authorization', () => {
-  it('uses the request-scoped role to return static Viewer configuration', async () => {
+  it('returns Viewer configuration only after rechecking LEAF Project membership and Browser access', async () => {
     const req = makeRequest('GET');
     req.body = {};
     const getRoleByName = jest.fn();
+    const authorizeBrowserProject = jest.fn().mockResolvedValue(true);
+    const authorizeProject = jest.fn().mockResolvedValue({
+      tenantId: 'tenant-1',
+      riverUserId: 'river-user-1',
+      groupId: '764',
+      authorizeBrowserProject,
+    });
     const getRoleForRequest = jest
       .fn()
       .mockResolvedValue({ permissions: { BROWSER: { USE: true } } });
@@ -52,13 +59,61 @@ describe('Browser Viewer Project authorization', () => {
       getRoleByName,
       getRoleForRequest,
       getJob: jest.fn(),
+      authorizeProject,
     });
 
     await handler(req, res);
 
     expect(getRoleForRequest).toHaveBeenCalledWith(req, 'USER');
     expect(getRoleByName).not.toHaveBeenCalled();
+    expect(authorizeProject).toHaveBeenCalledWith(req, res, 'conversation-1');
+    expect(authorizeBrowserProject).toHaveBeenCalledWith('browser_viewer');
     expect(res.json).toHaveBeenCalledWith({ viewerUrl: 'http://127.0.0.1:8325/viewer' });
+  });
+
+  it('does not return static Viewer configuration when the Project Browser switch is off', async () => {
+    const req = makeRequest('GET');
+    const authorizeBrowserProject = jest.fn().mockResolvedValue(false);
+    const res = makeResponse();
+    const handler = createBrowserViewerHandler({
+      getRoleForRequest: jest
+        .fn()
+        .mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getJob: jest.fn(),
+      authorizeProject: jest.fn().mockResolvedValue({
+        tenantId: 'tenant-1',
+        riverUserId: 'river-user-1',
+        groupId: '764',
+        authorizeBrowserProject,
+      }),
+    });
+
+    await handler(req, res);
+
+    expect(authorizeBrowserProject).toHaveBeenCalledWith('browser_viewer');
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith({ code: 'BROWSER_VIEWER_FORBIDDEN' });
+    expect(res.json).not.toHaveBeenCalledWith({ viewerUrl: 'http://127.0.0.1:8325/viewer' });
+  });
+
+  it('does not authorize a LEAF Viewer request without an active conversation', async () => {
+    const req = makeRequest('GET');
+    req.query = {};
+    const authorizeProject = jest.fn();
+    const res = makeResponse();
+    const handler = createBrowserViewerHandler({
+      getRoleForRequest: jest
+        .fn()
+        .mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getJob: jest.fn(),
+      authorizeProject,
+    });
+
+    await handler(req, res);
+
+    expect(authorizeProject).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).not.toHaveBeenCalledWith({ viewerUrl: 'http://127.0.0.1:8325/viewer' });
   });
 
   it('fails closed before Viewer exchange when the Project scope is denied', async () => {

@@ -541,14 +541,22 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
 };
 
 export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
-export const browserViewer = () => `${BASE_URL}/api/agents/chat/browser-viewer`;
+export const browserViewer = (conversationId?: string) =>
+  `${BASE_URL}/api/agents/chat/browser-viewer${
+    conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ''
+  }`;
 export const browserRun = (runId?: string) =>
   `${BASE_URL}/api/agents/chat/browser/run${runId ? `/${encodeURIComponent(runId)}` : ''}`;
 export const browserRunStatus = (conversationId: string) =>
   `${BASE_URL}/api/agents/chat/browser/run/status/${encodeURIComponent(conversationId)}`;
-export const browserPasswords = () => `${BASE_URL}/api/agents/chat/browser/passwords`;
-export const browserPasswordById = (credentialId: string) =>
-  `${browserPasswords()}/${encodeURIComponent(credentialId)}`;
+export const browserPasswords = (conversationId?: string) =>
+  `${BASE_URL}/api/agents/chat/browser/passwords${
+    conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ''
+  }`;
+export const browserPasswordById = (credentialId: string, conversationId?: string) =>
+  `${BASE_URL}/api/agents/chat/browser/passwords/${encodeURIComponent(credentialId)}${
+    conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : ''
+  }`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;
 export const agentQueuedTurns = (protocolVersion?: 2) =>

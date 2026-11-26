@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { KeyRound, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
-import type { BrowserPasswordCredentialSummary } from 'librechat-data-provider';
-import { KeyRound, Pencil, Plus, Trash2, X } from 'lucide-react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -13,8 +12,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@librechat/client';
-import { useLocalize } from '~/hooks';
+import type { BrowserPasswordCredentialSummary } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
+import { useLocalize } from '~/hooks';
 
 export type PasswordDraftRequest = {
   requestId: number;
@@ -24,6 +24,7 @@ export type PasswordDraftRequest = {
 
 type Props = {
   userId?: string;
+  conversationId: string;
   entries: BrowserPasswordCredentialSummary[];
   loading: boolean;
   loadFailed: boolean;
@@ -45,6 +46,7 @@ function responseCode(error: unknown): string | undefined {
 
 export function PasswordsPanel({
   userId,
+  conversationId,
   entries,
   loading,
   loadFailed,
@@ -72,6 +74,7 @@ export function PasswordsPanel({
             await dataService.updateBrowserPassword(input.id, {
               site: input.site,
               username: input.username,
+              conversationId,
               ...(password ? { password } : {}),
             });
           } catch (error) {
@@ -84,6 +87,7 @@ export function PasswordsPanel({
               site: input.site,
               username: input.username,
               password,
+              conversationId,
             });
           } catch (error) {
             throw new Error(responseCode(error) ?? 'BROWSER_PASSWORD_SAVE_FAILED');
@@ -123,7 +127,7 @@ export function PasswordsPanel({
 
   const deleteMutation = useMutation<void, unknown, string>({
     mutationKey: [MutationKeys.browserPasswordCredentialDelete],
-    mutationFn: (id) => dataService.deleteBrowserPassword(id),
+    mutationFn: (id) => dataService.deleteBrowserPassword(id, conversationId),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: [QueryKeys.browserPasswords, userId] });
       if (credentialId === deleteTarget?.id) {

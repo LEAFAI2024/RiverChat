@@ -115,8 +115,8 @@ import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews
 import { whatsappCompanySetupSchema } from './whatsappSetup';
 import * as permissions from './accessPermissions';
 import * as endpoints from './api-endpoints';
-export const getBrowserViewerConfig = (signal?: AbortSignal) =>
-  request.get<{ viewerUrl: string }>(endpoints.browserViewer(), { signal });
+export const getBrowserViewerConfig = (conversationId?: string, signal?: AbortSignal) =>
+  request.get<{ viewerUrl: string }>(endpoints.browserViewer(conversationId), { signal });
 export type BrowserRunStatus =
   | 'idle'
   | 'connecting'
@@ -159,23 +159,24 @@ export const navigateBrowserRun = (
   input: { url: string; conversationId?: string },
   signal?: AbortSignal,
 ) => request.post(`${endpoints.browserRun(runId)}/navigate`, input, { signal });
-export const getBrowserPasswords = (signal?: AbortSignal) =>
-  request.get<{ entries: BrowserPasswordCredentialSummary[] }>(endpoints.browserPasswords(), {
-    signal,
-  });
+export const getBrowserPasswords = (conversationId?: string, signal?: AbortSignal) =>
+  request.get<{ entries: BrowserPasswordCredentialSummary[] }>(
+    endpoints.browserPasswords(conversationId),
+    { signal },
+  );
 export const createBrowserPassword = (input: BrowserPasswordCredentialCreateInput) =>
-  request.post(endpoints.browserPasswords(), input) as Promise<{
+  request.post(endpoints.browserPasswords(input.conversationId), input) as Promise<{
     entry: BrowserPasswordCredentialSummary;
   }>;
 export const updateBrowserPassword = (
   credentialId: string,
   input: BrowserPasswordCredentialUpdateInput,
 ) =>
-  request.put(endpoints.browserPasswordById(credentialId), input) as Promise<{
+  request.put(endpoints.browserPasswordById(credentialId, input.conversationId), input) as Promise<{
     entry: BrowserPasswordCredentialSummary;
   }>;
-export const deleteBrowserPassword = (credentialId: string) =>
-  request.delete<void>(endpoints.browserPasswordById(credentialId));
+export const deleteBrowserPassword = (credentialId: string, conversationId?: string) =>
+  request.delete<void>(endpoints.browserPasswordById(credentialId, conversationId));
 import { uploadEventStream } from './upload';
 import * as mcp from './types/mcpServers';
 import * as qt from './types/queuedTurns';

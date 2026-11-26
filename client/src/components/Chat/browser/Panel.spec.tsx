@@ -51,12 +51,28 @@ describe('BrowserViewerPanel', () => {
   beforeEach(() => {
     localStorage.clear();
     jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({ viewerUrl });
+    jest.spyOn(dataService, 'getBrowserPasswords').mockResolvedValue({ entries: [] });
     jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'idle' });
     jest.spyOn(dataService, 'exchangeBrowserViewer').mockResolvedValue({
       viewerToken: 'a'.repeat(43),
       sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
       accessMode: 'read_only',
+    });
+  });
+
+  it('loads Viewer configuration and saved passwords scoped to the active conversation', async () => {
+    renderPanel(null);
+
+    await waitFor(() => {
+      expect(dataService.getBrowserViewerConfig).toHaveBeenCalledWith(
+        'conversation-1',
+        expect.any(AbortSignal),
+      );
+      expect(dataService.getBrowserPasswords).toHaveBeenCalledWith(
+        'conversation-1',
+        expect.any(AbortSignal),
+      );
     });
   });
 
