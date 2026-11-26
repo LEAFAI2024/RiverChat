@@ -1363,7 +1363,14 @@ it('adds the Matter intent signal only when the authorized initial request regis
     db,
   );
 
-  expect(result.tools.some(({ name }) => name === MATTER_SIGNAL_TOOL)).toBe(true);
+  const installed: readonly GenericTool[] = result.tools;
+  const matterSignal = installed.find((tool) => tool.name === MATTER_SIGNAL_TOOL);
+  expect(matterSignal).toBeDefined();
+  await matterSignal!.invoke(
+    { issues: [] },
+    { toolCall: { id: 'matter-call-1', name: MATTER_SIGNAL_TOOL, args: { issues: [] } } },
+  );
+  expect(leafMatterSignalProof).toHaveBeenCalledWith([], 'matter-call-1');
   expect(result.additional_instructions).toContain('exactly once');
   expect(result.additional_instructions).toContain('issues: []');
   expect(result.additional_instructions).toContain(

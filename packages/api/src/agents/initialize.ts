@@ -2653,11 +2653,8 @@ export async function initializeAgent(
       matterCapabilityResolvers.has(matterIntentCaptureCapabilityId) &&
       typeof matterSignalProof === 'function';
     if (matterIntentSignalRegistered) {
-      const createMatterSignalToolWithProof = createMatterSignalTool as unknown as (options: {
-        onExecuted: MatterSignalExecutionProof;
-      }) => GenericTool;
       workTools.push(
-        createMatterSignalToolWithProof({
+        createMatterSignalTool({
           onExecuted: matterSignalProof as MatterSignalExecutionProof,
         }),
       );
