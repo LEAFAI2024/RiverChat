@@ -344,6 +344,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
   let requestConfigOverrides;
   let requestStateOverrides;
   let endpointAgent;
+  let bindResumeCommunication;
   let settle;
   let settled;
 
@@ -351,6 +352,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     jest.clearAllMocks();
 
     capturedInit = null;
+    bindResumeCommunication = jest.fn().mockResolvedValue(undefined);
     requestConfigOverrides = {};
     requestStateOverrides = {};
     mockCheckAndIncrementPendingRequest.mockResolvedValue({ allowed: true });
@@ -487,6 +489,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     app = express();
     app.use(express.json());
     app.use((req, _res, next) => {
+      _res.locals.bindResumedAgentCommunication = bindResumeCommunication;
       req.user = { id: USER_ID, tenantId: TENANT_ID, role: 'USER' };
       req.config = {
         endpoints: { agents: { checkpointer: { type: 'mongo' } } },
@@ -1636,6 +1639,55 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
       expect(mockGenerationJobManager.completeJob).toHaveBeenCalled();
       expect(mockRecordScheduleOutcome).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('internal messaging resume binding', () => {
+    it('preserves an ordinary resume without an internal messaging callback', async () => {
+      bindResumeCommunication = undefined;
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      const res = await post(approveBody());
+      expect(res.status).toBe(200);
+      await settled;
+      expect(mockInitializeClient).toHaveBeenCalledTimes(1);
+    });
+
+    it('binds the claimed durable turn before rebuilding model tools', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      const res = await post(
+        approveBody({ messageId: 'forged-new-turn', overrideUserMessageId: 'forged-override' }),
+      );
+      expect(res.status).toBe(200);
+      await settled;
+      expect(bindResumeCommunication).toHaveBeenCalledWith({
+        ownerUserId: USER_ID,
+        conversationId: CONVO_ID,
+        agentId: AGENT_ID,
+        turnId: USER_MSG_ID,
+      });
+      expect(mockGenerationJobManager.approvals.resolve.mock.invocationCallOrder[0]).toBeLessThan(
+        bindResumeCommunication.mock.invocationCallOrder[0],
+      );
+      expect(bindResumeCommunication.mock.invocationCallOrder[0]).toBeLessThan(
+        mockInitializeClient.mock.invocationCallOrder[0],
+      );
+    });
+    it('does not bind a messaging channel when the approval claim is lost', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockGenerationJobManager.approvals.resolve.mockResolvedValue(false);
+      const res = await post(approveBody());
+      expect(res.status).toBe(409);
+      expect(bindResumeCommunication).not.toHaveBeenCalled();
+      expect(mockInitializeClient).not.toHaveBeenCalled();
+    });
+    it('does not bind a messaging channel for a mismatched paused owner', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue(
+        makeToolApprovalJob({ metadata: { userId: 'other-owner' } }),
+      );
+      const res = await post(approveBody());
+      expect(res.status).toBe(403);
+      expect(bindResumeCommunication).not.toHaveBeenCalled();
+      expect(mockInitializeClient).not.toHaveBeenCalled();
     });
   });
 

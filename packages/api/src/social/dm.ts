@@ -326,84 +326,117 @@ export function createDirectMessageHandler(deps: {
       specialAgentId: res.locals.leafSpecialAgentId,
     });
     const currentMasterAgentId = res.locals.leafMasterAgentId;
-    if (
+    const bindCommunication = async (turnId: string | undefined): Promise<void> => {
+      if (
+        deps.enabled &&
+        currentSenderId &&
+        hasDirectPrincipal(req) &&
+        deps.tenantId &&
+        res.locals.leafMasterTenantId === deps.tenantId
+      ) {
+        res.locals.agentCommunicationSenderId = currentSenderId;
+        const fenceKey = deps.getMessageFenceKey?.();
+        const conversationId = req.body?.conversationId;
+        const reserveMessage =
+          deps.createMessageFenceStore &&
+          deps.inMessageFenceOwnerScope &&
+          typeof fenceKey === 'string' &&
+          /^[a-fA-F0-9]{64}$/.test(fenceKey) &&
+          typeof conversationId === 'string' &&
+          conversationId.length > 0 &&
+          conversationId.trim() === conversationId
+            ? createAgentMessageFenceHost({
+                tenantId: deps.tenantId,
+                ownerUserId: req.user.id,
+                conversationId,
+                senderAgentId: currentSenderId,
+                signingKey: fenceKey,
+                authorize: () => deps.authorize(req, currentSenderId, 'edit'),
+                createStore: deps.createMessageFenceStore,
+                inOwnerScope: deps.inMessageFenceOwnerScope,
+              })
+            : undefined;
+        res.locals.agentCommunicationSend = createOpenIMAgentChatSendPort({
+          tenantId: deps.tenantId,
+          senderAgentId: currentSenderId,
+          masterAgentId: currentMasterAgentId,
+          turnId,
+          isSocialAgentTrigger: false,
+          getAgentTenantId: deps.getAgentTenantId,
+          findAgentsByName: deps.findAgentsByName,
+          authorizeAgentResource: (id, permission) => deps.authorize(req, id, permission),
+          reserveMessage,
+          send: (message) => deps.send(req, message),
+        });
+        const communicationContext: AgentCommunicationContext = {
+          role: currentSenderId === currentMasterAgentId ? 'Master Agent' : 'Special Agent',
+          ...(currentSenderId !== currentMasterAgentId &&
+          typeof currentMasterAgentId === 'string' &&
+          currentMasterAgentId.trim() === currentMasterAgentId
+            ? { canonicalMasterBound: true }
+            : {}),
+          ...(typeof req.user.name === 'string' && req.user.name.trim() !== ''
+            ? { userName: req.user.name.trim() }
+            : {}),
+          colleagues: [],
+        };
+        res.locals.agentCommunicationContext = communicationContext;
+        try {
+          const accessibleAgentIds = await deps.getAccessibleAgentIds(req);
+          const agentRecords = await deps.listAgents(accessibleAgentIds);
+          const nameCounts = new Map<string, number>();
+          const tenantAgentRecords = agentRecords.flatMap((agent) => {
+            const name = agent.name?.trim();
+            if (typeof agent.id !== 'string' || !name || agent.tenantId !== deps.tenantId) {
+              return [];
+            }
+            const nameKey = name.toLocaleLowerCase('en-US');
+            nameCounts.set(nameKey, (nameCounts.get(nameKey) ?? 0) + 1);
+            return [{ id: agent.id, name, nameKey }];
+          });
+          communicationContext.colleagues = tenantAgentRecords
+            .filter((agent) => agent.id !== currentSenderId && nameCounts.get(agent.nameKey) === 1)
+            .map(({ id, name }) => ({
+              name,
+              role:
+                id === currentMasterAgentId
+                  ? ('Master Agent' as const)
+                  : ('Special Agent' as const),
+            }));
+        } catch {
+          deps.logCommunicationContextUnavailable?.();
+        }
+      }
+    };
+    if (freshTurn) {
+      await bindCommunication(req.body?.messageId ?? req.body?.overrideUserMessageId);
+    } else if (
+      req.path === '/resume' &&
       deps.enabled &&
       currentSenderId &&
       hasDirectPrincipal(req) &&
       deps.tenantId &&
-      res.locals.leafMasterTenantId === deps.tenantId &&
-      freshTurn
+      res.locals.leafMasterTenantId === deps.tenantId
     ) {
-      res.locals.agentCommunicationSenderId = currentSenderId;
-      const fenceKey = deps.getMessageFenceKey?.();
-      const conversationId = req.body?.conversationId;
-      const reserveMessage =
-        deps.createMessageFenceStore &&
-        deps.inMessageFenceOwnerScope &&
-        typeof fenceKey === 'string' &&
-        /^[a-fA-F0-9]{64}$/.test(fenceKey) &&
-        typeof conversationId === 'string' &&
-        conversationId.length > 0 &&
-        conversationId.trim() === conversationId
-          ? createAgentMessageFenceHost({
-              tenantId: deps.tenantId,
-              ownerUserId: req.user.id,
-              conversationId,
-              senderAgentId: currentSenderId,
-              signingKey: fenceKey,
-              authorize: () => deps.authorize(req, currentSenderId, 'edit'),
-              createStore: deps.createMessageFenceStore,
-              inOwnerScope: deps.inMessageFenceOwnerScope,
-            })
-          : undefined;
-      res.locals.agentCommunicationSend = createOpenIMAgentChatSendPort({
-        tenantId: deps.tenantId,
-        senderAgentId: currentSenderId,
-        masterAgentId: currentMasterAgentId,
-        turnId: req.body?.messageId ?? req.body?.overrideUserMessageId,
-        isSocialAgentTrigger: false,
-        getAgentTenantId: deps.getAgentTenantId,
-        findAgentsByName: deps.findAgentsByName,
-        authorizeAgentResource: (id, permission) => deps.authorize(req, id, permission),
-        reserveMessage,
-        send: (message) => deps.send(req, message),
-      });
-      const communicationContext: AgentCommunicationContext = {
-        role: currentSenderId === currentMasterAgentId ? 'Master Agent' : 'Special Agent',
-        ...(currentSenderId !== currentMasterAgentId &&
-        typeof currentMasterAgentId === 'string' &&
-        currentMasterAgentId.trim() === currentMasterAgentId
-          ? { canonicalMasterBound: true }
-          : {}),
-        ...(typeof req.user.name === 'string' && req.user.name.trim() !== ''
-          ? { userName: req.user.name.trim() }
-          : {}),
-        colleagues: [],
+      // Only the resume controller may bind this after claiming the durable paused job.
+      res.locals.bindResumedAgentCommunication = async (input: {
+        ownerUserId: string;
+        conversationId: string;
+        agentId: string;
+        turnId: string;
+      }): Promise<void> => {
+        if (
+          !hasDirectPrincipal(req) ||
+          input.ownerUserId !== req.user.id ||
+          input.conversationId !== req.body?.conversationId ||
+          input.agentId !== currentSenderId ||
+          typeof input.turnId !== 'string' ||
+          !input.turnId.trim() ||
+          input.turnId.trim() !== input.turnId
+        )
+          throw new Error('SOCIAL_AGENT_DM_RESUME_BINDING_INVALID');
+        await bindCommunication(input.turnId);
       };
-      res.locals.agentCommunicationContext = communicationContext;
-      try {
-        const accessibleAgentIds = await deps.getAccessibleAgentIds(req);
-        const agentRecords = await deps.listAgents(accessibleAgentIds);
-        const nameCounts = new Map<string, number>();
-        const tenantAgentRecords = agentRecords.flatMap((agent) => {
-          const name = agent.name?.trim();
-          if (typeof agent.id !== 'string' || !name || agent.tenantId !== deps.tenantId) {
-            return [];
-          }
-          const nameKey = name.toLocaleLowerCase('en-US');
-          nameCounts.set(nameKey, (nameCounts.get(nameKey) ?? 0) + 1);
-          return [{ id: agent.id, name, nameKey }];
-        });
-        communicationContext.colleagues = tenantAgentRecords
-          .filter((agent) => agent.id !== currentSenderId && nameCounts.get(agent.nameKey) === 1)
-          .map(({ id, name }) => ({
-            name,
-            role:
-              id === currentMasterAgentId ? ('Master Agent' as const) : ('Special Agent' as const),
-          }));
-      } catch {
-        deps.logCommunicationContextUnavailable?.();
-      }
     }
     // Report the exact initialization gate without recording content or identifiers.
     if (freshTurn) {

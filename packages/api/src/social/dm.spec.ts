@@ -4,6 +4,10 @@ import { createHash } from 'node:crypto';
 import { createDirectMessageHandler, parseDirectMessage } from './dm';
 import { createDirectChatDelivery } from './directDelivery';
 
+type MessageFenceStore = ReturnType<
+  NonNullable<Parameters<typeof createDirectMessageHandler>[0]['createMessageFenceStore']>
+>;
+
 const conversationId = 'cf121d42-0cf4-44c5-a1b7-96a752325cc2';
 function setup(
   createMessageFenceStore?: Parameters<
@@ -114,6 +118,7 @@ function setup(
     }),
   );
   app.post('/', initializeModel);
+  app.post('/resume', initializeModel);
   return {
     app,
     send,
@@ -1082,4 +1087,123 @@ it('rejects old clients before sending', async () => {
   ).toBe(400);
   expect(s.send).not.toHaveBeenCalled();
   expect(s.initializeModel).not.toHaveBeenCalled();
+});
+
+it('binds a resumed send only to the claimed original turn and does not replay its payload', async () => {
+  const reservations = new Set<string>();
+  const reserve = jest.fn(async (key: Parameters<MessageFenceStore['reserve']>[0]) => {
+    const fingerprint = JSON.stringify(key);
+    if (reservations.has(fingerprint)) return { status: 'unconfirmed' as const };
+    reservations.add(fingerprint);
+    return { status: 'reserved' as const, reservationId: 'resume-reservation' };
+  });
+  const release = jest.fn().mockResolvedValue(true);
+  const s = setup(() => ({ reserve, release }));
+  const posted = {
+    ...body,
+    text: 'Find the synthetic records and tell Master.',
+    messageId: 'untrusted-resume-id',
+  };
+  const bind = async () => {
+    await request(s.app).post('/resume').set('x-test-special', '1').send(posted).expect(204);
+    const calls = s.initializeModel.mock.calls;
+    const locals = calls[calls.length - 1][1].locals;
+    expect(locals.agentCommunicationSend).toBeUndefined();
+    await locals.bindResumedAgentCommunication({
+      ownerUserId: 'user-1',
+      conversationId,
+      agentId: 'agent_staff',
+      turnId: 'original-paused-turn',
+    });
+    return locals.agentCommunicationSend;
+  };
+  const input = {
+    senderAgentId: 'agent_staff',
+    recipientAgentName: 'Master Agent',
+    text: 'Synthetic lookup found three records.',
+    toolCallId: 'original-call-id',
+  };
+  await (
+    await bind()
+  )(input);
+  expect(reserve).toHaveBeenCalledWith(
+    expect.objectContaining({ turnId: 'original-paused-turn' }),
+    expect.any(String),
+    expect.any(String),
+  );
+  await expect((await bind())({ ...input, toolCallId: 'replayed-call-id' })).rejects.toThrow(
+    'SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED',
+  );
+  expect(s.send).toHaveBeenCalledTimes(1);
+  expect(release).not.toHaveBeenCalled();
+});
+
+it('retains unknown sends across a resume and rechecks current permissions', async () => {
+  const reservations = new Set<string>();
+  const reserve = jest.fn(async (key: Parameters<MessageFenceStore['reserve']>[0]) => {
+    const fingerprint = JSON.stringify(key);
+    if (reservations.has(fingerprint)) return { status: 'unconfirmed' as const };
+    reservations.add(fingerprint);
+    return { status: 'reserved' as const, reservationId: 'resume-reservation' };
+  });
+  const s = setup(() => ({ reserve, release: jest.fn() }));
+  const open = async () => {
+    await request(s.app)
+      .post('/resume')
+      .set('x-test-special', '1')
+      .send({ ...body, text: 'Synthetic work' })
+      .expect(204);
+    const calls = s.initializeModel.mock.calls;
+    const locals = calls[calls.length - 1][1].locals;
+    await locals.bindResumedAgentCommunication({
+      ownerUserId: 'user-1',
+      conversationId,
+      agentId: 'agent_staff',
+      turnId: 'original-turn',
+    });
+    return locals.agentCommunicationSend;
+  };
+  const port = await open();
+  const input = {
+    senderAgentId: 'agent_staff',
+    recipientAgentName: 'Master Agent',
+    text: 'Synthetic result.',
+    toolCallId: 'send-call',
+  };
+  s.send.mockRejectedValueOnce(new Error('REMOTE_RESULT_LOST'));
+  await expect(port(input)).rejects.toThrow('REMOTE_RESULT_LOST');
+  await expect((await open())(input)).rejects.toThrow('SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED');
+  expect(s.send).toHaveBeenCalledTimes(1);
+  s.authorize.mockResolvedValue(false);
+  await expect((await open())({ ...input, text: 'Another result.' })).rejects.toThrow(
+    'SOCIAL_AGENT_DM_UNAUTHORIZED',
+  );
+  expect(s.send).toHaveBeenCalledTimes(1);
+});
+
+it('rejects mismatched trusted resume identity and keeps regenerated turns without a send channel', async () => {
+  const s = setup();
+  await request(s.app)
+    .post('/resume')
+    .set('x-test-special', '1')
+    .send({ ...body, text: 'Synthetic work' })
+    .expect(204);
+  const locals = s.initializeModel.mock.calls[0][1].locals;
+  await expect(
+    locals.bindResumedAgentCommunication({
+      ownerUserId: 'another-user',
+      conversationId,
+      agentId: 'agent_staff',
+      turnId: 'original-turn',
+    }),
+  ).rejects.toThrow('SOCIAL_AGENT_DM_RESUME_BINDING_INVALID');
+  expect(locals.agentCommunicationSend).toBeUndefined();
+  await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .send({ ...body, text: 'Synthetic work', isRegenerate: true })
+    .expect(204);
+  const regenerated = s.initializeModel.mock.calls[1][1].locals;
+  expect(regenerated.agentCommunicationSend).toBeUndefined();
+  expect(regenerated.bindResumedAgentCommunication).toBeUndefined();
 });

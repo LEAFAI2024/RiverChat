@@ -1987,6 +1987,12 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           codeWorkspaces: req.body.codeWorkspaces ?? req.resolvedConversation?.codeWorkspaces,
           parentMessageId: job.metadata.userMessage?.messageId ?? Constants.NO_PARENT,
         });
+      await res.locals.bindResumedAgentCommunication?.({
+        ownerUserId: job.metadata.userId,
+        conversationId: streamId,
+        agentId: job.metadata.agent_id,
+        turnId: job.metadata.userMessage?.messageId,
+      });
       const result = await initializeClient({
         scheduledTokenContext: restoreScheduledTokenContext(req, job.metadata),
         scheduleJobIdentity: job.metadata,
