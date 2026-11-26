@@ -29,6 +29,11 @@ Windows `LEAF Local Chat Startup` task.
   Matter connections are preserved where evidenced by the installed runtime.
 - Updating a named service cannot start or recreate unrelated dependencies.
   A cold start uses the same profile with explicit dependency ordering.
+- Structural requirements (networks, mounts and protected inputs) are distinct
+  from optional feature readiness. Preserve ordinary chat when a previously
+  optional Voice, Email, FileX or Matter service is unavailable. Feature-specific
+  activation checks that feature's readiness; a routine API update does not turn
+  every connected service into a new global availability gate.
 - One documented lifecycle policy covers manual start, logon and Docker restart.
   Installing that policy is distinct from proving a real machine cold boot.
 - Superseded executable routes are removed only after their registered consumers
