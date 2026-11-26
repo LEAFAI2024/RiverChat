@@ -70,6 +70,34 @@ function Assert-RuntimeProfileRenderEquivalent {
   }
 }
 
+function Assert-RuntimeProfileTransition {
+  param([System.Collections.IDictionary]$Profile)
+  if(-not $Profile.Contains('transition')){return}
+  $transition=$Profile.transition
+  if($transition.operationId -cnotmatch '^[a-f0-9]{32}$' -or $transition.state -cne 'pending' -or
+    $transition.service -cne 'api' -or $transition.sourceProfileSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+    $transition.sourceComposeSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+    -not [IO.Path]::IsPathFullyQualified($transition.sourceComposeFile) -or
+    $transition.targetImage -cnotmatch '^sha256:[a-f0-9]{64}$' -or
+    $Profile.services.api.image -cne $transition.targetImage -or -not $Profile.services.api.Contains('migration')){throw 'RUNTIME_PROFILE_TRANSITION_INVALID'}
+  $expected=@('admin-panel','api','leaf-postgres','mongodb','web')
+  if((@($Profile.services.Keys|Sort-Object -CaseSensitive)-join ',') -cne ($expected-join ',') -or
+    @($transition.priorServices).Count -ne 5 -or
+    (@($transition.priorServices|ForEach-Object {$_.name}|Sort-Object -CaseSensitive)-join ',') -cne ($expected-join ',')){
+    throw 'RUNTIME_PROFILE_TRANSITION_INVALID'
+  }
+  $ids=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  foreach($prior in $transition.priorServices){
+    if($prior.containerId -cnotmatch '^[a-f0-9]{64}$' -or -not $ids.Add($prior.containerId) -or
+      $prior.imageId -cnotmatch '^sha256:[a-f0-9]{64}$' -or [string]::IsNullOrEmpty($prior.imageRef) -or
+      $prior.configHash -cnotmatch '^[a-f0-9]{64}$' -or @($prior.configFiles).Count -eq 0 -or
+      [string]::IsNullOrEmpty($prior.created) -or [string]::IsNullOrEmpty($prior.startedAt)){
+      throw 'RUNTIME_PROFILE_TRANSITION_INVALID'
+    }
+    foreach($file in $prior.configFiles){if(-not [IO.Path]::IsPathFullyQualified($file)){throw 'RUNTIME_PROFILE_TRANSITION_INVALID'}}
+    if($prior.name -cne 'api' -and $prior.configHash -cne $Profile.services[$prior.name].configHash){throw 'RUNTIME_PROFILE_TRANSITION_INVALID'}
+  }
+}
 function Read-RuntimeProfile {
   param(
     [Parameter(Mandatory)][string]$Path,
@@ -100,12 +128,20 @@ function Read-RuntimeProfile {
       if ($profile.services[$name].configHash -cnotmatch '^[a-f0-9]{64}$' -or
         [string]::IsNullOrEmpty($profile.services[$name].image) -or $compose.services[$name].image -cne $profile.services[$name].image) { throw 'RUNTIME_PROFILE_SERVICE_INVALID' }
     }
+    Assert-RuntimeProfileTransition $profile
     foreach($name in $names){
       $service=$profile.services[$name]
       if($service.Contains('migration')){
         $migration=$service.migration
+        $expectedHash=$service.configHash
+        if($name -ceq 'api' -and $profile.Contains('transition')){
+          $prior=@($profile.transition.priorServices|Where-Object name -CEQ 'api')[0]
+          $expectedHash=$prior.configHash
+          if($migration.containerId -cne $prior.containerId -or $migration.imageRef -cne $prior.imageRef -or
+            (@($migration.configFiles)-join "`n") -cne (@($prior.configFiles)-join "`n")){throw 'RUNTIME_PROFILE_MIGRATION_INVALID'}
+        }
         if($migration.containerId -cnotmatch '^[a-f0-9]{64}$' -or
-          $migration.configHash -cne $service.configHash -or
+          $migration.configHash -cne $expectedHash -or
           [string]::IsNullOrEmpty($migration.imageRef) -or @($migration.configFiles).Count -eq 0){throw 'RUNTIME_PROFILE_MIGRATION_INVALID'}
         foreach($file in $migration.configFiles){if(-not [IO.Path]::IsPathFullyQualified($file)){throw 'RUNTIME_PROFILE_MIGRATION_INVALID'}}
       }

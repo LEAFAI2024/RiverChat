@@ -42,6 +42,34 @@ try{
   Reject {Read-RuntimeProfile $badPath {param($p)}} 'RUNTIME_PROFILE_MIGRATION_INVALID'
   Reject {Publish-RuntimeProfile $profile $profilePath ('b'*64) $lock {param($p)} {param($p)} $directory} 'RUNTIME_PROFILE_CAS_MISMATCH'
   Assert ((Get-FileHash $profilePath -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $published.profileSha256) 'POINTER_CHANGED_ON_CAS_FAILURE'
+  # Pending API intent may change desired hash while retaining exact old-container evidence.
+  $pending=Get-Content -Raw -LiteralPath $profilePath|ConvertFrom-Json -AsHashtable
+  $pendingCompose=Get-Content -Raw -LiteralPath $pending.composeFile|ConvertFrom-Json -AsHashtable
+  foreach($name in @('web','admin-panel','mongodb','leaf-postgres')){
+    $pending.services[$name]=@{image='example:fixed';configHash=('a'*64)}
+    $pendingCompose.services[$name]=@{image='example:fixed'}
+  }
+  $target='sha256:'+('d'*64)
+  $pending.services.api.image=$target;$pending.services.api.configHash='b'*64
+  $pendingCompose.services.api.image=$target
+  $prior=@();$i=0
+  foreach($name in @('api','web','admin-panel','mongodb','leaf-postgres')){
+    $i++;$id=if($name -ceq 'api'){'c'*64}else{('{0:x}' -f $i)*64}
+    $prior+=@{name=$name;containerId=$id;imageRef='example:fixed';imageId=('sha256:'+('e'*64));configHash=('a'*64);configFiles=@($legacyEvidence);created='2026-11-27T00:00:00Z';startedAt='2026-11-27T00:00:00Z'}
+  }
+  $pending.transition=@{operationId=[Guid]::NewGuid().ToString('N');state='pending';service='api';sourceProfileSha256=$published.profileSha256;sourceComposeFile=$pending.composeFile;sourceComposeSha256=$pending.composeSha256;targetImage=$target;priorServices=$prior}
+  $pendingComposePath=Join-Path $directory 'pending-compose.json'
+  [IO.File]::WriteAllText($pendingComposePath,($pendingCompose|ConvertTo-Json -Depth 30))
+  $pending.composeFile=$pendingComposePath;$pending.composeSha256=(Get-FileHash $pendingComposePath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $pendingPath=Join-Path $directory 'pending-profile.json'
+  [IO.File]::WriteAllText($pendingPath,($pending|ConvertTo-Json -Depth 30))
+  $readPending=Read-RuntimeProfile $pendingPath {param($p)}
+  $readPending.ComposeInputLock.Dispose();$readPending.ProfileInputLock.Dispose()
+  $pending.transition.priorServices[0].containerId='f'*64
+  [IO.File]::WriteAllText($pendingPath,($pending|ConvertTo-Json -Depth 30))
+  Reject {Read-RuntimeProfile $pendingPath {param($p)}} 'RUNTIME_PROFILE_MIGRATION_INVALID'
+  $pending.transition.priorServices[0].name='web'
+  Reject {Assert-RuntimeProfileTransition $pending} 'RUNTIME_PROFILE_TRANSITION_INVALID'
   $failed=$false
   try{Publish-RuntimeProfile $profile $profilePath $published.profileSha256 $lock {param($p)} {param($p) throw 'BASELINE_CHANGED'} $directory}catch{Assert ($_.Exception.Message -ceq 'BASELINE_CHANGED') 'WRONG_FAILURE';$failed=$true}
   Assert $failed 'FRESH_GUARD_NOT_CALLED'
