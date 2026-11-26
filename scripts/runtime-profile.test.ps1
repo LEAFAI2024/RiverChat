@@ -15,6 +15,18 @@ Reject {New-RuntimeProfileCompose -Project runtime -ServiceRenders $conflicting}
 $directory=Join-Path ([IO.Path]::GetTempPath()) ('runtime-profile-test-'+[Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($directory)
 [void][IO.Directory]::CreateDirectory((Join-Path $directory 'private'))
+$fixtureOwner=[Security.Principal.WindowsIdentity]::GetCurrent().User
+$fixtureAcl=[Security.AccessControl.DirectorySecurity]::new();$fixtureAcl.SetAccessRuleProtection($true,$false);$fixtureAcl.SetOwner($fixtureOwner)
+foreach($sid in @($fixtureOwner,[Security.Principal.SecurityIdentifier]::new('S-1-5-18'))){$fixtureAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))}
+Set-Acl -LiteralPath $directory -AclObject $fixtureAcl
+Set-Acl -LiteralPath (Join-Path $directory 'private') -AclObject $fixtureAcl
+function Assert-FixtureProtection([string]$path){
+ $actual=Get-Acl -LiteralPath $path
+ Assert ($actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -ceq $fixtureOwner.Value) 'FIXTURE_OWNER_CHANGED'
+ foreach($rule in $actual.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+  Assert ($rule.AccessControlType -ne 'Allow' -or $rule.IdentityReference.Value -cin @($fixtureOwner.Value,'S-1-5-18')) 'FIXTURE_ACL_BROADENED'
+ }
+}
 $paths=[Collections.Generic.List[string]]::new()
 try{
  $compose=Join-Path $directory 'source.json';$paths.Add($compose)
@@ -36,8 +48,9 @@ try{
    Assert $denied 'COMPOSE_INPUT_NOT_PINNED'
   }finally{$read.ComposeInputLock.Dispose();$read.ProfileInputLock.Dispose()}
   $firstHash=$published.profileSha256
-  $published=Publish-RuntimeProfile $profile $profilePath $firstHash $lock {param($p)} {param($p)} $directory
+  $published=Publish-RuntimeProfile $profile $profilePath $firstHash $lock ${function:Assert-FixtureProtection} {param($p)} $directory
   Assert ($published.profileSha256 -cne $firstHash) 'EXISTING_POINTER_NOT_REPLACED'
+  Assert-FixtureProtection $profilePath
   $secondRead=Read-RuntimeProfile $profilePath {param($p)}
   $secondRead.ComposeInputLock.Dispose();$secondRead.ProfileInputLock.Dispose()
   $badProfile=Get-Content -Raw -LiteralPath $profilePath|ConvertFrom-Json -AsHashtable
