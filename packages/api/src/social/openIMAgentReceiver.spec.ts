@@ -460,6 +460,128 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
     stage.mockRestore();
   });
 
+  it.each(['session', 'launch'] as const)(
+    'retries a transient %s restart failure and cancels further retries on stop',
+    async (failure) => {
+      const children: FakeChild[] = [];
+      const onError = jest.fn();
+      const getSession = jest.fn(async () => {
+        const attempt = getSession.mock.calls.length;
+        if ((attempt === 2 && failure === 'session') || attempt >= 4)
+          throw new Error('private session failure');
+        return {
+          tenantId: 'tenant-1',
+          agentId: 'agent-b',
+          userID: 'im-user-b',
+          token: 'private-token',
+          apiAddr: 'http://api',
+          wsAddr: 'ws://api',
+        };
+      });
+      const supervisor = createOpenIMAgentReceiverSupervisor({
+        tenantId: 'tenant-1',
+        agentIds: ['agent-b'],
+        binaryPath: '/bin/receiver',
+        dataDirectory,
+        getSession,
+        processPointer: async () => undefined,
+        spawn: (() => {
+          expect(children.filter((child) => child.exitCode === null)).toHaveLength(0);
+          const child = new FakeChild();
+          children.push(child);
+          const failLaunch = failure === 'launch' && children.length === 2;
+          setImmediate(() =>
+            child.emitLine(
+              failLaunch
+                ? { type: 'receiver.failed', code: 'OPENIM_RECEIVER_LOGIN_FAILED' }
+                : { type: 'receiver.ready', userId: 'im-user-b' },
+            ),
+          );
+          return child;
+        }) as never,
+        onError,
+        startupTimeoutMs: 1000,
+        restartDelayMs: 5,
+      });
+      try {
+        await supervisor.start();
+        children[0].emitLine({ type: 'openim.token_expired' });
+        await waitFor(() => getSession.mock.calls.length >= 3 && supervisor.isReady());
+        expect(getSession).toHaveBeenCalledTimes(3);
+        expect(children).toHaveLength(failure === 'session' ? 2 : 3);
+        expect(children.slice(0, -1).every((child) => child.exitCode !== null)).toBe(true);
+        expect(onError).toHaveBeenCalledWith('OPENIM_AGENT_RECEIVER_RESTART_FAILED');
+        expect(JSON.stringify(onError.mock.calls)).not.toContain('private');
+
+        children[children.length - 1].emitLine({ type: 'openim.token_expired' });
+        await waitFor(() => getSession.mock.calls.length >= 4);
+      } finally {
+        await supervisor.stop();
+      }
+      const stoppedAttempts = getSession.mock.calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(getSession).toHaveBeenCalledTimes(stoppedAttempts);
+      expect(children.every((child) => child.exitCode !== null)).toBe(true);
+      expect(supervisor.isReady()).toBe(false);
+    },
+  );
+
+  it.each([false, true])(
+    'retires an old session refresh after stop (start again: %s)',
+    async (startAgain) => {
+      const session = {
+        tenantId: 'tenant-1',
+        agentId: 'agent-b',
+        userID: 'im-user-b',
+        token: 'private-token',
+        apiAddr: 'http://api',
+        wsAddr: 'ws://api',
+      };
+      let finishRefresh!: (value: typeof session) => void;
+      const refreshing = new Promise<typeof session>((resolve) => {
+        finishRefresh = resolve;
+      });
+      const getSession = jest
+        .fn()
+        .mockResolvedValue(session)
+        .mockReturnValueOnce(session)
+        .mockReturnValueOnce(refreshing);
+      const children: FakeChild[] = [];
+      const supervisor = createOpenIMAgentReceiverSupervisor({
+        tenantId: 'tenant-1',
+        agentIds: ['agent-b'],
+        binaryPath: '/bin/receiver',
+        dataDirectory,
+        getSession,
+        processPointer: async () => undefined,
+        spawn: (() => {
+          const child = new FakeChild();
+          children.push(child);
+          setImmediate(() => child.emitLine({ type: 'receiver.ready', userId: 'im-user-b' }));
+          return child;
+        }) as never,
+        onError: jest.fn(),
+        startupTimeoutMs: 1000,
+        restartDelayMs: 5,
+      });
+      try {
+        await supervisor.start();
+        children[0].emitLine({ type: 'openim.token_expired' });
+        await waitFor(() => getSession.mock.calls.length === 2);
+        await supervisor.stop();
+        if (startAgain) await supervisor.start();
+        finishRefresh(session);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(children).toHaveLength(startAgain ? 2 : 1);
+        expect(children[0].exitCode).not.toBeNull();
+        expect(supervisor.isReady()).toBe(startAgain);
+      } finally {
+        finishRefresh(session);
+        await supervisor.stop();
+      }
+    },
+  );
+
   it('drops a recipient mismatch and deduplicates a message while it is processing', async () => {
     const children: FakeChild[] = [];
     let finishProcessing!: () => void;

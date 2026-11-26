@@ -196,6 +196,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
   const recoveryTimers = new Set<ReturnType<typeof setTimeout>>();
   const activeRecovery = new Set<Promise<void>>();
   let running = false;
+  let lifecycle = 0;
   let stopping = false;
 
   const allReady = (): boolean => running && [...states.values()].every((state) => state.ready);
@@ -350,7 +351,9 @@ export function createOpenIMAgentReceiverSupervisor(input: {
   }
 
   async function launch(state: AgentState): Promise<void> {
+    const launchLifecycle = lifecycle;
     const session = await input.getSession({ tenantId: input.tenantId, agentId: state.agentId });
+    if (!running || stopping || launchLifecycle !== lifecycle) return;
     if (
       session.tenantId !== input.tenantId ||
       session.agentId !== state.agentId ||
@@ -365,6 +368,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
     const dataPath = createHash('sha256').update(state.agentId).digest('hex');
     const dataDir = `${input.dataDirectory.replace(/[\\/]+$/, '')}/${dataPath}`;
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
+    if (!running || stopping || launchLifecycle !== lifecycle) return;
     const child = input.spawn(input.binaryPath, [], {
       stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
       windowsHide: true,
@@ -583,16 +587,21 @@ export function createOpenIMAgentReceiverSupervisor(input: {
 
   async function restart(state: AgentState): Promise<void> {
     if (!running || stopping || state.restarting) return state.restarting;
+    const restartLifecycle = lifecycle;
     state.ready = false;
     state.restarting = (async () => {
       await stopChild(state);
       await new Promise((resolve) => setTimeout(resolve, restartDelayMs));
-      if (running && !stopping) await launch(state);
+      if (running && !stopping && restartLifecycle === lifecycle) await launch(state);
       flushPending();
     })()
       .catch(() => input.onError('OPENIM_AGENT_RECEIVER_RESTART_FAILED'))
       .finally(() => {
+        if (restartLifecycle !== lifecycle) return;
         state.restarting = undefined;
+        // A transient session/launch failure must not strand a previously ready receiver.
+        // The next restart drains any failed child before creating another session.
+        if (running && !stopping && !state.ready) scheduleRestart(state);
       });
     return state.restarting;
   }
@@ -687,6 +696,8 @@ export function createOpenIMAgentReceiverSupervisor(input: {
         throw new Error('OPENIM_AGENT_RECEIVER_SHUTDOWN_UNCONFIRMED');
       running = true;
       stopping = false;
+      lifecycle += 1;
+      for (const state of states.values()) state.restarting = undefined;
       try {
         await Promise.all([...states.values()].map((state) => launch(state)));
         flushPending();
@@ -702,6 +713,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
     async stop(): Promise<void> {
       running = false;
       stopping = true;
+      lifecycle += 1;
       for (const timer of restartTimers) clearTimeout(timer);
       restartTimers.clear();
       for (const timer of processTimers.values()) clearTimeout(timer);
