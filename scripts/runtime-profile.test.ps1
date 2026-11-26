@@ -31,7 +31,7 @@ $paths=[Collections.Generic.List[string]]::new()
 try{
  $compose=Join-Path $directory 'source.json';$paths.Add($compose)
  [IO.File]::WriteAllText($compose,($compiled|ConvertTo-Json -Depth 30))
- $profile=@{schemaVersion=1;project='runtime';projectDirectory=$directory;composeFile=$compose;composeSha256=(Get-FileHash $compose -Algorithm SHA256).Hash.ToLowerInvariant();services=@{api=@{image='example:fixed';configHash=('a'*64)}}}
+ $profile=@{schemaVersion=1;project='runtime';projectDirectory=$directory;composeFile=$compose;composeSha256=(Get-FileHash $compose -Algorithm SHA256).Hash.ToLowerInvariant();services=@{api=@{image='example:fixed';imageId=('sha256:'+('e'*64));configHash=('a'*64)}}}
  $legacyEvidence=Join-Path $directory 'retired-compose-does-not-exist.json'
  $profile.services.api.migration=@{containerId=('c'*64);configFiles=@($legacyEvidence);configHash=('a'*64);imageRef='example:fixed'}
  Assert (-not [IO.File]::Exists($legacyEvidence)) 'LEGACY_FILE_UNEXPECTED'
@@ -65,6 +65,11 @@ try{
   $secondRead=Read-RuntimeProfile $profilePath {param($p)}
   $secondRead.ComposeInputLock.Dispose();$secondRead.ProfileInputLock.Dispose()
   $badProfile=Get-Content -Raw -LiteralPath $profilePath|ConvertFrom-Json -AsHashtable
+  $invalidImage=Get-Content -Raw -LiteralPath $profilePath|ConvertFrom-Json -AsHashtable
+  $invalidImage.services.api.imageId='mutable-tag'
+  $invalidImagePath=Join-Path $directory 'invalid-image-profile.json'
+  [IO.File]::WriteAllText($invalidImagePath,($invalidImage|ConvertTo-Json -Depth 30))
+  Reject {Read-RuntimeProfile $invalidImagePath {param($p)}} 'RUNTIME_PROFILE_SERVICE_INVALID'
   $badProfile.services.api.migration.configHash='b'*64
   $badPath=Join-Path $directory 'invalid-migration-profile.json'
   [IO.File]::WriteAllText($badPath,($badProfile|ConvertTo-Json -Depth 30))
@@ -75,11 +80,11 @@ try{
   $pending=Get-Content -Raw -LiteralPath $profilePath|ConvertFrom-Json -AsHashtable
   $pendingCompose=Get-Content -Raw -LiteralPath $pending.composeFile|ConvertFrom-Json -AsHashtable
   foreach($name in @('web','admin-panel','mongodb','leaf-postgres')){
-    $pending.services[$name]=@{image='example:fixed';configHash=('a'*64)}
+    $pending.services[$name]=@{image='example:fixed';imageId=('sha256:'+('e'*64));configHash=('a'*64)}
     $pendingCompose.services[$name]=@{image='example:fixed'}
   }
   $target='sha256:'+('d'*64)
-  $pending.services.api.image=$target;$pending.services.api.configHash='b'*64
+  $pending.services.api.image=$target;$pending.services.api.imageId=$target;$pending.services.api.configHash='b'*64
   $pendingCompose.services.api.image=$target
   $prior=@();$i=0
   foreach($name in @('api','web','admin-panel','mongodb','leaf-postgres')){

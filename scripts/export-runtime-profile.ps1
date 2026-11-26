@@ -85,7 +85,7 @@ foreach($name in $names){
  $renders[$name]=Invoke-ProfileDocker ($args+@('config','--format','json'))|ConvertFrom-Json -AsHashtable
  $bindInputs=@(Get-RuntimeProfileBindInputs $renders[$name].services[$name])
  foreach($bindInput in $bindInputs){Assert-ProfilePath $bindInput.source;if($bindInput.kind -ceq 'file' -and $bindInput.readOnly){Pin-ProfileInput $bindInput.source}}
- $baselines[$name]=@{bindInputs=$bindInputs;image=$renders[$name].services[$name].image;configHash=$before[$name].configHash;migration=@{containerId=$record.Id;configFiles=@($record.Config.Labels.'com.docker.compose.project.config_files' -split ',');configHash=$before[$name].configHash;imageRef=$record.Config.Image}}
+ $baselines[$name]=@{bindInputs=$bindInputs;imageId=$record.Image;image=$renders[$name].services[$name].image;configHash=$before[$name].configHash;migration=@{containerId=$record.Id;configFiles=@($record.Config.Labels.'com.docker.compose.project.config_files' -split ',');configHash=$before[$name].configHash;imageRef=$record.Config.Image}}
 }
 $compose=New-RuntimeProfileCompose -Project riverchat -ServiceRenders $renders
 $composePath=Join-Path $OutputDirectory 'compose.json'

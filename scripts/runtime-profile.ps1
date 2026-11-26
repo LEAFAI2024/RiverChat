@@ -79,7 +79,7 @@ function Assert-RuntimeProfileTransition {
     $transition.sourceComposeSha256 -cnotmatch '^[a-f0-9]{64}$' -or
     -not [IO.Path]::IsPathFullyQualified($transition.sourceComposeFile) -or
     $transition.targetImage -cnotmatch '^sha256:[a-f0-9]{64}$' -or
-    $Profile.services.api.image -cne $transition.targetImage -or -not $Profile.services.api.Contains('migration')){throw 'RUNTIME_PROFILE_TRANSITION_INVALID'}
+    $Profile.services.api.image -cne $transition.targetImage -or $Profile.services.api.imageId -cne $transition.targetImage -or -not $Profile.services.api.Contains('migration')){throw 'RUNTIME_PROFILE_TRANSITION_INVALID'}
   $expected=@('admin-panel','api','leaf-postgres','mongodb','web')
   if((@($Profile.services.Keys|Sort-Object -CaseSensitive)-join ',') -cne ($expected-join ',') -or
     @($transition.priorServices).Count -ne 5 -or
@@ -95,7 +95,7 @@ function Assert-RuntimeProfileTransition {
       throw 'RUNTIME_PROFILE_TRANSITION_INVALID'
     }
     foreach($file in $prior.configFiles){if(-not [IO.Path]::IsPathFullyQualified($file)){throw 'RUNTIME_PROFILE_TRANSITION_INVALID'}}
-    if($prior.name -cne 'api' -and $prior.configHash -cne $Profile.services[$prior.name].configHash){throw 'RUNTIME_PROFILE_TRANSITION_INVALID'}
+    if($prior.name -cne 'api' -and ($prior.configHash -cne $Profile.services[$prior.name].configHash -or $prior.imageId -cne $Profile.services[$prior.name].imageId)){throw 'RUNTIME_PROFILE_TRANSITION_INVALID'}
   }
 }
 function Read-RuntimeProfile {
@@ -125,7 +125,7 @@ function Read-RuntimeProfile {
     $names = @($profile.services.Keys | Sort-Object -CaseSensitive)
     if (($names -join "`n") -cne (@($compose.services.Keys | Sort-Object -CaseSensitive) -join "`n")) { throw 'RUNTIME_PROFILE_SERVICE_SET_MISMATCH' }
     foreach ($name in $names) {
-      if ($profile.services[$name].configHash -cnotmatch '^[a-f0-9]{64}$' -or
+      if ($profile.services[$name].configHash -cnotmatch '^[a-f0-9]{64}$' -or $profile.services[$name].imageId -cnotmatch '^sha256:[a-f0-9]{64}$' -or
         [string]::IsNullOrEmpty($profile.services[$name].image) -or $compose.services[$name].image -cne $profile.services[$name].image) { throw 'RUNTIME_PROFILE_SERVICE_INVALID' }
     }
     Assert-RuntimeProfileTransition $profile
