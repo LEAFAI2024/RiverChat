@@ -248,6 +248,8 @@ import {
   type AgentQueuedTurnMethods,
 } from './queuedTurn';
 import { createAgentMessageFenceErasureMethods } from './agentMessageFence';
+import { createAgentMessageHistoryMethods } from './agentMessageHistory';
+import type { AgentMessageHistoryMethods } from './agentMessageHistory';
 import {
   createAgentConversationDeletionMethods,
   type AgentConversationDeletionMethods,
@@ -430,6 +432,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   AgentQueuedTurnMethods &
   AgentConversationDeletionMethods &
   AgentMessageFenceErasureMethods &
+  AgentMessageHistoryMethods &
   NotebookMethods &
   CompanyMailboxMethods &
   BrowserPasswordVaultMethods &
@@ -765,6 +768,7 @@ export function createMethods(
     ...agentQueuedTurnMethods,
     ...createAgentConversationDeletionMethods(mongoose),
     ...createAgentMessageFenceErasureMethods(mongoose),
+    ...createAgentMessageHistoryMethods(mongoose),
     ...notebookMethods,
     ...createTodoMethods(mongoose),
     ...createCalendarMethods(mongoose),

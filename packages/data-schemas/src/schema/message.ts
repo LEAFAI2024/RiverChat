@@ -89,6 +89,7 @@ const messageSchema: Schema<IMessage> = new Schema(
       type: String,
     },
     privateText: { type: String, select: false },
+    agentMessageHistory: { type: [Schema.Types.Mixed], select: false, default: undefined },
     privacyRevision: { type: String },
     privateTextTokens: { type: [String], select: false, default: undefined },
     isCreatedByUser: {

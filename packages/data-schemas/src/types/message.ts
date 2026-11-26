@@ -16,6 +16,16 @@ export type SubagentTaskControlAction =
 
 export type SocialDeliveryState = 'pending' | 'accepted' | 'failed' | 'unknown';
 
+/** Server-owned send identities; the body lives only in its canonical content part. */
+export type AgentMessageHistoryEntry = {
+  toolCallId: string;
+  clientMsgID: string;
+  payloadHash: string;
+  senderAgentId: string;
+  recipientAgentId: string;
+  state: 'prepared' | 'accepted' | 'not_sent' | 'unknown';
+};
+
 export type SocialDelivery = {
   kind: 'openim';
   state: SocialDeliveryState;
@@ -70,6 +80,7 @@ export interface IMessage extends Document {
   sender?: string;
   socialSource?: { kind: 'openim'; agentId: string; agentName: string };
   socialDelivery?: SocialDelivery;
+  agentMessageHistory?: AgentMessageHistoryEntry[];
   text?: string;
   summary?: string;
   /** Authenticated ciphertext, available only through the owner-view read. */

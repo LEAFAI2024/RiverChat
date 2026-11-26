@@ -40,6 +40,12 @@ export {
   createAgentConversationDeletionMethods,
 } from './methods/agentConversationDeletion';
 export type { AgentConversationDeletionMethods } from './methods/agentConversationDeletion';
+export { createAgentMessageHistoryMethods } from './methods/agentMessageHistory';
+export type {
+  AgentMessageHistoryScope,
+  AgentMessageHistoryPrepareInput,
+  AgentMessageHistoryMethods,
+} from './methods/agentMessageHistory';
 export { createSocialChatMessageWriter } from './methods/socialChatMessage';
 export { createSocialAgentPrincipalMethods } from './methods/socialAgentPrincipal';
 export type {

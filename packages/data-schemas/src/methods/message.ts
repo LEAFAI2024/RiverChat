@@ -12,9 +12,12 @@ import type { AppConfig, IConversation, IMessage } from '~/types';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
 import { normalizeWorkspaceUserId, workspaceMasterConversationId } from './workspace';
+import { createAgentConversationDeletionMethods } from './agentConversationDeletion';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { getNativeTenantId, tenantStorage } from '~/config/tenantContext';
+import { mergeAgentMessageHistory } from './agentMessageHistory';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { currentTenantScope } from '~/tenant/policy';
 import logger from '~/config/winston';
 
 /** Simple UUID v4 regex to replace zod validation */
@@ -297,6 +300,12 @@ function getSteerUserSubmittedPaths(content: unknown): string[] {
 
 /** Mongoose omits undefined $set values. Strip identity/version inputs before any sizing callback. */
 function sanitizeMessageUpdate(update: Record<string, unknown>): Record<string, unknown> {
+  if (
+    Object.keys(update).some(
+      (key) => key === 'agentMessageHistory' || key.startsWith('agentMessageHistory.'),
+    )
+  )
+    throw new Error('AGENT_MESSAGE_HISTORY_WRITE_UNAUTHORIZED');
   return Object.fromEntries(
     Object.entries(update).filter(
       ([key, value]) => value !== undefined && !['_id', 'tenantId', '__v'].includes(key),
@@ -568,6 +577,7 @@ export const CLIENT_MESSAGE_SELECT: string = [
   '-summaryTokenCount',
   '-privateText',
   '-privateTextTokens',
+  '-agentMessageHistory',
   '-contextMeta',
   '-socialDelivery.senderAgentId',
   '-socialDelivery.recipientAgentId',
@@ -803,7 +813,12 @@ export interface MessageMethods {
       newMessageId?: string;
       contextMeta?: IMessage['contextMeta'] | null;
     },
-    metadata?: { context?: string; privateText?: PrivateTextWrite; insertOnly?: boolean },
+    metadata?: {
+      context?: string;
+      privateText?: PrivateTextWrite;
+      insertOnly?: boolean;
+      requireExistingMessage?: boolean;
+    },
   ): Promise<IMessage | null | undefined>;
   saveDirectMessageInput(
     ctx: Parameters<MessageMethods['saveMessage']>[0],
@@ -1115,6 +1130,16 @@ export function createMessageMethods(
   ): Promise<Record<string, unknown>> {
     const Message = mongoose.models.Message as Model<IMessage>;
     const safeUpdate = sanitizeMessageUpdate(update);
+    if (current?.agentMessageHistory != null) {
+      const stored = current as Pick<IMessage, 'content' | 'agentMessageHistory'>;
+      if (
+        Object.prototype.hasOwnProperty.call(safeUpdate, 'content') &&
+        !Array.isArray(safeUpdate.content)
+      )
+        throw new Error('AGENT_MESSAGE_HISTORY_CONTENT_REQUIRED');
+      if (Array.isArray(safeUpdate.content))
+        safeUpdate.content = mergeAgentMessageHistory(stored, safeUpdate.content);
+    }
     // Omission retains the attachments of THIS fenced row; null/[] explicitly clears them.
     const attachments = Object.prototype.hasOwnProperty.call(safeUpdate, 'attachments')
       ? safeUpdate.attachments
@@ -1184,6 +1209,7 @@ export function createMessageMethods(
           {
             ...identity,
             ...NO_BOUND_APPS,
+            agentMessageHistory: { $exists: false },
             ...(protectSocialSource && { socialSource: { $exists: false } }),
           },
           buildMessageSaveUpdate(update, {
@@ -1235,11 +1261,37 @@ export function createMessageMethods(
       /** `null` unsets a previously stored value; omission leaves it in place. */
       contextMeta?: IMessage['contextMeta'] | null;
     },
-    metadata?: { context?: string; privateText?: PrivateTextWrite; insertOnly?: boolean },
+    metadata?: {
+      context?: string;
+      privateText?: PrivateTextWrite;
+      insertOnly?: boolean;
+      requireExistingMessage?: boolean;
+    },
     source?: symbol,
   ) {
     if (!userId) {
       throw new Error('User not authenticated');
+    }
+    if (metadata?.requireExistingMessage === true) {
+      if (
+        metadata.insertOnly === true ||
+        params.socialSource != null ||
+        params.newMessageId != null
+      )
+        throw new Error('AGENT_MESSAGE_HISTORY_WRITE_CONFLICT');
+      if (typeof params.conversationId !== 'string')
+        throw new Error('AGENT_MESSAGE_HISTORY_SCOPE_REQUIRED');
+      if (typeof params.parentMessageId !== 'string' || params.isCreatedByUser !== false)
+        throw new Error('AGENT_MESSAGE_HISTORY_SCOPE_REQUIRED');
+      const markerScope = currentTenantScope();
+      if (
+        await createAgentConversationDeletionMethods(mongoose).isAgentConversationDeletionPending({
+          ownerUserId: userId,
+          conversationId: params.conversationId,
+          tenantId: markerScope.kind === 'scoped' ? markerScope.tenantId : undefined,
+        })
+      )
+        throw new Error('AGENT_MESSAGE_HISTORY_DELETING');
     }
     if (params.socialDelivery != null) {
       throw new Error('SOCIAL_DELIVERY_WRITE_UNAUTHORIZED');
@@ -1421,10 +1473,19 @@ export function createMessageMethods(
         return stored;
       }
       const message = await writeMessage(
-        { messageId: params.messageId, user: userId },
+        {
+          messageId: params.messageId,
+          user: userId,
+          ...(metadata?.requireExistingMessage === true && {
+            conversationId: params.conversationId,
+            parentMessageId: params.parentMessageId,
+            isCreatedByUser: false,
+            isUserSubmitted: false,
+          }),
+        },
         { ...update, userSubmittedPaths, userSubmittedMessageFieldPaths },
         {
-          upsert: true,
+          upsert: metadata?.requireExistingMessage !== true,
           stampModelOutputOnInsert,
           unsetContextMeta,
           retentionOnInsert,
@@ -1749,6 +1810,7 @@ export function createMessageMethods(
                   ...NO_BOUND_APPS,
                   socialSource: { $exists: false },
                   socialDelivery: { $exists: false },
+                  agentMessageHistory: { $exists: false },
                 },
               },
             })),
