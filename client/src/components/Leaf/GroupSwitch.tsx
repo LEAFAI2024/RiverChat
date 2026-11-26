@@ -113,7 +113,17 @@ function AccountGroupSwitch({
         )}
       </div>
     );
+  // A conversation's room has not been established yet.  Do not briefly show
+  // the workspace chooser or an access warning for that unresolved state.
+  if (bindingPending && !context.error && !projects.error && !selectRoom.error) {
+    return (
+      <div className="md:hidden">
+        <OpenSidebar testId="leaf-open-sidebar-button" />
+      </div>
+    );
+  }
   const room = view?.room ?? null;
+  const projectsPending = !projects.data && !projects.error && (projects.isLoading || projects.isFetching);
   const stateLabels = {
     READY: localize('com_ui_leaf_state_ready'),
     REVOKED: localize('com_ui_leaf_state_revoked'),
@@ -209,12 +219,12 @@ function AccountGroupSwitch({
             </SelectContent>
           </Select>
         </div>
-        {!room && availableGroups.length === 0 && refresh.isRefreshing && (
+        {!room && !projectsPending && availableGroups.length === 0 && refresh.isRefreshing && (
           <p role="status" className="text-text-secondary basis-full text-xs">
             {localize('com_ui_leaf_first_access_checking')}
           </p>
         )}
-        {!room && availableGroups.length === 0 && refresh.error && !refresh.isRefreshing && (
+        {!room && !projectsPending && availableGroups.length === 0 && refresh.error && !refresh.isRefreshing && (
           <div
             role="alert"
             className="text-text-primary flex basis-full flex-wrap items-center gap-2 text-xs"
@@ -235,6 +245,7 @@ function AccountGroupSwitch({
           </div>
         )}
         {!room &&
+          !projectsPending &&
           availableGroups.length === 0 &&
           !refresh.isRefreshing &&
           !refresh.error &&
@@ -243,12 +254,12 @@ function AccountGroupSwitch({
               {localize('com_ui_leaf_unavailable_groups_hidden')}
             </p>
           )}
-        {!room && availableGroups.length > 0 && unavailableGroupCount > 0 && (
+        {!room && !projectsPending && availableGroups.length > 0 && unavailableGroupCount > 0 && (
           <p role="status" className="text-text-secondary basis-full text-xs">
             {localize('com_ui_leaf_unavailable_groups_hidden')}
           </p>
         )}
-        {!room && groups.length === 0 && !refresh.isRefreshing && !refresh.error && (
+        {!room && !projectsPending && groups.length === 0 && !refresh.isRefreshing && !refresh.error && (
           <p role="status" className="text-text-secondary basis-full text-xs">
             {localize('com_ui_leaf_access_no_group')}
           </p>

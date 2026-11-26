@@ -333,18 +333,18 @@ describe('GroupSwitch shell', () => {
     expect(screen.getByRole('alert').textContent).toBe('com_ui_leaf_unscoped');
   });
   test.each(['isLoading', 'isFetching'])(
-    'shows Loading and blocks workspace actions while the binding is %s',
+    'hides unresolved workspace controls while the binding is %s',
     (pendingFlag) => {
       mockParams.mockReturnValue({ conversationId: 'existing' });
       mockBoundRoom.mockReturnValue({ data: undefined, error: null, [pendingFlag]: true });
       const { rerender } = render(<GroupSwitchComponent />);
-      expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
+      expect(screen.queryByText('com_ui_rc_auto_workspace_label')).toBeNull();
+      expect(screen.queryByText('com_ui_leaf_unavailable_groups_hidden')).toBeNull();
       expect(screen.queryByText('com_ui_leaf_unscoped')).toBeNull();
       expect(screen.queryByText('com_ui_leaf_incomplete')).toBeNull();
-      expect(screen.getByLabelText('group-select')).toBeDisabled();
+      expect(screen.queryByLabelText('group-select')).toBeNull();
       expect(screen.queryByRole('button', { name: 'com_ui_leaf_workspace_actions' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'com_ui_leaf_related_title' })).toBeNull();
-      fireEvent.change(screen.getByLabelText('group-select'), { target: { value: 'group:1' } });
       expect(mockSelect).not.toHaveBeenCalled();
       mockBoundRoom.mockReturnValue({
         data: {
@@ -364,6 +364,12 @@ describe('GroupSwitch shell', () => {
       expect(screen.queryByRole('button', { name: 'com_ui_leaf_related_title' })).toBeNull();
     },
   );
+  test('does not label groups inaccessible while project access is still loading', () => {
+    mockAvailableProjects.mockReturnValue({ data: undefined, isLoading: true, error: null });
+    render(<GroupSwitch />);
+    expect(screen.queryByText('com_ui_leaf_unavailable_groups_hidden')).toBeNull();
+    expect(screen.queryByText('com_ui_leaf_access_no_group')).toBeNull();
+  });
   test.each(['missing', 'failed', 'revoked'])(
     'pending binding resolves to a definitive %s state without inheriting the account room',
     (outcome) => {
@@ -413,10 +419,9 @@ describe('GroupSwitch shell', () => {
     });
     mockBoundRoom.mockReturnValue({ data: undefined, error: null, isLoading: true });
     rerender(<GroupSwitch />);
-    expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
+    expect(screen.queryByText('com_ui_rc_auto_workspace_label')).toBeNull();
     expect(screen.queryByText('com_ui_leaf_unscoped')).toBeNull();
-    expect(screen.getByLabelText('group-select')).toBeDisabled();
-    expect(screen.getByLabelText('group-select')).toHaveValue('');
+    expect(screen.queryByLabelText('group-select')).toBeNull();
     mockBoundRoom.mockReturnValue({
       data: { ...binding, groupIds: ['2'] },
       error: null,
