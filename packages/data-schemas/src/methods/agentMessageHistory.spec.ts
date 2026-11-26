@@ -118,6 +118,12 @@ it('persists one exact body before transport and preserves an accepted receipt a
     expect(await f.history.prepareAgentMessageHistory(f.input)).toEqual({ status: 'prepared' });
     const before = await f.row();
     expect(before?.content).toHaveLength(1);
+    expect(before?.content?.[0]).toMatchObject({
+      tool_call: {
+        output: '{"status":"unknown","code":"SEND_OUTCOME_UNCONFIRMED"}',
+        runStepStatus: 'running',
+      },
+    });
     expect(JSON.stringify(before?.content)).toContain('exact synthetic');
     expect(JSON.stringify(before?.agentMessageHistory)).not.toContain('exact synthetic');
     expect(

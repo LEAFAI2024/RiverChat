@@ -27,8 +27,10 @@ export function getAgentMessageReceipt(
   if (isUserSubmitted !== false || toolCall.name !== 'send_agent_message') {
     return { state: 'unverified' };
   }
+  const completed = toolCall.runStepStatus === 'completed';
+  const unconfirmedHistory = !isSubmitting && toolCall.runStepStatus === 'running';
   if (
-    toolCall.runStepStatus !== 'completed' ||
+    (!completed && !unconfirmedHistory) ||
     typeof toolCall.args !== 'string' ||
     typeof toolCall.output !== 'string'
   ) {
@@ -57,6 +59,10 @@ export function getAgentMessageReceipt(
   const message = (args as { message?: unknown }).message;
   const recipient = (args as { recipient?: unknown }).recipient;
   const status = (output as { status?: unknown }).status;
+  const code = (output as { code?: unknown }).code;
+  if (!completed && (status !== 'unknown' || code !== 'SEND_OUTCOME_UNCONFIRMED')) {
+    return { state: 'unverified' };
+  }
   if (
     typeof message !== 'string' ||
     message.trim().length === 0 ||

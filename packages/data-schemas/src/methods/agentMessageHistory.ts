@@ -276,6 +276,7 @@ export function createAgentMessageHistoryMethods(mongoose: typeof import('mongoo
             id: input.toolCallId,
             name: 'send_agent_message',
             args,
+            output: JSON.stringify({ status: 'unknown', code: 'SEND_OUTCOME_UNCONFIRMED' }),
             runStepStatus: 'running',
           },
         };

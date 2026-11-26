@@ -8,6 +8,34 @@ const makeToolCall = (status: string, message = 'hello') => ({
 });
 
 describe('getAgentMessageReceipt', () => {
+  it('shows a prepared historical send as unconfirmed while preserving its running lifecycle', () => {
+    const prepared = {
+      ...makeToolCall('unknown'),
+      runStepStatus: 'running',
+      output: '{"status":"unknown","code":"SEND_OUTCOME_UNCONFIRMED"}',
+    };
+    expect(getAgentMessageReceipt(prepared, false, false)).toEqual({
+      state: 'unknown',
+      message: 'hello',
+      recipient: 'Staff Agent',
+    });
+    expect(getAgentMessageReceipt(prepared, true, false)).toEqual({ state: 'pending' });
+    expect(prepared.runStepStatus).toBe('running');
+    expect(
+      getAgentMessageReceipt(
+        { ...makeToolCall('accepted'), runStepStatus: 'running' },
+        false,
+        false,
+      ),
+    ).toEqual({ state: 'unverified' });
+    expect(
+      getAgentMessageReceipt(
+        { ...makeToolCall('unknown'), runStepStatus: 'running' },
+        false,
+        false,
+      ),
+    ).toEqual({ state: 'unverified' });
+  });
   it.each(['accepted', 'not_sent', 'unknown'] as const)(
     'shows the original body only for a completed, server-authored %s result',
     (status) => {
