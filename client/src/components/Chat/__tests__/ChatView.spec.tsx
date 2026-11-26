@@ -1,6 +1,6 @@
 import React from 'react';
 import '@testing-library/jest-dom';
-import { RecoilRoot, useRecoilValue } from 'recoil';
+import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
 import { dataService } from 'librechat-data-provider';
 import { Provider as JotaiProvider, createStore, useSetAtom } from 'jotai';
 import type { TMessage } from 'librechat-data-provider';
@@ -10,6 +10,7 @@ import {
   browserViewerStateAtom,
   browserWorkspaceOpenAtom,
 } from '../browser/state';
+import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { act, fireEvent, render, screen, waitFor } from 'test/layout-test-utils';
 import { useResumeOnLoad } from '~/hooks';
@@ -24,6 +25,22 @@ const mockLatestMessage = jest.fn();
 const mockMobileProps = jest.fn();
 let mockLeafLifecycle: unknown;
 let mockUser: { id: string } | null = null;
+let mockMatterAccess = false;
+jest.mock('~/components/Leaf/FeatureAccess', () => ({ useFeatureAccess: () => mockMatterAccess }));
+jest.mock('~/components/Leaf/MatterPage', () => ({
+  __esModule: true,
+  default: ({ onClose }: { onClose: () => void }) => {
+    const [detail, setDetail] = jest.requireActual('react').useState(false);
+    return (
+      <div>
+        <button onClick={onClose}>Close Matter</button>
+        <button onClick={() => setDetail(!detail)}>
+          {detail ? 'Matter detail' : 'Matter list'}
+        </button>
+      </div>
+    );
+  },
+}));
 jest.mock('~/data-provider/Leaf/provider', () => ({
   useOptionalLeafLifecycle: () => mockLeafLifecycle,
 }));
@@ -1070,4 +1087,146 @@ describe('ChatView landing footer', () => {
       expect.objectContaining({ footerBelow: true }),
     );
   });
+});
+
+describe('Matter alongside chat', () => {
+  test.each([true, false])(
+    'keeps chat and composer available while matter detail opens and closes (wide=%s)',
+    async (wide) => {
+      const previous = window.matchMedia;
+      window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+        matches: query === '(min-width: 1024px)' && wide,
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+      }));
+      mockMatterAccess = true;
+      mockParams.mockReturnValue({ conversationId: 'convo-1' });
+      mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'Conversation' });
+      const store = createStore();
+      store.set(matterPanelOpenAtom, true);
+      try {
+        const { container } = render(
+          <JotaiProvider store={store}>
+            <ChatViewHarness />
+          </JotaiProvider>,
+        );
+        const chat = container.querySelector('[data-chat-pane="0"]');
+        expect(chat).toBeVisible();
+        expect(screen.getByTestId('focus-composer')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Matter list' }));
+        expect(screen.getByRole('button', { name: 'Matter detail' })).toBeVisible();
+        expect(chat).toBeVisible();
+        expect(screen.getByTestId('focus-composer')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'Matter detail' }));
+        expect(screen.getByRole('button', { name: 'Matter list' })).toBeVisible();
+        expect(chat).toBeVisible();
+      } finally {
+        mockMatterAccess = false;
+        window.matchMedia = previous;
+      }
+    },
+  );
+});
+
+function SetSidebarForMatter() {
+  const set = useSetRecoilState(appStore.sidebarExpanded);
+  const value = useRecoilValue(appStore.sidebarExpanded);
+  return (
+    <>
+      <span data-testid="sidebar-state">{String(value)}</span>
+      <button onClick={() => set(true)}>Open sidebar manually</button>
+      <button onClick={() => set(false)}>Close sidebar manually</button>
+    </>
+  );
+}
+
+describe('Matter sidebar handoff', () => {
+  test.each([true, false])(
+    'restores the initial sidebar state %s when unchanged',
+    async (initial) => {
+      localStorage.setItem('unifiedSidebarExpanded', JSON.stringify(initial));
+      mockMatterAccess = true;
+      mockParams.mockReturnValue({ conversationId: 'convo-1' });
+      mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'Conversation' });
+      const store = createStore();
+      store.set(matterPanelOpenAtom, true);
+      try {
+        render(
+          <RecoilRoot initializeState={({ set }) => set(appStore.sidebarExpanded, initial)}>
+            <JotaiProvider store={store}>
+              <SetSidebarForMatter />
+              <ChatViewHarness />
+            </JotaiProvider>
+          </RecoilRoot>,
+        );
+        await waitFor(() => expect(screen.getByTestId('sidebar-state')).toHaveTextContent('false'));
+        fireEvent.click(screen.getByRole('button', { name: 'Close Matter' }));
+        await waitFor(() =>
+          expect(screen.getByTestId('sidebar-state')).toHaveTextContent(String(initial)),
+        );
+      } finally {
+        mockMatterAccess = false;
+      }
+    },
+  );
+  test('respects manual sidebar changes while Matter is open', async () => {
+    localStorage.setItem('unifiedSidebarExpanded', 'true');
+    mockMatterAccess = true;
+    mockParams.mockReturnValue({ conversationId: 'convo-1' });
+    mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'Conversation' });
+    const store = createStore();
+    store.set(matterPanelOpenAtom, true);
+    try {
+      render(
+        <RecoilRoot initializeState={({ set }) => set(appStore.sidebarExpanded, true)}>
+          <JotaiProvider store={store}>
+            <SetSidebarForMatter />
+            <ChatViewHarness />
+          </JotaiProvider>
+        </RecoilRoot>,
+      );
+      await waitFor(() => expect(screen.getByTestId('sidebar-state')).toHaveTextContent('false'));
+      fireEvent.click(screen.getByRole('button', { name: 'Open sidebar manually' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Close sidebar manually' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Close Matter' }));
+      expect(screen.getByTestId('sidebar-state')).toHaveTextContent('false');
+    } finally {
+      mockMatterAccess = false;
+    }
+  });
+});
+
+test('does not restore the previous account sidebar state after an account switch', async () => {
+  localStorage.setItem('unifiedSidebarExpanded', 'true');
+  mockMatterAccess = true;
+  mockUser = { id: 'account-a' };
+  mockParams.mockReturnValue({ conversationId: 'convo-1' });
+  mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'Conversation' });
+  const store = createStore();
+  store.set(matterPanelOpenAtom, true);
+  try {
+    const view = render(
+      <RecoilRoot initializeState={({ set }) => set(appStore.sidebarExpanded, true)}>
+        <JotaiProvider store={store}>
+          <SetSidebarForMatter />
+          <ChatViewHarness />
+        </JotaiProvider>
+      </RecoilRoot>,
+    );
+    await waitFor(() => expect(screen.getByTestId('sidebar-state')).toHaveTextContent('false'));
+    mockUser = { id: 'account-b' };
+    view.rerender(
+      <RecoilRoot initializeState={({ set }) => set(appStore.sidebarExpanded, true)}>
+        <JotaiProvider store={store}>
+          <SetSidebarForMatter />
+          <ChatViewHarness />
+        </JotaiProvider>
+      </RecoilRoot>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Close Matter' }));
+    expect(screen.getByTestId('sidebar-state')).toHaveTextContent('false');
+  } finally {
+    mockMatterAccess = false;
+    mockUser = null;
+  }
 });

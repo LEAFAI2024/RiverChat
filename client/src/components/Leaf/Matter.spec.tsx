@@ -65,7 +65,7 @@ describe('Matter workspace', () => {
         openEvidence={openEvidence}
       />,
     );
-    expect(screen.getByText('Project A')).toBeInTheDocument();
+    expect(screen.queryByText('Project A')).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   });
   it('requests a host-authorized scope and displays supplied aggregate counts', () => {

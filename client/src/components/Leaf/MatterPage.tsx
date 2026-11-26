@@ -30,13 +30,7 @@ const captureStatusLabelKeys = {
   failed: 'com_ui_matter_capture_failed',
 } as const;
 
-export default function MatterPage({
-  onDetailViewChange,
-  onClose,
-}: {
-  onDetailViewChange?: (open: boolean) => void;
-  onClose?: () => void;
-}): ReactElement {
+export default function MatterPage({ onClose }: { onClose?: () => void }): ReactElement {
   const [selection, setSelection] = useAtom(matterCaptureTargetAtom);
   const { user } = useAuthContext();
   const { conversation } = useChatContext();
@@ -133,6 +127,7 @@ export default function MatterPage({
         className="flex flex-wrap items-center gap-2 px-4 pt-2"
         aria-label={localize('com_ui_matter_scope')}
       >
+        <h2 className="mr-2 text-lg font-semibold">{localize('com_ui_matter_title')}</h2>
         <Button
           type="button"
           variant={mode === 'project' ? undefined : 'outline'}
@@ -175,19 +170,13 @@ export default function MatterPage({
           {localize('com_ui_matter_personal_hidden_target')}
         </p>
       ) : (
-        <MatterContextPage mode={mode} onDetailViewChange={onDetailViewChange} />
+        <MatterContextPage mode={mode} />
       )}
     </div>
   );
 }
 
-function MatterContextPage({
-  mode,
-  onDetailViewChange,
-}: {
-  mode: 'project' | 'personal';
-  onDetailViewChange?: (open: boolean) => void;
-}) {
+function MatterContextPage({ mode }: { mode: 'project' | 'personal' }) {
   const localize = useLocalize();
   const lifecycle = useOptionalLeafLifecycle();
   const { user } = useAuthContext();
@@ -211,7 +200,6 @@ function MatterContextPage({
   return (
     <MatterPageScope
       key={`${user.id}:${captureLeafSession(user.id).generation}:${selection.mode}:${scopeId}`}
-      onDetailViewChange={onDetailViewChange}
       accountId={user.id}
       selection={selection}
       scopeId={scopeId}
@@ -227,21 +215,15 @@ function MatterPageScope({
   selection,
   scopeId,
   scopeDisplay,
-  onDetailViewChange,
 }: {
   accountId: string;
   selection: MatterSelection;
   scopeId: string;
   scopeDisplay: string;
-  onDetailViewChange?: (open: boolean) => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [accessLost, setAccessLost] = useState(false);
   const queryClient = useQueryClient();
-  useEffect(() => {
-    onDetailViewChange?.(!!selectedId);
-    return () => onDetailViewChange?.(false);
-  }, [selectedId, onDetailViewChange]);
   const session = captureLeafSession(accountId);
   const queryKey = [QueryKeys.leafMatters, accountId, session.generation, selection.mode, scopeId];
   const list = useInfiniteQuery(

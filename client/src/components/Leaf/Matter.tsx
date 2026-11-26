@@ -187,9 +187,9 @@ export default function MatterWorkspace({
   scopes,
   selectedScopeId,
   scopeDisplay,
+  statistics,
   projectsCoverage,
   selectScope,
-  statistics,
   list,
   selectedId,
   detail,
@@ -219,12 +219,10 @@ export default function MatterWorkspace({
         hidden={!!selectedId}
         className="h-full w-full overflow-auto p-4"
       >
-        <h1 id="matter-list-heading" className="mb-3 text-lg font-semibold">
+        <h3 id="matter-list-heading" className="sr-only">
           {localize('com_ui_matter_title')}
-        </h1>
-        {scopeDisplay !== undefined ? (
-          <p className="text-text-secondary mb-2 text-sm">{scopeDisplay}</p>
-        ) : (
+        </h3>
+        {scopeDisplay === undefined && scopes.length > 0 && (
           <>
             <label htmlFor="matter-scope" className="mb-1 block text-sm font-medium">
               {localize('com_ui_matter_scope')}
@@ -243,14 +241,14 @@ export default function MatterWorkspace({
             </select>
           </>
         )}
+        {scopeDisplay === undefined && statistics?.scopeId === selectedScopeId && (
+          <p className="text-text-secondary mb-2 text-sm">
+            {localize('com_ui_matter_counts', { total: statistics.total, open: statistics.open })}
+          </p>
+        )}
         {projectsCoverage === 'available_only' && (
           <p className="text-text-secondary mb-2 text-sm">
             {localize('com_ui_matter_projects_limited')}
-          </p>
-        )}
-        {statistics?.scopeId === selectedScopeId && (
-          <p className="text-text-secondary mb-2 text-sm">
-            {localize('com_ui_matter_counts', { total: statistics.total, open: statistics.open })}
           </p>
         )}
         {list.status === 'ready' && list.stale && (

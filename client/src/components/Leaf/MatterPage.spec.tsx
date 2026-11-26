@@ -80,7 +80,7 @@ it('loads the active Project without another selector and reloads after Project 
     </QueryClientProvider>,
   );
   await screen.findByText('Matter 766');
-  expect(screen.getByText('Project 766')).toBeInTheDocument();
+  expect(screen.queryByText('Project 766')).not.toBeInTheDocument();
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'com_ui_matter_create' })).not.toBeInTheDocument();
   mockActiveGroup = '767';
@@ -482,9 +482,11 @@ it('places scope controls and close in one wrapping toolbar', async () => {
       <MatterPage onClose={close} />
     </QueryClientProvider>,
   );
+  const title = screen.getByRole('heading', { name: 'com_ui_matter_title', level: 2 });
   const work = screen.getByRole('button', { name: 'com_ui_matter_current_project' });
   const personal = screen.getByRole('button', { name: 'com_ui_matter_personal' });
   const button = screen.getByRole('button', { name: 'com_ui_close' });
+  expect(title.parentElement).toBe(button.parentElement);
   expect(work.parentElement).toBe(button.parentElement);
   expect(personal.parentElement).toBe(button.parentElement);
   expect(button.parentElement).toHaveClass('flex-wrap');

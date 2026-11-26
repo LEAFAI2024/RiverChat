@@ -155,13 +155,18 @@ function ChatView({
   const openBrowserConversation = useAtomValue(browserViewerConversationAtom);
   const browserViewerState = useAtomValue(browserViewerStateAtom);
   const matterPanelOpen = useAtomValue(matterPanelOpenAtom);
-  const [matterDetailOpen, setMatterDetailOpen] = useState(false);
   const setMatterPanelOpen = useSetAtom(matterPanelOpenAtom);
   const hasMatterAccess = useFeatureAccess(PermissionTypes.LEAF_MATTER, true);
   const browserStore = useStore();
   const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
   const { setSidebarOpen } = useSidebarToggle();
   const sidebarBeforeBrowserOpen = useRef<boolean | null>(null);
+  const matterSidebar = useRef<{
+    accountId: string | undefined;
+    initial: boolean;
+    waitingForClose: boolean;
+    manual: boolean;
+  } | null>(null);
   const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
   const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
   const setBrowserWorkspaceOpen = useSetAtom(browserWorkspaceOpenAtom);
@@ -362,6 +367,37 @@ function ChatView({
   );
   const browserViewerOpen =
     index === 0 && openBrowserConversation === (conversationId ?? Constants.NEW_CONVO);
+  const matterOpen = index === 0 && matterPanelOpen && hasMatterAccess && !browserViewerOpen;
+  useEffect(() => {
+    const state = matterSidebar.current;
+    if (matterOpen) {
+      if (!state || state.accountId !== user?.id) {
+        matterSidebar.current = {
+          accountId: user?.id,
+          initial: sidebarExpanded,
+          waitingForClose: sidebarExpanded,
+          manual: false,
+        };
+        if (sidebarExpanded) setSidebarOpen(false);
+      } else if (state.waitingForClose) {
+        if (!sidebarExpanded) state.waitingForClose = false;
+      } else if (sidebarExpanded) {
+        state.manual = true;
+      }
+      return;
+    }
+    matterSidebar.current = null;
+    if (
+      state &&
+      state.accountId === user?.id &&
+      state.initial &&
+      !state.manual &&
+      !sidebarExpanded &&
+      !browserViewerOpen
+    ) {
+      setSidebarOpen(true);
+    }
+  }, [matterOpen, sidebarExpanded, user?.id, browserViewerOpen, setSidebarOpen]);
   useEffect(() => {
     if (browserViewerOpen) setMatterPanelOpen(false);
   }, [browserViewerOpen, setMatterPanelOpen]);
@@ -662,16 +698,12 @@ function ChatView({
       onReplyToAssistant={(text) => sendBrowserMessage(text, browserViewerState?.browserRunId)}
     />
   ) : null;
-  const matterOpen = index === 0 && matterPanelOpen && hasMatterAccess && !browserViewerOpen;
   const matterPanel = matterOpen ? (
     <section
       key="matter"
       className="bg-surface-primary border-border-light flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l"
     >
-      <MatterPage
-        onDetailViewChange={setMatterDetailOpen}
-        onClose={() => setMatterPanelOpen(false)}
-      />
+      <MatterPage onClose={() => setMatterPanelOpen(false)} />
     </section>
   ) : null;
 
@@ -744,7 +776,6 @@ function ChatView({
                                         'scrollbar-gutter-spacer flex-1 items-center justify-end sm:justify-center'
                                       : 'overflow-hidden',
                                     !isLandingPage && chatProjectId && 'pt-9',
-                                    matterOpen && matterDetailOpen && 'hidden',
                                   )}
                                 >
                                   <OwnerTextProvider
