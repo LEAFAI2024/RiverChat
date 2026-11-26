@@ -99,6 +99,39 @@ describe('BrowserViewerPanel', () => {
     expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1);
   });
 
+  it('reloads failed Viewer settings before reconnecting the existing Browser run', async () => {
+    const config = jest
+      .spyOn(dataService, 'getBrowserViewerConfig')
+      .mockRejectedValueOnce(new Error('temporarily unavailable'));
+    const onStartBrowser = jest.fn(() => true);
+    renderPanel(null, onStartBrowser, undefined, 'browser-run-1');
+
+    await screen.findByText('com_ui_browser_viewer_config_error');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+    const frame = await screen.findByTestId('browser-viewer-frame');
+    fireEvent.load(frame);
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalled());
+    expect(config).toHaveBeenCalledTimes(2);
+    expect(onStartBrowser).not.toHaveBeenCalled();
+  });
+
+  it('keeps failed settings visible and does not start a Browser while settings remain unavailable', async () => {
+    const config = jest
+      .spyOn(dataService, 'getBrowserViewerConfig')
+      .mockRejectedValue(new Error('unavailable'));
+    const onStartBrowser = jest.fn(() => true);
+    renderPanel(null, onStartBrowser, undefined, 'browser-run-1');
+
+    await screen.findByText('com_ui_browser_viewer_config_error');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+    await waitFor(() => expect(config).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('com_ui_browser_viewer_config_error')).toBeInTheDocument();
+    expect(onStartBrowser).not.toHaveBeenCalled();
+    expect(dataService.exchangeBrowserViewer).not.toHaveBeenCalled();
+  });
+
   it('hides the viewer without ending the browser session', () => {
     const onClose = jest.fn();
     renderPanel(null, undefined, undefined, 'browser-run-1', onClose);
@@ -919,7 +952,7 @@ describe('BrowserViewerPanel', () => {
   it('replaces an allocated run after startup failure instead of reconnecting its viewer', async () => {
     jest
       .spyOn(dataService, 'getBrowserViewerConfig')
-      .mockRejectedValue(new Error('viewer offline'));
+      .mockRejectedValueOnce(new Error('viewer offline'));
     const onStartBrowser = jest.fn().mockResolvedValue(true);
     renderPanel(
       null,

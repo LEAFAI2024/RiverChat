@@ -1347,15 +1347,24 @@ export function BrowserViewerPanel({
                 role={status === 'error' || viewportCaptureError ? 'alert' : 'status'}
               >
                 <p>
-                  {viewportCaptureError
-                    ? localize('com_ui_browser_viewer_capture_error')
-                    : statusCopy}
+                  {config.isError
+                    ? localize('com_ui_browser_viewer_config_error')
+                    : viewportCaptureError
+                      ? localize('com_ui_browser_viewer_capture_error')
+                      : streamDisconnected && status === 'error'
+                        ? localize('com_ui_browser_viewer_connection_error')
+                        : statusCopy}
                 </p>
                 {(status === 'error' || viewportCaptureError) && (
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => {
+                    disabled={config.isFetching || startInFlight || ending}
+                    onClick={async () => {
+                      if (config.isError) {
+                        const refreshed = await config.refetch();
+                        if (refreshed.isError) return;
+                      }
                       if (replaceEndedRunOnRetry.current) {
                         startRequestedBrowser({ replaceFailedRun: true });
                         return;

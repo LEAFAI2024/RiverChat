@@ -98,6 +98,8 @@
   "com_ui_browser_viewer_invalid_url": "Enter a valid http:// or https:// URL without a username or password.",
   "com_ui_browser_viewer_send_error": "The message could not be sent. Try again in the chat.",
   "com_ui_browser_viewer_error": "Unable to open the browser session. Please try again.",
+  "com_ui_browser_viewer_config_error": "Browser settings could not be loaded. Retry to load them again.",
+  "com_ui_browser_viewer_connection_error": "The live view is disconnected. Background work may still be running. Retry to reconnect the view.",
   "com_ui_browser_viewer_capture_error": "Browser session is open, but the live view is unavailable.",
   "com_ui_browser_viewer_session_ended": "This browser session ended. Press Enter in the address bar to open a new browser.",
   "com_ui_browser_viewer_initial_navigation_error": "The browser is open. The first page could not load. Try the address again.",
