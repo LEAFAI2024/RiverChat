@@ -88,3 +88,13 @@ Docker recorded 231 API Compose entries (226 unique), 209 Web entries
 must be migrated before deletion. The Windows logon task was disabled, the five
 RiverChat containers used restart policy `no`, and Matter used `unless-stopped`.
 These observations are not a promise that later live state is unchanged.
+
+## Migration evidence
+
+The coordinator independently read the protected probe receipt on 2026-11-27:
+`D:\LIN_RD\_secrets\runtime-profile-probe-20261127-e\receipt.json`, SHA256
+`28cdc71b2a7383153d05135c05d3e21d30c55fafd0d4ed1b80bb19102ff85af2`.
+It records `CHECK_ONLY_PASSED`, all five core services, render equivalence,
+matching service hashes, unchanged live identities and `releaseLockHeld=true`.
+It explicitly records `activation=false` and `profilePublished=false`.
+This proves the probe conversion, not installation of the final launcher.
