@@ -149,7 +149,9 @@ function BrowserStatusIcon(props: LucideProps) {
   );
 }
 
-export default function useUnifiedSidebarLinks() {
+export default function useUnifiedSidebarLinks(
+  returnToChat?: (onReturned?: () => void) => void | Promise<void>,
+) {
   const navigate = useNavigate();
   const location = useLocation();
   const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
@@ -407,9 +409,13 @@ export default function useUnifiedSidebarLinks() {
               icon: MatterChipIcon,
               id: 'leaf-matter',
               onClick: () => {
-                setBrowserViewerConversation(null);
-                setMatterPanelOpen(true);
-                if (!location.pathname.startsWith('/c/')) navigate('/c/new');
+                const openMatter = () => {
+                  setBrowserViewerConversation(null);
+                  setMatterPanelOpen(true);
+                };
+                if (location.pathname.startsWith('/c/') && location.pathname !== '/c/new')
+                  openMatter();
+                else void returnToChat?.(openMatter);
               },
             },
           ]
@@ -447,6 +453,7 @@ export default function useUnifiedSidebarLinks() {
   }, [
     hasTasksAccess,
     hasMatterAccess,
+    returnToChat,
     setMatterPanelOpen,
     hasWorkOrdersAccess,
     hasTodosAccess,

@@ -79,7 +79,6 @@ function UnifiedSidebar({
   const [isResizing, setIsResizing] = useState(false);
   const resizeHandlers = useRef<{ move: (e: MouseEvent) => void; up: () => void } | null>(null);
 
-  const links = useUnifiedSidebarLinks();
   const routeActiveId = getActiveRouteLinkId(location.pathname);
   const panelExpanded = expanded && !routeActiveId;
 
@@ -139,6 +138,7 @@ function UnifiedSidebar({
     navigate(route ?? '/c/new');
   }, [navigate, ownerId]);
   const returnToChat = useChatReturn(nativeChatReturn);
+  const links = useUnifiedSidebarLinks(returnToChat);
   const handleLeaveInsights = useCallback(() => {
     void returnToChat();
   }, [returnToChat]);

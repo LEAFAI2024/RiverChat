@@ -3,7 +3,7 @@ import { getDefaultStore } from 'jotai';
 import { Folder, NotebookPen } from 'lucide-react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
-import { cleanup, render, renderHook as renderTestHook, waitFor } from '@testing-library/react';
+import { act, cleanup, render, renderHook as renderTestHook, waitFor } from '@testing-library/react';
 import type { ComponentType } from 'react';
 import type { NavLink } from '~/common';
 import {
@@ -100,7 +100,7 @@ function authFor(
 beforeEach(() => {
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockRejectedValue(new Error('disabled'));
   mockNavigate.mockReset();
-  mockPathname = '/c/new';
+  mockPathname = '/c/conversation-1';
   mockAuthContext.mockReturnValue(authFor('USER'));
   mockUseSideNavLinks.mockReturnValue([existingLink]);
   mockStartupConfig = { interface: {} };
@@ -131,6 +131,27 @@ it('opens the authorized Matter panel immediately after chat without leaving cha
   expect(mockNavigate).not.toHaveBeenCalled();
   getDefaultStore().set(matterPanelOpenAtom, false);
 });
+
+it.each(['/whatsapp', '/files', '/tasks'])(
+  'returns to verified chat before displaying Matter from %s',
+  (path) => {
+    mockPathname = path;
+    const permissions = Object.fromEntries(
+      featureTypes.map((type) => [type, { USE: true, READ: true }]),
+    );
+    permissions[PermissionTypes.LEAF_MATTER] = { USE: true, READ: true };
+    mockAuthContext.mockReturnValue(authFor('USER', 'leaf', permissions));
+    const returnToChat = jest.fn();
+    const { result } = renderHook(() => useUnifiedSidebarLinks(returnToChat));
+    result.current.find((link) => link.id === 'leaf-matter')?.onClick?.();
+    expect(returnToChat).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).not.toHaveBeenCalledWith('/c/new');
+    expect(getDefaultStore().get(matterPanelOpenAtom)).toBe(false);
+    act(() => returnToChat.mock.calls[0][0]());
+    expect(getDefaultStore().get(matterPanelOpenAtom)).toBe(true);
+    getDefaultStore().set(matterPanelOpenAtom, false);
+  },
+);
 
 it('uses the server session state to show a green Browser dot while its panel is hidden', async () => {
   mockPathname = '/c/conversation-1';

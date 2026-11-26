@@ -30,13 +30,20 @@ export default function useChatReturn(nativeReturn: () => void) {
   const navigate = useNavigate();
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const failed = () =>
+  const onMasterReturned = useRef<(() => void) | null>(null);
+  const failed = () => {
+    onMasterReturned.current = null;
     showToast({
       message: localize('com_ui_leaf_master_open_failed'),
       severity: NotificationSeverity.ERROR,
       showIcon: true,
     });
-  const master = useMasterConversation(() => {}, failed);
+  };
+  const master = useMasterConversation(() => {
+    const callback = onMasterReturned.current;
+    onMasterReturned.current = null;
+    callback?.();
+  }, failed);
   const [recent, setRecent] = useAtom(recentChats);
   const session = user ? captureLeafSession(user.id) : undefined;
   const owner =
@@ -89,14 +96,29 @@ export default function useChatReturn(nativeReturn: () => void) {
     [],
   );
 
-  return async () => {
-    if (user?.provider !== 'leaf') return nativeReturn();
+  return async (onReturned?: () => void) => {
+    const attempt = ++opening.current;
+    onMasterReturned.current = null;
+    if (user?.provider !== 'leaf') {
+      nativeReturn();
+      onReturned?.();
+      return;
+    }
     if (!owner || !scope || !session || !isLeafSessionCurrent(session)) return failed();
     const saved = recent.owner === owner ? recent.routes[scope] : undefined;
-    if (!saved) return master.open();
+    const openMaster = async () => {
+      onMasterReturned.current = () => {
+        if (attempt === opening.current && isLeafSessionCurrent(session)) onReturned?.();
+      };
+      try {
+        await master.open();
+      } finally {
+        if (attempt === opening.current) onMasterReturned.current = null;
+      }
+    };
+    if (!saved) return openMaster();
     const id = /^\/c\/([^/?#]+)/.exec(saved)?.[1];
-    if (!id) return master.open();
-    const attempt = ++opening.current;
+    if (!id) return openMaster();
     const intent = cancelSpecialAgentOpening();
     const from = window.location.href;
     const draft = getNewConversationDraftToken(0);
@@ -116,6 +138,7 @@ export default function useChatReturn(nativeReturn: () => void) {
       if (!current || JSON.stringify([current.type, [...current.groupIds].sort()]) !== scope)
         return;
       if (conversation?.conversationId !== id) throw new Error('CHAT_RETURN_UNAVAILABLE');
+      onReturned?.();
       navigate(saved);
     } catch (error) {
       if (
@@ -136,7 +159,7 @@ export default function useChatReturn(nativeReturn: () => void) {
         ...value,
         routes: Object.fromEntries(Object.entries(value.routes).filter(([key]) => key !== scope)),
       }));
-      await master.open();
+      await openMaster();
     }
   };
 }

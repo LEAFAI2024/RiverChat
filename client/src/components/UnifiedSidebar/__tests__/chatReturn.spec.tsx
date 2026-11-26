@@ -10,6 +10,8 @@ const mockAuthContext = createContext({ user: { id: 'owner-A' }, isAuthenticated
 const mockSidebarState = jest.fn();
 const mockSetSidebarOpen = jest.fn();
 const mockOpenMaster = jest.fn();
+const mockMatterOpened = jest.fn();
+let mockMasterReturned: (() => void) | undefined;
 const mockReadConversation = jest.fn();
 const mockToast = jest.fn();
 let mockDraft = 0;
@@ -21,7 +23,10 @@ let mockLifecycle: object | null = null;
 let mockAtomStore = createStore();
 jest.mock('~/data-provider/Leaf/useMasterConversation', () => ({
   __esModule: true,
-  default: () => ({ open: mockOpenMaster }),
+  default: (onReturned: () => void) => {
+    mockMasterReturned = onReturned;
+    return { open: mockOpenMaster };
+  },
 }));
 jest.mock('~/data-provider/Leaf/provider', () => ({
   useOptionalLeafLifecycle: () => mockLifecycle,
@@ -74,7 +79,9 @@ jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
 }));
 jest.mock('~/hooks/Nav/useUnifiedSidebarLinks', () => ({
   __esModule: true,
-  default: () => [],
+  default: (returnToChat: (callback: () => void) => void) => [
+    { id: 'leaf-matter', onClick: () => returnToChat(mockMatterOpened) },
+  ],
 }));
 jest.mock('~/utils', () => ({
   cn: (...values: string[]) => values.join(' '),
@@ -101,14 +108,17 @@ jest.mock('../Sidebar', () => {
       onLeaveInsights,
       onExpand,
       onChatReturn,
+      links,
     }: {
       onLeaveInsights: () => void;
       onExpand: () => void;
       onChatReturn: () => void;
+      links: Array<{ id: string; onClick: () => void }>;
     }) => (
       <>
         <button onClick={onChatReturn ?? onLeaveInsights}>{'desktop history'}</button>
         <button onClick={onExpand}>{'desktop expand'}</button>
+        <button onClick={links.find((link) => link.id === 'leaf-matter')?.onClick}>Matter</button>
         <Link to="/c/new">{'New chat'}</Link>
       </>
     ),
@@ -140,6 +150,8 @@ function Harness() {
       <Link to="/c/B">{'Chat B'}</Link>
       <Link to="/tasks/764/2061">{'Tasks'}</Link>
       <Link to="/todos">{'ToDo'}</Link>
+      <Link to="/whatsapp">WhatsApp</Link>
+      <Link to="/files">FileX</Link>
       <Link to="/notebook?note=one">{'Notebook'}</Link>
       <UnifiedSidebar switchToHistory={false} />
     </mockAuthContext.Provider>
@@ -156,7 +168,8 @@ const view = (route = '/c/A?view=chat#message-1') => (
 const click = (name: string) =>
   fireEvent.click(
     screen.getByRole(
-      name === 'New chat' || ['Chat A', 'Chat B', 'Tasks', 'ToDo', 'Notebook'].includes(name)
+      name === 'New chat' ||
+        ['Chat A', 'Chat B', 'Tasks', 'ToDo', 'Notebook', 'WhatsApp', 'FileX'].includes(name)
         ? 'link'
         : 'button',
       { name },
@@ -167,6 +180,7 @@ beforeEach(() => {
   mockDraft = 0;
   mockAtomStore = createStore();
   mockOpenMaster.mockReset();
+  mockMatterOpened.mockReset();
   mockReadConversation
     .mockReset()
     .mockImplementation(async (id: string) => ({ conversationId: id }));
@@ -424,3 +438,67 @@ test.each([false, true])(
     expect(screen.getByTestId('route')).toHaveTextContent('/c/A?view=chat#message-1');
   },
 );
+
+test.each(['WhatsApp', 'FileX', 'Tasks'])(
+  'Matter from %s uses the authenticated current-Project chat return',
+  async (menu) => {
+    leafUser();
+    render(view());
+    click(menu);
+    await act(async () => click('Matter'));
+    await waitFor(() =>
+      expect(screen.getByTestId('route')).toHaveTextContent('/c/A?view=chat#message-1'),
+    );
+    expect(mockReadConversation).toHaveBeenCalledWith('A');
+    expect(mockOpenMaster).not.toHaveBeenCalled();
+    expect(mockMatterOpened).toHaveBeenCalled();
+  },
+);
+
+
+test('Matter stays closed when returning to a recent chat fails', async () => {
+  leafUser();
+  mockReadConversation.mockRejectedValue({ status: 503 });
+  render(view());
+  click('Tasks');
+  await act(async () => click('Matter'));
+  expect(mockToast).toHaveBeenCalled();
+  expect(mockMatterOpened).not.toHaveBeenCalled();
+});
+
+test('Matter stays closed when a pending return is superseded', async () => {
+  leafUser();
+  let finish: (value: { conversationId: string }) => void = () => {};
+  mockReadConversation.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  render(view());
+  click('Tasks');
+  click('Matter');
+  click('Chat B');
+  await act(async () => finish({ conversationId: 'A' }));
+  expect(mockMatterOpened).not.toHaveBeenCalled();
+  expect(screen.getByTestId('route')).toHaveTextContent('/c/B');
+});
+
+
+test('Matter opens only after Master navigation succeeds when there is no recent chat', async () => {
+  leafUser();
+  mockOpenMaster.mockImplementation(async () => mockMasterReturned?.());
+  render(view('/files'));
+  await act(async () => click('Matter'));
+  expect(mockOpenMaster).toHaveBeenCalledTimes(1);
+  expect(mockMatterOpened).toHaveBeenCalledTimes(1);
+});
+
+test('repeated Matter clicks do not open a stale return', async () => {
+  leafUser();
+  const finish: Array<(value: { conversationId: string }) => void> = [];
+  mockReadConversation.mockImplementation(() => new Promise((resolve) => { finish.push(resolve); }));
+  render(view());
+  click('Tasks');
+  click('Matter');
+  click('Matter');
+  await act(async () => finish[0]({ conversationId: 'A' }));
+  expect(mockMatterOpened).not.toHaveBeenCalled();
+  await act(async () => finish[1]({ conversationId: 'A' }));
+  expect(mockMatterOpened).toHaveBeenCalledTimes(1);
+});
