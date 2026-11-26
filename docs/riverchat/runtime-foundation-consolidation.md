@@ -1,6 +1,9 @@
 # Runtime foundation consolidation
 
-Status: implementation in progress; not an installed runtime release.
+Status: installed on the local formal host on 2026-11-27. The public entry passed
+real CheckOnly and warm startup without restarting any of the five core services
+or Matter. A real machine cold boot and the remaining artifact relocations below
+have not been performed.
 
 ## Scope and authority
 
@@ -118,3 +121,34 @@ live consumers and must not be deleted as obsolete worktrees:
 
 All worktree dependencies have not been removed. Changing these bind sources is
 an explicit service configuration transition, not an incidental file cleanup.
+
+## Installed result
+
+The coordinator installed the reviewed host files with exact prior/source hash
+checks under the canonical operation lock. Original dirty host files were preserved
+in protected evidence before replacement; unrelated shared-checkout files were not
+copied into the clean integration branch. The old release.env image writer was
+physically removed from the formal scripts directory.
+
+The formal protected profile was published by the installed exporter with fresh
+five-service render/hash/identity equivalence. The installed root then completed
+CheckOnly and ordinary warm startup, reporting
+`RUNTIME_READY; existing_runtime_preserved=true`. Six container identities, images,
+start times and running states were unchanged. The logon task remains disabled;
+installation did not silently enable it or change Docker restart policies.
+
+The final source includes a real Windows drive-root regression fix: path ancestry
+terminates at a null parent while keeping ACL/reparse checks. Its targeted test
+reproduces the old failure and passes the correction. The new mainline had 17
+independent passing checks before that isolated fix; retained startup suites had
+120 passes, zero failures and one Windows file-symlink permission skip, with
+unchanged source hashes during execution.
+
+Protected installation/publication evidence is retained under
+`D:\LIN_RD\_secrets\runtime-foundation-install-20261127` and
+`D:\LIN_RD\_secrets\runtime-profile-formal-bootstrap-20261127`.
+The application image remains `sha256:59fa757ecfee97e451a9a79feb9002ca0f1f56e6165005364f514ce57303028a`
+at application revision `928aa512dcb64cb4808d54096b143a31994f65fa`.
+This host release contains no new Matter, Browser, Agent or other application
+feature candidates. Subsequent work uses the clean integration ref and records
+both its host revision and the actual application image revision.
