@@ -100,6 +100,16 @@ function Read-RuntimeProfile {
       if ($profile.services[$name].configHash -cnotmatch '^[a-f0-9]{64}$' -or
         [string]::IsNullOrEmpty($profile.services[$name].image) -or $compose.services[$name].image -cne $profile.services[$name].image) { throw 'RUNTIME_PROFILE_SERVICE_INVALID' }
     }
+    foreach($name in $names){
+      $service=$profile.services[$name]
+      if($service.Contains('migration')){
+        $migration=$service.migration
+        if($migration.containerId -cnotmatch '^[a-f0-9]{64}$' -or
+          $migration.configHash -cne $service.configHash -or
+          [string]::IsNullOrEmpty($migration.imageRef) -or @($migration.configFiles).Count -eq 0){throw 'RUNTIME_PROFILE_MIGRATION_INVALID'}
+        foreach($file in $migration.configFiles){if(-not [IO.Path]::IsPathFullyQualified($file)){throw 'RUNTIME_PROFILE_MIGRATION_INVALID'}}
+      }
+    }
     # Retain the read handle across render/up/postcheck; callers must Dispose in finally.
     return @{ Data = $profile; ComposeInputLock = $stream; ProfileInputLock = $profileStream }
   } catch { $stream.Dispose(); throw }

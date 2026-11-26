@@ -39,3 +39,10 @@ this profile, (2) normal/check/API-update/cold startup prove equivalent behavior
 container labels have migrated, and (4) no mount, task, external consumer or other profile references
 them. Keep source and evidence records separately from executable configuration. This tool does not
 bulk-delete or overwrite historical files and does not treat an unreferenced filename as proof.
+
+During migration a service may retain `migration` evidence: containerId, original ordered configFiles,
+configHash and imageRef. The launcher may accept those labels only for that exact existing container
+identity/image/hash. These paths are evidence, never Compose render inputs; they are not checked for
+existence or used to recover a missing container. Once recreated from compact Compose, a service uses
+canonical labels. This supports host CheckOnly before disruptive service recreation. Evidence references
+may be pruned after every service has canonical labels; source dependencies are already absent.
