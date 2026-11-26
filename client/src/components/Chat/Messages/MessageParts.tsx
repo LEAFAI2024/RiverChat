@@ -128,7 +128,7 @@ function MessageParts(props: TMessageProps) {
       ),
       label: name,
     }),
-    [iconData, assistant, agent, socialAgent, name],
+    [iconData, assistant, agent, socialAgent, name, message?.socialSource],
   );
 
   const { hasParallelContent } = useContentMetadata(message);
