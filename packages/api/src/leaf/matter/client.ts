@@ -12,10 +12,11 @@ export type MatterClientCall =
   | { method: 'POST'; context: MatterContext; idempotencyKey: string; body: unknown }
   | { method: 'CAPTURE'; context: MatterContext; body: unknown }
   | { method: 'CANDIDATES'; context: MatterContext };
+export type MatterClient = (call: MatterClientCall) => Promise<{ status: number; body: unknown }>;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 /** The host supplies verified session context; this client must never be called with browser identity fields. */
-export function createMatterClient(options: MatterClientOptions) {
+export function createMatterClient(options: MatterClientOptions): MatterClient {
   let base: URL;
   try {
     base = new URL(options.serviceUrl);
@@ -80,8 +81,7 @@ export function createMatterClient(options: MatterClientOptions) {
     let response: Response;
     try {
       response = await options.fetch(url, {
-        method:
-          call.method === 'CAPTURE' ? 'POST' : call.method === 'CANDIDATES' ? 'GET' : call.method,
+        method: call.method === 'POST' || call.method === 'CAPTURE' ? 'POST' : 'GET',
         headers: {
           authorization: `Bearer ${options.serviceKey}`,
           'x-matter-context': context,

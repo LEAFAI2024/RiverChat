@@ -1,6 +1,6 @@
 import type { Request } from 'express';
-import type { MatterContext } from './context';
 import type { MatterClientCall } from './client';
+import type { MatterContext } from './context';
 import { prepareMatterCapture } from './source';
 import { digestMatterIssues } from './signal';
 
@@ -22,6 +22,7 @@ export type MatterPending = {
 
 type SourceInput = Parameters<typeof prepareMatterCapture>[0]['source'];
 type ResponseInput = Parameters<typeof prepareMatterCapture>[0]['response'];
+type MatterCaptureRuntime = (req: Request, record: MatterPending) => Promise<void>;
 
 /** All dependencies are server-side and must check the active session and source binding. */
 export function createMatterCaptureRuntime(deps: {
@@ -42,7 +43,7 @@ export function createMatterCaptureRuntime(deps: {
     sourceRevision: string;
   }): Promise<void>;
   call(input: MatterClientCall): Promise<{ status: number; body: unknown }>;
-}) {
+}): MatterCaptureRuntime {
   return async (req: Request, record: MatterPending): Promise<void> => {
     if (record.state === 'completed') return;
     if (record.state === 'failed') throw new Error('MATTER_SIGNAL_INVALID');

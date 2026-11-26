@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import type { Request } from 'express';
 import type { MatterPendingMethods } from '@librechat/data-schemas';
+import type { Request } from 'express';
 import type { AuthContext } from '../foundation/types';
 import type { MatterClientCall } from './client';
 import type { MatterPending } from './capture';
@@ -39,6 +39,31 @@ const row = z
   })
   .passthrough();
 
+type MatterHost = {
+  prove(
+    req: Request,
+    pending: MatterPending,
+    issues: Parameters<typeof digestMatterSignal>[1],
+    callId: string,
+  ): Promise<void>;
+  admit(
+    req: Request,
+    input: {
+      conversationId: string;
+      sourceMessageId: string;
+      responseMessageId: string;
+      target: 'personal' | 'project';
+      expectedProject?: unknown;
+    },
+  ): Promise<MatterPending>;
+  finish(req: Request, pending: MatterPending): Promise<void>;
+  recover(
+    req: Request,
+    conversationId: string,
+    excludePendingId?: string,
+  ): Promise<{ pending: boolean }>;
+};
+
 export function createMatterHost(deps: {
   sourceInstance: string;
   sourceAccess(
@@ -47,7 +72,7 @@ export function createMatterHost(deps: {
   ): Promise<{ owner: AuthContext; projectId: string }>;
   pending: MatterPendingMethods;
   call(input: MatterClientCall): Promise<{ status: number; body: unknown }>;
-}) {
+}): MatterHost {
   const authorize = async (req: Request, pending: MatterPending) => {
     const { owner, projectId } = await deps.sourceAccess(req, pending.conversationId);
     if (

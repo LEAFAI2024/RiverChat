@@ -126,11 +126,11 @@ import {
 } from '~/data-provider/Leaf/session';
 import { pendingApprovalActionFamily } from '~/components/Chat/approval/state';
 import { captureComposerStream } from '~/data-provider/Leaf/native-composer';
+import { matterCaptureStatusAtom } from '~/components/Leaf/Matter/target';
 import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
 import { reopenTermsOnRefusal } from '~/utils/terms';
 import { useAuthContext } from '~/hooks/AuthContext';
-import { matterCaptureStatusAtom } from '~/components/Leaf/Matter/target';
 import { fetchConvoSnapshot } from '~/utils/convos';
 import useEventHandlers from './useEventHandlers';
 import { useFileMapContext } from '~/Providers';
@@ -206,7 +206,7 @@ export default function useResumableSSE(
   chatHelpers: ChatHelpers,
   isAddedRequest = false,
   runIndex = 0,
-) {
+): { streamId: string | null } {
   const [run] = useState(() => new ResumableRun());
   const jotaiStore = useStore();
   const localize = useLocalize();
@@ -729,6 +729,7 @@ export default function useResumableSSE(
       setSubmission,
       updateActiveGenerationCreatedAt,
       jotaiStore,
+      user?.id,
     ],
   );
 

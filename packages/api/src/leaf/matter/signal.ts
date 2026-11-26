@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { tool } from '@librechat/agents/langchain/tools';
 import { createHash } from 'node:crypto';
+import { tool } from '@librechat/agents/langchain/tools';
 
 const proposal = z
   .object({
@@ -9,13 +9,15 @@ const proposal = z
   })
   .strict();
 const input = z.object({ issues: z.array(proposal).max(100) }).strict();
+type MatterSignalProposal = z.infer<typeof proposal>;
+type MatterSignalIssue = MatterSignalProposal & { issueKey: string };
 export const MATTER_SIGNAL_TOOL = 'leaf_report_matter_intents';
 const recorded = 'MATTER_INTENT_SIGNAL_RECORDED';
 
 /** This only records the agent's proposal in the turn; no Matter is written here. */
 export function createMatterSignalTool(options: {
-  onExecuted: (issues: z.infer<typeof input>['issues'], callId: string) => Promise<void>;
-}) {
+  onExecuted: (issues: MatterSignalProposal[], callId: string) => Promise<void>;
+}): ReturnType<typeof tool> {
   return tool(
     async ({ issues }, config?: { toolCall?: { id?: string } }) => {
       const callId = config?.toolCall?.id;
@@ -32,7 +34,7 @@ export function createMatterSignalTool(options: {
   );
 }
 
-function materializeIssues(callId: string, issues: z.infer<typeof input>['issues']) {
+function materializeIssues(callId: string, issues: MatterSignalProposal[]): MatterSignalIssue[] {
   return issues.map((issue, index) => ({
     issueKey: createHash('sha256')
       .update(JSON.stringify([callId, index]))
@@ -40,13 +42,10 @@ function materializeIssues(callId: string, issues: z.infer<typeof input>['issues
     ...issue,
   }));
 }
-export function digestMatterIssues(issues: ReturnType<typeof materializeIssues>): string {
+export function digestMatterIssues(issues: MatterSignalIssue[]): string {
   return createHash('sha256').update(JSON.stringify(issues)).digest('hex');
 }
-export function digestMatterSignal(
-  callId: string,
-  issues: z.infer<typeof input>['issues'],
-): string {
+export function digestMatterSignal(callId: string, issues: MatterSignalProposal[]): string {
   return digestMatterIssues(materializeIssues(callId, issues));
 }
 
@@ -56,7 +55,7 @@ export function readMatterSignal(call: {
   name?: string;
   args?: string;
   output?: string;
-}) {
+}): MatterSignalIssue[] {
   if (
     call.name !== MATTER_SIGNAL_TOOL ||
     call.output !== recorded ||

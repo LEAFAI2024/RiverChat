@@ -1,6 +1,6 @@
 import type { Request } from 'express';
-import type { AuthContext } from '../foundation/types';
 import type { LeafFoundation } from '../foundation/service';
+import type { AuthContext } from '../foundation/types';
 import type { LeafLoginBridge } from '../login/bridge';
 import { FoundationError } from '../foundation/types';
 import { LEAF_SESSION_COOKIE } from '../login/http';
@@ -19,14 +19,28 @@ export interface MatterContextDependencies {
   /** Stable identifier configured by the host for the LEAF source instance. */
   sourceInstance: string;
 }
+const hasControlCharacters = (value: string): boolean => {
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+};
+type MatterContextResolver = (
+  req: Request,
+  mode: 'personal' | 'project',
+  expectedProject?: string,
+) => Promise<MatterContext>;
 
 /** Derives identity and the active Project from the existing authenticated RiverChat session. */
-export function createMatterContextResolver(deps: MatterContextDependencies) {
+export function createMatterContextResolver(
+  deps: MatterContextDependencies,
+): MatterContextResolver {
   if (
     !deps.sourceInstance ||
     deps.sourceInstance !== deps.sourceInstance.trim() ||
     deps.sourceInstance.length > 256 ||
-    /[\x00-\x1f\x7f]/u.test(deps.sourceInstance)
+    hasControlCharacters(deps.sourceInstance)
   )
     throw new FoundationError('MATTER_SOURCE_INSTANCE_REQUIRED');
   return async (

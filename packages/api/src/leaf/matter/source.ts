@@ -19,6 +19,23 @@ type MessageRow = {
     tool_call?: { id?: string; name?: string; args?: string; output?: string };
   }>;
 };
+type MatterCaptureIssue = { issueKey: string; title: string; intentSummary: string };
+type MatterCapturePayload = {
+  source: {
+    sourceInstance: string;
+    conversationId: string;
+    messageId: string;
+    revision: string;
+  };
+  issues: MatterCaptureIssue[];
+};
+const hasControlCharacters = (value: string): boolean => {
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+};
 
 /** Rows must be freshly read under an authenticated owner's conversation and source ACL. */
 export function prepareMatterCapture(input: {
@@ -33,7 +50,7 @@ export function prepareMatterCapture(input: {
   targetProjectId?: string;
   source: MessageRow;
   response: MessageRow;
-}) {
+}): MatterCapturePayload {
   const {
     tenantId,
     actorId,
@@ -49,7 +66,7 @@ export function prepareMatterCapture(input: {
     value.length > 0 &&
     value.length <= 256 &&
     value === value.trim() &&
-    !/[\x00-\x1f\x7f]/u.test(value);
+    !hasControlCharacters(value);
   if (
     ![
       tenantId,

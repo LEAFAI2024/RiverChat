@@ -27,9 +27,9 @@ import {
 import { clearComposerDrafts, applyPendingAction, findPendingActionMessageIndex } from '~/utils';
 import { pendingApprovalActionFamily } from '~/components/Chat/approval/state';
 import { captureComposerStream } from '~/data-provider/Leaf/native-composer';
+import { matterCaptureStatusAtom } from '~/components/Leaf/Matter/target';
 import { useGetStartupConfig, useGetUserBalance } from '~/data-provider';
 import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
-import { matterCaptureStatusAtom } from '~/components/Leaf/Matter/target';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
 import { reopenTermsOnRefusal } from '~/utils/terms';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -54,7 +54,7 @@ export default function useSSE(
   chatHelpers: ChatHelpers,
   isAddedRequest = false,
   runIndex = 0,
-) {
+): void {
   const jotaiStore = useStore();
   const setActiveRunId = useSetRecoilState(store.activeRunFamily(runIndex));
 

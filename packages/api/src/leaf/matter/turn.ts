@@ -1,11 +1,16 @@
-import type { Request, Response } from 'express';
 import { z } from 'zod';
+import type { Request, Response } from 'express';
 import type { MatterPending } from './capture';
 import type { createMatterHost } from './host';
 import { MATTER_SIGNAL_TOOL, readMatterSignal } from './signal';
 
 type MatterHost = ReturnType<typeof createMatterHost>;
-type Status = 'pending' | 'complete' | 'unavailable' | 'signal_invalid';
+type MatterTurnStatus = 'pending' | 'complete' | 'unavailable' | 'signal_invalid';
+type MatterTurnAdmission = {
+  status(): MatterTurnStatus | undefined;
+  start(finished: boolean, response: unknown): void;
+  recover(): void;
+};
 const savedResponse = z
   .object({
     content: z.array(
@@ -55,8 +60,8 @@ export async function admitMatterTurn(input: {
   isCompaction: boolean;
   isAgentTrigger: boolean;
   report(code: string): void;
-}) {
-  let status: Status | undefined;
+}): Promise<MatterTurnAdmission> {
+  let status: MatterTurnStatus | undefined;
   let pending: MatterPending | undefined;
   const host = input.res.locals.leafMatterCaptureHost as MatterHost | undefined;
   const target: unknown = input.req.body?.matterCaptureTarget;

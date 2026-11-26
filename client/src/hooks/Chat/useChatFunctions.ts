@@ -34,14 +34,14 @@ import {
   withSubmittedCodeDecision,
   resolveSubmittedCodeApprovalMode,
 } from '~/hooks/Agents/codeDecision';
+import { matterCaptureTargetAtom, captureMatterTarget } from '~/components/Leaf/Matter/target';
 import { logger, requestChatFocus, markPasteSubmitted, isSubmittableMessage } from '~/utils';
+import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/session';
 import { activeUsageResponseIdFamily } from '~/components/Chat/Input/TokenUsage/store';
 import { emailIntentAtom, matchesEmailIntent } from '~/components/Leaf/Email/intent';
-import { matterCaptureTargetAtom, captureMatterTarget } from '~/components/Leaf/Matter/target';
-import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/session';
-import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
 import useFocusRegeneratedResponse from '~/hooks/Chat/useFocusRegeneratedResponse';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
+import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
 import useCodeApprovalMode from '~/hooks/Agents/useCodeApprovalMode';
 import useSetFilesToDelete from '~/hooks/Files/useSetFilesToDelete';
 import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
@@ -75,7 +75,7 @@ export function getHistorySubmissionBlock({
   isInvalidated?: boolean;
   fetchStatus?: string;
   dataUpdatedAt?: number;
-}) {
+}): 'history_loading' | 'history_revalidating' | 'parent_pending' | null {
   const existing = conversationId != null && conversationId !== Constants.NEW_CONVO;
   if (existing && messages == null) return 'history_loading';
   if (

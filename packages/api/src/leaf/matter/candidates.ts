@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 
 const id = z.string().uuid();
 const item = z
@@ -25,6 +25,19 @@ const candidate = item
   .strict();
 type Candidate = z.infer<typeof candidate>;
 type Item = z.infer<typeof item>;
+type ProjectedMatterCandidate = { item: Item; intentSummary: string };
+type MatterCandidatePage = {
+  items: Item[];
+  total: number;
+  open: number;
+  nextCursor: string | null;
+};
+type MatterCandidateDetail = Item & {
+  summary: null;
+  intentSummary: string;
+  sourceRef: null;
+  timeline: [];
+};
 export interface MatterSourceRow {
   tenantId: string;
   user: string;
@@ -117,10 +130,10 @@ export async function projectMatterCandidates(
 /** Pagination is applied only after all source checks. Input must be a complete snapshot. */
 export function paginateMatterItems(
   manual: unknown,
-  ai: Array<{ item: Item; intentSummary: string }>,
+  ai: ProjectedMatterCandidate[],
   cursor?: string,
   limit = 50,
-) {
+): MatterCandidatePage {
   if (
     !Number.isInteger(limit) ||
     limit < 1 ||
@@ -147,9 +160,9 @@ export function paginateMatterItems(
   };
 }
 export function detailMatterCandidate(
-  visible: Array<{ item: Item; intentSummary: string }>,
+  visible: ProjectedMatterCandidate[],
   matterId: string,
-) {
+): MatterCandidateDetail | null {
   const found = visible.find((entry) => entry.item.id === matterId);
   return found
     ? {

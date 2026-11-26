@@ -1,15 +1,19 @@
-import { atom } from 'jotai';
+import { atom, type PrimitiveAtom } from 'jotai';
 
 export type MatterCaptureTarget = 'project' | 'personal';
-export const matterCaptureTargetAtom = atom<{
+type MatterCaptureTargetSelection = {
   accountId: string;
   generation: number;
   target: MatterCaptureTarget;
-} | null>(null);
-export const matterCaptureStatusAtom = atom<{
+};
+type MatterCaptureStatus = {
   accountId: string;
   status: 'pending' | 'unavailable' | 'signal_invalid';
-} | null>(null);
+};
+export const matterCaptureTargetAtom: PrimitiveAtom<MatterCaptureTargetSelection | null> =
+  atom<MatterCaptureTargetSelection | null>(null);
+export const matterCaptureStatusAtom: PrimitiveAtom<MatterCaptureStatus | null> =
+  atom<MatterCaptureStatus | null>(null);
 
 export function captureMatterTarget(
   saved: { accountId: string; generation: number; target: MatterCaptureTarget } | null,
