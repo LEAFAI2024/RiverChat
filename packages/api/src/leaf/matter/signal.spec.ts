@@ -8,7 +8,12 @@ const args = JSON.stringify({
 });
 
 it('uses a persisted successful call to derive stable separate issue keys', async () => {
-  const output = await createMatterSignalTool().invoke(JSON.parse(args));
+  const proof = jest.fn().mockResolvedValue(undefined);
+  const result = await createMatterSignalTool({ onExecuted: proof }).invoke(JSON.parse(args), {
+    toolCall: { id: 'call-1', name: MATTER_SIGNAL_TOOL, args: JSON.parse(args) },
+  });
+  const output = typeof result === 'string' ? result : result.content;
+  expect(proof).toHaveBeenCalledTimes(1);
   if (typeof output !== 'string') throw new Error('Expected a string tool result');
   const call = { id: 'call-1', name: MATTER_SIGNAL_TOOL, args, output };
   const issues = readMatterSignal(call);
