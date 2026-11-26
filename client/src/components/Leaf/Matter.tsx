@@ -254,11 +254,6 @@ export default function MatterWorkspace({
         {list.status === 'ready' && list.stale && (
           <div role="alert">
             <span>{localize('com_ui_matter_stale')}</span>
-            {list.retry && (
-              <Button type="button" variant="outline" onClick={list.retry}>
-                {localize('com_ui_matter_retry')}
-              </Button>
-            )}
           </div>
         )}
         {(list.status === 'loading' ||
@@ -323,11 +318,6 @@ export default function MatterWorkspace({
         {detail?.status === 'ready' && detail.stale && (
           <div role="alert">
             <span>{localize('com_ui_matter_stale')}</span>
-            {detail.retry && (
-              <Button type="button" variant="outline" onClick={detail.retry}>
-                {localize('com_ui_matter_retry')}
-              </Button>
-            )}
           </div>
         )}
         {!selectedId && <p>{localize('com_ui_matter_select')}</p>}

@@ -366,6 +366,7 @@ it.each([
   if (keep) {
     await screen.findByText('com_ui_matter_stale');
     expect(screen.getByText('Prior matter')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_matter_retry' })).not.toBeInTheDocument();
   } else {
     await screen.findByText('com_ui_matter_list_error');
     expect(screen.queryByText('Prior matter')).not.toBeInTheDocument();
