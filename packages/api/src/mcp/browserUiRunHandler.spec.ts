@@ -9,6 +9,7 @@ import {
   findBoundBrowserUiRun,
   getBrowserUiConversationStatus,
   getBoundBrowserUiRunStatus,
+  getBrowserUiRunOwnerForActor,
   setBrowserUiRunCloseStatus,
   resolveBrowserUiRun,
   waitForBrowserUiCleanup,
@@ -23,6 +24,7 @@ jest.mock('./browserUiRunRegistry', () => ({
   findBoundBrowserUiRun: jest.fn(),
   getBrowserUiConversationStatus: jest.fn(),
   getBoundBrowserUiRunStatus: jest.fn(),
+  getBrowserUiRunOwnerForActor: jest.fn(),
   setBrowserUiRunCloseStatus: jest.fn(),
   resolveBrowserUiRun: jest.fn(),
   waitForBrowserUiCleanup: jest.fn(),
@@ -55,6 +57,10 @@ function makeResponse() {
 describe('createBrowserUiRunHandler permission gate', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(getBrowserUiRunOwnerForActor).mockImplementation(({ actorId }) => ({
+      tenantId: 'tenant-1',
+      actorId,
+    }));
     jest.mocked(beginBrowserUiRun).mockImplementation(async ({ initialize }) => ({
       runId: 'browser-run-1',
       leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -171,6 +177,70 @@ describe('createBrowserUiRunHandler permission gate', () => {
     expect(beginBrowserUiRun).toHaveBeenCalledTimes(1);
     expect(response.status).toHaveBeenCalledWith(201);
     expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ runId: 'browser-run-1' }));
+  });
+
+  it('requires a trusted single-project authorization for LEAF Browser runs', async () => {
+    const req = makeRequest({ conversationId: 'owned-chat' });
+    req.user = { id: 'user-1', role: 'USER', provider: 'leaf' } as ServerRequest['user'];
+    const getRoleForRequest = jest
+      .fn()
+      .mockResolvedValue({ permissions: { BROWSER: { USE: true } } });
+    const authorizeBrowserProject = jest.fn().mockResolvedValue(true);
+    const authorizeProject = jest.fn().mockResolvedValue({
+      tenantId: 'trusted-tenant',
+      riverUserId: 'user-1',
+      groupId: '764',
+      authorizeBrowserProject,
+    });
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn(),
+      getRoleForRequest,
+      getConversation: jest.fn().mockResolvedValue({ conversationId: 'owned-chat' }),
+      authorizeProject,
+    });
+    jest.mocked(beginBrowserUiRun).mockImplementationOnce(async (input) => {
+      await input.authorizeBrowserProject?.('browser_open');
+      return {
+        runId: 'browser-run-1',
+        leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+        policyRevision: 'policy-v1',
+      };
+    });
+    const response = makeResponse();
+
+    await handler(req, response);
+
+    expect(getRoleForRequest).toHaveBeenCalledWith(req, 'USER');
+    expect(authorizeProject).toHaveBeenCalledWith(req, response, 'owned-chat');
+    expect(authorizeBrowserProject).toHaveBeenCalledWith('browser_open');
+    expect(beginBrowserUiRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tenantId: 'trusted-tenant',
+        projectId: '764',
+        conversationId: 'owned-chat',
+        authorizeBrowserProject,
+      }),
+    );
+  });
+
+  it('fails closed when a LEAF Browser run has no authorized Project scope', async () => {
+    const req = makeRequest({ conversationId: 'owned-chat' });
+    req.user = { id: 'user-1', role: 'USER', provider: 'leaf' } as ServerRequest['user'];
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn(),
+      getRoleForRequest: jest
+        .fn()
+        .mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getConversation: jest.fn().mockResolvedValue({ conversationId: 'owned-chat' }),
+      authorizeProject: jest.fn().mockResolvedValue(null),
+    });
+    const response = makeResponse();
+
+    await handler(req, response);
+
+    expect(beginBrowserUiRun).not.toHaveBeenCalled();
+    expect(response.status).toHaveBeenCalledWith(403);
+    expect(response.json).toHaveBeenCalledWith({ code: 'BROWSER_RUN_FORBIDDEN' });
   });
 
   it('returns a retryable response when an explicit open races with session shutdown', async () => {
@@ -361,6 +431,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
       'browser-run-1',
       undefined,
       expect.any(AbortSignal),
+      'tenant-1',
     );
     expect(openBrowser).toHaveBeenNthCalledWith(
       2,
@@ -368,6 +439,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
       'browser-run-1',
       'https://example.com/',
       expect.any(AbortSignal),
+      'tenant-1',
     );
     expect(response.status).toHaveBeenCalledWith(201);
   });
@@ -432,6 +504,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
       'existing-run',
       'https://example.com/next',
       expect.any(AbortSignal),
+      'tenant-1',
     );
     expect(beginBrowserUiRun).not.toHaveBeenCalled();
     expect(closeBrowserUiRun).not.toHaveBeenCalled();

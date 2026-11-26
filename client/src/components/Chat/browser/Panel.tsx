@@ -26,12 +26,12 @@ import {
   AlertDialogCancel,
   AlertDialogAction,
 } from '@librechat/client';
+import type { BrowserPasswordCredentialSummary } from 'librechat-data-provider';
 import type { BrowserViewerIndicatorStatus } from './state';
 import type { TranslationKeys } from '~/hooks/useLocalize';
+import type { PasswordDraftRequest } from './Passwords';
 import { getBrowserIndicatorDotClass } from './indicator';
 import { PasswordsPanel } from './Passwords';
-import type { PasswordDraftRequest } from './Passwords';
-import type { BrowserPasswordCredentialSummary } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
 
 type ViewerAccess = {
@@ -322,7 +322,7 @@ export function BrowserViewerPanel({
       dataService.exchangeBrowserViewer(
         runId
           ? { browserRunId: runId }
-          : { streamId: conversationId, expectedCreatedAt: createdAt! },
+          : { streamId: conversationId, expectedCreatedAt: createdAt!, conversationId },
         signal,
       ),
   });

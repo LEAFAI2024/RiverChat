@@ -82,6 +82,67 @@ describe('job-owned Capability Hub runtime', () => {
   });
 });
 
+describe('Browser Project authorization', () => {
+  it('rechecks the trusted Project gate before a Browser operation', async () => {
+    const hub = createCapabilityHubLocalTestProvider({
+      enabled: true,
+      maxOutcomeRecords: 20,
+      runtimeMode: 'test',
+    });
+    const config = {
+      type: 'streamable-http' as const,
+      url: 'https://browser.example.test/mcp',
+      source: 'yaml' as const,
+    };
+    const revision = 'browser-revision';
+    const { sourceRevision: _revision, ...sourceIdentity } = createCapabilitySourceIdentity({
+      serverName: 'browser',
+      config,
+      sourceRevision: revision,
+    });
+    const sourceRef = createCapabilityHubSourceRef();
+    const bindings = createCapabilityHubBrowserBindings({
+      sourceRef,
+      sourceRevision: revision,
+      sourceIdentity,
+    });
+    hub.registerSource({
+      tenantId: 'tenant',
+      sourceRef,
+      sourceRevision: revision,
+      sourceIdentity,
+      enabled: true,
+      bindings,
+    });
+    const authorizeBrowserProject = jest.fn().mockResolvedValue(false);
+    const runtime = new CapabilityHubMCPRuntime({
+      port: hub.port,
+      context: {
+        requestId: 'request',
+        tenantId: 'tenant',
+        actor: { kind: 'user', id: 'user' },
+        runId: 'run',
+        source: 'browser_ui',
+        conversationId: 'conversation',
+      },
+      control: { signal: new AbortController().signal },
+      resolveSourceRevision: () => ({ sourceRevision: revision }),
+      authorizeBrowserProject,
+    });
+
+    await expect(
+      runtime.authorize({
+        serverName: 'browser',
+        config,
+        binding: bindings.find((binding) => binding.operation === 'browser_open')!,
+        operation: 'browser_open',
+        runId: 'run',
+      }),
+    ).rejects.toThrow('CAPABILITY_RUN_REVOKED');
+    expect(authorizeBrowserProject).toHaveBeenCalledWith('browser_open');
+  });
+});
+
 describe('terminal cleanup deadline', () => {
   it.each(['chat', 'delegated'] as const)(
     'cleans an expired %s run without extending ordinary authority',

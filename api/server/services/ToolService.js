@@ -2296,14 +2296,40 @@ async function loadToolsForExecution({
 }) {
   const appConfig = req.config;
   const runtimeRequestBody = requestBody ?? req.body;
+  const leafBrowserScope = req?.user?.provider === 'leaf' ? res?.locals?.leafBrowserScope : undefined;
+  const browserConversationId =
+    req?.resolvedConversation?.conversationId ?? conversationId ?? runtimeRequestBody?.conversationId;
+  const leafBrowserScopeMatches =
+    leafBrowserScope?.conversationId === browserConversationId &&
+    typeof leafBrowserScope?.tenantId === 'string' &&
+    typeof leafBrowserScope?.groupIds?.[0] === 'string' &&
+    leafBrowserScope?.type === 'single' &&
+    leafBrowserScope?.groupIds?.length === 1;
+  const authorizeBrowserProject =
+    req?.user?.provider === 'leaf'
+      ? async () => {
+          if (!leafBrowserScopeMatches || typeof res?.locals?.authorizeLeafBrowser !== 'function') {
+            return false;
+          }
+          return res.locals.authorizeLeafBrowser();
+        }
+      : undefined;
   const browserScope = {
-    tenantId: req?.user?.tenantId ?? getTenantId(),
+    tenantId:
+      req?.user?.provider === 'leaf'
+        ? leafBrowserScopeMatches
+          ? leafBrowserScope.tenantId
+          : undefined
+        : req?.user?.tenantId ?? getTenantId(),
     actorId: req?.user?.id,
-    conversationId: req?.resolvedConversation?.conversationId ?? conversationId,
+    conversationId: browserConversationId,
   };
+  const capabilityHubTenantId = req?.user?.tenantId ?? getTenantId();
   let browserUiRunId = runtimeRequestBody?.browserRunId;
   const composition = req.app?.locals?.capabilityHubMCPComposition;
-  const browserServers = composition?.listBrowserServers?.(browserScope.tenantId) ?? [];
+  const browserServers = browserScope.tenantId
+    ? composition?.listBrowserServers?.(browserScope.tenantId) ?? []
+    : [];
   const wantsManagedBrowser =
     capabilityHubSource === 'chat' &&
     toolNames?.some((name) => {
@@ -2315,41 +2341,71 @@ async function loadToolsForExecution({
         )
       );
     });
-  if (
-    !browserUiRunId &&
-    wantsManagedBrowser &&
-    appConfig?.config?.capabilityHub?.localPoc?.enabled === true
-  ) {
+  if (wantsManagedBrowser) {
+    if (req?.user?.provider === 'leaf' && !leafBrowserScopeMatches) {
+      throw new Error('BROWSER_RUN_FORBIDDEN');
+    }
+    const browserRoleReader =
+      req?.user?.provider === 'leaf'
+        ? (roleName) => {
+            if (typeof res?.locals?.leafReadRoleForMaster !== 'function') {
+              throw new Error('BROWSER_ROLE_SCOPE_UNAVAILABLE');
+            }
+            return res.locals.leafReadRoleForMaster(roleName);
+          }
+        : getRoleByName;
     const allowed = await checkToolRolePermission({
       req,
       user: req.user,
       permissionType: PermissionTypes.BROWSER,
-      getRoleByName,
+      getRoleByName: browserRoleReader,
       context: 'loadToolsForExecution',
     });
-    if (!allowed || !browserScope.conversationId || !capabilityHubRunId || !signal) {
+    if (req?.user?.provider === 'leaf' && !(await authorizeBrowserProject())) {
+      throw new Error('BROWSER_RUN_FORBIDDEN');
+    }
+    if (
+      !allowed ||
+      (req?.user?.provider === 'leaf' &&
+        (!browserScope.tenantId || !browserScope.conversationId)) ||
+      (appConfig?.config?.capabilityHub?.localPoc?.enabled === true &&
+        !browserUiRunId &&
+        (!browserScope.tenantId ||
+          !browserScope.conversationId ||
+          !capabilityHubRunId ||
+          !signal))
+    ) {
       throw new Error('CAPABILITY_CONTEXT_REQUIRED');
     }
-    const run = await beginBrowserUiRun({
-      ...browserScope,
-      composition,
-      requestId: req.requestId ?? req.id ?? capabilityHubRunId,
-      signal,
-      bindToConversation: true,
-    });
-    browserUiRunId = run.runId;
+    if (!browserUiRunId && appConfig?.config?.capabilityHub?.localPoc?.enabled === true) {
+      const run = await beginBrowserUiRun({
+        ...browserScope,
+        composition,
+        requestId: req.requestId ?? req.id ?? capabilityHubRunId,
+        signal,
+        bindToConversation: true,
+        ...(req?.user?.provider === 'leaf' && {
+          projectId: leafBrowserScope.groupIds[0],
+          authorizeBrowserProject,
+        }),
+      });
+      browserUiRunId = run.runId;
+    }
   }
   const capabilityHubRuntime = browserUiRunId
     ? resolveBrowserUiRun({
         ...browserScope,
         runId: browserUiRunId,
+        ...(req?.user?.provider === 'leaf' && leafBrowserScopeMatches && {
+          projectId: leafBrowserScope.groupIds[0],
+        }),
       })
     : getOrCreateCapabilityHubMCPRuntime({
         locals: res?.locals,
         response: res,
         jobOwned: Boolean(capabilityHubJobSignal && capabilityHubRunId),
         requestId: req?.requestId ?? req?.id,
-        tenantId: req?.user?.tenantId ?? getTenantId(),
+        tenantId: capabilityHubTenantId,
         actorId: req?.user?.id,
         actorKind: 'user',
         runId: capabilityHubRunId,
@@ -2357,6 +2413,9 @@ async function loadToolsForExecution({
         signal: capabilityHubJobSignal ?? signal,
         conversationId: req?.resolvedConversation?._id?.toString?.() ?? req?.body?.conversationId,
         agentId: agent?.id,
+        ...(req?.user?.provider === 'leaf' && authorizeBrowserProject && {
+          authorizeBrowserProject,
+        }),
         onCleanupError: (code) => logger.error(`[MCP Capability Hub] Run cleanup failed: ${code}`),
       });
   if (browserUiRunId && (!conversationId || !capabilityHubRuntime)) {

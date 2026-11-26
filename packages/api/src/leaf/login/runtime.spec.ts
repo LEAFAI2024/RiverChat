@@ -1724,6 +1724,93 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
     }
   });
 
+  it('rechecks the current Project Browser switch and membership for each Browser operation', async () => {
+    const tenantId = 'runtime-test-tenant';
+    const riverUserId = 'authenticated-river-user-42';
+    const leafUserId = '00061';
+    const groupId = '901';
+    const conversationId = randomUUID();
+    const nativeUser = {
+      _id: { toString: () => riverUserId },
+      provider: 'leaf',
+      idOnTheSource: leafUserId,
+      tenantId,
+      role: 'USER',
+    };
+    const projectEnabled = jest
+      .spyOn(ProjectServicesStore.prototype, 'isBrowserEnabled')
+      .mockResolvedValue(true);
+    const verifyProjectAccess = jest
+      .spyOn(LeafFoundation.prototype, 'verifyDirectoryProjectAccess')
+      .mockResolvedValue(true);
+    const conversation = jest.spyOn(LeafConversationStore.prototype, 'get').mockResolvedValue({
+      type: 'single',
+      groupIds: [groupId],
+      state: 'READY',
+      updatedAt: new Date().toISOString(),
+    });
+    const master = jest
+      .spyOn(LeafConversationStore.prototype, 'resolveMasterBinding')
+      .mockResolvedValue({ isMaster: false, agentId: null });
+    const agent = jest
+      .spyOn(LeafConversationStore.prototype, 'resolveAgentBinding')
+      .mockResolvedValue(null);
+    const connection = {
+      query: jest.fn().mockResolvedValue({ rows: [] }),
+      release: jest.fn(),
+    };
+    const poolConnect = jest
+      .spyOn(Pool.prototype, 'connect')
+      .mockResolvedValue(connection as never);
+    let fixture: WorkRuntimeFixture | undefined;
+
+    try {
+      const activeFixture = await createWorkRuntimeFixture(() => false, {
+        skipWorkContext: true,
+        findNativeUser: async (id) => (id === riverUserId ? nativeUser : null),
+      });
+      fixture = activeFixture;
+      activeFixture.request.headers = {};
+      const scope = await tenantStorage.run(
+        { tenantId, userId: 'native-account-42' },
+        async () =>
+          await activeFixture.runtime.authorizeBrowserProject(
+            activeFixture.request,
+            activeFixture.response,
+            conversationId,
+          ),
+      );
+      expect(scope).toMatchObject({ tenantId, riverUserId, groupId });
+      expect(projectEnabled).toHaveBeenCalledWith(tenantId, groupId);
+      expect(verifyProjectAccess).toHaveBeenCalledWith({
+        tenantId,
+        riverUserId,
+        leafUserId,
+        groupId,
+        requireIdentity: true,
+      });
+
+      projectEnabled.mockResolvedValue(false);
+      await expect(scope?.authorizeBrowserProject('browser_open')).resolves.toBe(false);
+      expect(projectEnabled).toHaveBeenCalledTimes(2);
+      expect(verifyProjectAccess).toHaveBeenCalledTimes(1);
+
+      projectEnabled.mockResolvedValue(true);
+      verifyProjectAccess.mockResolvedValue(false);
+      await expect(scope?.authorizeBrowserProject('browser_open')).resolves.toBe(false);
+      expect(projectEnabled).toHaveBeenCalledTimes(3);
+      expect(verifyProjectAccess).toHaveBeenCalledTimes(2);
+    } finally {
+      await fixture?.dispose();
+      poolConnect.mockRestore();
+      agent.mockRestore();
+      master.mockRestore();
+      conversation.mockRestore();
+      verifyProjectAccess.mockRestore();
+      projectEnabled.mockRestore();
+    }
+  });
+
   it('keeps the unavailable company-line admin route installed when its reporter throws', async () => {
     const warning = jest.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
     const reportFailure = jest.fn(() => {

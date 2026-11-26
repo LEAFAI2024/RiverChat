@@ -102,6 +102,22 @@ describe('Browser password vault handlers', () => {
     expect(methods.listBrowserPasswordCredentials).not.toHaveBeenCalled();
   });
 
+  it('uses the request-scoped role reader for LEAF users', async () => {
+    const getRoleByName = jest.fn();
+    const getRoleForRequest = jest
+      .fn()
+      .mockResolvedValue({ permissions: { BROWSER: { USE: true } } });
+    const { handlers, methods } = makeHandler({ getRoleByName, getRoleForRequest });
+    const req = makeRequest({}, { provider: 'leaf' });
+    const response = makeResponse();
+
+    await handlers.list(req, response);
+
+    expect(getRoleForRequest).toHaveBeenCalledWith(req, 'USER');
+    expect(getRoleByName).not.toHaveBeenCalled();
+    expect(methods.listBrowserPasswordCredentials).toHaveBeenCalledTimes(1);
+  });
+
   it('accepts a bare site host, stores only HTTPS origin, and never returns plaintext or ciphertext', async () => {
     const { handlers, methods } = makeHandler();
     const response = makeResponse();

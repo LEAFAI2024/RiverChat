@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type {
@@ -5,10 +6,11 @@ import type {
   BrowserPasswordVaultMethods,
   IRole,
 } from '@librechat/data-schemas';
-import { z } from 'zod';
 import type { Response } from 'express';
+import type { BrowserRole, BrowserRoleReader } from './role';
 import type { ServerRequest } from '~/types';
 import { createBrowserPasswordVaultCryptography } from './passwordVaultCrypto';
+import { readBrowserRole } from './role';
 
 const inputSchema = z
   .object({
@@ -22,7 +24,7 @@ const idSchema = z.string().uuid();
 
 type VaultScope = BrowserPasswordCredentialScope;
 
-export interface BrowserPasswordVaultHandlerDependencies {
+export interface BrowserPasswordVaultHandlerDependencies extends BrowserRoleReader {
   getRoleByName: (roleName: string) => Promise<IRole | null>;
   methods: BrowserPasswordVaultMethods;
   getEncryptionKey: () => string;
@@ -93,10 +95,9 @@ export function createBrowserPasswordVaultHandlers(
       res.status(401).json({ code: 'BROWSER_PASSWORD_UNAVAILABLE' });
       return null;
     }
-    const roleName = req.user?.role;
-    let role: IRole | null;
+    let role: BrowserRole | null;
     try {
-      role = roleName ? await dependencies.getRoleByName(roleName) : null;
+      role = await readBrowserRole(dependencies, req);
     } catch {
       res.status(503).json({ code: 'BROWSER_PASSWORD_UNAVAILABLE' });
       return null;

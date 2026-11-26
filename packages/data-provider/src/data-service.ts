@@ -127,7 +127,9 @@ export type BrowserRunStatus =
 export const getBrowserRunStatus = (conversationId: string, signal?: AbortSignal) =>
   request.get<{ status: BrowserRunStatus }>(endpoints.browserRunStatus(conversationId), { signal });
 export const exchangeBrowserViewer = (
-  input: { browserRunId: string } | { streamId: string; expectedCreatedAt: number },
+  input:
+    | { browserRunId: string }
+    | { streamId: string; expectedCreatedAt: number; conversationId?: string },
   signal?: AbortSignal,
 ): Promise<{
   viewerToken: string;

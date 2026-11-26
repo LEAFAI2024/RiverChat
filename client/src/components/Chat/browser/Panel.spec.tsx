@@ -986,7 +986,8 @@ describe('BrowserViewerPanel', () => {
     const viewer = await screen.findByTestId('browser-viewer-frame');
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_menu' }));
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_menu_passwords' }));
-    expect(screen.getByText('com_ui_browser_menu_not_available')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_browser_password_add')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_browser_menu_not_available')).not.toBeInTheDocument();
     expect(screen.getByTestId('browser-viewer-frame')).toBe(viewer);
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_menu_back' }));
     expect(screen.getByRole('button', { name: 'com_ui_browser_menu_history' })).toBeInTheDocument();
@@ -1365,7 +1366,7 @@ describe('BrowserViewerPanel', () => {
 
     await waitFor(() =>
       expect(dataService.exchangeBrowserViewer).toHaveBeenCalledWith(
-        { streamId: 'conversation-1', expectedCreatedAt: createdAt },
+        { streamId: 'conversation-1', expectedCreatedAt: createdAt, conversationId: 'conversation-1' },
         expect.any(AbortSignal),
       ),
     );

@@ -74,9 +74,11 @@ jest.mock('~/server/services/Config', () => ({
 const mockLoadToolDefinitions = jest.fn();
 const mockGetUserMCPAuthMap = jest.fn();
 const mockResolveBrowserUiRun = jest.fn();
+const mockBeginBrowserUiRun = jest.fn();
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   resolveBrowserUiRun: (...args) => mockResolveBrowserUiRun(...args),
+  beginBrowserUiRun: (...args) => mockBeginBrowserUiRun(...args),
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
   isFatalAgentInitializationError: (error, { signal } = {}) =>
     (signal?.aborted === true && (error === signal.reason || error?.name === 'AbortError')) ||
@@ -237,6 +239,7 @@ describe('ToolService - Action Capability Gating', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockResolveBrowserUiRun.mockReset();
+    mockBeginBrowserUiRun.mockReset();
     mockLoadToolDefinitions.mockResolvedValue({
       toolDefinitions: [],
       toolRegistry: new Map(),
@@ -282,6 +285,55 @@ describe('ToolService - Action Capability Gating', () => {
       });
     },
   );
+
+  it('denies LEAF Browser tools when the current Project gate is closed', async () => {
+    const req = createMockReq([AgentCapabilities.tools]);
+    req.user.provider = 'leaf';
+    req.body = { conversationId: 'conversation-1' };
+    req.resolvedConversation = { conversationId: 'conversation-1' };
+    req.config.config = { capabilityHub: { localPoc: { enabled: true } } };
+    req.app = {
+      locals: {
+        capabilityHubMCPComposition: {
+          listBrowserServers: () => ['browser'],
+        },
+      },
+    };
+    const getRoleForRequest = jest.fn().mockResolvedValue(
+      buildRole({ [PermissionTypes.BROWSER]: { [Permissions.USE]: true } }),
+    );
+    const authorizeLeafBrowser = jest.fn().mockResolvedValue(false);
+    const res = {
+      locals: {
+        leafBrowserScope: {
+          tenantId: 'trusted-tenant',
+          conversationId: 'conversation-1',
+          type: 'single',
+          groupIds: ['764'],
+        },
+        leafReadRoleForMaster: getRoleForRequest,
+        authorizeLeafBrowser,
+      },
+    };
+
+    await expect(
+      loadToolsForExecution({
+        req,
+        res,
+        signal: new AbortController().signal,
+        capabilityHubRunId: 'generation-1',
+        capabilityHubSource: 'chat',
+        conversationId: 'conversation-1',
+        agent: { id: 'agent-1' },
+        toolNames: [`browser_open${Constants.mcp_delimiter}browser`],
+      }),
+    ).rejects.toThrow('BROWSER_RUN_FORBIDDEN');
+
+    expect(getRoleForRequest).toHaveBeenCalledWith('USER');
+    expect(authorizeLeafBrowser).toHaveBeenCalledTimes(1);
+    expect(mockBeginBrowserUiRun).not.toHaveBeenCalled();
+    expect(mockGetRoleByName).not.toHaveBeenCalled();
+  });
 
   describe('processRequiredActions content protection', () => {
     afterEach(() => {

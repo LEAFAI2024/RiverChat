@@ -7,6 +7,7 @@ import {
   clearBrowserUiRunCloseError,
   findBoundBrowserUiRun,
   getBrowserUiConversationStatus,
+  getBoundBrowserUiRunStatus,
   resolveBrowserUiRun,
   renewBrowserUiRun,
   setBrowserUiRunCloseStatus,
@@ -35,6 +36,68 @@ const mockRenewLease = jest.fn();
 jest.mock('./viewerClient', () => ({
   createBrowserViewerClient: () => ({ renewLease: mockRenewLease }),
 }));
+
+it('keeps a Browser run bound to its authorized Project scope', async () => {
+  const owner = {
+    tenantId: 'project-tenant',
+    actorId: 'project-user',
+    conversationId: 'project-chat',
+    projectId: '764',
+  };
+  const runId = 'project-scoped-run';
+  const composition = {
+    port: {
+      beginRun: jest.fn().mockResolvedValue({
+        decision: 'allow',
+        source: 'browser_ui',
+        runId,
+        policyRevision: 'policy',
+        leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      }),
+    },
+    createCleanupSignal: () => new AbortController().signal,
+  } as unknown as CapabilityHubMCPComposition;
+  try {
+    await beginBrowserUiRun({
+      ...owner,
+      composition,
+      requestId: 'project-open',
+      signal: new AbortController().signal,
+      bindToConversation: true,
+      authorizeBrowserProject: jest.fn().mockResolvedValue(true),
+    });
+    const runtime = resolveBrowserUiRun({ ...owner, runId });
+    expect(runtime).toBeDefined();
+    expect(
+      resolveBrowserUiRun({ ...owner, projectId: 'other-project', runId }),
+    ).toBeUndefined();
+    expect(findBoundBrowserUiRun({ ...owner, projectId: 'other-project' })).toBeUndefined();
+    expect(getBrowserUiConversationStatus({ ...owner, projectId: 'other-project' })).toBe('idle');
+    expect(getBoundBrowserUiRunStatus({ ...owner, projectId: 'other-project' })).toBe('idle');
+    await expect(
+      Promise.resolve().then(() =>
+        beginBrowserUiRun({
+        ...owner,
+        projectId: 'other-project',
+        composition,
+        requestId: 'project-switch-open',
+        signal: new AbortController().signal,
+        bindToConversation: true,
+        authorizeBrowserProject: jest.fn().mockResolvedValue(true),
+        }),
+      ),
+    ).rejects.toThrow('BROWSER_RUN_ENDING');
+    jest.mocked(runtime!.endRun).mockImplementation(async () => {
+      jest.mocked(runtime!.hasClosedBrowserSession).mockReturnValue(true);
+    });
+    closeBrowserUiRun({ ...owner, runId });
+    await waitForBrowserUiCleanup({ runId, tenantId: owner.tenantId, actorId: owner.actorId });
+    expect(getBrowserUiConversationStatus(owner)).toBe('ended');
+    expect(getBrowserUiConversationStatus({ ...owner, projectId: 'other-project' })).toBe('idle');
+  } finally {
+    closeBrowserUiRun({ ...owner, runId });
+  }
+});
 
 it('reports the server-owned Browser lifecycle for a conversation', async () => {
   const owner = {

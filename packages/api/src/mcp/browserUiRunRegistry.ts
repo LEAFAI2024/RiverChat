@@ -12,6 +12,8 @@ type BrowserUiRun = {
   tenantId: string;
   actorId: string;
   conversationId?: string;
+  projectId?: string;
+  authorizeBrowserProject?: (operation: string) => Promise<boolean>;
   bound: boolean;
   closeStatus?: 'ending' | 'error';
   leaseExpiresAt: string;
@@ -35,7 +37,10 @@ type BrowserUiRunReceipt = {
   policyRevision: string;
   initialNavigationFailed?: boolean;
 };
-type BrowserUiRunScope = Pick<BrowserUiRun, 'tenantId' | 'actorId' | 'conversationId'>;
+type BrowserUiRunScope = Pick<
+  BrowserUiRun,
+  'tenantId' | 'actorId' | 'conversationId' | 'projectId'
+>;
 
 const runs = new Map<string, BrowserUiRun>();
 const bindings = new Map<string, Promise<BrowserUiRunReceipt>>();
@@ -47,14 +52,11 @@ const pendingConversationBindings = new Map<
 >();
 const closedReceipts = new Map<
   string,
-  { tenantId: string; actorId: string; conversationId?: string; expiresAt: number }
+  BrowserUiRunScope & { expiresAt: number }
 >();
 const failedCleanups = new Map<
   string,
-  {
-    tenantId: string;
-    actorId: string;
-    conversationId?: string;
+  BrowserUiRunScope & {
     expiresAt: number;
     runtime: CapabilityHubMCPRuntime;
     reason: 'revoked' | 'lease_expired';
@@ -63,12 +65,7 @@ const failedCleanups = new Map<
 >();
 const pendingCleanups = new Map<
   string,
-  {
-    tenantId: string;
-    actorId: string;
-    conversationId?: string;
-    result: Promise<void>;
-  }
+  BrowserUiRunScope & { result: Promise<void> }
 >();
 const startingScopes = new Map<string, BrowserUiRunScope>();
 const CLOSED_RECEIPT_MS = 60 * 60_000;
@@ -88,17 +85,24 @@ function rememberVerifiedClose(run: BrowserUiRun): void {
     tenantId: run.tenantId,
     actorId: run.actorId,
     conversationId: run.conversationId,
+    projectId: run.projectId,
     expiresAt: Date.now() + CLOSED_RECEIPT_MS,
   });
 }
 const scopeKey = ({ tenantId, actorId, conversationId }: BrowserUiRunScope) =>
   JSON.stringify([tenantId, actorId, conversationId ?? null]);
+const matchesConversationScope = (scope: BrowserUiRunScope, input: BrowserUiRunScope) =>
+  scope.tenantId === input.tenantId &&
+  scope.actorId === input.actorId &&
+  scope.conversationId === input.conversationId &&
+  (input.projectId === undefined || scope.projectId === input.projectId);
 
 function trackBrowserUiRunStart(input: BeginInput): () => void {
   const scope: BrowserUiRunScope = {
     tenantId: input.tenantId,
     actorId: input.actorId,
     conversationId: input.conversationId,
+    projectId: input.projectId,
   };
   const key = scopeKey(scope);
   startingScopes.set(key, scope);
@@ -112,11 +116,13 @@ export function findBoundBrowserUiRun(input: {
   tenantId: string;
   actorId: string;
   conversationId?: string;
+  projectId?: string;
 }): string | undefined {
   const matches = [...runs.values()].filter(
     (run) =>
       run.bound &&
       scopeKey(run) === scopeKey(input) &&
+      (input.projectId === undefined || run.projectId === input.projectId) &&
       !run.controller.signal.aborted &&
       Date.parse(run.leaseExpiresAt) > Date.now(),
   );
@@ -181,6 +187,7 @@ function expireIn(
     tenantId: run.tenantId,
     actorId: run.actorId,
     conversationId: run.conversationId,
+    projectId: run.projectId,
     result,
   });
   void result
@@ -191,6 +198,7 @@ function expireIn(
         tenantId: run.tenantId,
         actorId: run.actorId,
         conversationId: run.conversationId,
+        projectId: run.projectId,
         expiresAt: Date.now() + CLOSED_RECEIPT_MS,
         runtime: run.runtime,
         reason,
@@ -231,6 +239,7 @@ export function waitForBrowserUiCleanup(input: {
           tenantId: input.tenantId,
           actorId: input.actorId,
           conversationId: failed.conversationId,
+          projectId: failed.projectId,
           expiresAt: Date.now() + CLOSED_RECEIPT_MS,
         });
       });
@@ -238,6 +247,7 @@ export function waitForBrowserUiCleanup(input: {
       tenantId: input.tenantId,
       actorId: input.actorId,
       conversationId: failed.conversationId,
+      projectId: failed.projectId,
       result,
     });
     void result
@@ -257,6 +267,8 @@ type BeginInput = {
   tenantId: string;
   actorId: string;
   conversationId?: string;
+  projectId?: string;
+  authorizeBrowserProject?: (operation: string) => Promise<boolean>;
   signal: AbortSignal;
   bindToConversation?: boolean;
   onRunAllocated?: (runId: string) => void;
@@ -281,6 +293,8 @@ export function beginBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
     return createBrowserUiRun(input);
   }
   const currentRuns = [...runs.values()].filter((run) => run.bound && scopeKey(run) === key);
+  if (currentRuns.some((run) => run.projectId !== input.projectId))
+    throw new Error('BROWSER_RUN_ENDING');
   if (currentRuns.some((run) => run.closeStatus === 'ending'))
     throw new Error('BROWSER_RUN_ENDING');
   let retiredRun = false;
@@ -320,11 +334,21 @@ export function beginBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
 
 async function createBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceipt> {
   const { composition } = input;
+  if (
+    (input.projectId != null && !input.authorizeBrowserProject) ||
+    (input.authorizeBrowserProject &&
+      (!input.conversationId ||
+        !input.projectId ||
+        !(await input.authorizeBrowserProject('browser_open'))))
+  ) {
+    throw new Error('CAPABILITY_RUN_REVOKED');
+  }
   const request = {
     requestId: input.requestId,
     tenantId: input.tenantId,
     actor: { kind: 'user' as const, id: input.actorId },
     ...(input.conversationId && { conversationId: input.conversationId }),
+    ...(input.projectId && { groupId: input.projectId, projectId: input.projectId }),
   };
   const controller = new AbortController();
   const untrackStart = trackBrowserUiRunStart(input);
@@ -352,6 +376,7 @@ async function createBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
       runId: decision.runId,
       source: 'browser_ui',
       conversationId: input.conversationId,
+      authorizeBrowserProject: input.authorizeBrowserProject,
       signal: controller.signal,
       deadlineAt: decision.leaseExpiresAt,
     });
@@ -362,6 +387,10 @@ async function createBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
       tenantId: input.tenantId,
       actorId: input.actorId,
       conversationId: input.conversationId,
+      ...(input.projectId && { projectId: input.projectId }),
+      ...(input.authorizeBrowserProject && {
+        authorizeBrowserProject: input.authorizeBrowserProject,
+      }),
       bound: Boolean(input.initialize || input.bindToConversation),
       leaseExpiresAt: decision.leaseExpiresAt,
       policyRevision: decision.policyRevision,
@@ -399,7 +428,11 @@ async function createBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
             signal.throwIfAborted();
             const allowed = await authorizeOwner(run.actorId, run.tenantId, conversationId);
             signal.throwIfAborted();
-            return allowed;
+            const projectAllowed = run.authorizeBrowserProject
+              ? await run.authorizeBrowserProject('browser_lease_renewal')
+              : true;
+            signal.throwIfAborted();
+            return allowed && projectAllowed;
           },
         });
       });
@@ -435,12 +468,14 @@ export function resolveBrowserUiRun(input: {
   tenantId: string;
   actorId: string;
   conversationId?: string;
+  projectId?: string;
   allowClosing?: boolean;
 }): CapabilityHubMCPRuntime | undefined {
   const run = runs.get(input.runId);
   if (!run) return undefined;
   if (run.tenantId !== input.tenantId || run.actorId !== input.actorId) return undefined;
   if (input.conversationId && run.conversationId !== input.conversationId) return undefined;
+  if (input.projectId && run.projectId !== input.projectId) return undefined;
   if (run.closeStatus === 'ending') return input.allowClosing ? run.runtime : undefined;
   if (Date.parse(run.leaseExpiresAt) <= Date.now()) {
     expireIn(run, 'lease_expired', run.createCleanupSignal);
@@ -449,17 +484,69 @@ export function resolveBrowserUiRun(input: {
   return run.runtime;
 }
 
+/** Scope is resolved only from a run already owned by the authenticated actor. */
+export function getBrowserUiRunProjectScopeForActor(input: {
+  runId: string;
+  actorId: string;
+}):
+  | {
+      tenantId: string;
+      conversationId: string;
+      projectId: string;
+      authorizeBrowserProject: (operation: string) => Promise<boolean>;
+    }
+  | undefined {
+  const run = runs.get(input.runId);
+  if (
+    !run ||
+    run.actorId !== input.actorId ||
+    !run.conversationId ||
+    !run.projectId ||
+    !run.authorizeBrowserProject
+  ) {
+    return undefined;
+  }
+  return {
+    tenantId: run.tenantId,
+    conversationId: run.conversationId,
+    projectId: run.projectId,
+    authorizeBrowserProject: run.authorizeBrowserProject,
+  };
+}
+
+/** Find a run tenant for owner cleanup without trusting a caller-supplied tenant. */
+export function getBrowserUiRunOwnerForActor(input: {
+  runId: string;
+  actorId: string;
+}): { tenantId: string; actorId: string } | undefined {
+  pruneClosedReceipts();
+  const run = runs.get(input.runId);
+  if (run?.actorId === input.actorId) return { tenantId: run.tenantId, actorId: run.actorId };
+  const pending = pendingCleanups.get(input.runId);
+  if (pending?.actorId === input.actorId)
+    return { tenantId: pending.tenantId, actorId: pending.actorId };
+  const failed = failedCleanups.get(input.runId);
+  if (failed?.actorId === input.actorId)
+    return { tenantId: failed.tenantId, actorId: failed.actorId };
+  const receipt = closedReceipts.get(input.runId);
+  if (receipt?.actorId === input.actorId)
+    return { tenantId: receipt.tenantId, actorId: receipt.actorId };
+  return undefined;
+}
+
 /** Status derived from the server-owned run, not from a stale Browser panel atom. */
 export function getBoundBrowserUiRunStatus(input: {
   tenantId: string;
   actorId: string;
   conversationId?: string;
+  projectId?: string;
 }): 'idle' | 'connecting' | 'session-open' | 'ending' | 'error' | 'ended' {
   if (input.conversationId) {
     return getBrowserUiConversationStatus({
       tenantId: input.tenantId,
       actorId: input.actorId,
       conversationId: input.conversationId,
+      projectId: input.projectId,
     });
   }
   const runId = findBoundBrowserUiRun(input);
@@ -480,6 +567,7 @@ export function getBrowserUiConversationStatus(input: {
   tenantId: string;
   actorId: string;
   conversationId: string;
+  projectId?: string;
 }): 'idle' | 'connecting' | 'session-open' | 'ending' | 'error' | 'ended' {
   pruneClosedReceipts();
   for (const run of runs.values()) {
@@ -487,7 +575,8 @@ export function getBrowserUiConversationStatus(input: {
       !run.bound ||
       run.tenantId !== input.tenantId ||
       run.actorId !== input.actorId ||
-      run.conversationId !== input.conversationId
+      run.conversationId !== input.conversationId ||
+      (input.projectId !== undefined && run.projectId !== input.projectId)
     )
       continue;
     if (run.closeStatus === 'ending' && !run.runtime.hasClosedBrowserSession()) return 'ending';
@@ -506,18 +595,14 @@ export function getBrowserUiConversationStatus(input: {
     if (run.closeStatus) return run.closeStatus;
     return run.runtime.getActiveViewerSession() ? 'session-open' : 'connecting';
   }
-  const matchesConversation = (scope: {
-    tenantId: string;
-    actorId: string;
-    conversationId?: string;
-  }) =>
-    scope.tenantId === input.tenantId &&
-    scope.actorId === input.actorId &&
-    scope.conversationId === input.conversationId;
-  if ([...startingScopes.values()].some(matchesConversation)) return 'connecting';
-  if ([...failedCleanups.values()].some(matchesConversation)) return 'error';
-  if ([...closedReceipts.values()].some(matchesConversation)) return 'ended';
-  if ([...pendingCleanups.values()].some(matchesConversation)) return 'ending';
+  if ([...startingScopes.values()].some((scope) => matchesConversationScope(scope, input)))
+    return 'connecting';
+  if ([...failedCleanups.values()].some((scope) => matchesConversationScope(scope, input)))
+    return 'error';
+  if ([...closedReceipts.values()].some((scope) => matchesConversationScope(scope, input)))
+    return 'ended';
+  if ([...pendingCleanups.values()].some((scope) => matchesConversationScope(scope, input)))
+    return 'ending';
   return 'idle';
 }
 
@@ -565,6 +650,7 @@ export function bindBrowserUiRunConversation(input: {
   tenantId: string;
   actorId: string;
   conversationId: string;
+  projectId?: string;
   signal: AbortSignal;
 }): Promise<boolean> {
   const run = runs.get(input.runId);
@@ -572,6 +658,8 @@ export function bindBrowserUiRunConversation(input: {
     !run ||
     run.tenantId !== input.tenantId ||
     run.actorId !== input.actorId ||
+    (run.projectId != null && run.projectId !== input.projectId) ||
+    (input.projectId != null && run.projectId !== input.projectId) ||
     run.controller.signal.aborted ||
     run.runtime.hasClosedBrowserSession() ||
     !run.runtime.getActiveViewerSession() ||

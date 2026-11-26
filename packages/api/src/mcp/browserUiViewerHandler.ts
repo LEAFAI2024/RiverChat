@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
+import type { BrowserRole, BrowserRoleReader } from '../browser/role';
 import type { ServerRequest } from '~/types';
 import {
   activateBrowserUiRenewal,
@@ -9,10 +10,12 @@ import {
   clearBrowserUiRunCloseError,
   retireBrowserUiRunFromViewer,
   renewBrowserUiRun,
+  getBrowserUiRunProjectScopeForActor,
   resolveBrowserUiRun,
 } from './browserUiRunRegistry';
 import { createBrowserUiViewerService } from './browserUiViewerService';
 import { BrowserViewerExchangeError } from './browserUiViewerExchange';
+import { readBrowserRole } from '../browser/role';
 
 const requestSchema = z
   .object({
@@ -20,14 +23,26 @@ const requestSchema = z
   })
   .strict();
 
-export function createBrowserUiViewerHandler(dependencies: {
-  getRoleByName: (roleName: string) => Promise<IRole | null>;
-  reauthorizeOwner?: (
-    userId: string,
-    tenantId: string,
-    conversationId?: string,
-  ) => Promise<boolean>;
-}) {
+export function createBrowserUiViewerHandler(
+  dependencies: BrowserRoleReader & {
+    getRoleByName: (roleName: string) => Promise<IRole | null>;
+    authorizeProject?: (
+      req: ServerRequest,
+      res: Response,
+      conversationId: string,
+    ) => Promise<{
+      tenantId: string;
+      riverUserId: string;
+      groupId: string;
+      authorizeBrowserProject: (operation: string) => Promise<boolean>;
+    } | null>;
+    reauthorizeOwner?: (
+      userId: string,
+      tenantId: string,
+      conversationId?: string,
+    ) => Promise<boolean>;
+  },
+) {
   return async (req: ServerRequest, res: Response): Promise<void> => {
     const local = req.config?.config.capabilityHub?.localPoc;
     if (
@@ -35,14 +50,14 @@ export function createBrowserUiViewerHandler(dependencies: {
       !local.viewerUrl ||
       !local.cleanupTimeoutMs ||
       !req.user?.id ||
-      !req.user.tenantId
+      (!req.user.tenantId && req.user.provider !== 'leaf')
     ) {
       res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
       return;
     }
-    let role: IRole | null;
+    let role: BrowserRole | null;
     try {
-      role = req.user.role ? await dependencies.getRoleByName(req.user.role) : null;
+      role = await readBrowserRole(dependencies, req);
     } catch {
       res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
       return;
@@ -62,10 +77,58 @@ export function createBrowserUiViewerHandler(dependencies: {
       res.status(400).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
       return;
     }
+    let projectScope =
+      req.user.provider === 'leaf'
+        ? getBrowserUiRunProjectScopeForActor({
+            runId: parsed.data.browserRunId,
+            actorId: req.user.id,
+          })
+        : undefined;
+    if (req.user.provider === 'leaf') {
+      if (!projectScope || !dependencies.authorizeProject) {
+        res.status(403).json({ code: 'BROWSER_VIEWER_FORBIDDEN' });
+        return;
+      }
+      let currentProjectScope: Awaited<ReturnType<NonNullable<typeof dependencies.authorizeProject>>>;
+      try {
+        currentProjectScope = await dependencies.authorizeProject(
+          req,
+          res,
+          projectScope.conversationId,
+        );
+      } catch {
+        res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
+        return;
+      }
+      if (res.headersSent) return;
+      if (
+        !currentProjectScope ||
+        currentProjectScope.tenantId !== projectScope.tenantId ||
+        currentProjectScope.groupId !== projectScope.projectId ||
+        (req.user.tenantId !== undefined && currentProjectScope.tenantId !== req.user.tenantId)
+      ) {
+        res.status(403).json({ code: 'BROWSER_VIEWER_FORBIDDEN' });
+        return;
+      }
+      projectScope = { ...projectScope, authorizeBrowserProject: currentProjectScope.authorizeBrowserProject };
+      if (!(await projectScope.authorizeBrowserProject('browser_viewer'))) {
+        res.status(403).json({ code: 'BROWSER_VIEWER_FORBIDDEN' });
+        return;
+      }
+    }
+    const tenantId = projectScope?.tenantId ?? req.user.tenantId;
+    if (!tenantId) {
+      res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
+      return;
+    }
     const scope = {
       runId: parsed.data.browserRunId,
-      tenantId: req.user.tenantId,
+      tenantId,
       actorId: req.user.id,
+      ...(projectScope && {
+        conversationId: projectScope.conversationId,
+        projectId: projectScope.projectId,
+      }),
     };
     const runtime = resolveBrowserUiRun(scope);
     if (!runtime) {
@@ -90,17 +153,25 @@ export function createBrowserUiViewerHandler(dependencies: {
     res.once('close', onClose);
     try {
       const actorId = req.user.id;
-      const tenantId = req.user.tenantId;
       const reauthorize = async (signal: AbortSignal, conversationId?: string) => {
         signal.throwIfAborted();
-        const currentRole = req.user?.role ? await dependencies.getRoleByName(req.user.role) : null;
+        const currentRole = await readBrowserRole(dependencies, req);
         const roleStillAllowsBrowser =
           currentRole?.permissions?.[PermissionTypes.BROWSER]?.[Permissions.USE] === true;
         const permitted = dependencies.reauthorizeOwner
-          ? await dependencies.reauthorizeOwner(actorId, tenantId, conversationId)
+          ? await dependencies.reauthorizeOwner(
+              actorId,
+              tenantId,
+              conversationId ?? projectScope?.conversationId,
+            )
           : false;
         signal.throwIfAborted();
-        return roleStillAllowsBrowser && permitted;
+        if (req.user?.provider !== 'leaf') return roleStillAllowsBrowser && permitted;
+        const projectStillAllowsBrowser =
+          !!projectScope &&
+          (await projectScope.authorizeBrowserProject('browser_lease_renewal'));
+        signal.throwIfAborted();
+        return roleStillAllowsBrowser && permitted && projectStillAllowsBrowser;
       };
       const renewalOptions = {
         ...scope,
@@ -120,9 +191,16 @@ export function createBrowserUiViewerHandler(dependencies: {
         allowedAddresses: req.config?.mcpSettings?.allowedAddresses,
         cleanupSignal: () => AbortSignal.timeout(cleanupTimeoutMs),
       });
+      if (
+        projectScope &&
+        !(await projectScope.authorizeBrowserProject('browser_viewer_exchange'))
+      ) {
+        res.status(403).json({ code: 'BROWSER_VIEWER_FORBIDDEN' });
+        return;
+      }
       const result = await exchange({
         ...parsed.data,
-        user: { id: req.user.id, tenantId: req.user.tenantId },
+        user: { id: req.user.id, tenantId },
         signal: controller.signal,
       });
       clearBrowserUiRunCloseError(scope);

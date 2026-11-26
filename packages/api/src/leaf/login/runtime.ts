@@ -562,6 +562,16 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     isNew: boolean,
     protocol: number,
   ) => Promise<boolean>;
+  authorizeBrowserProject: (
+    req: Request,
+    res: Response,
+    conversationId: string,
+  ) => Promise<{
+    tenantId: string;
+    riverUserId: string;
+    groupId: string;
+    authorizeBrowserProject: (operation: string) => Promise<boolean>;
+  } | null>;
   releaseNewConversation: (req: Request, conversationId: string) => Promise<void>;
   addConversationWorkContext: (
     req: Request,
@@ -663,6 +673,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       },
       captureConversation: async (req, res, _id, _isNew, protocol) =>
         allowLeafGeneration(req, res, protocol, options.env),
+      authorizeBrowserProject: async () => null,
       releaseNewConversation: async () => {},
       addConversationWorkContext: async () => true,
       admitPrivateEmailFirstTurn: async () => null,
@@ -1431,6 +1442,23 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }
   })();
   void ready.catch(() => reportBootstrapFailure('LEAF_INTEGRATION_UNAVAILABLE'));
+  const isBrowserProjectEnabled = async (
+    scopeTenantId: string,
+    riverUserId: string,
+    leafUserId: string,
+    groupId: string,
+  ): Promise<boolean> => {
+    await ready;
+    if (scopeTenantId !== required('LEAF_TENANT_ID')) return false;
+    if (!(await projectServices.isBrowserEnabled(scopeTenantId, groupId))) return false;
+    return foundation.verifyDirectoryProjectAccess({
+      tenantId: scopeTenantId,
+      riverUserId,
+      leafUserId,
+      groupId,
+      requireIdentity: true,
+    });
+  };
   const socialContext = async (request: Request) => {
     await ready;
     if (!options.isLeafUser(request)) throw new FoundationError('SESSION_INVALID');
@@ -2158,6 +2186,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     isNew: boolean,
     protocol: number,
   ): Promise<boolean> => {
+    res.locals.leafBrowserScope = undefined;
+    res.locals.authorizeLeafBrowser = undefined;
     if (!allowLeafGeneration(req, res, protocol, options.env)) return false;
     if (!options.isLeafUser(req)) return true;
     const authorizeFeature = createLeafFeatureAuthorizer(req, featureDependencies);
@@ -2252,6 +2282,24 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         isNew,
         req.body?.leafRoom,
       );
+      const browserScope = Object.freeze({
+        tenantId: owner.tenantId,
+        riverUserId: owner.riverUserId,
+        leafUserId: owner.leafUserId,
+        conversationId,
+        type: res.locals.leafScope.type,
+        groupIds: [...res.locals.leafScope.groupIds],
+      });
+      res.locals.leafBrowserScope = browserScope;
+      res.locals.authorizeLeafBrowser = async () => {
+        if (browserScope.type !== 'single' || browserScope.groupIds.length !== 1) return false;
+        return isBrowserProjectEnabled(
+          browserScope.tenantId,
+          browserScope.riverUserId,
+          browserScope.leafUserId,
+          browserScope.groupIds[0],
+        );
+      };
       scopeStage = 'master-binding';
       const masterBinding = await conversations.resolveMasterContext(owner, conversationId, {
         type: res.locals.leafScope.type,
@@ -2323,6 +2371,53 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       });
       return false;
     }
+  };
+  const authorizeBrowserProject = async (
+    req: Request,
+    res: Response,
+    conversationId: string,
+  ): Promise<{
+    tenantId: string;
+    riverUserId: string;
+    groupId: string;
+    authorizeBrowserProject: (operation: string) => Promise<boolean>;
+  } | null> => {
+    if (!options.isLeafUser(req) || !conversationId) return null;
+    const protocol = req.get('X-LibreChat-Generation-Protocol') === '2' ? 2 : 1;
+    if (!(await captureConversation(req, res, conversationId, false, protocol))) return null;
+    const scope = res.locals.leafBrowserScope as
+      | {
+          tenantId?: unknown;
+          riverUserId?: unknown;
+          leafUserId?: unknown;
+          conversationId?: unknown;
+          type?: unknown;
+          groupIds?: unknown;
+        }
+      | undefined;
+    const authorize = res.locals.authorizeLeafBrowser as (() => Promise<boolean>) | undefined;
+    if (
+      typeof scope?.tenantId !== 'string' ||
+      scope.tenantId !== required('LEAF_TENANT_ID') ||
+      typeof scope.riverUserId !== 'string' ||
+      scope.riverUserId !== options.getNativeUserId(req) ||
+      typeof scope.leafUserId !== 'string' ||
+      scope.conversationId !== conversationId ||
+      scope.type !== 'single' ||
+      !Array.isArray(scope.groupIds) ||
+      scope.groupIds.length !== 1 ||
+      typeof scope.groupIds[0] !== 'string' ||
+      !authorize ||
+      !(await authorize())
+    ) {
+      return null;
+    }
+    return {
+      tenantId: scope.tenantId,
+      riverUserId: scope.riverUserId,
+      groupId: scope.groupIds[0],
+      authorizeBrowserProject: async () => authorize(),
+    };
   };
   const addConversationWorkContext = async (
     req: Request,
@@ -4085,6 +4180,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       return captureConversation(req, res, conversationId, false, protocol);
     },
     captureConversation,
+    authorizeBrowserProject,
     releaseNewConversation: async (req, conversationId) => {
       await ready;
       const sessionId = getLeafRequestSessionId(req);

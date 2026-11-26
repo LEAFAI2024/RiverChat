@@ -15,22 +15,25 @@ const { getLogStores } = require('~/cache');
 const { resolveConfigServers } = require('./MCP');
 
 /** Open a user-owned Browser run through the configured Hub source. */
-async function executeBrowserUiOperation(req, runId, signal, { url, close = false }) {
+async function executeBrowserUiOperation(req, runId, signal, { url, close = false }, trustedTenantId) {
   const composition = req.app.locals.capabilityHubMCPComposition;
   const user = req.user;
+  const tenantId = trustedTenantId ?? user.tenantId;
+  if (!tenantId) throw new Error('BROWSER_RUN_UNAVAILABLE');
+  const browserUser = { ...user, tenantId };
   const runtime = resolveBrowserUiRun({
     runId,
-    tenantId: user.tenantId,
+    tenantId,
     actorId: user.id,
     allowClosing: close,
   });
-  const names = composition?.listBrowserServers?.(user.tenantId) ?? [];
+  const names = composition?.listBrowserServers?.(tenantId) ?? [];
   if (!runtime || names.length !== 1 || !composition.browserSchedulerOptions) {
     throw new Error('BROWSER_RUN_UNAVAILABLE');
   }
   const serverName = names[0];
   const manifest = composition.resolveBrowserManifest?.({
-    tenantId: user.tenantId,
+    tenantId,
     serverName,
   })?.manifest;
   const configServers = await resolveConfigServers(req);
@@ -70,11 +73,11 @@ async function executeBrowserUiOperation(req, runId, signal, { url, close = fals
         serverName,
         serverConfig,
         binding: selected.binding,
-        user,
+        user: browserUser,
         options: composition.browserSchedulerOptions,
         cleanupSignal: composition.createCleanupSignal,
         failJob: async () => {
-          closeBrowserUiRun({ runId, tenantId: user.tenantId, actorId: user.id });
+          closeBrowserUiRun({ runId, tenantId, actorId: user.id });
         },
         reportFailure: () => logger.error('[Browser] Run cleanup failed'),
         closeForSuspend: async () => {
@@ -112,7 +115,7 @@ async function executeBrowserUiOperation(req, runId, signal, { url, close = fals
           let raw;
           if (name === 'browser_open') openingDispatched = true;
           await manager.callTool({
-            user,
+            user: browserUser,
             serverName,
             serverConfig,
             toolName: name,
@@ -159,10 +162,10 @@ async function executeBrowserUiOperation(req, runId, signal, { url, close = fals
   if (navigated?.isError) throw new Error('BROWSER_RUN_UNAVAILABLE');
 }
 
-const openBrowserUiRun = (req, runId, url, signal) =>
-  executeBrowserUiOperation(req, runId, signal, { url });
+const openBrowserUiRun = (req, runId, url, signal, tenantId) =>
+  executeBrowserUiOperation(req, runId, signal, { url }, tenantId);
 
-const stopBrowserUiRun = (req, runId, signal) =>
-  executeBrowserUiOperation(req, runId, signal, { close: true });
+const stopBrowserUiRun = (req, runId, signal, tenantId) =>
+  executeBrowserUiOperation(req, runId, signal, { close: true }, tenantId);
 
 module.exports = { openBrowserUiRun, stopBrowserUiRun };

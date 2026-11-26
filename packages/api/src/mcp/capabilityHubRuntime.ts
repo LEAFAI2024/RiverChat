@@ -212,6 +212,7 @@ export type CapabilityHubMCPRuntimeOptions = {
   context: CapabilityExecutionContext;
   control: CapabilityExecutionControl;
   resolveSourceRevision: CapabilityHubSourceRevisionResolver;
+  authorizeBrowserProject?: (operation: string) => Promise<boolean>;
 };
 
 export type CreateCapabilityHubMCPRuntimeInput = {
@@ -227,6 +228,7 @@ export type CreateCapabilityHubMCPRuntimeInput = {
   agentId?: string;
   signal?: AbortSignal;
   deadlineAt?: string;
+  authorizeBrowserProject?: (operation: string) => Promise<boolean>;
 };
 
 export type CapabilityHubRequestLocals = {
@@ -367,6 +369,7 @@ export function getOrCreateCapabilityHubMCPRuntime(input: {
   conversationId?: string;
   agentId?: string;
   signal?: AbortSignal;
+  authorizeBrowserProject?: (operation: string) => Promise<boolean>;
   onCleanupError?: (code: CapabilityErrorCode) => void;
 }): CapabilityHubMCPRuntime | undefined {
   const locals = input.locals;
@@ -434,6 +437,7 @@ export function getOrCreateCapabilityHubMCPRuntime(input: {
     conversationId: input.conversationId,
     agentId: input.agentId,
     signal: input.signal,
+    authorizeBrowserProject: input.authorizeBrowserProject,
   });
   if (!runtime) {
     return undefined;
@@ -579,6 +583,7 @@ export class CapabilityHubMCPRuntime {
   private readonly context: CapabilityExecutionContext;
   private readonly control: CapabilityExecutionControl;
   private readonly resolveSourceRevision: CapabilityHubSourceRevisionResolver;
+  private readonly authorizeBrowserProject?: (operation: string) => Promise<boolean>;
   private availableBindings: CapabilityBinding[] | undefined;
   private readonly sessions = new Map<string, string>();
   private sessionOpenedObserver?: () => void;
@@ -655,6 +660,7 @@ export class CapabilityHubMCPRuntime {
     this.context = options.context;
     this.control = options.control;
     this.resolveSourceRevision = options.resolveSourceRevision;
+    this.authorizeBrowserProject = options.authorizeBrowserProject;
   }
 
   /** Run identity is created by the server and must not come from tool metadata. */
@@ -941,6 +947,14 @@ export class CapabilityHubMCPRuntime {
     try {
       if (runId !== this.context.runId) {
         throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+      }
+      if (
+        CAPABILITY_HUB_BROWSER_OPERATIONS.has(operation) &&
+        operation !== 'browser_close' &&
+        this.authorizeBrowserProject &&
+        !(await this.authorizeBrowserProject(operation))
+      ) {
+        throw new CapabilityHubError('CAPABILITY_RUN_REVOKED');
       }
       sourceIdentity = this.sourceIdentity(serverName, config);
       if (operation !== 'browser_open') {
@@ -1916,5 +1930,6 @@ export function createCapabilityHubMCPRuntime(
     context,
     control: { signal, ...(input.deadlineAt != null && { deadlineAt: input.deadlineAt }) },
     resolveSourceRevision: input.resolveSourceRevision,
+    authorizeBrowserProject: input.authorizeBrowserProject,
   });
 }

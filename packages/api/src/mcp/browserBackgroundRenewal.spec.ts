@@ -110,6 +110,17 @@ jest.mock('./browserLifecycleStop', () => ({
       },
     },
   }),
+  createBrowserRunLifecycleStop: () => async () => ({
+    structuredContent: {
+      cleanup: {
+        verified: true,
+        contextClosed: true,
+        profileRemoved: true,
+        processExitVerified: true,
+        remainingPids: [],
+      },
+    },
+  }),
 }));
 
 it.each(['chat-background', undefined])(
