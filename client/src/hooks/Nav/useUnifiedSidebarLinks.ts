@@ -20,7 +20,6 @@ import {
   ClipboardList,
   ContactRound,
   Folder,
-  FolderOpen,
   Globe,
   ListTodo,
   Mail,
@@ -46,6 +45,27 @@ import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext } from '~/hooks';
 import store from '~/store';
+
+function MatterChipIcon(props: LucideProps) {
+  return createElement(
+    'svg',
+    {
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      strokeWidth: 1.8,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      ...props,
+    },
+    createElement('rect', { x: 4, y: 4, width: 16, height: 16, rx: 2 }),
+    createElement('path', {
+      d: 'M8 4V2m4 2V2m4 2V2M8 22v-2m4 2v-2m4 2v-2M4 8H2m2 4H2m2 4H2m20-8h-2m2 4h-2m2 4h-2',
+    }),
+    createElement('path', { d: 'm7.5 16 2.5-7 2.5 7m-4-2h3M16 11v5' }),
+    createElement('circle', { cx: 16, cy: 8.5, r: 0.5, fill: 'currentColor', stroke: 'none' }),
+  );
+}
 
 const defaultInterface = getConfigDefaults().interface;
 const hiddenSidebarIds = new Set(['skills', 'memories', 'bookmarks', 'mcp-builder']);
@@ -384,7 +404,7 @@ export default function useUnifiedSidebarLinks() {
             {
               title: 'com_ui_matter_title',
               label: '',
-              icon: FolderOpen,
+              icon: MatterChipIcon,
               id: 'leaf-matter',
               onClick: () => {
                 setBrowserViewerConversation(null);
@@ -396,10 +416,10 @@ export default function useUnifiedSidebarLinks() {
         : [];
     const baseLinks = [
       conversationLink,
+      ...matterLinks,
       ...featureLinks,
       ...visibleSideNavLinks,
       ...browserLinks,
-      ...matterLinks,
     ];
 
     if (
@@ -423,7 +443,7 @@ export default function useUnifiedSidebarLinks() {
     };
     const nextLinks = [...visibleSideNavLinks, insightsLink];
 
-    return [conversationLink, ...featureLinks, ...nextLinks, ...browserLinks, ...matterLinks];
+    return [conversationLink, ...matterLinks, ...featureLinks, ...nextLinks, ...browserLinks];
   }, [
     hasTasksAccess,
     hasMatterAccess,

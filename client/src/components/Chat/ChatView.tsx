@@ -668,12 +668,10 @@ function ChatView({
       key="matter"
       className="bg-surface-primary border-border-light flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-l"
     >
-      <div className="flex justify-end p-2">
-        <Button variant="outline" onClick={() => setMatterPanelOpen(false)}>
-          {localize('com_ui_close')}
-        </Button>
-      </div>
-      <MatterPage onDetailViewChange={setMatterDetailOpen} />
+      <MatterPage
+        onDetailViewChange={setMatterDetailOpen}
+        onClose={() => setMatterPanelOpen(false)}
+      />
     </section>
   ) : null;
 

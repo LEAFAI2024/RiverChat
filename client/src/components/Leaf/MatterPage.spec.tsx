@@ -470,3 +470,21 @@ it('purges denied data so a remount cannot redisplay it while a new read is pend
   );
   expect(screen.queryByText('Old private item')).not.toBeInTheDocument();
 });
+
+it('places scope controls and close in one wrapping toolbar', async () => {
+  const close = jest.fn();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage onClose={close} />
+    </QueryClientProvider>,
+  );
+  const work = screen.getByRole('button', { name: 'com_ui_matter_current_project' });
+  const personal = screen.getByRole('button', { name: 'com_ui_matter_personal' });
+  const button = screen.getByRole('button', { name: 'com_ui_close' });
+  expect(work.parentElement).toBe(button.parentElement);
+  expect(personal.parentElement).toBe(button.parentElement);
+  expect(button.parentElement).toHaveClass('flex-wrap');
+  fireEvent.click(button);
+  expect(close).toHaveBeenCalledTimes(1);
+});

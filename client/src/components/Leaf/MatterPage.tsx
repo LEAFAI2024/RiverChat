@@ -31,8 +31,10 @@ const captureStatusLabelKeys = {
 
 export default function MatterPage({
   onDetailViewChange,
+  onClose,
 }: {
   onDetailViewChange?: (open: boolean) => void;
+  onClose?: () => void;
 }): ReactElement {
   const [selection, setSelection] = useAtom(matterCaptureTargetAtom);
   const { user } = useAuthContext();
@@ -125,7 +127,10 @@ export default function MatterPage({
   const localize = useLocalize();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex gap-2 px-4 pt-2" aria-label={localize('com_ui_matter_scope')}>
+      <div
+        className="flex flex-wrap items-center gap-2 px-4 pt-2"
+        aria-label={localize('com_ui_matter_scope')}
+      >
         <Button
           type="button"
           variant={mode === 'project' ? undefined : 'outline'}
@@ -142,6 +147,11 @@ export default function MatterPage({
         >
           {localize('com_ui_matter_personal')}
         </Button>
+        {onClose && (
+          <Button type="button" variant="outline" className="ml-auto" onClick={onClose}>
+            {localize('com_ui_close')}
+          </Button>
+        )}
       </div>
       <p className="text-text-secondary px-4 pt-1 text-sm">
         {localize('com_ui_matter_capture_target')}

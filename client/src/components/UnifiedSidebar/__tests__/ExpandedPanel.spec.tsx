@@ -8,7 +8,6 @@ import { render, fireEvent, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { NavLink } from '~/common';
 import { ActivePanelProvider, DEFAULT_PANEL, activePanelAtom } from '~/Providers';
-import { SOCIAL_ROOM_CREATE_EVENT } from '~/components/Social/events';
 
 const mockNewConversation = jest.fn();
 const mockClearMessagesCache = jest.fn();
@@ -153,21 +152,10 @@ function renderPanel({
 }
 
 describe('ExpandedPanel', () => {
-  it('opens the group-chat flow instead of a blank AI chat for a LEAF account', () => {
-    mockProvider = 'leaf';
-    const onCreate = jest.fn();
-    window.addEventListener(SOCIAL_ROOM_CREATE_EVENT, onCreate);
-    try {
-      renderPanel({});
-      const newChat = screen.getByTestId('new-chat-button');
-      expect(newChat).toHaveAttribute('href', '/social/rooms');
-      fireEvent.click(newChat);
-      expect(onCreate).toHaveBeenCalledTimes(1);
-      expect(mockNewConversation).not.toHaveBeenCalled();
-    } finally {
-      window.removeEventListener(SOCIAL_ROOM_CREATE_EVENT, onCreate);
-      mockProvider = 'local';
-    }
+  it('keeps the sidebar toggle while removing the top new-chat icon', () => {
+    renderPanel({});
+    expect(screen.getByTestId('close-sidebar-button')).toBeInTheDocument();
+    expect(screen.queryByTestId('new-chat-button')).not.toBeInTheDocument();
   });
   beforeEach(() => {
     jest.clearAllMocks();
@@ -307,38 +295,10 @@ describe('ExpandedPanel', () => {
       expect(onExpand).toHaveBeenCalledTimes(1);
     });
 
-    it('hovers the sidebar toggle and new chat link in the navigation role', () => {
+    it('keeps the sidebar toggle in the navigation role', () => {
       renderPanel({ expanded: true });
-
       expect(screen.getByTestId('close-sidebar-button')).toHaveClass('hover:bg-surface-nav-hover');
-      expect(screen.getByTestId('new-chat-button')).toHaveClass('hover:bg-surface-nav-hover');
-      expect(screen.getByTestId('new-chat-button')).not.toHaveClass('hover:bg-surface-hover');
-    });
-  });
-
-  describe('NewChatButton panel switch', () => {
-    it('switches to chat history panel on new chat click when setting is enabled', () => {
-      renderPanel({ expanded: true, initialPanel: 'prompts' });
-
-      const newChatLink = screen.getByTestId('new-chat-button');
-      fireEvent.click(newChatLink);
-
-      expect(mockNewConversation).toHaveBeenCalledTimes(1);
-      expect(getDefaultStore().get(activePanelAtom)).toBe(DEFAULT_PANEL);
-    });
-
-    it('does not switch panel on new chat click when setting is disabled', () => {
-      renderPanel({
-        expanded: true,
-        initialPanel: 'prompts',
-        switchToHistory: false,
-      });
-
-      const newChatLink = screen.getByTestId('new-chat-button');
-      fireEvent.click(newChatLink);
-
-      expect(mockNewConversation).toHaveBeenCalledTimes(1);
-      expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
+      expect(screen.queryByTestId('new-chat-button')).not.toBeInTheDocument();
     });
   });
 });

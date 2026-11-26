@@ -111,7 +111,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-it('opens the authorized Matter panel immediately after Browser without leaving chat', async () => {
+it('opens the authorized Matter panel immediately after chat without leaving chat', async () => {
   const permissions = Object.fromEntries(
     featureTypes.map((type) => [type, { USE: true, READ: true }]),
   );
@@ -125,7 +125,7 @@ it('opens the authorized Matter panel immediately after Browser without leaving 
     expect(result.current.find((link) => link.id === 'browser-viewer')).toBeDefined(),
   );
   const ids = result.current.map((link) => link.id);
-  expect(ids.indexOf('leaf-matter')).toBe(ids.indexOf('browser-viewer') + 1);
+  expect(ids.indexOf('leaf-matter')).toBe(ids.indexOf('conversations') + 1);
   result.current.find((link) => link.id === 'leaf-matter')?.onClick?.();
   expect(getDefaultStore().get(matterPanelOpenAtom)).toBe(true);
   expect(mockNavigate).not.toHaveBeenCalled();
