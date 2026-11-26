@@ -1,91 +1,79 @@
-# Native runtime consolidation
+# Runtime entry and protected profile
 
-Status: **the formal Compose path and controlled launcher are documented; current runtime health is not asserted here, and full acceptance remains in progress**.
-Do not start this stack alongside the existing Windows API/WhatsApp writer.
-The root `start-leaf-chat.ps1` delegates to
-`scripts/start-native-runtime.ps1`. The registered `LEAF Local Chat Startup`
-logon task invokes that same root launcher as the current interactive user
-with limited privileges. The task waits up to five
-minutes for Docker Engine before running regular preflight, Compose readiness,
-health checks and rollback; its 45-minute scheduler limit leaves recovery time
-instead of terminating rollback after ten minutes. As checked on 2026-10-18, the
-installed task invokes the current user's PowerShell 7 WindowsApps alias, not a
-Codex runtime cache. The installer prefers the machine PowerShell 7 path, then
-the per-user installation path, then that WindowsApps alias, and refuses to bind
-the task to a transient Codex executable. This avoids dependence on Codex cache
-updates, but does not by itself prove cold-boot recovery. The base Compose file
-sets all five RiverChat services to restart policy `no`; Docker Engine startup
-alone therefore does not start them. The registered logon task is the intended
-automatic entry point and starts them through the guarded launcher. Whether
-Docker Desktop itself starts at sign-in and whether the full cold-start path
-succeeds remain unverified until a real sign-in test. Install or verify
-the logon task with `./start-leaf-chat.ps1 -InstallStartupTask`; remove it with
-`Unregister-ScheduledTask -TaskName 'LEAF Local Chat Startup'`. Start the stack
-on demand with `./start-leaf-chat.ps1`; use `-CheckOnly` to validate without
-starting the persistent runtime or writing application data. The storage
-check may create and remove one isolated, short-lived container with read-only
-data and log mounts.
-Recorded startup checks below show the native API, browser gateway and
-administration panel reached readiness and passed paired-page checks at those
-verification times. They do not establish current runtime health or complete
-browser, messaging, cold-boot or security acceptance.
+`start-leaf-chat.ps1` is the public runtime entry. Manual operations, package
+scripts and the Windows logon task use it. It delegates to
+`scripts/start-native-runtime.ps1`, which loads the protected
+`infrastructure/runtime/private/runtime-profile.json` under the shared release
+lock. There is no separate Matter launcher or legacy profile fallback.
 
-All five formal runtime Compose services declare Docker restart policy `no`.
-Automatic startup is handled by the registered logon task, not by the Docker
-restart policy. The five service definitions do not currently set per-service memory or CPU limits; the running
-containers inspected on 2026-10-15 report `HostConfig.Memory=0` and
-`HostConfig.NanoCpus=0`. Startup records the current Docker memory, CPU count,
-and Windows free memory. It rejects unavailable readings, but does not use the
-unverified legacy thresholds of 8320 MiB, 7 CPUs, and 10368 MiB as an admission
-gate. Those values were not approved allocations and were not container caps.
-The previous
-`RUNTIME_BUDGET projectMemoryMiB=8320 projectCpus=6.25` output was misleading:
-6.25 was not used by the former gate, and neither value was applied to containers.
-Per-service limits remain pending measured peaks and an approved allocation.
-Optional local Compose stacks are not started by the formal launcher. AWS
-deployment restart policy is managed separately.
+The selected profile pins one immutable resolved Compose document, desired
+service images/configuration hashes, observed migration identities, bind inputs,
+external networks, preserved volumes and dependency policy. Resolved configuration
+contains secrets and remains in protected storage; never log or commit it.
 
-## Controlled API image activation
+## Check, start and stop
 
-For an already running five-service runtime, the root launcher supports an
-API-only image switch. The candidate image must already exist locally and use
-an immutable digest. Calculate the current protected release-file hash without
-printing its contents, then invoke the root launcher:
+From the repository root:
 
 ```powershell
-$rootScript = (Resolve-Path '.\start-leaf-chat.ps1').Path
-$repoRoot = Split-Path -Parent $rootScript
-$release = Join-Path $repoRoot 'infrastructure/runtime/private/release.env'
-$sourceHash = (Get-FileHash -LiteralPath $release -Algorithm SHA256).Hash.ToLowerInvariant()
-& $rootScript -ApiImage 'sha256:<replace-with-64-lowercase-hex-digest>' -SourceSha256 $sourceHash
+.\start-leaf-chat.ps1 -CheckOnly
+.\start-leaf-chat.ps1
+.\start-leaf-chat.ps1 -Stop -StopServices api
 ```
 
-The launcher holds the shared runtime operation lock while it validates the
-image, creates and verifies a read-only hash-named backup, updates only
-`RIVERCHAT_IMAGE`, and activates the change. Compose targets only `api` with
-dependencies disabled; the preflight requires the existing runtime inventory,
-and the existing nginx gateway is kept in place. Its Docker DNS resolver caches
-the API address for at most five seconds, so the launcher waits six seconds after
-the API replacement before checking the API/Web pair. Only the API container
-may change identity; web, Admin and database
-identities and start times must remain unchanged. Voice Engine is outside this operation.
+CheckOnly performs read-only profile, image, volume, mount, external-network and
+port-ownership verification. It never initializes storage or starts services.
+A healthy warm runtime is verified without recreation. Cold and partial startup
+use the same profile. Cooperative stop preserves exact identity, volume isolation,
+verified signal-chain and durable session checks. No broad teardown is used.
 
-If the pin update succeeds but a preflight fails before Compose, the launcher
-restores the exact prior release-file backup using a source-hash compare before
-any service change. This API-only path targets only `api` with `--no-deps`, so it
-does not recreate the web gateway or start dependencies. A
-post-start failure triggers rollback only when the exact ownership and scope
-snapshot can be verified. If ownership or scope proof is unavailable or
-mismatched, the launcher fails closed, preserves evidence, and may leave the
-candidate API pin/container in place; controlled manual recovery is then
-required. Do not describe that case as an automatic rollback. The launcher
-verifies runtime ownership, the API/Web pair and Admin health; this is not
-browser Task acceptance or a voice-call test.
+External feature readiness is reported separately: unavailable Voice, Email,
+FileX or Matter does not prevent ordinary text chat. The profile explicitly retains
+the existing seven-service OpenIM normal-start plan and its two endpoint health
+checks. API-only operations never start dependencies.
 
-Use the regular root launcher for cold start or new installation. For an
-API-only image switch, preserve the verified old image locally for rollback and
-schedule the operation after Voice lifecycle work, never in parallel with a
-Voice image or lifecycle change.
+The Windows task invokes this same root with `-FromStartupTask`.
+`-InstallStartupTask` is explicit; installing source/profile does not silently
+enable a disabled task. Docker restart policy, task state, simulated cold startup
+and a real sign-in test are separate evidence.
+
+## API image update and interrupted activation
+
+Build the exact source first and retain the verified image ID and build receipt.
+`SourceSha256` now means the selected **profile hash**, not release.env.
+
+```powershell
+$profile = Join-Path (Get-Location) 'infrastructure/runtime/private/runtime-profile.json'
+$hash = (Get-FileHash -LiteralPath $profile -Algorithm SHA256).Hash.ToLowerInvariant()
+.\start-leaf-chat.ps1 -ApiImage 'sha256:<64 lowercase hex characters>' -SourceSha256 $hash
+```
+
+The operation proves that only API configuration changes, writes an immutable
+Compose candidate and atomically publishes pending intent in the same profile.
+It uses `--no-deps api`, retaining the four other core service identities and
+start times. There is no automatic version rollback.
+
+Pending intent survives process interruption. Ordinary startup refuses it;
+CheckOnly reports `RUNTIME_ACTIVATION_PENDING_NOT_STARTED`, not runtime readiness.
+Resume by explicitly supplying the same target image and current profile hash.
+An already running target is checked and settled without another recreation;
+otherwise the API-only transition resumes. Unrelated service drift rejects resume.
+The same explicit operation reconciles historical API labels without a fake image
+change or a second public entry.
+
+## Profile migration
+
+Follow [the migration procedure](../../docs/runtime-profile-migration.md). Each
+service is rendered from its own historical ordered input list. All five baseline
+hashes and complete rendered service/resource definitions must match before a
+compact profile is published. Historical paths are retained only as exact observed
+container identity evidence; the new startup path never renders them. Rebuilding
+one service does not force-recreate the other four.
+
+Source Compose templates and release.env are preparation/migration inputs, not
+startup authority. Retire obsolete executable paths after all consumers migrate,
+with a reference inventory and preservation evidence. Keep historical receipts as
+evidence rather than active runtime dependencies.
 
 ## Target contract
 
@@ -279,99 +267,19 @@ Administration callbacks use the explicit administration origin (local 3050),
 not the chat origin (local 33090). The gateway permits the native default
 512 MiB file size; the API's configured file policy still enforces its own limits.
 
-## Required cutover sequence
+## Runtime installation and acceptance
 
-1. Inventory both application databases and identify all required users,
-   roles, conversations, Notebook/To-Do records, files and explicit settings.
-   Resolve conflicts explicitly; no permanent dual-read account lookup.
-2. Back up the retained Mongo and LEAF PostgreSQL data, WhatsApp SQLite/session
-   stores, media, uploads and private keys. Verify restoration into isolated
-   storage before taking the sole writer offline.
-3. Finish the WhatsApp platform/path migration. Preserve account/owner IDs;
-   update `connections.store_path`, `accounts.source_account_ref`,
-   `accounts.canonical_source_ref`, message media paths and upload references
-   in a checked transaction where applicable. Preserve the real files and
-   verify SQLite integrity. Never disable source/ownership verification.
-   The existing personal binding uses a user-profile store outside the repo;
-   migrating only the acceptance `wa` directory is insufficient.
-4. Verify Linux wacli v0.20.0, architecture, executable digest, store locking,
-   receiver/send behavior and media handling. Windows `.exe` is not a Linux
-   deployment artifact. Never allow Windows and Linux writers simultaneously.
-5. Validate the paired release and intended role grants. Fresh-install USER
-   feature defaults remain false. The user-authorized existing USER migration
-   preserves supported operations for wholly absent blocks only; preserve
-   explicit denials and verify scoped cache refresh. See the admin-panel policy.
-6. Stop only the proven owned API/frontend/WhatsApp receivers and retained
-   database containers. Do not stop other projects or delete their volumes.
-   Reattach the existing data volumes to Compose; never create empty replacement
-   volumes. Do not attach an active database volume to two writers.
-7. Validate and start the sole stack:
+Install reviewed runtime files at the formal root without overwriting unrelated
+work. Publish the verified compact profile under the shared release lock and run
+the real root CheckOnly. Record source/profile/Compose hashes and actual service
+identities. This does not recreate services or enable a task.
 
-   ```powershell
-   ./start-leaf-chat.ps1 -CheckOnly
-   ./start-leaf-chat.ps1
-   ```
+Use explicit API-only activation or same-image reconciliation for the API scope.
+Health, visible feature acceptance and real scheduled cold startup are distinct
+results. The notes below describe historical checks and do not assert the current
+profile or running deployment.
 
-8. Test visible login/reload, both chat histories after refresh, Task/Subtask/
-   Work Order navigation, Notebook save without duplicate approval, To-Do,
-   Contacts, administration access/revocation and WhatsApp continuity. Verify
-   denial returns 403 rather than a login loop. Then stop/start and repeat.
-   Health checks alone do not satisfy acceptance.
-9. The root caller replacement is implemented. After acceptance, verify all
-   remaining default deployment callers use this contract and physically remove
-   executable acceptance launchers and resolver chains. Archive sanitized
-   evidence, not live code or credentials.
-   Search scheduled tasks, package scripts and documentation for old callers.
-   Commit the reviewed integrated source without runtime data or secrets.
-
-For an AWS deployment, replace loopback publishing with the approved TLS/load
-balancer ingress, set the exact public origin and secure cookies, and provision
-verified deployment storage. Local Compose parsing is not AWS acceptance.
-
-The helper's `-CheckOnly` waits for Docker Engine readiness, then performs the
-same read-only configuration, image, external-volume and port-ownership checks
-used before a real start. Voice wiring is reported as an optional capability;
-neither Engine nor proxy identity/health is a precondition. CheckOnly never starts
-the proxy or RiverChat stack. It is not a cold-start simulation: it does not create
-the rollback plan, initialize storage for writes, run Compose startup, or verify
-post-start health and rollback.
-
-If voice is unavailable, keep the Voice Engine under its own service owner's
-maintenance process. RiverChat can still be started and used for text chat; do not
-start or restart Engine containers as a way to recover RiverChat. After RiverChat
-reports `RUNTIME_READY`, test voice separately from the voice settings page or an
-actual browser call. A failed voice check is a voice-only failure, not a reason to
-stop text service.
-
-For storage, it checks inside the running API when available; after a cold
-stop it uses a short-lived nonroot, network-disabled container from the pinned
-API image to inspect the same mounted directories through read-only mounts without
-applying ownership changes. Cold read-only verification checks path, owner and
-mode metadata and safe log-tree structure; it explicitly does not claim effective
-write access. Normal startup verifies effective nonroot write access through the
-read-write mounts after initializing only the approved directory roots. The
-isolated check container is removed before the command returns. Progress is
-reported as `RUNTIME_PROGRESS; phase=...`; image and volume inspections also report
-`item=current/total`. Start failures log the failed phase, an allowlisted cause,
-and whether rollback succeeded, could not be proven, or failed; raw command output
-and environment values are never logged.
-It refuses foreign or duplicate database-volume mounts. Normal startup
-uses `up --no-build --pull never --wait`, then checks the frontend/API pair and
-administration `/health` before reporting ready. Logs use the configured formal
-log directory. `-Stop` verifies the exact owned containers and their cooperative
-shutdown proof, sends SIGTERM to the selected services in dependency order,
-confirms they exit, and preserves volumes. It refuses unverified targets.
-For an API-only maintenance stop, use
-`./start-leaf-chat.ps1 -Stop -StopServices api`; the web and Admin containers stay
-up, but chat and Admin requests that need the API will be unavailable until the
-formal startup command succeeds again.
-The scheduled task uses the same guarded launcher as a manual start; it does not
-invoke Compose directly or elevate privileges. `-FromStartupTask` only extends
-the bounded Docker Engine readiness wait to five minutes to account for Docker
-Desktop startup after sign-in. Do not invoke Compose directly to bypass these
-checks.
-
-## Current verification and remaining work
+## Historical verification and remaining work
 
 Run the portable runtime contract suite with `npm run test:runtime:contracts`.
 It runs the unified launcher, Compose, frontend/API pairing, and preflight
