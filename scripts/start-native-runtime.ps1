@@ -592,9 +592,8 @@ function Assert-RuntimeApiOnlyBaseline([object[]]$Records) {
 function New-RuntimeStartupPlan {
   param($Release)
   Set-RuntimePhase 'startup-preflight'
-  $releasePath = Join-Path $runtimeRoot 'private/release.env'
-  Assert-RuntimeReleaseProtection $releasePath
-  $currentHash = Get-RuntimeFileHash $releasePath
+  Assert-RuntimeReleaseProtection $profilePath
+  $currentHash = Get-RuntimeFileHash $profilePath
   $inventory = @(Get-RuntimeProjectContainers)
   foreach ($record in $inventory) {
     if ($record.Project -cne 'riverchat' -and @($record.Mounts | Where-Object { $_.Type -ceq 'volume' -and $_.Name -cin $Release.volumes }).Count) {
