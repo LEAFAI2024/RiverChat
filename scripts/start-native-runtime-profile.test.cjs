@@ -21,7 +21,7 @@ $private=Join-Path $fixture 'private';[void][IO.Directory]::CreateDirectory($pri
 $profilePath=Join-Path $private 'runtime-profile.json';$composeFile=Join-Path $private 'old.json'
 $names=@('api','web','admin-panel','mongodb','leaf-postgres');$services=@{};$render=@{name='riverchat';services=@{}};$script:records=@();$i=0
 foreach($n in $names){$i++;$id=([string]$i)*64;$image='sha256:'+([string]$i)*64;$hash=([string]$i)*64;$oldPath='D:/retired-'+$n+'.yaml'
-$services[$n]=@{image=$image;configHash=$hash;migration=@{containerId=$id;configHash=$hash;imageRef=$image;configFiles=@($oldPath)}}
+$services[$n]=@{image=$image;imageId=$image;configHash=$hash;migration=@{containerId=$id;configHash=$hash;imageRef=$image;configFiles=@($oldPath)}}
 $render.services[$n]=@{image=$image}
 $script:records+=,[pscustomobject]@{Id=$id;Image=$image;ImageRef=$image;ConfigHash=$hash;ConfigFiles=$oldPath;Service=$n;Project='riverchat';Created='created';StartedAt='started';Running=$true;Status='running'}
 }
@@ -226,6 +226,7 @@ function Assert-RenderedRuntimePorts {param($Configuration)}
 function Assert-RuntimePorts {param($PreservedVolumes,[switch]$RequirePublishedPorts)}
 function Invoke-BoundedCommand {param($Executable,$Arguments,$TimeoutSeconds)
  if($Arguments[0] -ceq 'network'){$script:networkChecks++;if($script:missingNetwork){return 'different-network'};return $Arguments[-1]}
+ if($Arguments[0] -ceq 'image'){return $Arguments[-1]}
  return $Arguments[-1]
 }
 $result=Test-RuntimePrerequisites

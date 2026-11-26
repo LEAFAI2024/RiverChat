@@ -213,6 +213,7 @@ function Assert-RuntimePorts {
     $serviceLabel = Get-ComposeLabel $labels 'com.docker.compose.service'
     $ownershipRecord = [pscustomobject]@{
       Id = [string]$record.Id
+      Image = [string]$record.Image
       ConfigFiles = $configFilesLabel
       ConfigHash = Get-ComposeLabel $labels 'com.docker.compose.config-hash'
       ImageRef = [string]$record.Config.Image
@@ -436,10 +437,12 @@ function Test-RuntimeServiceComposeFileSet {
     if($null -eq $data -or -not $data.services.Contains($Service)){continue}
     $expected=$data.services[$Service]
     if((Test-ComposeLabelPaths $Actual @($data.composeFile)) -and
-      [string]$Record.ConfigHash -ceq $expected.configHash -and [string]$Record.ImageRef -ceq $expected.image){return $true}
+      [string]$Record.ConfigHash -ceq $expected.configHash -and [string]$Record.ImageRef -ceq $expected.image -and [string]$Record.Image -ceq $expected.imageId){return $true}
     if($expected.Contains('migration')){
       $m=$expected.migration
-      if([string]$Record.Id -ceq $m.containerId -and [string]$Record.ConfigHash -ceq $m.configHash -and
+      $migrationImageId=$expected.imageId
+      if($Service -ceq 'api' -and $data.Contains('transition')){$migrationImageId=@($data.transition.priorServices|Where-Object name -CEQ 'api')[0].imageId}
+      if([string]$Record.Image -ceq $migrationImageId -and [string]$Record.Id -ceq $m.containerId -and [string]$Record.ConfigHash -ceq $m.configHash -and
         [string]$Record.ImageRef -ceq $m.imageRef -and (Test-ComposeLabelPaths $Actual @($m.configFiles))){return $true}
     }
   }
@@ -979,7 +982,8 @@ function Test-RuntimePrerequisites {
     $hashes=@([regex]::Matches((Invoke-Compose @('config','--hash',$name)), ('(?m)^'+[regex]::Escape($name)+'\s+(?<hash>[a-f0-9]{64})\s*$'))|ForEach-Object {$_.Groups['hash'].Value})
     if($hashes.Count -ne 1 -or $hashes[0] -cne $expected.configHash){throw 'RUNTIME_PROFILE_SERVICE_HASH_MISMATCH'}
     if([string]$rendered.services.$name.image -cne $expected.image){throw 'RUNTIME_PROFILE_SERVICE_IMAGE_MISMATCH'}
-    [void](Invoke-BoundedCommand 'docker.exe' @('image','inspect','--format','{{.Id}}',$expected.image))
+    $imageId=(Invoke-BoundedCommand 'docker.exe' @('image','inspect','--format','{{.Id}}',$expected.image)).Trim()
+    if($imageId -cne $expected.imageId){throw 'RUNTIME_PROFILE_IMAGE_ID_MISMATCH'}
   }
   foreach($volume in $data.volumes){[void](Invoke-BoundedCommand 'docker.exe' @('volume','inspect','--format','{{.Name}}',$volume))}
   Test-RuntimeProfileDependencies
@@ -1745,7 +1749,8 @@ function Update-RuntimeStartupApiProfile {
   param([string]$Image,[string]$ExpectedHash)
   if($null -eq $script:runtimeUpdateLock -or $null -eq $script:runtimeProfile){throw 'RUNTIME_PROFILE_OPERATION_LOCK_REQUIRED'}
   if($Image -cnotmatch '^sha256:[a-f0-9]{64}$' -or (Get-RuntimeFileHash $profilePath) -cne $ExpectedHash){throw 'RUNTIME_PROFILE_API_CAS_INVALID'}
-  [void](Invoke-BoundedCommand 'docker.exe' @('image','inspect','--format','{{.Id}}',$Image))
+  $imageId=(Invoke-BoundedCommand 'docker.exe' @('image','inspect','--format','{{.Id}}',$Image)).Trim()
+  if($imageId -cne $Image){throw 'RUNTIME_PROFILE_IMAGE_ID_MISMATCH'}
   $before=@(Get-RuntimeProjectContainers|Where-Object Project -CEQ 'riverchat')
   $old=$script:runtimeProfile.Data
   foreach($record in $before){if(-not (Test-RuntimeServiceComposeFileSet $record.ConfigFiles $record.Service $record)){throw 'RUNTIME_PROFILE_API_BASELINE_INVALID'}}
@@ -1776,6 +1781,7 @@ function Update-RuntimeStartupApiProfile {
     $candidate.services[$name].configHash=$hashes[0]
   }
   $candidate.services.api.image=$Image
+  $candidate.services.api.imageId=$Image
   $candidate.transition=@{operationId=[Guid]::NewGuid().ToString('N');state='pending';service='api';sourceProfileSha256=$ExpectedHash;sourceComposeFile=$old.composeFile;sourceComposeSha256=$old.composeSha256;targetImage=$Image;priorServices=@($before|ForEach-Object {ConvertTo-RuntimeProfileIdentity $_})}
   # Keep the old Compose input pinned; release only the pointer handle for its atomic CAS.
   $script:runtimeProfile.ProfileInputLock.Dispose()
