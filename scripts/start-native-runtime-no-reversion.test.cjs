@@ -13,6 +13,7 @@ $ast=[Management.Automation.Language.Parser]::ParseFile('${helper.replaceAll("'"
 if($errors.Count){throw 'PARSE_FAILED'}
 foreach($fn in $ast.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst]},$false)){. ([scriptblock]::Create($fn.Extent.Text))}
 $runtimeRoot='D:/runtime-unit-fixture';$composeFile='D:/runtime-unit-fixture/compose.yaml';$voiceComposeFile='D:/runtime-unit-fixture/voice-compose.yaml'
+$profilePath='D:/runtime-unit-fixture/private/runtime-profile.json'
 $script:reportedRuntimePhase=$null
 $script:runtimeUpdateLock=[pscustomobject]@{held=$true}
 $script:stops=@();$script:inventory=@();$script:cooperative=@{}
@@ -53,7 +54,7 @@ test('forward-only startup plan validates existing ownership without looking for
 $script:inventory=@([pscustomobject]@{Id=('a'*64);Project='riverchat';Service='api';Mounts=@()})
 function Assert-RuntimeReleaseProtection {param($Path)}
 function Get-RuntimeFileHash {param($Path)return ('b'*64)}
-function Assert-RuntimeProjectContainers {param($Records,$PreservedVolumes,[switch]$RequireFullServiceSet)if(-not $RequireFullServiceSet){throw 'FULL_OWNERSHIP_CHECK_MISSING'};return $Records}
+function Assert-RuntimeProjectContainers {param($Records,$PreservedVolumes,[switch]$RequireFullServiceSet)if($Records.Count -ne 1 -or $Records[0].Project -cne 'riverchat'){throw 'OWNERSHIP_CHECK_MISSING'};return $Records}
 function Invoke-BoundedCommand {throw 'OLD_IMAGE_QUERY_FORBIDDEN'}
 function Get-ChildItem {throw 'OLD_BACKUP_LOOKUP_FORBIDDEN'}
 $plan=New-RuntimeStartupPlan $release
@@ -71,54 +72,9 @@ try{New-RuntimeStartupPlan $release;throw 'FOREIGN_VOLUME_ACCEPTED'}catch{if($_.
 `);
 });
 
-test('API pin stays selected without a retained backup when subsequent preflight fails', () => {
-  const {
-    mkdtempSync,
-    writeFileSync,
-    readFileSync,
-    readdirSync,
-    unlinkSync,
-    rmdirSync,
-  } = require('node:fs');
-  const { tmpdir } = require('node:os');
-  const { createHash } = require('node:crypto');
-  const root = mkdtempSync(join(tmpdir(), 'runtime-forward-pin-unit-'));
-  const prior = `RIVERCHAT_IMAGE='sha256:${'a'.repeat(64)}'\r\nSECRET='unit-only'\r\n`;
-  const selected = `sha256:${'b'.repeat(64)}`;
-  const file = join(root, 'release.env');
-  const proxy = join(root, 'update-proxy.ps1');
-  const quote = (value) => value.replaceAll("'", "''");
-  writeFileSync(file, prior);
-  writeFileSync(
-    proxy,
-    `
-. '${quote(join(__dirname, 'update-runtime-image.ps1'))}'
-function Assert-ReleaseImage {param($Reference)return $Reference}
-function Assert-ReleaseAcl {param($Path,[switch]$Directory)}
-$privateRoot='${quote(root)}'
-`,
-  );
-  try {
-    run(`
-$CheckOnly=$false;$Stop=$false;$InstallStartupTask=$false;$FromStartupTask=$false;$StopServices=$null;$LegacyStopApprovalSha256=$null;$script:stopServicesSpecified=$false
-$ApiImage='${selected}';$SourceSha256='${createHash('sha256').update(prior).digest('hex')}'
-$repoRoot='${quote(join(__dirname, '..'))}';$releaseFile='${quote(file)}'
-function Join-Path {param($Path,$ChildPath)if($ChildPath -ceq 'update-runtime-image.ps1'){return '${quote(proxy)}'};return (Microsoft.PowerShell.Management\\Join-Path $Path $ChildPath)}
-function Wait-RuntimeDocker {}
-function Assert-NoPendingCooperativeStop {}
-function Enter-RuntimeUpdateLock {$script:runtimeUpdateLock=[IO.File]::Open('${quote(join(root, 'release-image-update.lock'))}',[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}
-function Exit-RuntimeUpdateLock {$script:runtimeUpdateLock.Dispose();[IO.File]::Delete('${quote(join(root, 'release-image-update.lock'))}')}
-function Test-RuntimePrerequisites {throw 'UNIT_POSTPIN_PREFLIGHT_FAILED'}
-function Invoke-Compose {throw 'COMPOSE_FORBIDDEN_IN_PREFLIGHT_FAILURE'}
-try{Start-NativeRuntime;throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'UNIT_POSTPIN_PREFLIGHT_FAILED'){throw}}
-`);
-    assert.equal(readFileSync(file, 'utf8'), prior.replace(`sha256:${'a'.repeat(64)}`, selected));
-    assert.deepEqual(readdirSync(root).sort(), ['release.env', 'update-proxy.ps1']);
-  } finally {
-    for (const name of readdirSync(root)) unlinkSync(join(root, name));
-    rmdirSync(root);
-  }
-});
+// release.env image-pin mutation was retired; real pending-profile persistence is tested in
+// start-native-runtime-profile.test.cjs using the actual immutable Compose/profile transaction.
+
 
 test('failed API-only activation stops only API even when the readiness failure is Admin', () => {
   run(`
