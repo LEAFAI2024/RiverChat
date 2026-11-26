@@ -20,6 +20,27 @@ export type MatterPendingInput = {
   sourceProjectId: string;
   target: 'personal' | 'project';
 };
+type MatterPendingIdentityInput = { tenantId: string; actorId: string; pendingId: string };
+type MatterPendingReadyInput = MatterPendingIdentityInput & {
+  sourceRevision: string;
+  signalDigest: string;
+  toolCallIds: string[];
+};
+type MatterPendingCompleteInput = MatterPendingIdentityInput & { sourceRevision: string };
+type MatterPendingProofInput = MatterPendingIdentityInput & {
+  toolCallId: string;
+  signalDigest: string;
+};
+type MatterPendingListingInput = {
+  tenantId: string;
+  actorId: string;
+  limit: number;
+  state: 'awaiting' | 'ready';
+};
+type MatterPendingMessagesInput = Pick<
+  MatterPendingInput,
+  'tenantId' | 'actorId' | 'conversationId' | 'sourceMessageId' | 'responseMessageId'
+>;
 
 const admission: z.ZodType<MatterPendingInput> = z
   .object({
@@ -34,8 +55,11 @@ const admission: z.ZodType<MatterPendingInput> = z
   })
   .strict()
   .refine((v) => v.sourceMessageId !== v.responseMessageId);
-const identity = z.object({ tenantId: id, actorId: id, pendingId: z.string().uuid() }).strict();
-const ready = identity
+const identity: z.ZodObject<
+  { tenantId: z.ZodString; actorId: z.ZodString; pendingId: z.ZodString },
+  'strict'
+> = z.object({ tenantId: id, actorId: id, pendingId: z.string().uuid() }).strict();
+const ready: z.ZodType<MatterPendingReadyInput> = identity
   .extend({
     sourceRevision: z.string().regex(/^[a-f0-9]{64}$/),
     signalDigest: z.string().regex(/^[a-f0-9]{64}$/),
@@ -45,11 +69,13 @@ const ready = identity
       .refine((ids) => new Set(ids).size === ids.length),
   })
   .strict();
-const complete = identity.extend({ sourceRevision: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
-const proof = identity
+const complete: z.ZodType<MatterPendingCompleteInput> = identity
+  .extend({ sourceRevision: z.string().regex(/^[a-f0-9]{64}$/) })
+  .strict();
+const proof: z.ZodType<MatterPendingProofInput> = identity
   .extend({ toolCallId: id, signalDigest: z.string().regex(/^[a-f0-9]{64}$/) })
   .strict();
-const listing = z
+const listing: z.ZodType<MatterPendingListingInput> = z
   .object({
     tenantId: id,
     actorId: id,
@@ -57,7 +83,7 @@ const listing = z
     state: z.enum(['awaiting', 'ready']),
   })
   .strict();
-const messagesInput = z
+const messagesInput: z.ZodType<MatterPendingMessagesInput> = z
   .object({
     tenantId: id,
     actorId: id,
