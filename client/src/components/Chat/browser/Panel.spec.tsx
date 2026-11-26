@@ -132,6 +132,42 @@ describe('BrowserViewerPanel', () => {
     expect(dataService.exchangeBrowserViewer).not.toHaveBeenCalled();
   });
 
+  it('waits for settings recovery before creating a Browser on the first explicit open', async () => {
+    jest
+      .spyOn(dataService, 'getBrowserViewerConfig')
+      .mockRejectedValueOnce(new Error('temporarily unavailable'));
+    const onStartBrowser = jest.fn(() => true);
+    renderPanel(null, onStartBrowser, undefined, undefined, undefined, undefined, true);
+
+    await screen.findByText('com_ui_browser_viewer_config_error');
+    expect(onStartBrowser).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledTimes(1));
+  });
+
+  it('does not create a Browser when a settings retry resolves after the panel unmounts', async () => {
+    let recover!: (value: { viewerUrl: string }) => void;
+    const recovery = new Promise<{ viewerUrl: string }>((resolve) => {
+      recover = resolve;
+    });
+    const config = jest
+      .spyOn(dataService, 'getBrowserViewerConfig')
+      .mockRejectedValueOnce(new Error('temporarily unavailable'))
+      .mockReturnValueOnce(recovery);
+    const onStartBrowser = jest.fn(() => true);
+    const view = renderPanel(null, onStartBrowser);
+
+    await screen.findByText('com_ui_browser_viewer_config_error');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(config).toHaveBeenCalledTimes(2));
+    view.unmount();
+    await act(async () => {
+      recover({ viewerUrl });
+      await recovery;
+    });
+    expect(onStartBrowser).not.toHaveBeenCalled();
+  });
+
   it('hides the viewer without ending the browser session', () => {
     const onClose = jest.fn();
     renderPanel(null, undefined, undefined, 'browser-run-1', onClose);

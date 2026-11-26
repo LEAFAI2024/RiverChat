@@ -171,6 +171,14 @@ export function BrowserViewerPanel({
   const [reply, setReply] = useState('');
   const [formError, setFormError] = useState('');
   const [retry, setRetry] = useState(0);
+  const retryContext = useRef({ active: true });
+  useLayoutEffect(() => {
+    const context = { active: true };
+    retryContext.current = context;
+    return () => {
+      context.active = false;
+    };
+  }, [conversationId, browserRunId]);
   const starting = useRef(false);
   const [startInFlight, setStartInFlight] = useState(false);
   const [queuedUrl, setQueuedUrl] = useState<string>();
@@ -370,6 +378,10 @@ export function BrowserViewerPanel({
     lastConfirmedControlStatus.current = 'waiting';
     if (config.isLoading) {
       setStatus('loading');
+      return;
+    }
+    if (config.isError) {
+      setStatus('error');
       return;
     }
     if (viewerCreatedAt == null && !browserRunId) {
@@ -680,6 +692,7 @@ export function BrowserViewerPanel({
     };
   }, [
     config.isLoading,
+    config.isError,
     browserRunId,
     conversationId,
     viewerCreatedAt,
@@ -763,6 +776,7 @@ export function BrowserViewerPanel({
   }, [browserRunId]);
 
   useEffect(() => {
+    if (config.isError) return;
     if (ending || closeInFlight.current || serverRunStatus.data?.status === 'ending') return;
     if (status === 'ended' && replaceEndedRunAfterInitialOpen.current) {
       if (startInFlight) return;
@@ -839,6 +853,7 @@ export function BrowserViewerPanel({
       else setRetry((value) => value + 1);
     }
   }, [
+    config.isError,
     status,
     browserRunId,
     createdAt,
@@ -1361,9 +1376,10 @@ export function BrowserViewerPanel({
                     size="sm"
                     disabled={config.isFetching || startInFlight || ending}
                     onClick={async () => {
+                      const context = retryContext.current;
                       if (config.isError) {
                         const refreshed = await config.refetch();
-                        if (refreshed.isError) return;
+                        if (refreshed.isError || !context.active) return;
                       }
                       if (replaceEndedRunOnRetry.current) {
                         startRequestedBrowser({ replaceFailedRun: true });
