@@ -1,0 +1,184 @@
+const { EventEmitter } = require('node:events');
+const mongoose = require('mongoose');
+const schema = require('@librechat/data-schemas');
+const api = require('@librechat/api');
+const {
+  createMessageMethods,
+} = require('../../../../../../packages/data-schemas/src/methods/message');
+const { createModels } = require('../../../../../../packages/data-schemas/src/models');
+const {
+  createSocialReplyAttemptMethods,
+} = require('../../../../../../packages/data-schemas/src/methods/socialReplyAttempt');
+const {
+  createAgentMessageFenceMethods,
+} = require('../../../../../../packages/data-schemas/src/methods/agentMessageFence');
+const {
+  createAgentMessageFenceHost,
+} = require('../../../../../../packages/api/src/social/messageFenceHost');
+const {
+  createDirectChatDelivery,
+} = require('../../../../../../packages/api/src/social/directDelivery');
+const {
+  createOpenIMAgentChatSendPort,
+} = require('../../../../../../packages/api/src/social/openIMAgentSend');
+const { createAgentMessageTool } = require('../../../../../../packages/api/src/social/messageTool');
+const {
+  GenerationJobManagerClass,
+} = require('../../../../../../packages/api/src/stream/GenerationJobManager');
+const {
+  InMemoryJobStore,
+} = require('../../../../../../packages/api/src/stream/implementations/InMemoryJobStore');
+const {
+  InMemoryEventTransport,
+} = require('../../../../../../packages/api/src/stream/implementations/InMemoryEventTransport');
+
+test('isolated request owner reaches the accepted transport crash boundary', async () => {
+  await mongoose.connect(process.env.RIVERCHAT_MESSAGE_CRASH_URI, { dbName: 'message_crash' });
+  createModels(mongoose);
+  const methods = createMessageMethods(mongoose);
+  const owner = '507f1f77bcf86cd799439011';
+  const conversation = { user: owner, conversationId: 'sender-chat', createdAt: new Date() };
+  await mongoose.connection.db.collection('conversations').insertOne(conversation);
+  const manager = new GenerationJobManagerClass();
+  manager.configure({
+    jobStore: new InMemoryJobStore(),
+    eventTransport: new InMemoryEventTransport(),
+    isRedis: false,
+  });
+  manager.initialize();
+  expect(manager.isRedis).toBe(false);
+  jest.doMock('@librechat/api', () => ({
+    ...api,
+    GenerationJobManager: manager,
+    checkAndIncrementPendingRequest: async () => ({ allowed: true }),
+    decrementPendingRequest: async () => undefined,
+    isScheduleFireRequest: () => false,
+    exemptFromConcurrencyLimiter: () => false,
+    isUnpersistedPreliminaryParent: async () => false,
+  }));
+  jest.doMock('~/server/cleanup', () => ({ disposeClient: () => undefined }));
+  jest.doMock('~/cache', () => ({ logViolation: () => undefined }));
+  jest.doMock('~/models', () => ({
+    ...methods,
+    getConvo: async () => conversation,
+    getChatProject: async () => null,
+    getProjectFiles: async () => [],
+    isSubagentOwnerAdmissible: async () => true,
+    appendConvoMessageReference: async () => true,
+  }));
+  jest.doMock('~/server/services/Schedules', () => ({
+    recordScheduleOutcome: async () => true,
+    isScheduleLive: async () => true,
+  }));
+  jest.doMock('~/server/services/Endpoints/agents/eventChildLease', () => ({
+    acquireEventChildGenerationLease: async () => () => undefined,
+  }));
+  const controller = require('../../request');
+  const attempts = createSocialReplyAttemptMethods(
+    mongoose,
+    async () => true,
+    async () => true,
+  );
+  const delivery = createDirectChatDelivery({
+    tenantId: 'synthetic-tenant',
+    inOwnerScope: (_owner, _tenant, run) =>
+      schema.tenantStorage.run({ tenantId: 'synthetic-tenant' }, run),
+    inIdentityScope: (_tenant, run) => run(),
+    attempts,
+    resolve: async () => ({
+      userId: owner,
+      conversationId: 'target-chat',
+      sessionHash: 'a'.repeat(64),
+    }),
+    send: async (message) => {
+      // This collection represents the external service's accepted side effect, not app history.
+      await mongoose.connection.db
+        .collection('test_transport_receipts')
+        .insertOne({ body: message.text, accepted: true });
+      if (process.env.RIVERCHAT_MESSAGE_CRASH_AT === 'transport_accepted') process.exit(77);
+      return { serverMsgID: 'synthetic-server-id', clientMsgID: message.clientMsgID };
+    },
+  });
+  const req = {
+    user: { id: owner },
+    body: {
+      text: 'Perform synthetic work and report to Master.',
+      messageId: 'synthetic-user-turn',
+      conversationId: 'sender-chat',
+      endpointOption: { endpoint: 'agents', modelOptions: { model: 'test-model' } },
+    },
+    config: {},
+  };
+  const res = new EventEmitter();
+  Object.assign(res, {
+    headersSent: false,
+    writableEnded: false,
+    finished: false,
+    destroyed: false,
+    set: () => res,
+    status: () => res,
+    json: () => {
+      res.headersSent = true;
+      return res;
+    },
+  });
+  const client = {
+    options: {},
+    sendMessage: async (_text, options) => {
+      const userMessage = {
+        messageId: req.body.messageId,
+        conversationId: 'sender-chat',
+        text: req.body.text,
+        sender: 'User',
+        isCreatedByUser: true,
+      };
+      await methods.saveMessage({ userId: owner }, userMessage);
+      options.onStart(userMessage, 'synthetic-response');
+      const port = createOpenIMAgentChatSendPort({
+        tenantId: 'synthetic-tenant',
+        senderAgentId: 'agent_staff',
+        masterAgentId: 'agent_master',
+        turnId: req.body.messageId,
+        isSocialAgentTrigger: false,
+        getAgentTenantId: async () => 'synthetic-tenant',
+        findAgentsByName: async () => [],
+        authorizeAgentResource: async () => true,
+        reserveMessage: createAgentMessageFenceHost({
+          tenantId: 'synthetic-tenant',
+          ownerUserId: owner,
+          conversationId: 'sender-chat',
+          senderAgentId: 'agent_staff',
+          signingKey: 'b'.repeat(64),
+          authorize: async () => true,
+          createStore: (authorize, authorizeRelease) =>
+            createAgentMessageFenceMethods(mongoose, authorize, authorizeRelease),
+          inOwnerScope: (_owner, _tenant, run) =>
+            schema.tenantStorage.run({ tenantId: 'synthetic-tenant' }, run),
+        }),
+        send: (message) => delivery.send(req, message),
+      });
+      const result = await createAgentMessageTool(port, 'agent_staff').invoke({
+        type: 'tool_call',
+        name: 'send_agent_message',
+        id: 'synthetic-send-call',
+        args: { recipient: 'Master Agent', message: 'Synthetic crash result' },
+      });
+      await mongoose.connection.db
+        .collection('test_model_results')
+        .insertOne({ output: result.content });
+      process.exit(77);
+    },
+  };
+  await controller(
+    req,
+    res,
+    () => undefined,
+    async () => ({ client }),
+    null,
+  );
+  // The controller detaches generation after acknowledging startup. Keep the test alive
+  // until transport exits the process, rather than tearing Jest down while Mongo writes run.
+  await new Promise(() => {
+    setTimeout(() => process.exit(78), 20000);
+  });
+});
