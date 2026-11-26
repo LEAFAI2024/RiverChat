@@ -1,0 +1,88 @@
+{
+  "logRoot": "D:\\LIN_RD\\LEAF\\LibreChat\\logs",
+  "dependencies": [
+    {
+      "health": "running",
+      "startOnColdStart": false,
+      "name": "matter",
+      "containerNames": [
+        "leaf-matter-center"
+      ],
+      "requiredFor": []
+    },
+    {
+      "health": "running",
+      "startOnColdStart": false,
+      "name": "email",
+      "containerNames": [
+        "leaf-roundcube-roundcube-1",
+        "leaf-roundcube-email-callback-1"
+      ],
+      "requiredFor": []
+    },
+    {
+      "health": "running",
+      "startOnColdStart": false,
+      "name": "voice",
+      "containerNames": [
+        "leaf-voice-control-proxy"
+      ],
+      "requiredFor": []
+    },
+    {
+      "health": "running",
+      "startOnColdStart": false,
+      "name": "filex",
+      "containerNames": [
+        "riverchat-filex-poc"
+      ],
+      "requiredFor": []
+    },
+    {
+      "health": "running",
+      "startOnColdStart": false,
+      "name": "social-hub",
+      "containerNames": [
+        "leaf-messenger-hub-local-hub-1"
+      ],
+      "requiredFor": []
+    },
+    {
+      "health": "healthy",
+      "startOnColdStart": false,
+      "name": "openim-server",
+      "containerNames": [
+        "openim-local-poc-server"
+      ],
+      "requiredFor": []
+    },
+    {
+      "health": "healthy",
+      "startOnColdStart": false,
+      "name": "openim-chat",
+      "containerNames": [
+        "openim-local-poc-chat"
+      ],
+      "requiredFor": []
+    }
+  ],
+  "ownedDependencies": [
+    {
+      "healthyServices": [
+        "openim-server",
+        "openim-chat"
+      ],
+      "startOnColdStart": true,
+      "services": [
+        "mongo",
+        "etcd",
+        "kafka",
+        "minio",
+        "redis",
+        "openim-server",
+        "openim-chat"
+      ],
+      "project": "openim-local-poc"
+    }
+  ]
+}

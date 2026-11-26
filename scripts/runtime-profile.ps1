@@ -1,0 +1,168 @@
+# One resolved, protected Compose document is the runtime's configuration authority.
+# This module performs no Docker mutation and never prints rendered configuration.
+Set-StrictMode -Version Latest
+
+function ConvertTo-RuntimeProfileCanonicalJson {
+  param($Value)
+  function Sort-ProfileValue($item) {
+    if ($item -is [System.Collections.IDictionary]) {
+      $sorted = [ordered]@{}
+      foreach ($key in @($item.Keys | Sort-Object -CaseSensitive)) { $sorted[$key] = Sort-ProfileValue $item[$key] }
+      return $sorted
+    }
+    if ($item -is [array]) { return ,@($item | ForEach-Object { Sort-ProfileValue $_ }) }
+    return $item
+  }
+  return ConvertTo-Json -InputObject (Sort-ProfileValue $Value) -Depth 100 -Compress
+}
+
+function New-RuntimeProfileCompose {
+  param(
+    [Parameter(Mandatory)][string]$Project,
+    [Parameter(Mandatory)][System.Collections.IDictionary]$ServiceRenders
+  )
+  if ($Project -cnotmatch '^[a-z0-9][a-z0-9_-]+$' -or $ServiceRenders.Count -eq 0) { throw 'RUNTIME_PROFILE_SOURCE_INVALID' }
+  $result = [ordered]@{ name = $Project; services = [ordered]@{} }
+  foreach ($service in @($ServiceRenders.Keys | Sort-Object -CaseSensitive)) {
+    $render = $ServiceRenders[$service]
+    if (-not $render.Contains('services') -or -not $render.services.Contains($service)) { throw 'RUNTIME_PROFILE_SERVICE_MISSING' }
+    # Every service comes from its own baseline render, not the API's historical file list.
+    $result.services[$service] = $render.services[$service]
+    foreach ($kind in @('networks', 'volumes', 'configs', 'secrets')) {
+      if (-not $render.Contains($kind)) { continue }
+      if (-not $result.Contains($kind)) { $result[$kind] = [ordered]@{} }
+      foreach ($key in $render[$kind].Keys) {
+        if ($result[$kind].Contains($key) -and
+          (ConvertTo-RuntimeProfileCanonicalJson $result[$kind][$key]) -cne (ConvertTo-RuntimeProfileCanonicalJson $render[$kind][$key])) {
+          throw 'RUNTIME_PROFILE_RESOURCE_CONFLICT'
+        }
+        $result[$kind][$key] = $render[$kind][$key]
+      }
+    }
+  }
+  # Docker Compose config already emits escaped interpolation literals; preserve them exactly.
+  return $result
+}
+
+function Assert-RuntimeProfileRenderEquivalent {
+  param(
+    [Parameter(Mandatory)][System.Collections.IDictionary]$ServiceRenders,
+    [Parameter(Mandatory)][System.Collections.IDictionary]$CandidateRender
+  )
+  $expected = @($ServiceRenders.Keys | Sort-Object -CaseSensitive)
+  if (-not $CandidateRender.Contains('services') -or
+    ($expected -join "`n") -cne (@($CandidateRender.services.Keys | Sort-Object -CaseSensitive) -join "`n")) {
+    throw 'RUNTIME_PROFILE_SERVICE_SET_MISMATCH'
+  }
+  foreach ($service in $expected) {
+    if ((ConvertTo-RuntimeProfileCanonicalJson $ServiceRenders[$service].services[$service]) -cne
+      (ConvertTo-RuntimeProfileCanonicalJson $CandidateRender.services[$service])) {
+      $changed = @($ServiceRenders[$service].services[$service].Keys + $CandidateRender.services[$service].Keys | Sort-Object -Unique | Where-Object { (ConvertTo-RuntimeProfileCanonicalJson $ServiceRenders[$service].services[$service][$_]) -cne (ConvertTo-RuntimeProfileCanonicalJson $CandidateRender.services[$service][$_]) }); throw ('RUNTIME_PROFILE_SERVICE_RENDER_MISMATCH:' + $service + ':' + ($changed -join ','))
+    }
+    foreach ($kind in @('networks', 'volumes', 'configs', 'secrets')) {
+      if (-not $ServiceRenders[$service].Contains($kind)) { continue }
+      foreach ($key in $ServiceRenders[$service][$kind].Keys) {
+        if (-not $CandidateRender.Contains($kind) -or -not $CandidateRender[$kind].Contains($key) -or
+          (ConvertTo-RuntimeProfileCanonicalJson $ServiceRenders[$service][$kind][$key]) -cne
+          (ConvertTo-RuntimeProfileCanonicalJson $CandidateRender[$kind][$key])) { throw 'RUNTIME_PROFILE_RESOURCE_RENDER_MISMATCH' }
+      }
+    }
+  }
+}
+
+function Read-RuntimeProfile {
+  param(
+    [Parameter(Mandatory)][string]$Path,
+    [Parameter(Mandatory)][scriptblock]$AssertProtected
+  )
+  # Caller holds the shared release lock. Protection callback checks owner/ACL and reparse chain.
+  & $AssertProtected $Path
+  $profileStream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try {
+  $profileReader=[IO.StreamReader]::new($profileStream,[Text.Encoding]::UTF8,$true,1024,$true)
+  try{$profile=$profileReader.ReadToEnd()|ConvertFrom-Json -AsHashtable -ErrorAction Stop}finally{$profileReader.Dispose()}
+  if ($profile.schemaVersion -ne 1 -or $profile.project -cnotmatch '^[a-z0-9][a-z0-9_-]+$' -or
+    -not [IO.Path]::IsPathFullyQualified($profile.projectDirectory) -or
+    -not [IO.Path]::IsPathFullyQualified($profile.composeFile) -or
+    $profile.composeSha256 -cnotmatch '^[a-f0-9]{64}$' -or $profile.services.Count -eq 0) { throw 'RUNTIME_PROFILE_INVALID' }
+  & $AssertProtected $profile.composeFile
+  $stream = [IO.File]::Open($profile.composeFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+  try {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $actual = [Convert]::ToHexString($sha.ComputeHash($stream)).ToLowerInvariant() } finally { $sha.Dispose() }
+    if ($actual -cne $profile.composeSha256) { throw 'RUNTIME_PROFILE_COMPOSE_HASH_MISMATCH' }
+    $stream.Position = 0
+    $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $true, 1024, $true)
+    try { $compose = $reader.ReadToEnd() | ConvertFrom-Json -AsHashtable } finally { $reader.Dispose() }
+    $names = @($profile.services.Keys | Sort-Object -CaseSensitive)
+    if (($names -join "`n") -cne (@($compose.services.Keys | Sort-Object -CaseSensitive) -join "`n")) { throw 'RUNTIME_PROFILE_SERVICE_SET_MISMATCH' }
+    foreach ($name in $names) {
+      if ($profile.services[$name].configHash -cnotmatch '^[a-f0-9]{64}$' -or
+        [string]::IsNullOrEmpty($profile.services[$name].image) -or $compose.services[$name].image -cne $profile.services[$name].image) { throw 'RUNTIME_PROFILE_SERVICE_INVALID' }
+    }
+    # Retain the read handle across render/up/postcheck; callers must Dispose in finally.
+    return @{ Data = $profile; ComposeInputLock = $stream; ProfileInputLock = $profileStream }
+  } catch { $stream.Dispose(); throw }
+  } catch { $profileStream.Dispose(); throw }
+}
+
+function Get-RuntimeProfileComposeArguments {
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Profile)
+  return @('compose', '--project-name', $Profile.project, '--project-directory', $Profile.projectDirectory,
+    '--file', $Profile.composeFile)
+}
+
+function Publish-RuntimeProfile {
+  param(
+    [Parameter(Mandatory)][System.Collections.IDictionary]$Candidate,
+    [Parameter(Mandatory)][string]$ProfilePath,
+    [AllowEmptyString()][string]$ExpectedProfileSha256,
+    [Parameter(Mandatory)][IO.FileStream]$OperationLock,
+    [Parameter(Mandatory)][scriptblock]$AssertProtected,
+    [Parameter(Mandatory)][scriptblock]$AssertFreshBaseline,
+    [Parameter(Mandatory)][string]$TrustedRuntimeRoot
+  )
+  if([IO.Path]::GetFullPath($Candidate.projectDirectory) -cne [IO.Path]::GetFullPath($TrustedRuntimeRoot)){throw 'RUNTIME_PROFILE_AUTHORITY_MISMATCH'}
+  if(-not $OperationLock.CanRead -or -not $OperationLock.CanWrite -or
+    [IO.Path]::GetFullPath($OperationLock.Name) -cne [IO.Path]::GetFullPath((Join-Path $TrustedRuntimeRoot 'private/release-image-update.lock'))) { throw 'RUNTIME_PROFILE_OPERATION_LOCK_REQUIRED' }
+  if([IO.Path]::GetFullPath($ProfilePath) -cne [IO.Path]::GetFullPath((Join-Path $TrustedRuntimeRoot 'private/runtime-profile.json'))){throw 'RUNTIME_PROFILE_TARGET_INVALID'}
+  # Confirm supplied handle denies another exclusive open; same-name shared handles are not sufficient.
+  $exclusiveProbe=$null
+  try{$exclusiveProbe=[IO.File]::Open($OperationLock.Name,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}catch [IO.IOException]{}
+  if($null -ne $exclusiveProbe){$exclusiveProbe.Dispose();throw 'RUNTIME_PROFILE_OPERATION_LOCK_REQUIRED'}
+  $directory=Split-Path $ProfilePath -Parent
+  & $AssertProtected $directory
+  & $AssertProtected $Candidate.composeFile
+  $candidateInput=[IO.File]::Open($Candidate.composeFile,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try {
+  # The coordinator must re-render and assert its five-service baseline while holding this lock.
+  & $AssertFreshBaseline $Candidate
+  $memory=[IO.MemoryStream]::new();try{$candidateInput.CopyTo($memory);$bytes=$memory.ToArray()}finally{$memory.Dispose()}
+  $algorithm=[Security.Cryptography.SHA256]::Create()
+  try{$digest=[Convert]::ToHexString($algorithm.ComputeHash($bytes)).ToLowerInvariant()}finally{$algorithm.Dispose()}
+  if($digest -cne $Candidate.composeSha256){throw 'RUNTIME_PROFILE_COMPOSE_HASH_MISMATCH'}
+  $targetCompose=Join-Path $directory ('compose-'+[Guid]::NewGuid().ToString('N')+'.json')
+  $output=[IO.File]::Open($targetCompose,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  try{$output.Write($bytes,0,$bytes.Length);$output.Flush($true)}finally{$output.Dispose();[Array]::Clear($bytes,0,$bytes.Length)}
+  & $AssertProtected $targetCompose
+  $published=$Candidate | ConvertTo-Json -Depth 100 | ConvertFrom-Json -AsHashtable
+  $published.composeFile=$targetCompose
+  $temporary=Join-Path $directory ('profile-'+[Guid]::NewGuid().ToString('N')+'.tmp')
+  $content=[Text.UTF8Encoding]::new($false).GetBytes(($published|ConvertTo-Json -Depth 100))
+  $output=[IO.File]::Open($temporary,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  try{$output.Write($content,0,$content.Length);$output.Flush($true)}finally{$output.Dispose();[Array]::Clear($content,0,$content.Length)}
+  & $AssertProtected $temporary
+  if([IO.File]::Exists($ProfilePath)){
+    & $AssertProtected $ProfilePath
+    if($ExpectedProfileSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+      (Get-FileHash -LiteralPath $ProfilePath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedProfileSha256){throw 'RUNTIME_PROFILE_CAS_MISMATCH'}
+    [IO.File]::Replace($temporary,$ProfilePath,$null)
+  }else{
+    if(-not [string]::IsNullOrEmpty($ExpectedProfileSha256)){throw 'RUNTIME_PROFILE_CAS_MISMATCH'}
+    [IO.File]::Move($temporary,$ProfilePath)
+  }
+  & $AssertProtected $ProfilePath
+  # Interrupted attempts may leave unreferenced immutable files, never a half-written profile pointer.
+  return @{profilePath=$ProfilePath;profileSha256=(Get-FileHash -LiteralPath $ProfilePath -Algorithm SHA256).Hash.ToLowerInvariant();published=$true}
+  }finally{$candidateInput.Dispose()}
+}

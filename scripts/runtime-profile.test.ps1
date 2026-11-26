@@ -1,0 +1,48 @@
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'runtime-profile.ps1')
+function Assert($condition,$code){if(-not $condition){throw $code}}
+function Reject([scriptblock]$call,[string]$code){try{& $call;throw 'EXPECTED_REJECTION'}catch{if($_.Exception.Message -cne $code){throw}}}
+$service=@{image='example:fixed';environment=@{LITERAL='$$unchanged'};healthcheck=@{test=@('CMD-SHELL','echo $$UNCHANGED')}}
+$render=@{services=@{api=$service};networks=@{default=@{name='runtime_default'}}}
+$renders=[ordered]@{api=$render}
+$compiled=New-RuntimeProfileCompose -Project runtime -ServiceRenders $renders
+Assert ($compiled.services.api.environment.LITERAL -ceq '$$unchanged') 'DOLLAR_DOUBLE_ESCAPED'
+Assert-RuntimeProfileRenderEquivalent $renders $compiled
+Reject {Assert-RuntimeProfileRenderEquivalent $renders @{services=@{}}} 'RUNTIME_PROFILE_SERVICE_SET_MISMATCH'
+$conflicting=[ordered]@{api=$render;web=@{services=@{web=@{image='web:fixed'}};networks=@{default=@{name='different'}}}}
+Reject {New-RuntimeProfileCompose -Project runtime -ServiceRenders $conflicting} 'RUNTIME_PROFILE_RESOURCE_CONFLICT'
+$directory=Join-Path ([IO.Path]::GetTempPath()) ('runtime-profile-test-'+[Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($directory)
+[void][IO.Directory]::CreateDirectory((Join-Path $directory 'private'))
+$paths=[Collections.Generic.List[string]]::new()
+try{
+ $compose=Join-Path $directory 'source.json';$paths.Add($compose)
+ [IO.File]::WriteAllText($compose,($compiled|ConvertTo-Json -Depth 30))
+ $profile=@{schemaVersion=1;project='runtime';projectDirectory=$directory;composeFile=$compose;composeSha256=(Get-FileHash $compose -Algorithm SHA256).Hash.ToLowerInvariant();services=@{api=@{image='example:fixed';configHash=('a'*64)}}}
+ $lockPath=Join-Path $directory 'private/release-image-update.lock';$paths.Add($lockPath)
+ $lock=[IO.File]::Open($lockPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+ $profilePath=Join-Path $directory 'private/runtime-profile.json';$paths.Add($profilePath)
+ try{
+  $published=Publish-RuntimeProfile $profile $profilePath '' $lock {param($p) if(-not(Test-Path -LiteralPath $p)){throw 'MISSING'}} {param($p)} $directory
+  $read=Read-RuntimeProfile $profilePath {param($p)}
+  try{
+   Assert ($read.Data.composeFile -cne $compose) 'NOT_IMMUTABLE'
+   $denied=$false
+   try{[IO.File]::WriteAllText($read.Data.composeFile,'changed')}catch [IO.IOException]{$denied=$true}
+   Assert $denied 'COMPOSE_INPUT_NOT_PINNED'
+  }finally{$read.ComposeInputLock.Dispose();$read.ProfileInputLock.Dispose()}
+  Reject {Publish-RuntimeProfile $profile $profilePath ('b'*64) $lock {param($p)} {param($p)} $directory} 'RUNTIME_PROFILE_CAS_MISMATCH'
+  Assert ((Get-FileHash $profilePath -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $published.profileSha256) 'POINTER_CHANGED_ON_CAS_FAILURE'
+  $failed=$false
+  try{Publish-RuntimeProfile $profile $profilePath $published.profileSha256 $lock {param($p)} {param($p) throw 'BASELINE_CHANGED'} $directory}catch{Assert ($_.Exception.Message -ceq 'BASELINE_CHANGED') 'WRONG_FAILURE';$failed=$true}
+  Assert $failed 'FRESH_GUARD_NOT_CALLED'
+ }finally{$lock.Dispose()}
+ 'RUNTIME_PROFILE_TESTS_PASSED'
+}finally{
+ # Only this fixture's flat, freshly created directory; no recursive traversal.
+ foreach($file in [IO.Directory]::GetFiles((Join-Path $directory 'private'))){[IO.File]::Delete($file)}
+ [IO.Directory]::Delete((Join-Path $directory 'private'))
+ foreach($file in [IO.Directory]::GetFiles($directory)){[IO.File]::Delete($file)}
+ [IO.Directory]::Delete($directory)
+}
