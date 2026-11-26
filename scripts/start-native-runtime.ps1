@@ -784,7 +784,7 @@ function Assert-RuntimeStartupBaseline {
     return $current
   }
   if ($Plan.Mode -cne 'existing-runtime') { throw 'RUNTIME_INVOCATION_PLAN_INVALID' }
-  $current = @(Assert-RuntimeProjectContainers $current $PreservedVolumes -RequireFullServiceSet)
+  $current = @(Assert-RuntimeProjectContainers $current $PreservedVolumes -RequireFullServiceSet:($Plan.ApiOnlyActivation -eq $true))
   if ($current.Count -ne $Plan.PriorContainers.Count -or
       (@($current | ForEach-Object Id | Sort-Object) -join "`n") -cne (@($Plan.PriorIds | Sort-Object) -join "`n")) {
     throw 'RUNTIME_STARTUP_BASELINE_CHANGED'
@@ -965,6 +965,14 @@ function Test-RuntimePrerequisites {
   [void](Invoke-Compose @('config','--quiet'))
   try{$rendered=ConvertFrom-Json (Invoke-Compose @('config','--format','json'))}catch{throw 'RUNTIME_CONFIG_RENDER_INVALID'}
   Assert-RenderedRuntimePorts $rendered
+  foreach($network in $rendered.networks.PSObject.Properties){
+    if($network.Value.external -eq $true){
+      $name=[string]$network.Value.name
+      if([string]::IsNullOrWhiteSpace($name)){throw 'RUNTIME_PROFILE_NETWORK_INVALID'}
+      $actual=(Invoke-BoundedCommand 'docker.exe' @('network','inspect','--format','{{.Name}}',$name)).Trim()
+      if($actual -cne $name){throw 'RUNTIME_PROFILE_NETWORK_MISSING'}
+    }
+  }
   if($null -ne $script:runtimeMountInputLocks){foreach($handle in $script:runtimeMountInputLocks){$handle.Dispose()}}
   $script:runtimeMountInputLocks=Assert-RuntimeProfileMountInputs -ProfileData $data -RenderedConfiguration $rendered -AssertPathChain {param($path,$directory) Assert-RuntimePathChain -Path $path -Directory:$directory} -AssertProtected {param($path) Assert-RuntimeProfileSensitiveInput $path}
   foreach($name in $data.services.Keys){
@@ -1604,13 +1612,13 @@ function Assert-CooperativeStopImageProof {
   $format = '{"Id":{{json .Id}},"Revision":{{json (index .Config.Labels "org.opencontainers.image.revision")}},"Feature":{{json (index .Config.Labels "org.leaf.runtime.cooperative-shutdown")}},"SourceGitBlobSHA256":{{json (index .Config.Labels "org.leaf.runtime.shutdown-git-blob-sha256")}}}'
   $image = Invoke-CooperativeDockerCommand @('image', 'inspect', '--format', $format, $Api.Image) | ConvertFrom-Json
   if ($image.Id -cne $Api.Image -or $image.Revision -cne $proof.sourceRevision -or $image.Feature -cne 'v1') { throw 'RUNTIME_STOP_COOPERATIVE_IMAGE_PROOF_REQUIRED' }
-  
+
   if ($image.SourceGitBlobSHA256 -cne $expectedGitBlobSha256) { throw 'RUNTIME_STOP_COOPERATIVE_IMAGE_PROOF_REQUIRED' }
 }
 
 function Stop-CooperativeNativeRuntime {
   param([string[]]$Services = @('web', 'admin-panel', 'api', 'mongodb', 'leaf-postgres'), [object[]]$ExpectedTargets)
-  
+
   $order = @('web', 'admin-panel', 'api', 'mongodb', 'leaf-postgres')
   if (-not $Services.Count -or @($Services | Where-Object { $_ -cnotin $order }).Count -or @($Services | Select-Object -Unique).Count -ne $Services.Count) { throw 'RUNTIME_STOP_SERVICE_SELECTION_INVALID' }
   Set-RuntimePhase 'cooperative-stop-preflight'
@@ -1650,7 +1658,7 @@ function Stop-CooperativeNativeRuntime {
     }
     foreach ($target in $targets) { Assert-CooperativeStopOwnership $target }
     $api = $targets | Where-Object { $_.Service -ceq 'api' }
-    
+
     if ($api -and $api.Running) {
       $cmd = @($api.Command) -join ' '
       $entry = @($api.Entrypoint) -join ' '
@@ -1670,7 +1678,7 @@ function Stop-CooperativeNativeRuntime {
       if ($current.Created -cne $target.Created -or $current.StartedAt -cne $target.StartedAt) { throw 'RUNTIME_STOP_IDENTITY_CHANGED' }
       if ($current.Running) {
         Assert-CooperativeStopVolumeIsolation $all
-        
+
         Set-RuntimePhase ('cooperative-stop-' + $service)
         [void](Invoke-CooperativeDockerCommand @('container', 'stop', '--signal', 'SIGTERM', '--timeout', '-1', $target.Id) 90)
       }
@@ -1838,7 +1846,7 @@ function Start-RuntimeOwnedDependencies {
 function Start-NativeRuntime {
   Set-RuntimePhase 'argument-validation'
   if (@($CheckOnly, $Stop, $InstallStartupTask, $FromStartupTask | Where-Object { $_ }).Count -gt 1) { throw 'RUNTIME_MODE_CONFLICT' }
-  
+
   if (($script:stopServicesSpecified -or $StopServices) -and -not $Stop) { throw 'RUNTIME_STOP_SERVICES_REQUIRE_STOP' }
   $apiImageSpecified = -not [string]::IsNullOrEmpty($ApiImage)
   $sourceHashSpecified = -not [string]::IsNullOrEmpty($SourceSha256)
@@ -1890,7 +1898,8 @@ function Start-NativeRuntime {
     $startupBaseline = @(Assert-RuntimeStartupBaseline $startupPlan $release.volumes)
     if ($apiImageSpecified) { Assert-RuntimeApiOnlyBaseline $startupBaseline }
     if(-not $apiImageSpecified -and $startupBaseline.Count -eq 5 -and @($startupBaseline|Where-Object {$_.Running -ne $true -or $_.ConfigHash -cne $script:runtimeProfile.Data.services[$_.Service].configHash}).Count -eq 0){
-      Invoke-RuntimePostStartChecks $release $null $null $null
+      $healthyApiId=[string](@($startupBaseline|Where-Object Service -CEQ 'api')[0].Id)
+      Invoke-RuntimePostStartChecks $release $healthyApiId $healthyApiId $null
       Write-Output 'RUNTIME_READY; existing_runtime_preserved=true'
       return
     }
