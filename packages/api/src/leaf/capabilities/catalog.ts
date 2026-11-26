@@ -9,6 +9,7 @@ export const calendarAppointmentCapabilityId = 'rc.calendar.personal.create';
 export const calendarUpdateCapabilityId = 'rc.calendar.personal.update';
 export const calendarDeleteCapabilityId = 'rc.calendar.personal.delete';
 export const todoReminderCreateCapabilityId = 'rc.todo.reminder.create';
+export const matterIntentCaptureCapabilityId = 'rc.matter.intent.capture';
 export const calendarCapabilityIds: {
   readonly list: typeof calendarListCapabilityId;
   readonly create: typeof calendarAppointmentCapabilityId;
@@ -109,7 +110,9 @@ export function createCapabilityHub(
               error.code === 'WORK_SYSTEM_STORE_UNAVAILABLE' ||
               error.code === 'WHATSAPP_ACTION_FORBIDDEN' ||
               error.code === 'WHATSAPP_ACTION_CONFIGURATION_REQUIRED' ||
-              error.code === 'WHATSAPP_COMPANY_LINES_DISABLED')
+              error.code === 'WHATSAPP_COMPANY_LINES_DISABLED' ||
+              error.code === 'GROUP_NOT_AUTHORIZED' ||
+              error.code === 'CONVERSATION_SCOPE_NOT_USABLE')
           ) {
             continue;
           }
