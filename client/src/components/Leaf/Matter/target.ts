@@ -8,7 +8,12 @@ type MatterCaptureTargetSelection = {
 };
 type MatterCaptureStatus = {
   accountId: string;
-  status: 'pending' | 'unavailable' | 'signal_invalid';
+  generation: number;
+  captureId?: string;
+  conversationId?: string;
+  target?: MatterCaptureTarget;
+  projectId?: string | null;
+  status: 'pending' | 'unavailable' | 'signal_invalid' | 'failed';
 };
 export const matterCaptureTargetAtom: PrimitiveAtom<MatterCaptureTargetSelection | null> =
   atom<MatterCaptureTargetSelection | null>(null);

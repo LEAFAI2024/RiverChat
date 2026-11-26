@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { Button } from '@librechat/client';
 import useLocalize from '~/hooks/useLocalize';
@@ -7,7 +7,7 @@ import useLocalize from '~/hooks/useLocalize';
 export type MatterLoad<T> =
   | { status: 'loading' }
   | { status: 'error'; retry: () => void }
-  | { status: 'ready'; scopeId: string; data: T };
+  | { status: 'ready'; scopeId: string; data: T; stale?: boolean; retry?: () => void };
 
 export interface MatterListItem {
   id: string;
@@ -36,6 +36,9 @@ export interface MatterDetail {
   summary: string | null;
   pendingEvents?: number | null;
   /** Manual text: it is neither verified evidence nor an AI-produced intent. */
+  genericIntent?: string | null;
+  aiIntent?: string | null;
+  aiSource?: boolean;
   manualIntent?: string | null;
   manualSourceRef?: string | null;
   intents?: MatterIntentItem[] | null;
@@ -73,7 +76,7 @@ export interface MatterWorkspaceProps {
   loadingMore?: boolean;
   /** Host performs authorized mutation, scoped idempotency, and query invalidation. */
   createMatter?: (scopeId: string, input: ManualMatterInput, requestId: string) => Promise<void>;
-  openEvidence: (evidenceId: string) => void;
+  openEvidence?: (evidenceId: string) => void;
   /** The host owns and authorizes the matter-bound chat. */
   chat?: { scopeId: string; matterId: string; content: ReactNode };
 }
@@ -196,9 +199,24 @@ export default function MatterWorkspace({
   chat,
 }: MatterWorkspaceProps) {
   const localize = useLocalize();
+  const previousSelection = useRef<string | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLButtonElement>());
+  const detailHeadingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (selectedId && detail?.status === 'ready' && detail.data.id === selectedId) {
+      detailHeadingRef.current?.focus({ preventScroll: true });
+    } else if (!selectedId && previousSelection.current) {
+      rowRefs.current.get(previousSelection.current)?.focus({ preventScroll: true });
+    }
+    previousSelection.current = selectedId;
+  }, [selectedId, detail?.status]);
   return (
-    <main className="flex h-full min-h-0 flex-col gap-4 overflow-auto p-4 md:flex-row">
-      <section aria-labelledby="matter-list-heading" className="w-full shrink-0 md:w-64">
+    <main className="h-full min-h-0 overflow-hidden">
+      <section
+        aria-labelledby="matter-list-heading"
+        hidden={!!selectedId}
+        className="h-full w-full overflow-auto p-4"
+      >
         <h1 id="matter-list-heading" className="mb-3 text-lg font-semibold">
           {localize('com_ui_matter_title')}
         </h1>
@@ -233,6 +251,16 @@ export default function MatterWorkspace({
             {localize('com_ui_matter_counts', { total: statistics.total, open: statistics.open })}
           </p>
         )}
+        {list.status === 'ready' && list.stale && (
+          <div role="alert">
+            <span>{localize('com_ui_matter_stale')}</span>
+            {list.retry && (
+              <Button type="button" variant="outline" onClick={list.retry}>
+                {localize('com_ui_matter_retry')}
+              </Button>
+            )}
+          </div>
+        )}
         {(list.status === 'loading' ||
           (list.status === 'ready' && list.scopeId !== selectedScopeId)) && (
           <p role="status">{localize('com_ui_matter_loading')}</p>
@@ -254,11 +282,15 @@ export default function MatterWorkspace({
               <li key={item.id}>
                 <button
                   type="button"
+                  ref={(node) => {
+                    if (node) rowRefs.current.set(item.id, node);
+                    else rowRefs.current.delete(item.id);
+                  }}
                   aria-current={selectedId === item.id ? 'true' : undefined}
                   onClick={() => selectMatter(item.id)}
-                  className="border-border-light hover:bg-surface-hover w-full rounded-lg border p-3 text-left focus-visible:outline focus-visible:outline-2"
+                  className="border-border-light hover:bg-surface-hover flex w-full items-center justify-between gap-3 border-b px-2 py-2 text-left focus-visible:outline focus-visible:outline-2"
                 >
-                  <span className="block font-medium">{item.title}</span>
+                  <span className="min-w-0 truncate font-medium">{item.title}</span>
                   <span className="text-text-secondary text-sm">{item.status}</span>
                 </button>
               </li>
@@ -278,7 +310,26 @@ export default function MatterWorkspace({
           />
         )}
       </section>
-      <section aria-label={localize('com_ui_matter_details')} className="min-w-0 flex-1 space-y-4">
+      <section
+        aria-label={localize('com_ui_matter_details')}
+        hidden={!selectedId}
+        className="h-full min-w-0 w-full space-y-4 overflow-auto p-4"
+      >
+        {selectedId && (
+          <Button type="button" variant="outline" onClick={() => selectMatter('')}>
+            {localize('com_ui_matter_back')}
+          </Button>
+        )}
+        {detail?.status === 'ready' && detail.stale && (
+          <div role="alert">
+            <span>{localize('com_ui_matter_stale')}</span>
+            {detail.retry && (
+              <Button type="button" variant="outline" onClick={detail.retry}>
+                {localize('com_ui_matter_retry')}
+              </Button>
+            )}
+          </div>
+        )}
         {!selectedId && <p>{localize('com_ui_matter_select')}</p>}
         {selectedId &&
           (!detail ||
@@ -301,7 +352,9 @@ export default function MatterWorkspace({
           detail.data.id === selectedId && (
             <>
               <header>
-                <h2 className="text-xl font-semibold">{detail.data.title}</h2>
+                <h2 ref={detailHeadingRef} tabIndex={-1} className="text-xl font-semibold">
+                  {detail.data.title}
+                </h2>
                 <p className="text-text-secondary text-sm">{detail.data.status}</p>
               </header>
               <section aria-labelledby="matter-summary-heading" className="space-y-2">
@@ -319,6 +372,28 @@ export default function MatterWorkspace({
                   </p>
                 )}
               </section>
+              {detail.data.genericIntent !== undefined && (
+                <section className="space-y-2">
+                  <h3 className="font-semibold">{localize('com_ui_matter_generic_intent')}</h3>
+                  <p>
+                    {detail.data.genericIntent ?? localize('com_ui_matter_manual_not_provided')}
+                  </p>
+                </section>
+              )}
+              {detail.data.aiIntent !== undefined && (
+                <section className="space-y-2">
+                  <h3 className="font-semibold">{localize('com_ui_matter_ai_intent')}</h3>
+                  <p className="whitespace-pre-wrap">
+                    {detail.data.aiIntent ?? localize('com_ui_matter_manual_not_provided')}
+                  </p>
+                </section>
+              )}
+              {detail.data.aiSource && (
+                <section className="space-y-2">
+                  <h3 className="font-semibold">{localize('com_ui_matter_ai_source')}</h3>
+                  <p>{localize('com_ui_matter_ai_source_recorded')}</p>
+                </section>
+              )}
               {detail.data.manualIntent !== undefined && (
                 <section className="space-y-2">
                   <h3 className="font-semibold">{localize('com_ui_matter_manual_intent')}</h3>
@@ -393,8 +468,8 @@ export default function MatterWorkspace({
                         <Button
                           type="button"
                           variant="outline"
-                          disabled={item.state !== 'available'}
-                          onClick={() => openEvidence(item.id)}
+                          disabled={item.state !== 'available' || !openEvidence}
+                          onClick={() => openEvidence?.(item.id)}
                         >
                           {item.label}
                         </Button>

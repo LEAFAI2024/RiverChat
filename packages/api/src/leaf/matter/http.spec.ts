@@ -66,3 +66,38 @@ it('projects and counts only AI matters whose source remains authorized', async 
   expect(response.body.items.map((item: { title: string }) => item.title)).toEqual(['Allowed']);
   expect(JSON.stringify(response.body)).not.toContain('Denied');
 });
+
+it('returns an AI origin only for an authorized projected detail', async () => {
+  const app = express();
+  const item = { id: first, title: 'Allowed', status: 'open' as const, version: 1 };
+  app.use(
+    createMatterReadRouter({
+      requireAuth: (_req, _res, next) => next(),
+      authorize: async () => {},
+      resolve: async () => ({ owner, scope }),
+      call: async () => ({ status: 404, body: {} }),
+      projectCandidates: async () => [{ item, intentSummary: 'Follow up' }],
+    }),
+  );
+  const response = await request(app).get(`/personal/${first}`).expect(200);
+  expect(response.body.item).toMatchObject({ origin: 'ai', intentSummary: 'Follow up' });
+  expect(response.body.item).not.toHaveProperty('source');
+});
+
+it('returns a fixed conflict when source authorization changes during a read', async () => {
+  const app = express();
+  let reads = 0;
+  const item = { id: first, title: 'Private', status: 'open' as const, version: 1 };
+  app.use(
+    createMatterReadRouter({
+      requireAuth: (_req, _res, next) => next(),
+      authorize: async () => {},
+      resolve: async () => ({ owner, scope }),
+      call: async () => ({ status: 200, body: { items: [], total: 0, open: 0, nextCursor: null } }),
+      projectCandidates: async () => (++reads === 1 ? [{ item, intentSummary: 'Private' }] : []),
+    }),
+  );
+  const response = await request(app).get('/personal').expect(409);
+  expect(response.body).toEqual({ error_code: 'MATTER_SOURCE_ACCESS_CHANGED' });
+  expect(JSON.stringify(response.body)).not.toContain('Private');
+});

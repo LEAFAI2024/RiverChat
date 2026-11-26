@@ -1,18 +1,25 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ComponentProps, ReactNode } from 'react';
-import { getMatterList } from 'librechat-data-provider';
+import { getMatterList, getMatterDetail, getMatterCaptureStatus } from 'librechat-data-provider';
 import { getDefaultStore } from 'jotai';
 import MatterPage from './MatterPage';
-import { matterCaptureTargetAtom } from './Matter/target';
+import { matterCaptureTargetAtom, matterCaptureStatusAtom } from './Matter/target';
 
 let mockActiveGroup = '766';
-afterEach(() => getDefaultStore().set(matterCaptureTargetAtom, null));
+jest.mock('~/Providers/ChatContext', () => ({
+  useChatContext: () => ({ conversation: { conversationId: 'chat-1' } }),
+}));
+afterEach(() => {
+  getDefaultStore().set(matterCaptureTargetAtom, null);
+  getDefaultStore().set(matterCaptureStatusAtom, null);
+});
 jest.mock('librechat-data-provider', () => ({
   getMatterList: jest.fn(),
+  getMatterCaptureStatus: jest.fn(),
   getMatterDetail: jest.fn(),
   createMatter: jest.fn(),
-  QueryKeys: { leafMatters: 'leafMatters' },
+  QueryKeys: { leafMatters: 'leafMatters', leafMatterCapture: 'leafMatterCapture' },
   PermissionTypes: { LEAF_MATTER: 'LEAF_MATTER' },
   Permissions: { CREATE: 'CREATE' },
 }));
@@ -100,7 +107,7 @@ it('loads the active Project without another selector and reloads after Project 
   expect(get).toHaveBeenLastCalledWith({ mode: 'personal' }, undefined, expect.any(AbortSignal));
 });
 
-it('hides earlier results while access is being rechecked', async () => {
+it('keeps earlier results visible while the same scope is refreshing', async () => {
   mockActiveGroup = '766';
   const get = getMatterList as jest.Mock;
   get.mockReset();
@@ -126,7 +133,7 @@ it('hides earlier results while access is being rechecked', async () => {
   );
   await screen.findByText('Private matter');
   void client.invalidateQueries(['leafMatters']);
-  await waitFor(() => expect(screen.queryByText('Private matter')).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText('Private matter')).toBeInTheDocument());
   finish?.({
     scope: { type: 'community', id: '766' },
     items: [],
@@ -135,4 +142,294 @@ it('hides earlier results while access is being rechecked', async () => {
     open: 0,
   });
   await screen.findByText('com_ui_matter_empty');
+});
+
+it('clears pending only when the same capture receipt reports complete', async () => {
+  getDefaultStore().set(matterCaptureStatusAtom, {
+    accountId: 'user-a',
+    generation: 1,
+    captureId: 'capture-1',
+    conversationId: 'chat-1',
+    target: 'project',
+    projectId: '766',
+    status: 'pending',
+  });
+  (getMatterCaptureStatus as jest.Mock).mockResolvedValue({
+    status: 'complete',
+    conversationId: 'chat-1',
+    target: 'project',
+    projectId: '766',
+  });
+  (getMatterList as jest.Mock).mockResolvedValue({
+    scope: { type: 'community', id: '766' },
+    items: [],
+    total: 0,
+    open: 0,
+    nextCursor: null,
+  });
+  mockActiveGroup = '766';
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(getDefaultStore().get(matterCaptureStatusAtom)).toBeNull());
+  expect(getMatterCaptureStatus).toHaveBeenCalledWith('capture-1', expect.any(AbortSignal));
+});
+
+it('shows unknown when the receipt cannot be read, without claiming success', async () => {
+  getDefaultStore().set(matterCaptureStatusAtom, {
+    accountId: 'user-a',
+    generation: 1,
+    captureId: 'capture-2',
+    conversationId: 'chat-1',
+    target: 'project',
+    projectId: '766',
+    status: 'pending',
+  });
+  (getMatterCaptureStatus as jest.Mock).mockRejectedValue(new Error('unavailable'));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  await screen.findByText('com_ui_matter_capture_unknown');
+  expect(getDefaultStore().get(matterCaptureStatusAtom)?.status).toBe('pending');
+});
+
+it('does not clear a newer capture when an older receipt resolves', async () => {
+  getDefaultStore().set(matterCaptureStatusAtom, {
+    accountId: 'user-a',
+    generation: 1,
+    captureId: 'old',
+    conversationId: 'chat-1',
+    target: 'project',
+    projectId: '766',
+    status: 'pending',
+  });
+  let resolveOld: ((value: object) => void) | undefined;
+  (getMatterCaptureStatus as jest.Mock).mockImplementation((id) =>
+    id === 'old'
+      ? new Promise((resolve) => {
+          resolveOld = resolve;
+        })
+      : new Promise(() => {}),
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(resolveOld).toBeDefined());
+  act(() => {
+    getDefaultStore().set(matterCaptureStatusAtom, {
+      accountId: 'user-a',
+      generation: 1,
+      captureId: 'new',
+      conversationId: 'chat-1',
+      target: 'project',
+      projectId: '766',
+      status: 'pending',
+    });
+    resolveOld?.({
+      status: 'complete',
+      conversationId: 'chat-1',
+      target: 'project',
+      projectId: '766',
+    });
+  });
+  await waitFor(() =>
+    expect(getMatterCaptureStatus).toHaveBeenCalledWith('new', expect.any(AbortSignal)),
+  );
+  expect(getDefaultStore().get(matterCaptureStatusAtom)?.captureId).toBe('new');
+});
+
+it('shows rejected capture status without marking completion', async () => {
+  getDefaultStore().set(matterCaptureStatusAtom, {
+    accountId: 'user-a',
+    generation: 1,
+    captureId: 'invalid',
+    conversationId: 'chat-1',
+    target: 'project',
+    projectId: '766',
+    status: 'pending',
+  });
+  (getMatterCaptureStatus as jest.Mock).mockResolvedValue({
+    status: 'signal_invalid',
+    conversationId: 'chat-1',
+    target: 'project',
+    projectId: '766',
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  await screen.findByText('com_ui_matter_capture_signal_invalid');
+  expect(getDefaultStore().get(matterCaptureStatusAtom)?.status).toBe('signal_invalid');
+});
+
+it('does not query a capture from a prior session generation', async () => {
+  getDefaultStore().set(matterCaptureStatusAtom, {
+    accountId: 'user-a',
+    generation: 0,
+    captureId: 'stale',
+    conversationId: 'chat-1',
+    target: 'project',
+    projectId: '766',
+    status: 'pending',
+  });
+  (getMatterCaptureStatus as jest.Mock).mockClear();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  await screen.findByText('com_ui_matter_capture_target');
+  expect(getMatterCaptureStatus).not.toHaveBeenCalled();
+  expect(screen.queryByText('com_ui_matter_capture_pending')).not.toBeInTheDocument();
+});
+
+it('opens a full detail and returns to the existing list', async () => {
+  mockActiveGroup = '766';
+  (getMatterList as jest.Mock).mockResolvedValue({
+    scope: { type: 'community', id: '766' },
+    items: [{ id: 'one', title: 'First matter', status: 'open', version: 1 }],
+    total: 1,
+    open: 1,
+    nextCursor: null,
+  });
+  (getMatterDetail as jest.Mock).mockResolvedValue({
+    item: {
+      id: 'one',
+      title: 'First matter',
+      status: 'open',
+      version: 1,
+      origin: 'ai',
+      summary: null,
+      intentSummary: 'Follow up',
+      sourceRef: null,
+      timeline: [],
+    },
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  const row = await screen.findByRole('button', { name: /First matter/ });
+  const listRegion = row.closest('section');
+  if (!listRegion) throw new Error('LIST_REGION_MISSING');
+  listRegion.scrollTop = 120;
+  fireEvent.click(row);
+  await screen.findByText('Follow up');
+  expect(screen.getByRole('heading', { name: 'First matter' })).toHaveFocus();
+  expect(screen.getByRole('button', { name: 'com_ui_matter_back' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /First matter/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_matter_back' }));
+  expect(screen.getByRole('button', { name: /First matter/ })).toBeInTheDocument();
+  expect(listRegion.scrollTop).toBe(120);
+  expect(row).toHaveFocus();
+});
+
+it.each([
+  [503, true],
+  [403, false],
+  [401, false],
+])('refresh error %i %s preserves old data only for service failure', async (status, keep) => {
+  mockActiveGroup = '766';
+  (getMatterList as jest.Mock)
+    .mockResolvedValueOnce({
+      scope: { type: 'community', id: '766' },
+      items: [{ id: 'one', title: 'Prior matter', status: 'open', version: 1 }],
+      total: 1,
+      open: 1,
+      nextCursor: null,
+    })
+    .mockRejectedValueOnce({ response: { status } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  await screen.findByText('Prior matter');
+  void client.invalidateQueries(['leafMatters']);
+  if (keep) {
+    await screen.findByText('com_ui_matter_stale');
+    expect(screen.getByText('Prior matter')).toBeInTheDocument();
+  } else {
+    await screen.findByText('com_ui_matter_list_error');
+    expect(screen.queryByText('Prior matter')).not.toBeInTheDocument();
+  }
+});
+
+it('removes a detail when its source is no longer available', async () => {
+  mockActiveGroup = '766';
+  (getMatterList as jest.Mock).mockResolvedValue({
+    scope: { type: 'community', id: '766' },
+    items: [{ id: 'one', title: 'Private item', status: 'open', version: 1 }],
+    total: 1,
+    open: 1,
+    nextCursor: null,
+  });
+  (getMatterDetail as jest.Mock)
+    .mockResolvedValueOnce({
+      item: {
+        id: 'one',
+        title: 'Private item',
+        status: 'open',
+        version: 1,
+        origin: 'ai',
+        summary: null,
+        intentSummary: 'Sensitive intention',
+        sourceRef: null,
+        timeline: [],
+      },
+    })
+    .mockRejectedValueOnce({ response: { status: 404 } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /Private item/ }));
+  await screen.findByText('Sensitive intention');
+  void client.invalidateQueries(['leafMatters', 'user-a', 1, 'project', '766', 'one']);
+  await screen.findByText('com_ui_matter_detail_error');
+  expect(screen.queryByText('Sensitive intention')).not.toBeInTheDocument();
+});
+
+it('does not accept a status for a different conversation or target', async () => {
+  mockActiveGroup = '766';
+  getDefaultStore().set(matterCaptureStatusAtom, {
+    accountId: 'user-a',
+    generation: 1,
+    captureId: 'mismatch',
+    conversationId: 'chat-1',
+    target: 'project',
+    projectId: '766',
+    status: 'pending',
+  });
+  (getMatterCaptureStatus as jest.Mock).mockResolvedValue({
+    status: 'complete',
+    conversationId: 'other-chat',
+    target: 'personal',
+    projectId: null,
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  await screen.findByText('com_ui_matter_capture_unknown');
+  expect(getDefaultStore().get(matterCaptureStatusAtom)?.status).toBe('pending');
 });

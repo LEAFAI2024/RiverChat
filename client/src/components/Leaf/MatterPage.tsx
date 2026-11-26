@@ -1,8 +1,13 @@
-import { useState, type ReactElement } from 'react';
+import { useEffect, useState, type ReactElement } from 'react';
 import { Button } from '@librechat/client';
-import { useAtom, useAtomValue } from 'jotai';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { getMatterDetail, getMatterList, QueryKeys } from 'librechat-data-provider';
+import { useAtom } from 'jotai';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  getMatterCaptureStatus,
+  getMatterDetail,
+  getMatterList,
+  QueryKeys,
+} from 'librechat-data-provider';
 import type { MatterSelection } from 'librechat-data-provider';
 import type { MatterDetail, MatterLoad, MatterListItem } from './Matter';
 import {
@@ -14,23 +19,106 @@ import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/s
 import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import { currentContext } from '~/data-provider/Leaf/context';
 import { useAuthContext, useLocalize } from '~/hooks';
+import { useChatContext } from '~/Providers/ChatContext';
 import MatterWorkspace from './Matter';
 
 const captureStatusLabelKeys = {
   pending: 'com_ui_matter_capture_pending',
   signal_invalid: 'com_ui_matter_capture_signal_invalid',
   unavailable: 'com_ui_matter_capture_unavailable',
+  failed: 'com_ui_matter_capture_failed',
 } as const;
 
-export default function MatterPage(): ReactElement {
+export default function MatterPage({
+  onDetailViewChange,
+}: {
+  onDetailViewChange?: (open: boolean) => void;
+}): ReactElement {
   const [selection, setSelection] = useAtom(matterCaptureTargetAtom);
   const { user } = useAuthContext();
-  const captureStatus = useAtomValue(matterCaptureStatusAtom);
-  const captureStatusLabel = captureStatus ? captureStatusLabelKeys[captureStatus.status] : null;
+  const { conversation } = useChatContext();
+  const lifecycle = useOptionalLeafLifecycle();
+  const activeRoom = lifecycle?.context.data
+    ? currentContext(lifecycle.context.data)?.room
+    : undefined;
+  const projectId =
+    activeRoom?.type === 'single' &&
+    activeRoom.state === 'READY' &&
+    activeRoom.groupIds.length === 1
+      ? activeRoom.groupIds[0]
+      : null;
+  const [captureStatus, setCaptureStatus] = useAtom(matterCaptureStatusAtom);
+  const queryClient = useQueryClient();
   const session = user?.id ? captureLeafSession(user.id) : null;
   const mode = session
     ? captureMatterTarget(selection, session.accountId, session.generation)
     : 'project';
+  const captureId =
+    captureStatus &&
+    captureStatus.accountId === user?.id &&
+    captureStatus.generation === session?.generation &&
+    captureStatus.status === 'pending' &&
+    captureStatus.conversationId === conversation?.conversationId &&
+    captureStatus.target === mode &&
+    (mode === 'personal' || captureStatus.projectId === projectId)
+      ? captureStatus.captureId
+      : undefined;
+  const captureQuery = useQuery(
+    [
+      QueryKeys.leafMatterCapture,
+      user?.id,
+      session?.generation,
+      conversation?.conversationId,
+      mode,
+      projectId,
+      captureId,
+    ],
+    async ({ signal }) => {
+      if (!session || !captureId || !isLeafSessionCurrent(session))
+        throw new Error('LEAF_CACHE_LOCKED');
+      const result = await getMatterCaptureStatus(captureId, signal);
+      if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+      if (
+        result.conversationId !== conversation?.conversationId ||
+        result.target !== mode ||
+        result.projectId !== (mode === 'project' ? projectId : null)
+      )
+        throw new Error('MATTER_SCOPE_CHANGED');
+      return result;
+    },
+    {
+      enabled: !!session && !!captureId,
+      retry: false,
+      cacheTime: 0,
+      refetchInterval: (data) => (data?.status === 'pending' ? 3000 : false),
+    },
+  );
+  useEffect(() => {
+    if (!captureId || !user?.id || !session || !isLeafSessionCurrent(session)) return;
+    const status = captureQuery.data?.status;
+    if (status !== 'complete' && status !== 'signal_invalid' && status !== 'failed') return;
+    setCaptureStatus((current) =>
+      current?.accountId === user.id && current.captureId === captureId
+        ? status === 'complete'
+          ? null
+          : { ...current, status }
+        : current,
+    );
+    if (status === 'complete')
+      void queryClient.invalidateQueries([QueryKeys.leafMatters, user.id, session.generation]);
+  }, [
+    captureId,
+    captureQuery.data?.status,
+    user?.id,
+    session?.generation,
+    queryClient,
+    setCaptureStatus,
+  ]);
+  const captureStatusLabel = captureStatus
+    ? captureStatus.status === 'pending' && (!captureId || captureQuery.isError)
+      ? 'com_ui_matter_capture_unknown'
+      : captureStatusLabelKeys[captureStatus.status]
+    : null;
   const setMode = (target: 'project' | 'personal') => {
     if (session && isLeafSessionCurrent(session)) setSelection({ ...session, target });
   };
@@ -58,17 +146,28 @@ export default function MatterPage(): ReactElement {
       <p className="text-text-secondary px-4 pt-1 text-sm">
         {localize('com_ui_matter_capture_target')}
       </p>
-      {captureStatus && captureStatus.accountId === user?.id && (
-        <p role="status" className="text-text-secondary px-4 pt-1 text-sm">
-          {captureStatusLabel && localize(captureStatusLabel)}
-        </p>
-      )}
-      <MatterContextPage mode={mode} />
+      {captureStatus &&
+        captureStatus.accountId === user?.id &&
+        captureStatus.generation === session?.generation &&
+        captureStatus.conversationId === conversation?.conversationId &&
+        captureStatus.target === mode &&
+        (mode === 'personal' || captureStatus.projectId === projectId) && (
+          <p role="status" className="text-text-secondary px-4 pt-1 text-sm">
+            {captureStatusLabel && localize(captureStatusLabel)}
+          </p>
+        )}
+      <MatterContextPage mode={mode} onDetailViewChange={onDetailViewChange} />
     </div>
   );
 }
 
-function MatterContextPage({ mode }: { mode: 'project' | 'personal' }) {
+function MatterContextPage({
+  mode,
+  onDetailViewChange,
+}: {
+  mode: 'project' | 'personal';
+  onDetailViewChange?: (open: boolean) => void;
+}) {
   const localize = useLocalize();
   const lifecycle = useOptionalLeafLifecycle();
   const { user } = useAuthContext();
@@ -91,7 +190,8 @@ function MatterContextPage({ mode }: { mode: 'project' | 'personal' }) {
   const scopeId = selection.mode === 'project' ? selection.expectedProject : 'personal';
   return (
     <MatterPageScope
-      key={`${user.id}:${selection.mode}:${scopeId}`}
+      key={`${user.id}:${captureLeafSession(user.id).generation}:${selection.mode}:${scopeId}`}
+      onDetailViewChange={onDetailViewChange}
       accountId={user.id}
       selection={selection}
       scopeId={scopeId}
@@ -107,13 +207,19 @@ function MatterPageScope({
   selection,
   scopeId,
   scopeDisplay,
+  onDetailViewChange,
 }: {
   accountId: string;
   selection: MatterSelection;
   scopeId: string;
   scopeDisplay: string;
+  onDetailViewChange?: (open: boolean) => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  useEffect(() => {
+    onDetailViewChange?.(!!selectedId);
+    return () => onDetailViewChange?.(false);
+  }, [selectedId, onDetailViewChange]);
   const session = captureLeafSession(accountId);
   const queryKey = [QueryKeys.leafMatters, accountId, session.generation, selection.mode, scopeId];
   const list = useInfiniteQuery(
@@ -136,26 +242,43 @@ function MatterPageScope({
     },
     { enabled: !!selectedId, retry: false, cacheTime: 0 },
   );
+  const accessDenied = (error: unknown) => {
+    const status = (error as { response?: { status?: number } } | null)?.response?.status;
+    return status === 401 || status === 403 || status === 404 || status === 409;
+  };
   let listState: MatterLoad<MatterListItem[]> = { status: 'loading' };
-  if (list.isError) listState = { status: 'error', retry: () => void list.refetch() };
-  else if (list.data && !list.isFetching) {
-    listState = { status: 'ready', scopeId, data: list.data.pages.flatMap((page) => page.items) };
+  if (list.isError && (!list.data || accessDenied(list.error)))
+    listState = { status: 'error', retry: () => void list.refetch() };
+  else if (list.data) {
+    listState = {
+      status: 'ready',
+      scopeId,
+      data: list.data.pages.flatMap((page) => page.items),
+      ...(list.isError ? { stale: true, retry: () => void list.refetch() } : {}),
+    };
   }
-  const item = detail.isFetching ? undefined : detail.data?.item;
+  const item = detail.data?.item;
   let detailState: MatterLoad<MatterDetail> = { status: 'loading' };
-  if (detail.isError) {
+  if (
+    (list.isError && accessDenied(list.error)) ||
+    (detail.isError && (!item || accessDenied(detail.error)))
+  ) {
     detailState = { status: 'error', retry: () => void detail.refetch() };
   } else if (item) {
     detailState = {
       status: 'ready',
       scopeId,
+      ...(detail.isError ? { stale: true, retry: () => void detail.refetch() } : {}),
       data: {
         id: item.id,
         title: item.title,
         status: item.status,
         summary: item.summary,
-        manualIntent: item.intentSummary,
-        manualSourceRef: item.sourceRef,
+        ...(item.origin === 'ai'
+          ? { aiIntent: item.intentSummary, aiSource: true }
+          : item.origin === 'manual'
+            ? { manualIntent: item.intentSummary, manualSourceRef: item.sourceRef }
+            : { genericIntent: item.intentSummary }),
         timeline: item.timeline,
       },
     };
@@ -167,17 +290,16 @@ function MatterPageScope({
       scopeDisplay={scopeDisplay}
       selectScope={() => {}}
       statistics={
-        list.data && !list.isFetching && !list.isError
+        list.data && !(list.isError && accessDenied(list.error))
           ? { scopeId, total: list.data.pages[0].total, open: list.data.pages[0].open }
           : null
       }
       list={listState}
       selectedId={selectedId}
       detail={selectedId ? detailState : null}
-      selectMatter={setSelectedId}
+      selectMatter={(id) => setSelectedId(id || null)}
       loadMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined}
       loadingMore={list.isFetchingNextPage}
-      openEvidence={() => {}}
     />
   );
 }

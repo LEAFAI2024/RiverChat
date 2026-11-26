@@ -155,6 +155,7 @@ function ChatView({
   const openBrowserConversation = useAtomValue(browserViewerConversationAtom);
   const browserViewerState = useAtomValue(browserViewerStateAtom);
   const matterPanelOpen = useAtomValue(matterPanelOpenAtom);
+  const [matterDetailOpen, setMatterDetailOpen] = useState(false);
   const setMatterPanelOpen = useSetAtom(matterPanelOpenAtom);
   const hasMatterAccess = useFeatureAccess(PermissionTypes.LEAF_MATTER, true);
   const browserStore = useStore();
@@ -672,7 +673,7 @@ function ChatView({
           {localize('com_ui_close')}
         </Button>
       </div>
-      <MatterPage />
+      <MatterPage onDetailViewChange={setMatterDetailOpen} />
     </section>
   ) : null;
 
@@ -745,6 +746,7 @@ function ChatView({
                                         'scrollbar-gutter-spacer flex-1 items-center justify-end sm:justify-center'
                                       : 'overflow-hidden',
                                     !isLandingPage && chatProjectId && 'pt-9',
+                                    matterOpen && matterDetailOpen && 'hidden',
                                   )}
                                 >
                                   <OwnerTextProvider

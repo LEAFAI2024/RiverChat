@@ -33,6 +33,7 @@ const detail = z
     title: z.string(),
     status: z.enum(['open', 'closed']),
     version: z.number().int().positive(),
+    origin: z.literal('ai').optional(),
     summary: z.string().nullable(),
     intentSummary: z.string().nullable(),
     sourceRef: z.string().nullable(),
@@ -172,7 +173,17 @@ export function createMatterReadRouter(options: {
         context.scope.type === 'personal'
           ? { type: 'personal' }
           : { type: 'community', id: context.scope.id };
-      res.json(req.params.matterId ? { scope, item: parsed.data } : { scope, ...parsed.data });
+      res.json(
+        req.params.matterId
+          ? {
+              scope,
+              item: {
+                ...parsed.data,
+                origin: 'origin' in parsed.data ? (parsed.data.origin ?? 'manual') : 'manual',
+              },
+            }
+          : { scope, ...parsed.data },
+      );
     } catch (error) {
       if (error instanceof LeafFeatureError) {
         sendLeafFeatureError(res, error);
@@ -181,7 +192,8 @@ export function createMatterReadRouter(options: {
       const code = error instanceof FoundationError ? error.code : '';
       if (
         code === 'MATTER_PROJECT_CONTEXT_CHANGED' ||
-        code === 'MATTER_PROJECT_CONTEXT_UNAVAILABLE'
+        code === 'MATTER_PROJECT_CONTEXT_UNAVAILABLE' ||
+        code === 'MATTER_SOURCE_ACCESS_CHANGED'
       ) {
         res.status(409).json({ error_code: code });
         return;

@@ -233,6 +233,30 @@ describe('Matter workspace', () => {
     expect(screen.queryByText('com_ui_matter_no_intents')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_matter_no_evidence')).not.toBeInTheDocument();
   });
+  it('does not enable evidence without a connected handler', () => {
+    render(
+      <MatterWorkspace
+        scopes={[]}
+        selectedScopeId="p"
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'p', data: [] }}
+        selectedId="a"
+        detail={{
+          status: 'ready',
+          scopeId: 'p',
+          data: {
+            id: 'a',
+            title: 'Matter',
+            status: 'open',
+            summary: null,
+            evidence: [{ id: 'e', label: 'Document', state: 'available' }],
+          },
+        }}
+        selectMatter={selectMatter}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Document' })).toBeDisabled();
+  });
   it('shows omitted manual information as not provided', () => {
     render(
       <MatterWorkspace
@@ -259,6 +283,35 @@ describe('Matter workspace', () => {
     );
     expect(screen.getAllByText('com_ui_matter_manual_not_provided')).toHaveLength(2);
     expect(screen.getByText('com_ui_matter_no_summary')).toBeInTheDocument();
+  });
+  it('labels an AI intention and its recorded conversation source without a fabricated link', () => {
+    render(
+      <MatterWorkspace
+        scopes={[{ id: 'p', label: 'Personal' }]}
+        selectedScopeId="p"
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'p', data: [] }}
+        selectedId="a"
+        detail={{
+          status: 'ready',
+          scopeId: 'p',
+          data: {
+            id: 'a',
+            title: 'Matter',
+            status: 'open',
+            summary: null,
+            aiIntent: 'Complete acceptance',
+            aiSource: true,
+          },
+        }}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+      />,
+    );
+    expect(screen.getByText('com_ui_matter_ai_intent')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_matter_ai_source_recorded')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_manual_intent')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
   it('renders manual source as unverified text, never a link', () => {
     render(

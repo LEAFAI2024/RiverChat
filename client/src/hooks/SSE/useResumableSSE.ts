@@ -120,6 +120,7 @@ import {
   blockRecovery,
 } from '~/components/Chat/Steering/recovery';
 import {
+  captureLeafSession,
   captureAuthAttempt,
   isAuthAttemptCurrent,
   canRefreshAuthContext,
@@ -583,7 +584,18 @@ export default function useResumableSSE(
                 matterCaptureStatusAtom,
                 data.matterCaptureStatus === 'complete'
                   ? null
-                  : { accountId: user.id, status: data.matterCaptureStatus },
+                  : {
+                      accountId: user.id,
+                      generation: captureLeafSession(user.id).generation,
+                      captureId: data.matterCaptureId,
+                      conversationId: data.conversation?.conversationId ?? undefined,
+                      target: finalSubmission.matterCaptureTarget,
+                      projectId:
+                        finalSubmission.matterCaptureTarget === 'project'
+                          ? (finalSubmission.matterExpectedProject ?? null)
+                          : null,
+                      status: data.matterCaptureStatus,
+                    },
               );
             }
             if (!data.aborted && !data.earlyAbort) {

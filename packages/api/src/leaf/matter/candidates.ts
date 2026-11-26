@@ -33,6 +33,7 @@ type MatterCandidatePage = {
   nextCursor: string | null;
 };
 type MatterCandidateDetail = Item & {
+  origin: 'ai';
   summary: null;
   intentSummary: string;
   sourceRef: null;
@@ -167,6 +168,7 @@ export function detailMatterCandidate(
   return found
     ? {
         ...found.item,
+        origin: 'ai',
         summary: null,
         intentSummary: found.intentSummary,
         sourceRef: null,

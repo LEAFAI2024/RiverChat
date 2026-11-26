@@ -112,3 +112,10 @@ test('reuses source access and source read within one request only', async () =>
   expect(authorize).toHaveBeenCalledTimes(2);
   expect(source).toHaveBeenCalledTimes(2);
 });
+
+test('authorized AI detail identifies its origin without exposing the source locator', async () => {
+  const visible = await projectMatterCandidates([candidate('1')], opts);
+  const detail = detailMatterCandidate(visible, candidate('1').id);
+  expect(detail).toMatchObject({ origin: 'ai', intentSummary: 'Intent 1', sourceRef: null });
+  expect(detail).not.toHaveProperty('source');
+});

@@ -22,6 +22,7 @@ const listSchema = z.object({
 const detailSchema = z.object({
   scope: scopeSchema,
   item: itemSchema.extend({
+    origin: z.enum(['ai', 'manual']).optional(),
     summary: z.string().nullable(),
     intentSummary: z.string().nullable(),
     sourceRef: z.string().nullable(),
@@ -109,4 +110,21 @@ export async function createMatter(
   );
   checkScope(selection, result.scope);
   return result;
+}
+
+/** Read the authenticated status of one admitted capture; never retries delivery. */
+export async function getMatterCaptureStatus(id: string, signal?: AbortSignal) {
+  const result = await request.get(
+    `${apiBaseUrl()}/api/auth/leaf/matter-capture/${encodeURIComponent(id)}`,
+    { signal },
+  );
+  return z
+    .object({
+      status: z.enum(['pending', 'complete', 'signal_invalid', 'failed']),
+      conversationId: z.string().min(1),
+      target: z.enum(['personal', 'project']),
+      projectId: z.string().nullable(),
+    })
+    .strict()
+    .parse(result);
 }

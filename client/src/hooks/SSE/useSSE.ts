@@ -20,6 +20,7 @@ import type {
 import type { EventHandlerParams } from './useEventHandlers';
 import type { TResData, TFinalResData } from '~/common';
 import {
+  captureLeafSession,
   captureAuthAttempt,
   isAuthAttemptCurrent,
   canRefreshAuthContext,
@@ -154,7 +155,18 @@ export default function useSSE(
           matterCaptureStatusAtom,
           data.matterCaptureStatus === 'complete'
             ? null
-            : { accountId: user.id, status: data.matterCaptureStatus },
+            : {
+                accountId: user.id,
+                generation: captureLeafSession(user.id).generation,
+                captureId: data.matterCaptureId,
+                conversationId: data.conversation?.conversationId ?? undefined,
+                target: submission.matterCaptureTarget,
+                projectId:
+                  submission.matterCaptureTarget === 'project'
+                    ? (submission.matterExpectedProject ?? null)
+                    : null,
+                status: data.matterCaptureStatus,
+              },
         );
       }
       /** A queued delta flush reading the older streaming copy must never

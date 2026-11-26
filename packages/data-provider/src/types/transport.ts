@@ -59,6 +59,7 @@ export type ChatSyncFrame = {
 export type ChatFinalFrame = {
   final: true;
   matterCaptureStatus?: 'pending' | 'unavailable' | 'complete' | 'signal_invalid';
+  matterCaptureId?: string;
   /** The terminal status committed without its payload; refetch instead of rendering. */
   reconcile?: boolean;
   reconcileReason?: 'terminal_payload_missing' | 'generation_replaced' | 'abort_persistence_failed';
