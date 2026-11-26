@@ -98,3 +98,23 @@ It records `CHECK_ONLY_PASSED`, all five core services, render equivalence,
 matching service hashes, unchanged live identities and `releaseLockHeld=true`.
 It explicitly records `activation=false` and `profilePublished=false`.
 This proves the probe conversion, not installation of the final launcher.
+
+The final schema was rechecked under the runtime lock. Probe F receipt SHA256
+`04e615cdc70d818ee8a9757e2bae8f17d6f6a31510047258748ef94721e93fdd`
+records the same five-service equivalence and no publication or activation.
+The safe review summary records 13 bind mounts, five migration identities,
+seven feature dependency entries and one owned dependency group.
+
+## Remaining artifact borrowers
+
+Compact configuration removes historical Compose input dependencies. It does not
+by itself relocate existing file bind sources. These two paths still have proven
+live consumers and must not be deleted as obsolete worktrees:
+
+| Source | Consumer target | Retirement condition |
+| --- | --- | --- |
+| `D:\worktrees\XYZ\BB2\wacli-b641\wacli` | API `/opt/wacli/wacli` | Publish byte-verified formal artifact and migrate the API bind in a scoped release |
+| `D:\worktrees\XYZ\BB2\native-voice-gateway-0a6aafe-20261125.conf` | Web `/etc/nginx/conf.d/default.conf` | Publish verified formal config and migrate the Web bind in a scoped release |
+
+All worktree dependencies have not been removed. Changing these bind sources is
+an explicit service configuration transition, not an incidental file cleanup.
