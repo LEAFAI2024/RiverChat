@@ -5,8 +5,10 @@ import { getMatterList, getMatterDetail, getMatterCaptureStatus } from 'librecha
 import { getDefaultStore } from 'jotai';
 import MatterPage from './MatterPage';
 import { matterCaptureTargetAtom, matterCaptureStatusAtom } from './Matter/target';
+import { showPersonalMatterAtom } from './Matter/preferences';
 
 let mockActiveGroup = '766';
+beforeEach(() => getDefaultStore().set(showPersonalMatterAtom('user-a'), true));
 jest.mock('~/Providers/ChatContext', () => ({
   useChatContext: () => ({ conversation: { conversationId: 'chat-1' } }),
 }));
@@ -487,4 +489,33 @@ it('places scope controls and close in one wrapping toolbar', async () => {
   expect(button.parentElement).toHaveClass('flex-wrap');
   fireEvent.click(button);
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+it('hides Personal by default per account without changing an existing Personal capture target', async () => {
+  const store = getDefaultStore();
+  store.set(showPersonalMatterAtom('user-a'), false);
+  store.set(showPersonalMatterAtom('other-user'), true);
+  store.set(matterCaptureTargetAtom, { accountId: 'user-a', generation: 1, target: 'personal' });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  expect(store.get(showPersonalMatterAtom('user-a'))).toBe(false);
+  expect(store.get(showPersonalMatterAtom('other-user'))).toBe(true);
+  expect(screen.queryByRole('button', { name: 'com_ui_matter_personal' })).not.toBeInTheDocument();
+  expect(screen.getByText('com_ui_matter_personal_hidden_target')).toBeInTheDocument();
+  expect(store.get(matterCaptureTargetAtom)?.target).toBe('personal');
+  act(() => store.set(showPersonalMatterAtom('user-a'), true));
+  expect(screen.getByRole('button', { name: 'com_ui_matter_personal' })).toBeInTheDocument();
+  expect(store.get(matterCaptureTargetAtom)?.target).toBe('personal');
+  act(() => store.set(showPersonalMatterAtom('user-a'), false));
+  expect(screen.getByText('com_ui_matter_personal_hidden_target')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_matter_current_project' }));
+  expect(store.get(matterCaptureTargetAtom)?.target).toBe('project');
+});
+
+it('defaults a new account to hidden', () => {
+  expect(getDefaultStore().get(showPersonalMatterAtom('new-account-never-set'))).toBe(false);
 });

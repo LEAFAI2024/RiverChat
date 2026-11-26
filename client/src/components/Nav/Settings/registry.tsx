@@ -46,6 +46,7 @@ import StatefulWorkspaceDefault from './StatefulWorkspaceDefault';
 import { ForkSettings } from '../SettingsTabs/Chat/ForkSettings';
 import AdminUsageLink from '../SettingsTabs/General/AdminUsage';
 import EmailSettings from '../SettingsTabs/Email/EmailSettings';
+import ShowPersonalMatter from '../SettingsTabs/Matter/ShowPersonal';
 import ChatDirection from '../SettingsTabs/Chat/ChatDirection';
 import { DeleteCache } from '../SettingsTabs/Data/DeleteCache';
 import { ManageFiles } from '../SettingsTabs/Data/ManageFiles';
@@ -77,6 +78,15 @@ import store from '~/store';
 const { GENERAL, CHAT, SPEECH, DATA, ACCOUNT, ABOUT } = SettingsTabValues;
 
 export const registry: SettingEntry[] = [
+  {
+    id: 'matterShowPersonal',
+    tab: 'matter',
+    section: 'matter',
+    labelKey: 'com_ui_matter_show_personal',
+    keywords: ['personal', 'matter'],
+    show: (ctx) => ctx.isLeafProvider,
+    Component: ShowPersonalMatter,
+  },
   {
     id: 'voiceEngine',
     tab: 'voiceEngine',

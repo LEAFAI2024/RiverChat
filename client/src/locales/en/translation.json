@@ -16,6 +16,8 @@
   "com_ui_matter_create_summary": "Summary (optional)",
   "com_ui_matter_create_failed": "Could not create this matter. Check its status before retrying.",
   "com_ui_matter_creating": "Creating…",
+  "com_ui_matter_show_personal": "Show Personal",
+  "com_ui_matter_personal_hidden_target": "Personal matters are hidden. Your next message still targets Personal; choose Work to change it.",
   "com_ui_matter_generic_intent": "Intention",
   "com_ui_matter_ai_intent": "AI-identified intention",
   "com_ui_matter_ai_source": "Source",

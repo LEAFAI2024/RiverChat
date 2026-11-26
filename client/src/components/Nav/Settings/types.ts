@@ -9,6 +9,7 @@ export type SettingsTab =
   | 'voiceEngine'
   | 'connections'
   | 'email'
+  | 'matter'
   | SettingsTabValues.GENERAL
   | SettingsTabValues.CHAT
   | SettingsTabValues.SPEECH
@@ -20,6 +21,7 @@ export type SettingsTab =
 export type SectionId =
   | 'voiceEngine'
   | 'whatsapp'
+  | 'matter'
   | 'email'
   | 'appearance'
   | 'layout'
@@ -113,6 +115,13 @@ function createLangfuseIcon(className: string): ReactNode {
 }
 
 export const TABS: TabMeta[] = [
+  {
+    id: 'matter',
+    labelKey: 'com_ui_matter_title',
+    icon: createElement(MessageSquare, { className: 'icon-sm', 'aria-hidden': true }),
+    sections: [{ id: 'matter', labelKey: 'com_ui_matter_title' }],
+    show: (ctx) => ctx.isLeafProvider,
+  },
   {
     id: 'voiceEngine',
     labelKey: 'com_ui_voice_engine',

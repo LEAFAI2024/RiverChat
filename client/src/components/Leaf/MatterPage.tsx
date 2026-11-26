@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactElement } from 'react';
 import { Button } from '@librechat/client';
-import { useAtom } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   getMatterCaptureStatus,
@@ -21,6 +21,7 @@ import { currentContext } from '~/data-provider/Leaf/context';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { useChatContext } from '~/Providers/ChatContext';
 import MatterWorkspace from './Matter';
+import { showPersonalMatterAtom } from './Matter/preferences';
 
 const captureStatusLabelKeys = {
   pending: 'com_ui_matter_capture_pending',
@@ -39,6 +40,7 @@ export default function MatterPage({
   const [selection, setSelection] = useAtom(matterCaptureTargetAtom);
   const { user } = useAuthContext();
   const { conversation } = useChatContext();
+  const showPersonal = useAtomValue(showPersonalMatterAtom(user?.id ?? ''));
   const lifecycle = useOptionalLeafLifecycle();
   const activeRoom = lifecycle?.context.data
     ? currentContext(lifecycle.context.data)?.room
@@ -139,14 +141,16 @@ export default function MatterPage({
         >
           {localize('com_ui_matter_current_project')}
         </Button>
-        <Button
-          type="button"
-          variant={mode === 'personal' ? undefined : 'outline'}
-          aria-pressed={mode === 'personal'}
-          onClick={() => setMode('personal')}
-        >
-          {localize('com_ui_matter_personal')}
-        </Button>
+        {showPersonal && (
+          <Button
+            type="button"
+            variant={mode === 'personal' ? undefined : 'outline'}
+            aria-pressed={mode === 'personal'}
+            onClick={() => setMode('personal')}
+          >
+            {localize('com_ui_matter_personal')}
+          </Button>
+        )}
         {onClose && (
           <Button type="button" variant="outline" className="ml-auto" onClick={onClose}>
             {localize('com_ui_close')}
@@ -166,7 +170,13 @@ export default function MatterPage({
             {captureStatusLabel && localize(captureStatusLabel)}
           </p>
         )}
-      <MatterContextPage mode={mode} onDetailViewChange={onDetailViewChange} />
+      {!showPersonal && mode === 'personal' ? (
+        <p role="status" className="px-4 pt-2">
+          {localize('com_ui_matter_personal_hidden_target')}
+        </p>
+      ) : (
+        <MatterContextPage mode={mode} onDetailViewChange={onDetailViewChange} />
+      )}
     </div>
   );
 }
