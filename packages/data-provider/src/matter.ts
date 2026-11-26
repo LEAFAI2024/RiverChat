@@ -8,6 +8,10 @@ const scopeSchema = z.discriminatedUnion('type', [
 ]);
 const itemSchema = z.object({
   id: z.string().min(1),
+  displayNumber: z
+    .string()
+    .regex(/^M-[0-9]{6,}$/)
+    .optional(),
   title: z.string(),
   status: z.string(),
   version: z.number().int().nonnegative(),

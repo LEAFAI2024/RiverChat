@@ -11,6 +11,7 @@ export type MatterLoad<T> =
 
 export interface MatterListItem {
   id: string;
+  displayNumber?: string;
   title: string;
   status: string;
   priority?: string | null;
@@ -31,6 +32,7 @@ export interface MatterEvidenceItem {
 
 export interface MatterDetail {
   id: string;
+  displayNumber?: string;
   title: string;
   status: string;
   summary: string | null;
@@ -285,7 +287,10 @@ export default function MatterWorkspace({
                   onClick={() => selectMatter(item.id)}
                   className="border-border-light hover:bg-surface-hover flex w-full items-center justify-between gap-3 border-b px-2 py-2 text-left focus-visible:outline focus-visible:outline-2"
                 >
-                  <span className="min-w-0 truncate font-medium">{item.title}</span>
+                  <span className="min-w-0 truncate font-medium">
+                    {item.displayNumber && <span className="mr-2">{item.displayNumber}</span>}
+                    {item.title}
+                  </span>
                   <span className="text-text-secondary text-sm">{item.status}</span>
                 </button>
               </li>
@@ -343,6 +348,9 @@ export default function MatterWorkspace({
             <>
               <header>
                 <h2 ref={detailHeadingRef} tabIndex={-1} className="text-xl font-semibold">
+                  {detail.data.displayNumber && (
+                    <span className="mr-2">{detail.data.displayNumber}</span>
+                  )}
                   {detail.data.title}
                 </h2>
                 <p className="text-text-secondary text-sm">{detail.data.status}</p>

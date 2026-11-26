@@ -101,3 +101,34 @@ it('returns a fixed conflict when source authorization changes during a read', a
   expect(response.body).toEqual({ error_code: 'MATTER_SOURCE_ACCESS_CHANGED' });
   expect(JSON.stringify(response.body)).not.toContain('Private');
 });
+
+it('passes through a service-assigned number for manual list and detail', async () => {
+  const item = {
+    id: first,
+    displayNumber: 'M-000001',
+    title: 'Manual',
+    status: 'open',
+    version: 1,
+  };
+  const app = express();
+  app.use(
+    createMatterReadRouter({
+      requireAuth: (_req, _res, next) => next(),
+      authorize: async () => {},
+      resolve: async () => ({ owner, scope }),
+      call: async (input) =>
+        input.method === 'GET' && input.matterId
+          ? {
+              status: 200,
+              body: { ...item, summary: null, intentSummary: null, sourceRef: null, timeline: [] },
+            }
+          : { status: 200, body: { items: [item], total: 1, open: 1, nextCursor: null } },
+    }),
+  );
+  expect((await request(app).get('/personal').expect(200)).body.items[0].displayNumber).toBe(
+    'M-000001',
+  );
+  expect((await request(app).get(`/personal/${first}`).expect(200)).body.item.displayNumber).toBe(
+    'M-000001',
+  );
+});

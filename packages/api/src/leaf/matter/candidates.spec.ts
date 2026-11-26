@@ -119,3 +119,15 @@ test('authorized AI detail identifies its origin without exposing the source loc
   expect(detail).toMatchObject({ origin: 'ai', intentSummary: 'Intent 1', sourceRef: null });
   expect(detail).not.toHaveProperty('source');
 });
+
+test('preserves service-assigned numbers for an authorized AI item and its detail', async () => {
+  const visible = await projectMatterCandidates(
+    [{ ...candidate('1'), displayNumber: 'M-000001' }],
+    opts,
+  );
+  expect(paginateMatterItems([], visible).items[0].displayNumber).toBe('M-000001');
+  expect(detailMatterCandidate(visible, candidate('1').id)?.displayNumber).toBe('M-000001');
+  await expect(
+    projectMatterCandidates([{ ...candidate('1'), displayNumber: 'M-1' }], opts),
+  ).rejects.toThrow();
+});

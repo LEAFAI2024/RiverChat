@@ -5,6 +5,10 @@ const id = z.string().uuid();
 const item = z
   .object({
     id,
+    displayNumber: z
+      .string()
+      .regex(/^M-[0-9]{6,}$/)
+      .optional(),
     title: z.string(),
     status: z.enum(['open', 'closed']),
     version: z.number().int().positive(),
@@ -117,7 +121,13 @@ export async function projectMatterCandidates(
     )
       return null;
     return {
-      item: { id: c.id, title: c.title, status: c.status, version: c.version },
+      item: {
+        id: c.id,
+        ...(c.displayNumber ? { displayNumber: c.displayNumber } : {}),
+        title: c.title,
+        status: c.status,
+        version: c.version,
+      },
       intentSummary: c.intentSummary,
     };
   };

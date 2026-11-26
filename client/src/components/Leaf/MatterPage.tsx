@@ -312,6 +312,7 @@ function MatterPageScope({
       ...(detail.isError ? { stale: true, retry: () => void detail.refetch() } : {}),
       data: {
         id: item.id,
+        displayNumber: item.displayNumber,
         title: item.title,
         status: item.status,
         summary: item.summary,

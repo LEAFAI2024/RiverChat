@@ -15,6 +15,10 @@ const list = z
       z
         .object({
           id,
+          displayNumber: z
+            .string()
+            .regex(/^M-[0-9]{6,}$/)
+            .optional(),
           title: z.string(),
           status: z.enum(['open', 'closed']),
           version: z.number().int().positive(),
@@ -30,6 +34,10 @@ const list = z
 const detail = z
   .object({
     id,
+    displayNumber: z
+      .string()
+      .regex(/^M-[0-9]{6,}$/)
+      .optional(),
     title: z.string(),
     status: z.enum(['open', 'closed']),
     version: z.number().int().positive(),

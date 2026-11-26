@@ -257,6 +257,33 @@ describe('Matter workspace', () => {
     );
     expect(screen.getByRole('button', { name: 'Document' })).toBeDisabled();
   });
+  it('shows the service-assigned number in the list and full detail', () => {
+    const item = { id: 'a', displayNumber: 'M-000001', title: 'Matter', status: 'open' };
+    const view = render(
+      <MatterWorkspace
+        scopes={[]}
+        selectedScopeId="p"
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'p', data: [item] }}
+        selectedId={null}
+        detail={null}
+        selectMatter={selectMatter}
+      />,
+    );
+    expect(screen.getByText('M-000001')).toBeInTheDocument();
+    view.rerender(
+      <MatterWorkspace
+        scopes={[]}
+        selectedScopeId="p"
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'p', data: [item] }}
+        selectedId="a"
+        detail={{ status: 'ready', scopeId: 'p', data: { ...item, summary: null } }}
+        selectMatter={selectMatter}
+      />,
+    );
+    expect(screen.getByRole('heading', { name: 'M-000001 Matter' })).toBeInTheDocument();
+  });
   it('shows omitted manual information as not provided', () => {
     render(
       <MatterWorkspace
