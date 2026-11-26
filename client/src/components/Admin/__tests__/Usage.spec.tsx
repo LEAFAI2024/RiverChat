@@ -524,6 +524,8 @@ describe('AdminUsage', () => {
       outputTokens: 20,
       unpricedModelCalls: 0,
     });
+    snapshot.estimatedCostUsd = 0.05;
+    snapshot.partialEstimatedCostUsd = 0.05;
     mockResult({ data: snapshot });
     render(<AdminUsage />);
 
@@ -534,7 +536,7 @@ describe('AdminUsage', () => {
     const table = screen.getByRole('region', {
       name: 'com_ui_usage_workloads_table',
     });
-    expect(within(table).getAllByRole('row')).toHaveLength(12);
+    expect(within(table).getAllByRole('row')).toHaveLength(13);
     const conversationRow = within(table).getByRole('row', {
       name: /com_ui_usage_workload_conversation/,
     });
@@ -551,6 +553,10 @@ describe('AdminUsage', () => {
     expect(screen.getByText('com_ui_usage_workload_total_tokens')).toBeInTheDocument();
     expect(screen.getByText('com_ui_usage_workload_total_cost')).toBeInTheDocument();
     expect(screen.getByText('com_ui_usage_workload_total_rounds')).toBeInTheDocument();
+    const totalRow = within(table).getByRole('row', { name: /com_ui_usage_total/ });
+    expect(totalRow).toHaveTextContent('US$0.050');
+    expect(totalRow).toHaveTextContent('3');
+    expect(totalRow).toHaveTextContent('250 / 50');
     expect(within(conversationRow).getAllByText('100 / 20')).toHaveLength(2);
     const tasksRow = within(table).getByRole('row', {
       name: /com_ui_usage_workload_tasks/,
@@ -562,7 +568,7 @@ describe('AdminUsage', () => {
     expect(screen.getByText(/com_ui_usage_workload_unclassified/)).toBeInTheDocument();
   });
 
-  it('shows project names and leaves unknown daily cost dates as chart gaps', () => {
+  it('shows daily total cost bars and offers zero-usage projects in the filter', () => {
     const snapshot = createSnapshot();
     const today = new Date();
     const date = (daysAgo: number) => {
@@ -591,18 +597,56 @@ describe('AdminUsage', () => {
     ];
     mockResult({ data: snapshot });
     mockUseAdminUsageProjects.mockReturnValue({
-      data: { projects: [{ groupId: 'project-group-1', name: 'Hillcrest' }] },
+      data: {
+        projects: [
+          { groupId: 'project-group-1', name: 'Hillcrest' },
+          { groupId: 'project-group-2', name: 'Native Biology' },
+        ],
+      },
       error: null,
     });
 
     render(<AdminUsage />);
-    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_usage_title' }));
 
     expect(screen.getByRole('option', { name: 'Hillcrest (project-group-1)' })).toBeInTheDocument();
-    expect(screen.getByRole('row', { name: /Hillcrest project-group-1/ })).toBeInTheDocument();
-    const chart = screen.getByRole('img', { name: 'com_ui_usage_daily_chart' });
-    expect(chart.querySelectorAll('circle')).toHaveLength(2);
+    expect(
+      screen.getByRole('option', { name: 'Native Biology (project-group-2)' }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_usage_quick_range_7' }));
+    const chart = screen.getByRole('img', { name: 'com_ui_usage_daily_cost_chart' });
+    expect(chart.querySelectorAll('rect')).toHaveLength(7);
+    expect(chart.textContent).toContain('US$0.020');
+    expect(chart.textContent).toContain('US$0.000');
+    expect(chart.querySelectorAll('circle')).toHaveLength(0);
     expect(chart.querySelectorAll('polyline')).toHaveLength(0);
+
+    fireEvent.change(screen.getByLabelText('com_ui_usage_project_filter'), {
+      target: { value: 'project-group-2' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_usage_apply' }));
+    expect(
+      mockUseAdminUsage.mock.calls.some(([query]) => query?.groupId === 'project-group-2'),
+    ).toBe(true);
+  });
+
+  it('applies 7, 30, and 90 UTC day presets immediately', () => {
+    mockResult({ data: createSnapshot() });
+    render(<AdminUsage />);
+    const to = new Date().toISOString().slice(0, 10);
+    const fromFor = (dayCount: number) => {
+      const start = new Date(`${to}T00:00:00.000Z`);
+      start.setUTCDate(start.getUTCDate() - dayCount + 1);
+      return start.toISOString().slice(0, 10);
+    };
+
+    for (const dayCount of [7, 30, 90]) {
+      fireEvent.click(screen.getByRole('button', { name: `com_ui_usage_quick_range_${dayCount}` }));
+      expect(screen.getByLabelText('com_ui_usage_from')).toHaveValue(fromFor(dayCount));
+      expect(screen.getByLabelText('com_ui_usage_to')).toHaveValue(to);
+      expect(
+        screen.getByRole('button', { name: `com_ui_usage_quick_range_${dayCount}` }),
+      ).toHaveAttribute('aria-pressed', 'true');
+    }
   });
 
   it('shows a project directory failure while retaining group IDs', () => {
