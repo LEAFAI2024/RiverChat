@@ -78,6 +78,7 @@ const {
   captureCompletedTencentTurn,
   getVerifiedOpenIMSourceStamp,
   logOpenIMFailure,
+  admitMatterTurn,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
@@ -1754,6 +1755,20 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     preallocatedResponseMessageId = crypto.randomUUID();
   }
 
+  const matterTurn = await admitMatterTurn({
+    req,
+    res,
+    conversationId: effectiveConversationId,
+    sourceMessageId: preallocatedUserMessageId,
+    responseMessageId: preallocatedResponseMessageId,
+    isRegenerate,
+    isContinued,
+    editedContent,
+    isCompaction,
+    isAgentTrigger: req._isAgentTrigger === true,
+    report: (code) => logger.warn('[Matter] Capture status', { code }),
+  });
+
   let client = null;
   let verifiedInitialAgentId = null;
   let jobCreatedAt;
@@ -3347,6 +3362,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           'api/server/controllers/agents/request.js - recovered response message reference',
           { requireConversation: true },
         );
+        matterTurn.start(!responseIsUnfinished && response.error !== true, savedResponseMessage);
         logAgentMemorySnapshot('after_terminal_save', terminalMemoryContext);
         if (appliedEventActor != null) {
           const recorded = await recordAgentEventActorReconciliation({
@@ -3439,6 +3455,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           const pendingSteers = terminalClaim.drainedSteers.map(toPendingSteer);
           const finalEvent = {
             final: true,
+            ...(matterTurn.status() && { matterCaptureStatus: matterTurn.status() }),
             conversation,
             title: conversation.title,
             requestMessage: sanitizeMessageForTransmit(userMessage),
@@ -3476,6 +3493,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             terminalClaim,
             finalEvent,
           );
+          matterTurn.recover();
           logAgentMemorySnapshot('after_final_publish', terminalMemoryContext);
           await captureCompletedTencentTurn({
             runtime: client.options.tencentMemoryRuntime,

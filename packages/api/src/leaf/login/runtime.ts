@@ -75,6 +75,9 @@ import type { LeafHistory } from './history';
 import { createMatterContextResolver } from '../matter/context';
 import { createMatterReadRouter } from '../matter/http';
 import { createMatterClient } from '../matter/client';
+import { createMatterHost } from '../matter/host';
+import { projectMatterCandidates } from '../matter/candidates';
+import type { MatterPendingMethods } from '@librechat/data-schemas';
 import {
   LeafFeatureError,
   sendLeafFeatureError,
@@ -343,8 +346,7 @@ function reportFailureSafely(reportFailure: (code: string) => void, code: string
   }
 }
 export interface LeafRuntimeOptions
-  extends
-    LeafFeatureDependencies,
+  extends LeafFeatureDependencies,
     Pick<
       LeafHttpOptions,
       | 'requireAuth'
@@ -355,6 +357,7 @@ export interface LeafRuntimeOptions
       | 'reportFailure'
     > {
   env: NodeJS.ProcessEnv;
+  matterPending?: MatterPendingMethods;
   getWhatsAppRuntimeConfig?: () => Promise<{
     config?: { leafWhatsApp?: { receiverStaleThresholdMs?: number } };
   }>;
@@ -2059,6 +2062,92 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       next();
     }
   };
+  let matterHost: ReturnType<typeof createMatterHost> | undefined;
+  let matterSourceAccess:
+    | ((req: Request, conversationId: string) => Promise<{ owner: AuthContext; projectId: string }>)
+    | undefined;
+  let matterCaptureCall: ReturnType<typeof createMatterClient> | undefined;
+  if (options.env.MATTER_ENABLE_CAPTURE === 'true') {
+    try {
+      const {
+        MATTER_SERVICE_URL: serviceUrl,
+        MATTER_SERVICE_KEY: serviceKey,
+        MATTER_CAPTURE_KEY: captureKey,
+        MATTER_SOURCE_INSTANCE: sourceInstance,
+      } = options.env;
+      if (
+        !serviceUrl ||
+        !serviceKey ||
+        !captureKey ||
+        !sourceInstance ||
+        !options.matterPending ||
+        captureKey.length < 32 ||
+        captureKey.length > 2048 ||
+        /\s/u.test(captureKey) ||
+        captureKey === serviceKey
+      )
+        throw new Error('MATTER_CAPTURE_CONFIG_INVALID');
+      const call = createMatterClient({
+        serviceUrl,
+        serviceKey,
+        captureKey,
+        timeoutMs: 10000,
+        fetch,
+      });
+      matterCaptureCall = call;
+      matterHost = createMatterHost({
+        sourceInstance,
+        pending: options.matterPending,
+        call,
+        sourceAccess: (matterSourceAccess = async (req, conversationId) => {
+          await ready;
+          if (!options.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
+          const sessionId = getLeafRequestSessionId(req);
+          const userId = options.getNativeUserId(req);
+          if (!sessionId || !userId) throw new FoundationError('SESSION_INVALID');
+          const owner = await bridge.context(userId, sessionId);
+          if (owner.riverUserId !== userId || owner.sessionId !== sessionId)
+            throw new FoundationError('SESSION_INVALID');
+          await createLeafFeatureAuthorizer(req, featureDependencies)(
+            PermissionTypes.LEAF_MATTER,
+            'READ',
+          );
+          const room = await conversations.get(owner, conversationId);
+          if (
+            !room ||
+            room.state !== 'READY' ||
+            room.type !== 'single' ||
+            room.groupIds.length !== 1
+          )
+            throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+          const projectId = room.groupIds[0];
+          const binding = await rcConversations.findBinding(owner.tenantId, conversationId);
+          if (binding) {
+            const verified = await verifyRcConversation(req, conversationId);
+            if (!verified.ok) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+          }
+          const allowed = await foundation.verifyUserGroupAccess(
+            { tenantId: owner.tenantId, userId, leafUserId: owner.leafUserId },
+            projectId,
+            { moduleCode: 'MODULE__PMS', capability: 'read' },
+          );
+          const current = await bridge.context(userId, sessionId);
+          if (
+            !allowed ||
+            current.riverUserId !== owner.riverUserId ||
+            current.tenantId !== owner.tenantId ||
+            current.leafUserId !== owner.leafUserId ||
+            current.sessionId !== owner.sessionId ||
+            getLeafRequestSessionId(req) !== sessionId
+          )
+            throw new FoundationError('MATTER_SOURCE_ACCESS_DENIED');
+          return { owner: current, projectId };
+        }),
+      });
+    } catch {
+      reportFailureSafely(options.reportFailure, 'MATTER_CAPTURE_CONFIG_INVALID');
+    }
+  }
   const captureConversation = async (
     req: Request,
     res: Response,
@@ -2179,6 +2268,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       res.locals.leafSpecialAgentId = specialAgentId;
       scopeStage = 'bind-group-context';
       bindLeafGroupIds(res.locals.leafScope.groupIds);
+      if (matterHost) res.locals.leafMatterCaptureHost = matterHost;
       return true;
     } catch (error) {
       if (rcCreationAttempted && rcOwner) {
@@ -2783,7 +2873,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             await ready;
             getWorkSessionId(groupId);
             const scope = res.locals.leafScope as
-              { type?: unknown; groupIds?: unknown } | undefined;
+              | { type?: unknown; groupIds?: unknown }
+              | undefined;
             requireFilexConversationGroup(scope, groupId);
           };
           const dependencies: FilexDependencies = {
@@ -3313,6 +3404,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       const sourceInstance = options.env.MATTER_SOURCE_INSTANCE;
       if (!serviceUrl || !serviceKey || !sourceInstance)
         throw new Error('MATTER_SERVICE_CONFIG_REQUIRED');
+      if (
+        options.env.MATTER_ENABLE_CAPTURE === 'true' &&
+        (!matterCaptureCall || !matterSourceAccess || !options.matterPending)
+      )
+        throw new Error('MATTER_CAPTURE_CONFIG_INVALID');
       const resolve = createMatterContextResolver({
         bridge,
         foundation,
@@ -3326,12 +3422,66 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           requireAuth,
           resolve,
           call,
+          ...(matterCaptureCall && matterSourceAccess && options.matterPending
+            ? {
+                projectCandidates: async (
+                  request: Request,
+                  context: import('../matter/context').MatterContext,
+                ) => {
+                  const candidateResponse = await matterCaptureCall!({
+                    method: 'CANDIDATES',
+                    context,
+                  });
+                  const body = candidateResponse.body;
+                  if (
+                    candidateResponse.status !== 200 ||
+                    !body ||
+                    typeof body !== 'object' ||
+                    !('items' in body) ||
+                    !Array.isArray(body.items)
+                  )
+                    throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+                  return projectMatterCandidates(body.items, {
+                    tenantId: context.owner.tenantId,
+                    actorId: context.owner.riverUserId,
+                    sourceInstance,
+                    getMatterSource: options.matterPending!.getMatterSource,
+                    authorizeSource: async (conversationId) => {
+                      try {
+                        const source = await matterSourceAccess!(request, conversationId);
+                        if (
+                          source.owner.tenantId !== context.owner.tenantId ||
+                          source.owner.riverUserId !== context.owner.riverUserId ||
+                          (context.scope.type === 'community' &&
+                            context.scope.id !== source.projectId)
+                        )
+                          return 'denied';
+                        return 'allowed';
+                      } catch (error) {
+                        if (
+                          error instanceof FoundationError &&
+                          error.code === 'ACCESS_NO_GROUP_ACCESS'
+                        )
+                          return 'denied';
+                        throw error;
+                      }
+                    },
+                  });
+                },
+              }
+            : {}),
           authorize: (request) =>
-            createLeafFeatureAuthorizer(request, featureDependencies)(PermissionTypes.LEAF_MATTER, 'READ'),
+            createLeafFeatureAuthorizer(request, featureDependencies)(
+              PermissionTypes.LEAF_MATTER,
+              'READ',
+            ),
         }),
       );
     } catch {
-      options.reportFailure('MATTER_SERVICE_CONFIG_INVALID', { subsystem: 'matter', phase: 'configure' });
+      options.reportFailure('MATTER_SERVICE_CONFIG_INVALID', {
+        subsystem: 'matter',
+        phase: 'configure',
+      });
       router.use('/matters', (_req, res) => {
         res.status(503).json({ error_code: 'MATTER_SERVICE_UNAVAILABLE' });
       });

@@ -58,6 +58,7 @@ export type ChatSyncFrame = {
 /** `{ final: true }`: the terminal frame of a completed, errored or aborted turn. */
 export type ChatFinalFrame = {
   final: true;
+  matterCaptureStatus?: 'pending' | 'unavailable' | 'complete' | 'signal_invalid';
   /** The terminal status committed without its payload; refetch instead of rendering. */
   reconcile?: boolean;
   reconcileReason?: 'terminal_payload_missing' | 'generation_replaced' | 'abort_persistence_failed';

@@ -37,6 +37,9 @@ import {
 import { logger, requestChatFocus, markPasteSubmitted, isSubmittableMessage } from '~/utils';
 import { activeUsageResponseIdFamily } from '~/components/Chat/Input/TokenUsage/store';
 import { emailIntentAtom, matchesEmailIntent } from '~/components/Leaf/Email/intent';
+import { matterCaptureTargetAtom, captureMatterTarget } from '~/components/Leaf/Matter/target';
+import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/session';
+import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
 import useFocusRegeneratedResponse from '~/hooks/Chat/useFocusRegeneratedResponse';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import useCodeApprovalMode from '~/hooks/Agents/useCodeApprovalMode';
@@ -499,6 +502,28 @@ export default function useChatFunctions({
       fileEffects,
     } = turn;
     conversationId = turn.conversationId;
+    if (
+      !isRegenerateShaped &&
+      !isEditOrContinue &&
+      !isTemporary &&
+      auth.user?.provider === 'leaf' &&
+      auth.user.id
+    ) {
+      const matterSession = captureLeafSession(auth.user.id);
+      if (isLeafSessionCurrent(matterSession)) {
+        submission.matterCaptureTarget = captureMatterTarget(
+          reasoningStore.get(matterCaptureTargetAtom),
+          matterSession.accountId,
+          matterSession.generation,
+        );
+        if (submission.matterCaptureTarget === 'project') {
+          const room = getLeafRequestRoom(queryClient, auth.user);
+          if (room?.type === 'single' && room.groupIds.length === 1) {
+            submission.matterExpectedProject = room.groupIds[0];
+          }
+        }
+      }
+    }
 
     if (newChatPath != null) {
       requestChatFocus();

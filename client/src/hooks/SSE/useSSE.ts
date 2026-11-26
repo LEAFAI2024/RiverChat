@@ -29,6 +29,7 @@ import { pendingApprovalActionFamily } from '~/components/Chat/approval/state';
 import { captureComposerStream } from '~/data-provider/Leaf/native-composer';
 import { useGetStartupConfig, useGetUserBalance } from '~/data-provider';
 import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
+import { matterCaptureStatusAtom } from '~/components/Leaf/Matter/target';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
 import { reopenTermsOnRefusal } from '~/utils/terms';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -148,6 +149,14 @@ export default function useSSE(
 
     const handleFinal = (data: ChatFinalFrame) => {
       if (!ownsRefresh()) return;
+      if (user?.id && data.matterCaptureStatus) {
+        jotaiStore.set(
+          matterCaptureStatusAtom,
+          data.matterCaptureStatus === 'complete'
+            ? null
+            : { accountId: user.id, status: data.matterCaptureStatus },
+        );
+      }
       /** A queued delta flush reading the older streaming copy must never
        * land on top of the server-final write. */
       cancelPendingDeltaFlush();

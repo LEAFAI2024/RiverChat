@@ -35,6 +35,9 @@ const ready = identity
   })
   .strict();
 const complete = identity.extend({ sourceRevision: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+const proof = identity
+  .extend({ toolCallId: id, signalDigest: z.string().regex(/^[a-f0-9]{64}$/) })
+  .strict();
 const listing = z
   .object({
     tenantId: id,
@@ -56,7 +59,10 @@ const messagesInput = z
 export type MatterPendingInput = z.infer<typeof admission>;
 export interface MatterPendingRecord extends MatterPendingInput {
   pendingId: string;
-  state: 'awaiting' | 'ready' | 'completed';
+  state: 'awaiting' | 'ready' | 'completed' | 'failed';
+  failureCode?: 'SIGNAL_INVALID';
+  proofCallId?: string;
+  proofDigest?: string;
   sourceRevision?: string;
   signalDigest?: string;
   toolCallIds?: string[];
@@ -72,6 +78,7 @@ export interface MatterCaptureMessage {
   text?: string;
   privacyRevision?: string;
   isCreatedByUser: boolean;
+  isUserSubmitted?: boolean;
   isTemporary?: boolean;
   unfinished?: boolean;
   error?: boolean;
@@ -96,6 +103,8 @@ export interface MatterPendingMethods {
   listRecoverableMatterPending(input: z.infer<typeof listing>): Promise<MatterPendingRecord[]>;
   completeMatterPending(input: z.infer<typeof complete>): Promise<MatterPendingRecord>;
   deferMatterPending(input: z.infer<typeof identity>): Promise<MatterPendingRecord>;
+  failMatterPending(input: z.infer<typeof identity>): Promise<MatterPendingRecord>;
+  recordMatterSignalProof(input: z.infer<typeof proof>): Promise<MatterPendingRecord>;
 }
 export class MatterPendingConflictError extends Error {
   constructor() {
@@ -115,7 +124,10 @@ const schema = new Schema(
     sourceInstance: identifier,
     sourceProjectId: identifier,
     target: { type: String, required: true, enum: ['personal', 'project'] },
-    state: { type: String, required: true, enum: ['awaiting', 'ready', 'completed'] },
+    state: { type: String, required: true, enum: ['awaiting', 'ready', 'completed', 'failed'] },
+    failureCode: { type: String, enum: ['SIGNAL_INVALID'] },
+    proofCallId: identifier,
+    proofDigest: { type: String, match: /^[a-f0-9]{64}$/ },
     sourceRevision: { type: String, match: /^[a-f0-9]{64}$/ },
     signalDigest: { type: String, match: /^[a-f0-9]{64}$/ },
     toolCallIds: { type: [String], default: undefined },
@@ -146,6 +158,9 @@ function view(row: MatterPendingRecord): MatterPendingRecord {
     sourceProjectId: row.sourceProjectId,
     target: row.target,
     state: row.state,
+    ...(row.failureCode && { failureCode: row.failureCode }),
+    ...(row.proofCallId && { proofCallId: row.proofCallId }),
+    ...(row.proofDigest && { proofDigest: row.proofDigest }),
     ...(row.sourceRevision !== undefined ? { sourceRevision: row.sourceRevision } : {}),
     ...(row.signalDigest !== undefined ? { signalDigest: row.signalDigest } : {}),
     ...(row.toolCallIds !== undefined ? { toolCallIds: [...row.toolCallIds] } : {}),
@@ -235,7 +250,7 @@ export function createMatterPendingMethods(
         ],
       })
         .select(
-          '-_id tenantId user messageId conversationId parentMessageId text privacyRevision isCreatedByUser isTemporary unfinished error content',
+          '-_id tenantId user messageId conversationId parentMessageId text privacyRevision isCreatedByUser isUserSubmitted isTemporary unfinished error content',
         )
         .lean<MatterCaptureMessage[]>();
       if (rows.length !== 2) return null;
@@ -246,6 +261,7 @@ export function createMatterPendingMethods(
         !response ||
         source.isCreatedByUser !== true ||
         response.isCreatedByUser !== false ||
+        response.isUserSubmitted === true ||
         response.parentMessageId !== source.messageId ||
         source.unfinished === true ||
         response.unfinished === true ||
@@ -284,10 +300,16 @@ export function createMatterPendingMethods(
     },
     async markMatterPendingReady(raw) {
       const input = ready.parse(raw);
+      if (input.toolCallIds.length !== 1) throw new MatterPendingConflictError();
       tenant(input.tenantId);
       const Model = model();
       const row = await Model.findOneAndUpdate(
-        { ...byId(input), state: 'awaiting' },
+        {
+          ...byId(input),
+          state: 'awaiting',
+          proofCallId: input.toolCallIds[0],
+          proofDigest: input.signalDigest,
+        },
         {
           $set: {
             state: 'ready',
@@ -306,6 +328,26 @@ export function createMatterPendingMethods(
         prior.sourceRevision !== input.sourceRevision ||
         prior.signalDigest !== input.signalDigest ||
         JSON.stringify(prior.toolCallIds) !== JSON.stringify(input.toolCallIds)
+      )
+        throw new MatterPendingConflictError();
+      return view(prior);
+    },
+    async recordMatterSignalProof(raw) {
+      const input = proof.parse(raw);
+      tenant(input.tenantId);
+      const Model = model();
+      const row = await Model.findOneAndUpdate(
+        { ...byId(input), state: 'awaiting', proofCallId: { $exists: false } },
+        { $set: { proofCallId: input.toolCallId, proofDigest: input.signalDigest } },
+        { new: true, runValidators: true },
+      ).lean<MatterPendingRecord>();
+      if (row) return view(row);
+      const prior = await Model.findOne(byId(input)).lean<MatterPendingRecord>();
+      if (
+        !prior ||
+        prior.state !== 'awaiting' ||
+        prior.proofCallId !== input.toolCallId ||
+        prior.proofDigest !== input.signalDigest
       )
         throw new MatterPendingConflictError();
       return view(prior);
@@ -332,6 +374,21 @@ export function createMatterPendingMethods(
         .lean<MatterPendingRecord>();
       if (!row) throw new MatterPendingConflictError();
       return view(row);
+    },
+    async failMatterPending(raw) {
+      const input = identity.parse(raw);
+      tenant(input.tenantId);
+      const Model = model();
+      const row = await Model.findOneAndUpdate(
+        { ...byId(input), state: 'awaiting' },
+        { $set: { state: 'failed', failureCode: 'SIGNAL_INVALID' } },
+        { new: true, runValidators: true },
+      ).lean<MatterPendingRecord>();
+      if (row) return view(row);
+      const prior = await Model.findOne(byId(input)).lean<MatterPendingRecord>();
+      if (!prior || prior.state !== 'failed' || prior.failureCode !== 'SIGNAL_INVALID')
+        throw new MatterPendingConflictError();
+      return view(prior);
     },
     async completeMatterPending(raw) {
       const input = complete.parse(raw);

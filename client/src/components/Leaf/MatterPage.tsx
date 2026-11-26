@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useAtom, useAtomValue } from 'jotai';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Button } from '@librechat/client';
 import { getMatterDetail, getMatterList, QueryKeys } from 'librechat-data-provider';
@@ -8,10 +9,24 @@ import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/s
 import { currentContext } from '~/data-provider/Leaf/context';
 import { useAuthContext, useLocalize } from '~/hooks';
 import MatterWorkspace from './Matter';
+import {
+  captureMatterTarget,
+  matterCaptureTargetAtom,
+  matterCaptureStatusAtom,
+} from './Matter/target';
 import type { MatterLoad, MatterListItem } from './Matter';
 
 export default function MatterPage() {
-  const [mode, setMode] = useState<'project' | 'personal'>('project');
+  const [selection, setSelection] = useAtom(matterCaptureTargetAtom);
+  const { user } = useAuthContext();
+  const captureStatus = useAtomValue(matterCaptureStatusAtom);
+  const session = user?.id ? captureLeafSession(user.id) : null;
+  const mode = session
+    ? captureMatterTarget(selection, session.accountId, session.generation)
+    : 'project';
+  const setMode = (target: 'project' | 'personal') => {
+    if (session && isLeafSessionCurrent(session)) setSelection({ ...session, target });
+  };
   const localize = useLocalize();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -33,6 +48,20 @@ export default function MatterPage() {
           {localize('com_ui_matter_personal')}
         </Button>
       </div>
+      <p className="text-text-secondary px-4 pt-1 text-sm">
+        {localize('com_ui_matter_capture_target')}
+      </p>
+      {captureStatus && captureStatus.accountId === user?.id && (
+        <p role="status" className="text-text-secondary px-4 pt-1 text-sm">
+          {localize(
+            captureStatus.status === 'pending'
+              ? 'com_ui_matter_capture_pending'
+              : captureStatus.status === 'signal_invalid'
+                ? 'com_ui_matter_capture_signal_invalid'
+                : 'com_ui_matter_capture_unavailable',
+          )}
+        </p>
+      )}
       <MatterContextPage mode={mode} />
     </div>
   );

@@ -1,0 +1,183 @@
+import { z } from 'zod';
+import type { Request } from 'express';
+import type { MatterPendingMethods } from '@librechat/data-schemas';
+import type { AuthContext } from '../foundation/types';
+import type { MatterClientCall } from './client';
+import type { MatterPending } from './capture';
+import { createMatterCaptureRuntime } from './capture';
+import { digestMatterSignal } from './signal';
+
+const part = z
+  .object({
+    type: z.string().optional(),
+    tool_call: z
+      .object({
+        id: z.string().optional(),
+        name: z.string().optional(),
+        args: z.string().optional(),
+        output: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+const row = z
+  .object({
+    messageId: z.string(),
+    conversationId: z.string(),
+    user: z.string(),
+    tenantId: z.string(),
+    parentMessageId: z.string().nullable().optional(),
+    text: z.string().optional(),
+    privacyRevision: z.string().optional(),
+    isCreatedByUser: z.boolean(),
+    isUserSubmitted: z.boolean().optional(),
+    isTemporary: z.boolean().optional(),
+    unfinished: z.boolean().optional(),
+    error: z.boolean().optional(),
+    content: z.array(part).optional(),
+  })
+  .passthrough();
+
+export function createMatterHost(deps: {
+  sourceInstance: string;
+  sourceAccess(
+    req: Request,
+    conversationId: string,
+  ): Promise<{ owner: AuthContext; projectId: string }>;
+  pending: MatterPendingMethods;
+  call(input: MatterClientCall): Promise<{ status: number; body: unknown }>;
+}) {
+  const authorize = async (req: Request, pending: MatterPending) => {
+    const { owner, projectId } = await deps.sourceAccess(req, pending.conversationId);
+    if (
+      owner.tenantId !== pending.tenantId ||
+      owner.riverUserId !== pending.actorId ||
+      projectId !== pending.sourceProjectId ||
+      pending.sourceInstance !== deps.sourceInstance
+    )
+      throw new Error('MATTER_SOURCE_ACCESS_DENIED');
+    return {
+      owner,
+      scope:
+        pending.target === 'personal'
+          ? { type: 'personal' as const, id: owner.riverUserId }
+          : { type: 'community' as const, id: projectId, sourceInstance: deps.sourceInstance },
+    };
+  };
+  const run = createMatterCaptureRuntime({
+    authorize,
+    readRows: async (pending) => {
+      const rows = await deps.pending.getMatterCaptureMessages({
+        tenantId: pending.tenantId,
+        actorId: pending.actorId,
+        conversationId: pending.conversationId,
+        sourceMessageId: pending.sourceMessageId,
+        responseMessageId: pending.responseMessageId,
+      });
+      if (!rows) throw new Error('MATTER_SOURCE_UNAVAILABLE');
+      return { source: row.parse(rows.source), response: row.parse(rows.response) };
+    },
+    markReady: async (input) => {
+      await deps.pending.markMatterPendingReady(input);
+    },
+    complete: async (input) => {
+      await deps.pending.completeMatterPending(input);
+    },
+    call: deps.call,
+  });
+  return {
+    async prove(
+      req: Request,
+      pending: MatterPending,
+      issues: Parameters<typeof digestMatterSignal>[1],
+      callId: string,
+    ) {
+      await authorize(req, pending);
+      await deps.pending.recordMatterSignalProof({
+        tenantId: pending.tenantId,
+        actorId: pending.actorId,
+        pendingId: pending.pendingId,
+        toolCallId: callId,
+        signalDigest: digestMatterSignal(callId, issues),
+      });
+    },
+    async admit(
+      req: Request,
+      input: {
+        conversationId: string;
+        sourceMessageId: string;
+        responseMessageId: string;
+        target: 'personal' | 'project';
+        expectedProject?: unknown;
+      },
+    ) {
+      const { owner, projectId } = await deps.sourceAccess(req, input.conversationId);
+      if (
+        (input.target === 'project' && input.expectedProject !== projectId) ||
+        (input.target === 'personal' && input.expectedProject !== undefined)
+      )
+        throw new Error('MATTER_PROJECT_CONTEXT_CHANGED');
+      const { expectedProject: _expectedProject, ...pendingInput } = input;
+      return deps.pending.enqueueMatterPending({
+        tenantId: owner.tenantId,
+        actorId: owner.riverUserId,
+        sourceInstance: deps.sourceInstance,
+        sourceProjectId: projectId,
+        ...pendingInput,
+      });
+    },
+    async finish(req: Request, pending: MatterPending) {
+      try {
+        await run(req, pending);
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          ['MATTER_SIGNAL_MISSING_OR_REPEATED', 'MATTER_SIGNAL_INVALID'].includes(error.message)
+        ) {
+          await deps.pending.failMatterPending({
+            tenantId: pending.tenantId,
+            actorId: pending.actorId,
+            pendingId: pending.pendingId,
+          });
+          throw new Error('MATTER_SIGNAL_INVALID');
+        }
+        throw error;
+      }
+    },
+    async recover(req: Request, conversationId: string, excludePendingId?: string) {
+      const { owner } = await deps.sourceAccess(req, conversationId);
+      let failed = false;
+      for (const state of ['ready', 'awaiting'] as const) {
+        const records = await deps.pending.listRecoverableMatterPending({
+          tenantId: owner.tenantId,
+          actorId: owner.riverUserId,
+          state,
+          limit: 2,
+        });
+        for (const record of records) {
+          if (record.pendingId === excludePendingId) continue;
+          try {
+            await run(req, record);
+          } catch (error) {
+            failed = true;
+            const identity = {
+              tenantId: record.tenantId,
+              actorId: record.actorId,
+              pendingId: record.pendingId,
+            };
+            if (
+              error instanceof Error &&
+              ['MATTER_SIGNAL_MISSING_OR_REPEATED', 'MATTER_SIGNAL_INVALID'].includes(error.message)
+            ) {
+              await deps.pending.failMatterPending(identity);
+            } else {
+              await deps.pending.deferMatterPending(identity);
+            }
+          }
+        }
+      }
+      return { pending: failed };
+    },
+  };
+}

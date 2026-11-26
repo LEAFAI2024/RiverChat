@@ -130,6 +130,7 @@ import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
 import { reopenTermsOnRefusal } from '~/utils/terms';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { matterCaptureStatusAtom } from '~/components/Leaf/Matter/target';
 import { fetchConvoSnapshot } from '~/utils/convos';
 import useEventHandlers from './useEventHandlers';
 import { useFileMapContext } from '~/Providers';
@@ -577,6 +578,14 @@ export default function useResumableSSE(
           },
           finalHandler: (data, finalSubmission) => {
             if (!isCurrentSubscription()) return;
+            if (user?.id && data.matterCaptureStatus) {
+              jotaiStore.set(
+                matterCaptureStatusAtom,
+                data.matterCaptureStatus === 'complete'
+                  ? null
+                  : { accountId: user.id, status: data.matterCaptureStatus },
+              );
+            }
             if (!data.aborted && !data.earlyAbort) {
               forwardNativeVoice(
                 runIndex,
