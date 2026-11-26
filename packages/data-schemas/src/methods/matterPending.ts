@@ -82,6 +82,12 @@ export interface MatterCaptureMessages {
   response: MatterCaptureMessage;
 }
 export interface MatterPendingMethods {
+  getMatterSource(input: {
+    tenantId: string;
+    actorId: string;
+    conversationId: string;
+    messageId: string;
+  }): Promise<MatterCaptureMessage | null>;
   getMatterCaptureMessages(
     input: z.infer<typeof messagesInput>,
   ): Promise<MatterCaptureMessages | null>;
@@ -176,6 +182,41 @@ export function createMatterPendingMethods(
     pendingId: v.pendingId,
   });
   return {
+    async getMatterSource(raw) {
+      const input = z
+        .object({ tenantId: id, actorId: id, conversationId: id, messageId: id })
+        .strict()
+        .parse(raw);
+      tenant(input.tenantId);
+      const Message = mongoose.models.Message;
+      if (!Message) throw new Error('MATTER_MESSAGE_MODEL_UNAVAILABLE');
+      const row = await Message.findOne({
+        tenantId: input.tenantId,
+        user: input.actorId,
+        conversationId: input.conversationId,
+        messageId: input.messageId,
+        isCreatedByUser: true,
+        isTemporary: { $ne: true },
+        $or: [
+          { expiredAt: { $exists: false } },
+          { expiredAt: null },
+          { expiredAt: { $gt: new Date() } },
+        ],
+      })
+        .select(
+          '-_id tenantId user messageId conversationId text privacyRevision isCreatedByUser isTemporary unfinished error',
+        )
+        .lean<MatterCaptureMessage | null>();
+      if (
+        !row ||
+        row.isCreatedByUser !== true ||
+        row.unfinished === true ||
+        row.error === true ||
+        typeof row.text !== 'string'
+      )
+        return null;
+      return row;
+    },
     async getMatterCaptureMessages(raw) {
       const input = messagesInput.parse(raw);
       tenant(input.tenantId);

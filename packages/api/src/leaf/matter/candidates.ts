@@ -1,0 +1,163 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+
+const id = z.string().uuid();
+const item = z
+  .object({
+    id,
+    title: z.string(),
+    status: z.enum(['open', 'closed']),
+    version: z.number().int().positive(),
+  })
+  .strict();
+const candidate = item
+  .extend({
+    intentSummary: z.string().min(1).max(255),
+    source: z
+      .object({
+        sourceInstance: z.string().min(1).max(256),
+        conversationId: z.string().min(1).max(256),
+        messageId: z.string().min(1).max(256),
+        revision: z.string().regex(/^[a-f0-9]{64}$/),
+      })
+      .strict(),
+  })
+  .strict();
+type Candidate = z.infer<typeof candidate>;
+type Item = z.infer<typeof item>;
+export interface MatterSourceRow {
+  tenantId: string;
+  user: string;
+  conversationId: string;
+  messageId: string;
+  text?: string;
+  isCreatedByUser: boolean;
+  isTemporary?: boolean;
+  privacyRevision?: unknown;
+  unfinished?: boolean;
+  error?: boolean;
+}
+export interface MatterCandidateOptions {
+  tenantId: string;
+  actorId: string;
+  sourceInstance: string;
+  authorizeSource(conversationId: string): Promise<'allowed' | 'denied'>;
+  getMatterSource(input: {
+    tenantId: string;
+    actorId: string;
+    conversationId: string;
+    messageId: string;
+  }): Promise<MatterSourceRow | null>;
+}
+/** Internal candidates must come from the credential-protected Matter service. The host
+ * revalidates feature/session before and after this operation and supplies the complete
+ * manual list, not a single page, so counts cannot include unverified AI sources. */
+export async function projectMatterCandidates(
+  raw: unknown,
+  options: MatterCandidateOptions,
+): Promise<Array<{ item: Item; intentSummary: string }>> {
+  const candidates = z.array(candidate).max(500).parse(raw);
+  const seen = new Set<string>();
+  const authorization = new Map<string, Promise<'allowed' | 'denied'>>();
+  const sources = new Map<string, Promise<MatterSourceRow | null>>();
+  const visible: Array<{ item: Item; intentSummary: string }> = [];
+  for (const c of candidates) {
+    if (seen.has(c.id) || c.source.sourceInstance !== options.sourceInstance)
+      throw new Error('MATTER_CANDIDATE_INVALID');
+    seen.add(c.id);
+  }
+  const check = async (c: Candidate) => {
+    let permission = authorization.get(c.source.conversationId);
+    if (!permission) {
+      permission = options.authorizeSource(c.source.conversationId);
+      authorization.set(c.source.conversationId, permission);
+    }
+    const authorized = await permission;
+    if (authorized === 'denied') return null;
+    if (authorized !== 'allowed') throw new Error('MATTER_AUTHORIZATION_INVALID');
+    const sourceKey = JSON.stringify([c.source.conversationId, c.source.messageId]);
+    let source = sources.get(sourceKey);
+    if (!source) {
+      source = options.getMatterSource({
+        tenantId: options.tenantId,
+        actorId: options.actorId,
+        conversationId: c.source.conversationId,
+        messageId: c.source.messageId,
+      });
+      sources.set(sourceKey, source);
+    }
+    const row = await source;
+    if (
+      !row ||
+      row.tenantId !== options.tenantId ||
+      row.user !== options.actorId ||
+      row.conversationId !== c.source.conversationId ||
+      row.messageId !== c.source.messageId ||
+      row.isCreatedByUser !== true ||
+      row.isTemporary === true ||
+      row.privacyRevision != null ||
+      row.unfinished === true ||
+      row.error === true ||
+      typeof row.text !== 'string' ||
+      createHash('sha256').update(row.text, 'utf8').digest('hex') !== c.source.revision
+    )
+      return null;
+    return {
+      item: { id: c.id, title: c.title, status: c.status, version: c.version },
+      intentSummary: c.intentSummary,
+    };
+  };
+  for (let index = 0; index < candidates.length; index += 8) {
+    const batch = await Promise.all(candidates.slice(index, index + 8).map(check));
+    for (const entry of batch) if (entry) visible.push(entry);
+  }
+
+  return visible;
+}
+/** Pagination is applied only after all source checks. Input must be a complete snapshot. */
+export function paginateMatterItems(
+  manual: unknown,
+  ai: Array<{ item: Item; intentSummary: string }>,
+  cursor?: string,
+  limit = 50,
+) {
+  if (
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 100 ||
+    (cursor && !id.safeParse(cursor).success)
+  )
+    throw new Error('MATTER_INPUT_INVALID');
+  const manualItems = z.array(item).max(500).parse(manual);
+  const items = [...manualItems, ...ai.map((entry) => entry.item)].sort((a, b) =>
+    a.id.localeCompare(b.id),
+  );
+  if (new Set(items.map((entry) => entry.id)).size !== items.length)
+    throw new Error('MATTER_CANDIDATE_INVALID');
+  const total = items.length,
+    open = items.filter((entry) => entry.status === 'open').length;
+  const start = cursor ? items.findIndex((entry) => entry.id === cursor) + 1 : 0;
+  if (cursor && start === 0) throw new Error('MATTER_CURSOR_INVALID');
+  const page = items.slice(start, start + limit);
+  return {
+    items: page,
+    total,
+    open,
+    nextCursor: start + limit < total ? page[page.length - 1].id : null,
+  };
+}
+export function detailMatterCandidate(
+  visible: Array<{ item: Item; intentSummary: string }>,
+  matterId: string,
+) {
+  const found = visible.find((entry) => entry.item.id === matterId);
+  return found
+    ? {
+        ...found.item,
+        summary: null,
+        intentSummary: found.intentSummary,
+        sourceRef: null,
+        timeline: [],
+      }
+    : null;
+}

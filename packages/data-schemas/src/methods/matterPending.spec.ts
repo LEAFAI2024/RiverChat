@@ -201,3 +201,33 @@ test('message query failure propagates rather than reporting absence', async () 
   );
   spy.mockRestore();
 });
+
+test('single source is tenant and owner scoped, excludes private sidecar and failure propagates', async () => {
+  const Message = mongoose.models.Message;
+  await Message.create({
+    tenantId: input.tenantId,
+    user: input.actorId,
+    conversationId: input.conversationId,
+    messageId: input.sourceMessageId,
+    isCreatedByUser: true,
+    text: 'source text',
+    privateText: 'private',
+  });
+  const request = {
+    tenantId: input.tenantId,
+    actorId: input.actorId,
+    conversationId: input.conversationId,
+    messageId: input.sourceMessageId,
+  };
+  const result = await methods.getMatterSource(request);
+  expect(result?.text).toBe('source text');
+  expect(result?.tenantId).toBe(input.tenantId);
+  expect(result?.user).toBe(input.actorId);
+  expect(result).not.toHaveProperty('privateText');
+  expect(await methods.getMatterSource({ ...request, tenantId: 'other' })).toBeNull();
+  const spy = jest.spyOn(Message, 'findOne').mockImplementationOnce(() => {
+    throw new Error('database unavailable');
+  });
+  await expect(methods.getMatterSource(request)).rejects.toThrow('database unavailable');
+  spy.mockRestore();
+});
