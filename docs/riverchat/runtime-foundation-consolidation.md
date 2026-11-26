@@ -1,0 +1,76 @@
+# Runtime foundation consolidation
+
+Status: implementation in progress; not an installed runtime release.
+
+## Scope and authority
+
+The accepted change unifies the host runtime foundation and startup contract.
+The integration source starts at RiverChat `928aa512dcb64cb4808d54096b143a31994f65fa`.
+Application feature changes from other windows are outside this change.
+The existing shared checkout is evidence, not a source tree to copy wholesale.
+
+The public entry remains `start-leaf-chat.ps1`. Package commands, the logon
+task, interactive startup, inspection, controlled stop and image activation must
+reach the same implementation. Preparation, image pin updates and storage
+initialization are subordinate operations, not alternative full launchers.
+
+## Required result
+
+- A committed host implementation and versioned protected runtime profile form
+  one release record, alongside each service's immutable image and source revision.
+- Startup reads an explicit profile. Missing or inconsistent state fails before
+  service mutation; it does not select an older workflow based on file absence.
+- The profile can reproduce the installed configuration without historical
+  task worktrees, candidate overlays or environment values borrowed from a
+  running container. Secrets stay outside source control and diagnostic output.
+- Existing API, Web, Admin, database, OpenIM, Voice, Email, FileX, OnlyOffice and
+  Matter connections are preserved where evidenced by the installed runtime.
+- Updating a named service cannot start or recreate unrelated dependencies.
+  A cold start uses the same profile with explicit dependency ordering.
+- One documented lifecycle policy covers manual start, logon and Docker restart.
+  Installing that policy is distinct from proving a real machine cold boot.
+- Superseded executable routes are removed only after their registered consumers
+  have moved and residual references have been explained.
+
+## Migration sequence
+
+1. Capture the current service identities and ordered configuration inputs under
+   the runtime operation lock. Protect source inputs during rendering.
+2. Render each service with its verified authoritative context. Reject conflicting
+   shared network, volume, config or secret definitions rather than choosing one.
+3. Compile the resolved configuration into a protected profile. Verify a second
+   render against the original effective configuration, service hashes, mounts,
+   networks, image digests, ports and service set.
+4. Publish profile and manifest atomically with expected prior hashes and ACL
+   checks. Record an explicit interrupted state if publication is incomplete.
+5. Run the actual public entry in check-only mode against that installed profile.
+6. Perform the scoped transition and verify every excluded service is unchanged.
+7. Verify repeated check/start and a missing-API recovery using that same profile.
+   A real full cold-start exercise needs a scheduled service interruption.
+8. Retire the replaced runtime references. Historical receipts remain evidence;
+   unresolved or active worktrees and their contents are not cleanup targets.
+
+## Acceptance evidence
+
+| Invariant | Required evidence |
+| --- | --- |
+| One entry | Package/task/direct callers traced to the root command |
+| No silent fallback | Actual root invoked with absent, partial and invalid profile state |
+| Configuration preservation | Old and compiled profile render equivalence for every service |
+| Secret boundary | Protected output ACL and diagnostics containing no resolved values |
+| Scoped update | Real command arguments and excluded-service identity/config comparison |
+| Cold recovery | No running API environment required to resolve the profile |
+| Lock ownership | Contention and cleanup behavior across all mutating participants |
+| Failure state | No readiness claim after failed or interrupted operation |
+| Forward-only behavior | No implicit application image rollback or automatic old-version restore |
+| Clean delivery | Exact parent, intended paths, independent review and same-tree checks |
+
+## Observed before-state, 2026-11-27
+
+The API ran `928aa512…` / `sha256:59fa757e…`; Matter ran
+`25d90eca…` / `sha256:9691bfdb…`. Their source revisions are independent.
+Docker recorded 231 API Compose entries (226 unique), 209 Web entries
+(204 unique), 17 Admin entries and two entries for each database. These inputs
+must be migrated before deletion. The Windows logon task was disabled, the five
+RiverChat containers used restart policy `no`, and Matter used `unless-stopped`.
+These observations are not a promise that later live state is unchanged.
