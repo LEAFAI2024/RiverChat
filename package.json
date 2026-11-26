@@ -170,7 +170,7 @@
     "maintenance": "node config/maintenance.js",
     "test:config:native": "node --test --test-concurrency=1 config/maintenance.test.cjs",
     "test:runtime:contracts": "node --test config/unified-runtime.spec.cjs infrastructure/runtime/compose.test.cjs infrastructure/runtime/pair.test.cjs infrastructure/runtime/preflight.test.cjs infrastructure/runtime/migrate.test.cjs infrastructure/runtime/relocate.test.cjs e2e/setup/env.test.mjs infrastructure/voice-build-output-vnext/recipe.spec.cjs",
-    "test:runtime:windows": "node --test --test-concurrency=1 scripts/initialize-runtime-storage.test.cjs scripts/prepare-native-runtime.test.cjs scripts/prepare-runtime-release.test.cjs scripts/start-native-runtime.test.cjs scripts/start-native-runtime-no-reversion.test.cjs scripts/start-native-runtime-profile.test.cjs scripts/backup-runtime.test.cjs scripts/verify-runtime-backup.test.cjs scripts/retry-docker-builds.test.cjs && pwsh -NoProfile -File scripts/runtime-profile.test.ps1"
+    "test:runtime:windows": "node --test --test-concurrency=1 scripts/initialize-runtime-storage.test.cjs scripts/prepare-native-runtime.test.cjs scripts/prepare-runtime-release.test.cjs scripts/start-native-runtime.test.cjs scripts/start-native-runtime-no-reversion.test.cjs scripts/start-native-runtime-profile.test.cjs scripts/backup-runtime.test.cjs scripts/verify-runtime-backup.test.cjs scripts/retry-docker-builds.test.cjs && pwsh -NoProfile -File scripts/runtime-profile.test.ps1 && pwsh -NoProfile -File scripts/runtime-profile-protection.test.ps1"
   },
   "repository": {
     "type": "git",
