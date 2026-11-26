@@ -82,3 +82,14 @@ try{
  foreach($file in [IO.Directory]::GetFiles($directory)){[IO.File]::Delete($file)}
  [IO.Directory]::Delete($directory)
 }
+# Execute only the read-only process helper; never the exporter entry or Docker mutation.
+$tokens=$null;$parseErrors=$null
+$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'export-runtime-profile.ps1'),[ref]$tokens,[ref]$parseErrors)
+Assert (@($parseErrors).Count -eq 0) 'EXPORT_PARSE_FAILED'
+$fn=$ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Invoke-ProfileDocker'},$false)
+Invoke-Expression $fn.Extent.Text
+$docker=(Get-Command pwsh.exe).Source;$context=@{values=@{}};$releaseNames=@()
+$script:profileCleanupFailed=$false;$script:profileRemainingProcessId=$null
+Reject {Invoke-ProfileDocker @('-NoProfile','-Command','Start-Sleep -Seconds 30') 200} 'RUNTIME_PROFILE_DOCKER_TIMEOUT'
+Assert (-not $script:profileCleanupFailed -and $null -eq $script:profileRemainingProcessId) 'TIMEOUT_CLEANUP_NOT_CONFIRMED'
+'RUNTIME_PROFILE_TIMEOUT_TEST_PASSED'

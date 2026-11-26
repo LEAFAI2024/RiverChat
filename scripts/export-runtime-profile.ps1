@@ -38,6 +38,8 @@ function Pin-ProfileInput([string]$Path){
  Assert-ProfilePath $Path
  if($inputPaths.Add([IO.Path]::GetFullPath($Path))){$inputLocks.Add([IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read))}
 }
+$script:profileCleanupFailed=$false
+$script:profileRemainingProcessId=$null
 try {
 Pin-ProfileInput $ContextFile
 Pin-ProfileInput (Join-Path $RuntimeRoot 'private/release.env')
@@ -48,14 +50,16 @@ $release=Join-Path $RuntimeRoot 'private/release.env'
 $context=Get-Content -Raw -LiteralPath $ContextFile|ConvertFrom-Json -AsHashtable
 if($context.version -ne 1 -or $context.values -isnot [hashtable]){throw 'RUNTIME_PROFILE_CONTEXT_INVALID'}
 $releaseNames=@([IO.File]::ReadAllLines($release)|Where-Object {$_ -match '^([A-Za-z_][A-Za-z0-9_]*)='}|ForEach-Object {($_ -split '=',2)[0]})
-function Invoke-ProfileDocker([string[]]$Arguments) {
+function Invoke-ProfileDocker([string[]]$Arguments,[int]$TimeoutMilliseconds=120000) {
  $psi=[Diagnostics.ProcessStartInfo]::new($docker)
  $psi.UseShellExecute=$false;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true;$psi.CreateNoWindow=$true
  foreach($a in $Arguments){$psi.ArgumentList.Add($a)}
  foreach($key in $context.values.Keys){$psi.Environment[$key]=[string]$context.values[$key]}
  foreach($key in $releaseNames){[void]$psi.Environment.Remove($key)}
  $proc=[Diagnostics.Process]::new();$proc.StartInfo=$psi
- try{[void]$proc.Start();$stdout=$proc.StandardOutput.ReadToEndAsync();$stderr=$proc.StandardError.ReadToEndAsync();if(-not $proc.WaitForExit(120000)){try{$proc.Kill($true)}catch{};throw 'RUNTIME_PROFILE_DOCKER_TIMEOUT'};$text=$stdout.GetAwaiter().GetResult();[void]$stderr.GetAwaiter().GetResult();if($proc.ExitCode -ne 0){throw 'RUNTIME_PROFILE_DOCKER_FAILED'};return $text}finally{$proc.Dispose()}
+ try{[void]$proc.Start();$stdout=$proc.StandardOutput.ReadToEndAsync();$stderr=$proc.StandardError.ReadToEndAsync();if(-not $proc.WaitForExit($TimeoutMilliseconds)){try{$proc.Kill($true)}catch{}
+if(-not $proc.WaitForExit(10000)){$script:profileCleanupFailed=$true;$script:profileRemainingProcessId=$proc.Id;throw 'RUNTIME_PROFILE_DOCKER_CLEANUP_FAILED'}
+throw 'RUNTIME_PROFILE_DOCKER_TIMEOUT'};$text=$stdout.GetAwaiter().GetResult();[void]$stderr.GetAwaiter().GetResult();if($proc.ExitCode -ne 0){throw 'RUNTIME_PROFILE_DOCKER_FAILED'};return $text}finally{$proc.Dispose()}
 }
 Assert-ProfilePath $OutputDirectory
 if(Test-Path -LiteralPath $OutputDirectory){throw 'RUNTIME_PROFILE_OUTPUT_EXISTS'}
@@ -121,12 +125,12 @@ $receipt|ConvertTo-Json -Compress
 } catch {
  if(Test-Path -LiteralPath $OutputDirectory){
   $safeCode=if($_.Exception.Message -cmatch '^RUNTIME_PROFILE_[A-Z_]+$'){$_.Exception.Message}else{'RUNTIME_PROFILE_FAILED'}
-  $failed=@{schemaVersion=1;status='FAILED';code=$safeCode;activation=$false;profilePublished='unknown';releaseLockHeld=$true}
+  $failed=@{schemaVersion=1;status='FAILED';code=$safeCode;activation=$false;profilePublished='unknown';releaseLockHeld=$true;cleanupFailed=$script:profileCleanupFailed;remainingProcessId=$script:profileRemainingProcessId}
   [IO.File]::WriteAllText((Join-Path $OutputDirectory 'receipt.json'),($failed|ConvertTo-Json -Depth 10),[Text.UTF8Encoding]::new($false))
  }
  throw
 } finally {
  foreach($handle in $inputLocks){$handle.Dispose()}
  $operationLock.Dispose()
- [IO.File]::Delete($lockPath)
+ if(-not $script:profileCleanupFailed){[IO.File]::Delete($lockPath)}
 }
