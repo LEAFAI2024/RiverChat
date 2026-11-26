@@ -202,7 +202,7 @@ function Publish-RuntimeProfile {
     & $AssertProtected $ProfilePath
     if($ExpectedProfileSha256 -cnotmatch '^[a-f0-9]{64}$' -or
       (Get-FileHash -LiteralPath $ProfilePath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedProfileSha256){throw 'RUNTIME_PROFILE_CAS_MISMATCH'}
-    [IO.File]::Replace($temporary,$ProfilePath,$null)
+    [IO.File]::Replace($temporary,$ProfilePath,[NullString]::Value)
   }else{
     if(-not [string]::IsNullOrEmpty($ExpectedProfileSha256)){throw 'RUNTIME_PROFILE_CAS_MISMATCH'}
     [IO.File]::Move($temporary,$ProfilePath)

@@ -35,6 +35,11 @@ try{
    try{[IO.File]::WriteAllText($read.Data.composeFile,'changed')}catch [IO.IOException]{$denied=$true}
    Assert $denied 'COMPOSE_INPUT_NOT_PINNED'
   }finally{$read.ComposeInputLock.Dispose();$read.ProfileInputLock.Dispose()}
+  $firstHash=$published.profileSha256
+  $published=Publish-RuntimeProfile $profile $profilePath $firstHash $lock {param($p)} {param($p)} $directory
+  Assert ($published.profileSha256 -cne $firstHash) 'EXISTING_POINTER_NOT_REPLACED'
+  $secondRead=Read-RuntimeProfile $profilePath {param($p)}
+  $secondRead.ComposeInputLock.Dispose();$secondRead.ProfileInputLock.Dispose()
   $badProfile=Get-Content -Raw -LiteralPath $profilePath|ConvertFrom-Json -AsHashtable
   $badProfile.services.api.migration.configHash='b'*64
   $badPath=Join-Path $directory 'invalid-migration-profile.json'
