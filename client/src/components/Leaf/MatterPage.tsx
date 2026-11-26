@@ -216,6 +216,8 @@ function MatterPageScope({
   onDetailViewChange?: (open: boolean) => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [accessLost, setAccessLost] = useState(false);
+  const queryClient = useQueryClient();
   useEffect(() => {
     onDetailViewChange?.(!!selectedId);
     return () => onDetailViewChange?.(false);
@@ -230,7 +232,12 @@ function MatterPageScope({
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
       return result;
     },
-    { retry: false, cacheTime: 0, getNextPageParam: (page) => page.nextCursor ?? undefined },
+    {
+      enabled: !accessLost,
+      retry: false,
+      cacheTime: 0,
+      getNextPageParam: (page) => page.nextCursor ?? undefined,
+    },
   );
   const detail = useQuery(
     [...queryKey, selectedId],
@@ -240,14 +247,28 @@ function MatterPageScope({
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
       return result;
     },
-    { enabled: !!selectedId, retry: false, cacheTime: 0 },
+    { enabled: !!selectedId && !accessLost, retry: false, cacheTime: 0 },
   );
   const accessDenied = (error: unknown) => {
     const status = (error as { response?: { status?: number } } | null)?.response?.status;
     return status === 401 || status === 403 || status === 404 || status === 409;
   };
+  const denied =
+    (list.isError && accessDenied(list.error)) || (detail.isError && accessDenied(detail.error));
+  useEffect(() => {
+    if (!denied) return;
+    setAccessLost(true);
+    queryClient.removeQueries({
+      queryKey: [QueryKeys.leafMatters, accountId, session.generation, selection.mode, scopeId],
+    });
+  }, [denied, queryClient, accountId, session.generation, selection.mode, scopeId]);
+  const retryAfterDenial = () => {
+    setAccessLost(false);
+    void list.refetch();
+  };
   let listState: MatterLoad<MatterListItem[]> = { status: 'loading' };
-  if (list.isError && (!list.data || accessDenied(list.error)))
+  if (accessLost || denied) listState = { status: 'error', retry: retryAfterDenial };
+  else if (list.isError && !list.data)
     listState = { status: 'error', retry: () => void list.refetch() };
   else if (list.data) {
     listState = {
@@ -259,11 +280,11 @@ function MatterPageScope({
   }
   const item = detail.data?.item;
   let detailState: MatterLoad<MatterDetail> = { status: 'loading' };
-  if (
-    (list.isError && accessDenied(list.error)) ||
-    (detail.isError && (!item || accessDenied(detail.error)))
-  ) {
-    detailState = { status: 'error', retry: () => void detail.refetch() };
+  if (accessLost || denied || (detail.isError && !item)) {
+    detailState = {
+      status: 'error',
+      retry: accessLost || denied ? retryAfterDenial : () => void detail.refetch(),
+    };
   } else if (item) {
     detailState = {
       status: 'ready',
@@ -290,7 +311,7 @@ function MatterPageScope({
       scopeDisplay={scopeDisplay}
       selectScope={() => {}}
       statistics={
-        list.data && !(list.isError && accessDenied(list.error))
+        list.data && !accessLost && !denied
           ? { scopeId, total: list.data.pages[0].total, open: list.data.pages[0].open }
           : null
       }

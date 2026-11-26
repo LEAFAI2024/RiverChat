@@ -433,3 +433,40 @@ it('does not accept a status for a different conversation or target', async () =
   await screen.findByText('com_ui_matter_capture_unknown');
   expect(getDefaultStore().get(matterCaptureStatusAtom)?.status).toBe('pending');
 });
+
+it('purges denied data so a remount cannot redisplay it while a new read is pending', async () => {
+  mockActiveGroup = '766';
+  const get = getMatterList as jest.Mock;
+  get.mockReset();
+  get
+    .mockResolvedValueOnce({
+      scope: { type: 'community', id: '766' },
+      items: [{ id: 'one', title: 'Old private item', status: 'open', version: 1 }],
+      total: 1,
+      open: 1,
+      nextCursor: null,
+    })
+    .mockRejectedValueOnce({ response: { status: 403 } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  await screen.findByText('Old private item');
+  void client.invalidateQueries(['leafMatters']);
+  await screen.findByText('com_ui_matter_list_error');
+  await waitFor(() =>
+    expect(
+      JSON.stringify(client.getQueryData(['leafMatters', 'user-a', 1, 'project', '766'])) ?? '',
+    ).not.toContain('Old private item'),
+  );
+  view.unmount();
+  get.mockImplementationOnce(() => new Promise(() => {}));
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  expect(screen.queryByText('Old private item')).not.toBeInTheDocument();
+});
