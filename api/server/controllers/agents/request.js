@@ -3456,6 +3456,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           const finalEvent = {
             final: true,
             ...(matterTurn.status() && { matterCaptureStatus: matterTurn.status() }),
+            ...(matterTurn.captureId() && { matterCaptureId: matterTurn.captureId() }),
             conversation,
             title: conversation.title,
             requestMessage: sanitizeMessageForTransmit(userMessage),

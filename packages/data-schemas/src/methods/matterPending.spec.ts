@@ -1,8 +1,8 @@
 import mongoose, { Schema } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createMatterPendingMethods } from './matterPending';
-import { createMatterHost } from '../../../api/src/leaf/matter/host';
 import { createMatterSignalTool, MATTER_SIGNAL_TOOL } from '../../../api/src/leaf/matter/signal';
+import { createMatterHost } from '../../../api/src/leaf/matter/host';
+import { createMatterPendingMethods } from './matterPending';
 
 let mongo: MongoMemoryServer;
 const methods = createMatterPendingMethods(mongoose);
@@ -53,6 +53,33 @@ test('idempotent concurrent admission, source and target conflict, tenant isolat
     }),
   ).toHaveLength(1);
 });
+
+test('status lookup is scoped to tenant and actor and returns absence', async () => {
+  const row = await methods.enqueueMatterPending(input);
+  expect(
+    (
+      await methods.getMatterPending({
+        tenantId: input.tenantId,
+        actorId: input.actorId,
+        pendingId: row.pendingId,
+      })
+    )?.state,
+  ).toBe('awaiting');
+  expect(
+    await methods.getMatterPending({
+      tenantId: input.tenantId,
+      actorId: 'other',
+      pendingId: row.pendingId,
+    }),
+  ).toBeNull();
+  expect(
+    await methods.getMatterPending({
+      tenantId: 'other',
+      actorId: input.actorId,
+      pendingId: row.pendingId,
+    }),
+  ).toBeNull();
+});
 test('server proof is immutable and missing signal is terminal without delivery', async () => {
   const pending = await methods.enqueueMatterPending(input);
   const base = { tenantId: input.tenantId, actorId: input.actorId, pendingId: pending.pendingId };
@@ -78,12 +105,10 @@ test('admitted turn requires a real tool callback before stored source is delive
     leafUserId: 'leaf',
     sessionId: 'session',
   };
-  const call = jest
-    .fn()
-    .mockResolvedValue({
-      status: 200,
-      body: { matterIds: ['00000000-0000-4000-8000-000000000001'] },
-    });
+  const call = jest.fn().mockResolvedValue({
+    status: 200,
+    body: { matterIds: ['00000000-0000-4000-8000-000000000001'] },
+  });
   const host = createMatterHost({
     sourceInstance: input.sourceInstance,
     pending: methods,

@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import { Schema } from 'mongoose';
 import { z } from 'zod';
+import { Schema } from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
 import { currentTenantScope } from '~/tenant/policy';
@@ -135,6 +135,7 @@ export interface MatterPendingMethods {
     input: z.infer<typeof messagesInput>,
   ): Promise<MatterCaptureMessages | null>;
   enqueueMatterPending(input: MatterPendingInput): Promise<MatterPendingRecord>;
+  getMatterPending(input: MatterPendingIdentityInput): Promise<MatterPendingRecord | null>;
   markMatterPendingReady(input: z.infer<typeof ready>): Promise<MatterPendingRecord>;
   listRecoverableMatterPending(input: z.infer<typeof listing>): Promise<MatterPendingRecord[]>;
   completeMatterPending(input: z.infer<typeof complete>): Promise<MatterPendingRecord>;
@@ -233,6 +234,12 @@ export function createMatterPendingMethods(
     pendingId: v.pendingId,
   });
   return {
+    async getMatterPending(raw) {
+      const input = identity.parse(raw);
+      tenant(input.tenantId);
+      const row = await model().findOne(byId(input)).lean<MatterPendingRecord>();
+      return row ? view(row) : null;
+    },
     async getMatterSource(raw) {
       const input = z
         .object({ tenantId: id, actorId: id, conversationId: id, messageId: id })

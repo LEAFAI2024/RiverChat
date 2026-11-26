@@ -50,6 +50,7 @@ it('records the chosen target before the model and reports pending while deliver
   });
   expect(finish).toHaveBeenCalledTimes(1);
   expect(turn.status()).toBe('pending');
+  expect(turn.captureId()).toBe('p');
 });
 
 it('does not record regenerated turns and exposes admission failure', async () => {
@@ -60,5 +61,6 @@ it('does not record regenerated turns and exposes admission failure', async () =
   expect(skipped.status()).toBeUndefined();
   const failed = await admitMatterTurn({ ...base, req, res, report });
   expect(failed.status()).toBe('unavailable');
+  expect(failed.captureId()).toBeUndefined();
   expect(report).toHaveBeenCalledWith('MATTER_CAPTURE_ADMISSION_UNAVAILABLE');
 });

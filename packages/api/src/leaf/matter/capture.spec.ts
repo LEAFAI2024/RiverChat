@@ -71,3 +71,25 @@ it('does not deliver a changed source or complete a failed service call', async 
   expect(call).not.toHaveBeenCalled();
   expect(complete).not.toHaveBeenCalled();
 });
+
+it.each([
+  { status: 503, body: { matterIds: [] } },
+  { status: 200, body: {} },
+  { status: 200, body: { matterIds: ['not-a-uuid'] } },
+  { status: 200, body: { matterIds: ['00000000-0000-4000-8000-000000000001'] } },
+])(
+  'does not complete without a valid receipt matching the verified issue count',
+  async (receipt) => {
+    const authorize = jest.fn().mockResolvedValue({ owner, scope: { type: 'personal', id: 'u' } });
+    const complete = jest.fn();
+    const run = createMatterCaptureRuntime({
+      authorize,
+      readRows: jest.fn().mockResolvedValue(rows),
+      markReady: jest.fn(),
+      complete,
+      call: jest.fn().mockResolvedValue(receipt),
+    });
+    await expect(run({} as never, record)).rejects.toThrow();
+    expect(complete).not.toHaveBeenCalled();
+  },
+);

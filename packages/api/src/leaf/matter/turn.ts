@@ -8,6 +8,7 @@ type MatterHost = ReturnType<typeof createMatterHost>;
 type MatterTurnStatus = 'pending' | 'complete' | 'unavailable' | 'signal_invalid';
 type MatterTurnAdmission = {
   status(): MatterTurnStatus | undefined;
+  captureId(): string | undefined;
   start(finished: boolean, response: unknown): void;
   recover(): void;
 };
@@ -96,6 +97,7 @@ export async function admitMatterTurn(input: {
   }
   return {
     status: () => status,
+    captureId: () => pending?.pendingId,
     start: (finished: boolean, response: unknown) => {
       if (!pending || !host || !finished) return;
       if (!validSignal(response)) status = 'signal_invalid';

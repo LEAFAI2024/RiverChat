@@ -41,16 +41,16 @@ import {
   formatVerifiedSessionPrincipal,
   requiredLeafAccessSecret,
 } from './runtime';
+import {
+  matterIntentCaptureCapabilityId,
+  whatsappMessageSendCapabilityId,
+} from '../capabilities/catalog';
 import { bindActionTurn, bindActionPersistence } from '../../actionGovernance/turn';
 import { LeafLoginBridge, sessionDisplayNameFromVerifiedProfile } from './bridge';
 import { workOrderAssigneeReadPermission } from '../workorders/permissions';
 import { mergeActionApprovalHooks } from '../../actionGovernance/approval';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
-import {
-  matterIntentCaptureCapabilityId,
-  whatsappMessageSendCapabilityId,
-} from '../capabilities/catalog';
 import { createPrivateDraftReadBridge } from '../email/draftReadBridge';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
 import { LeafWorkCategoryCatalog } from '../work-categories/catalog';
@@ -257,6 +257,7 @@ async function createWorkRuntimeFixture(
     emailToolsEnabled?: boolean;
     calendarActions?: Array<'READ' | 'CREATE' | 'UPDATE' | 'DELETE'>;
     matterEnabled?: boolean;
+    matterPendingGet?: jest.Mock;
     matterReadAllowed?: boolean;
     matterUseAllowed?: boolean;
     matterProjectAccessAllowed?: boolean;
@@ -668,7 +669,9 @@ async function createWorkRuntimeFixture(
   }
   const runtime = createLeafRuntime({
     env,
-    ...(options.matterEnabled ? { matterPending: {} as never } : {}),
+    ...(options.matterEnabled
+      ? { matterPending: { getMatterPending: options.matterPendingGet } as never }
+      : {}),
     ...(options.emailToolsEnabled ? { privateEmail: {} as never } : {}),
     isLeafUser: (request) =>
       (request.user as (NonNullable<Request['user']> & { provider?: unknown }) | undefined)
@@ -3904,4 +3907,64 @@ integration('real runtime database outage through a task-owned TCP proxy', () =>
       if (upstream.listening) await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
   });
+});
+
+it.each([
+  ['allowed', {}, 200],
+  ['Matter read revoked', { matterReadAllowed: false }, 404],
+  ['Matter use revoked', { matterUseAllowed: false }, 404],
+  ['Project revoked', { matterProjectAccessAllowed: false }, 404],
+  ['Project lookup unavailable', { matterProjectAccessError: true }, 503],
+])('mounts capture status with current authorization: %s', async (_label, access, expected) => {
+  const pendingId = '00000000-0000-4000-8000-000000000001';
+  const matterPendingGet = jest.fn().mockResolvedValue({
+    pendingId,
+    tenantId: 'runtime-test-tenant',
+    actorId: 'authenticated-river-user-42',
+    conversationId: '00000000-0000-4000-8000-000000000002',
+    sourceProjectId: '901',
+    sourceInstance: 'unit-test-source',
+    target: 'project',
+    state: 'completed',
+    sourceRevision: 'a'.repeat(64),
+    proofDigest: 'b'.repeat(64),
+    signalDigest: 'b'.repeat(64),
+    proofCallId: 'call',
+    toolCallIds: ['call'],
+  });
+  const fixture = await createWorkRuntimeFixture(() => false, {
+    skipWorkContext: true,
+    matterEnabled: true,
+    hubDiscovery: { workOrderReadAllowed: true },
+    matterPendingGet,
+    ...access,
+  });
+  const connect = jest.spyOn(Pool.prototype, 'connect').mockResolvedValue({
+    query: jest.fn().mockResolvedValue({ rows: [] }),
+    release: jest.fn(),
+  } as never);
+  try {
+    const app = express();
+    app.use(cookieParser());
+    app.use((req, _res, next) => {
+      req.user = fixture.request.user;
+      next();
+    });
+    app.use('/api/auth/leaf', fixture.runtime.router);
+    const response = await supertest(app)
+      .get(`/api/auth/leaf/matter-capture/${pendingId}`)
+      .set('Cookie', `${LEAF_SESSION_COOKIE}=${'b'.repeat(64)}`)
+      .expect(expected);
+    if (expected === 200)
+      expect(response.body).toEqual({
+        status: 'complete',
+        conversationId: '00000000-0000-4000-8000-000000000002',
+        target: 'project',
+        projectId: '901',
+      });
+    expect(response.headers['cache-control']).toBe('no-store');
+  } finally {
+    connect.mockRestore();
+    await fixture.dispose();
+  }
 });

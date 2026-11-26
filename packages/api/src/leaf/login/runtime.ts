@@ -33,6 +33,7 @@ import type {
   TenantLeafDirectoryPage,
 } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { MatterPendingMethods } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Response } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { PoolClient } from 'pg';
@@ -72,13 +73,6 @@ import type { NativeLeafUser } from './provision';
 import type { RemotePort } from '../mcp/tools';
 import type { LeafHttpOptions } from './http';
 import type { LeafHistory } from './history';
-import { createMatterContextResolver } from '../matter/context';
-import { createMatterIntentCapabilityResolver } from '../matter/capabilities';
-import { createMatterReadRouter } from '../matter/http';
-import { createMatterClient } from '../matter/client';
-import { createMatterHost } from '../matter/host';
-import { projectMatterCandidates } from '../matter/candidates';
-import type { MatterPendingMethods } from '@librechat/data-schemas';
 import {
   LeafFeatureError,
   sendLeafFeatureError,
@@ -181,6 +175,7 @@ import { createTodoReminderCapabilityResolver } from '../../todo/assistant-tools
 import { createWhatsAppActionGovernance } from '../../actionGovernance/whatsapp';
 import { createCalendarCapabilityResolvers } from '../calendar/assistant-tools';
 import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
+import { createMatterIntentCapabilityResolver } from '../matter/capabilities';
 import { createPrivateEmailReadOnlySession } from '../email/readOnlySession';
 import { bindWhatsAppActionRequest } from '../../actionGovernance/request';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
@@ -206,8 +201,10 @@ import { readOwnedWhatsAppPhoto } from '../whatsapp/photoSource';
 import { LeafTaskMutationService } from '../work/task-mutations';
 import { createLeafPrivateEmailRuntime } from '../email/runtime';
 import { filexActionApprovalSatisfied } from '../filex/approval';
+import { createMatterContextResolver } from '../matter/context';
 import { whatsappActionInputs } from '../whatsapp/action-tools';
 import { VoiceCredentialsStore } from '../../voice/credentials';
+import { projectMatterCandidates } from '../matter/candidates';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
 import { LeafCompanyFormClient } from '../company-data/client';
 import { getSocialContinuationClaim } from '../../crypto/jwt';
@@ -218,6 +215,7 @@ import { describeWorkOrderCapability } from '../work/catalog';
 import { createVoiceReadiness } from '../../voice/readiness';
 import { createRcAdminWriteRouter } from '../rc/writeRouter';
 import { createSpecialConversationHandler } from './special';
+import { createMatterStatusRouter } from '../matter/status';
 import { createFilexOperations } from '../filex/operations';
 import { ContactProfileReader } from '../contacts/profiles';
 import { createWhatsAppRuntime } from '../whatsapp/runtime';
@@ -232,15 +230,18 @@ import { createActionPrincipalGuard } from './principal';
 import { AccessRightClient } from '../foundation/client';
 import { LeafSystemWorkSync } from '../work/system-sync';
 import { WorkOrderService } from '../workorders/service';
+import { createMatterReadRouter } from '../matter/http';
 import { LeafConversationStore } from './conversations';
 import { createContactsRouter } from '../contacts/http';
 import { parseFilexDocument } from '../filex/document';
 import { LeafFoundation } from '../foundation/service';
 import { executeAuthorizedWorkSql } from '../work/sql';
+import { createMatterClient } from '../matter/client';
 import { createRcRuntimeRouter } from '../rc/runtime';
 import { createActiveRcResolver } from '../rc/active';
 import { createLeafLoginAdminRouter } from './admin';
 import { createVoiceRouter } from '../../voice/http';
+import { createMatterHost } from '../matter/host';
 import { LeafWorkService } from '../work/service';
 import { LeafWorkClient } from '../work/client';
 import { allowLeafGeneration } from './guards';
@@ -2409,7 +2410,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       options.env.MATTER_ENABLE_READ === 'true' &&
       options.env.MATTER_ENABLE_CAPTURE === 'true' &&
       !!res.locals.leafMatterCaptureHost &&
-      (req.body?.matterCaptureTarget === 'personal' || req.body?.matterCaptureTarget === 'project') &&
+      (req.body?.matterCaptureTarget === 'personal' ||
+        req.body?.matterCaptureTarget === 'project') &&
       !!options.env.MATTER_SERVICE_URL &&
       !!options.env.MATTER_SERVICE_KEY &&
       !!options.env.MATTER_SOURCE_INSTANCE;
@@ -3491,6 +3493,33 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   }
   const standardFeatureGate = createLeafFeatureRouteGate(requireAuth, featureDependencies);
   router.use(privateEmailGrant?.gate(standardFeatureGate) ?? standardFeatureGate);
+  if (matterSourceAccess && options.matterPending && options.env.MATTER_SOURCE_INSTANCE) {
+    router.use(
+      '/matter-capture',
+      createMatterStatusRouter({
+        requireAuth,
+        pending: options.matterPending,
+        sourceInstance: options.env.MATTER_SOURCE_INSTANCE,
+        sourceAccess: matterSourceAccess,
+        owner: async (req) => {
+          await ready;
+          const sessionId = getLeafRequestSessionId(req);
+          const userId = options.getNativeUserId(req);
+          if (!options.isLeafUser(req) || !sessionId || !userId)
+            throw new FoundationError('SESSION_INVALID');
+          const owner = await bridge.context(userId, sessionId);
+          if (owner.riverUserId !== userId || owner.sessionId !== sessionId)
+            throw new FoundationError('SESSION_INVALID');
+          return owner;
+        },
+      }),
+    );
+  } else {
+    router.use('/matter-capture', requireAuth, (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(503).json({ error_code: 'MATTER_SERVICE_UNAVAILABLE' });
+    });
+  }
   if (options.env.MATTER_ENABLE_READ === 'true') {
     try {
       const serviceUrl = options.env.MATTER_SERVICE_URL;
