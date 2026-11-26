@@ -10,7 +10,18 @@ const id = z
   .min(1)
   .max(256)
   .regex(/^[^\s\x00-\x1f\x7f]+$/);
-const admission = z
+export type MatterPendingInput = {
+  tenantId: string;
+  actorId: string;
+  conversationId: string;
+  sourceMessageId: string;
+  responseMessageId: string;
+  sourceInstance: string;
+  sourceProjectId: string;
+  target: 'personal' | 'project';
+};
+
+const admission: z.ZodType<MatterPendingInput> = z
   .object({
     tenantId: id,
     actorId: id,
@@ -56,7 +67,6 @@ const messagesInput = z
   })
   .strict()
   .refine((v) => v.sourceMessageId !== v.responseMessageId);
-export type MatterPendingInput = z.infer<typeof admission>;
 export interface MatterPendingRecord extends MatterPendingInput {
   pendingId: string;
   state: 'awaiting' | 'ready' | 'completed' | 'failed';
