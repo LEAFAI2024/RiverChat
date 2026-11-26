@@ -1739,7 +1739,7 @@ function Complete-RuntimeApiProfileTransition {
   $candidate.services.api.migration=@{containerId=$api[0].Id;imageRef=$api[0].ImageRef;configHash=$api[0].ConfigHash;configFiles=@(([string]$api[0].ConfigFiles).Split(','))}
   $hash=Get-RuntimeFileHash $profilePath
   $script:runtimeProfile.ProfileInputLock.Dispose()
-  [void](Publish-RuntimeProfile -Candidate $candidate -ProfilePath $profilePath -ExpectedProfileSha256 $hash -OperationLock $script:runtimeUpdateLock -TrustedRuntimeRoot $runtimeRoot -AssertProtected {param($p) Assert-RuntimeReleaseProtection $p} -AssertFreshBaseline {
+  [void](Publish-RuntimeProfile -Candidate $candidate -ProfilePath $profilePath -ExpectedProfileSha256 $hash -OperationLock $script:runtimeUpdateLock -TrustedRuntimeRoot $runtimeRoot -AssertProtected {param($p) $directory=Test-Path -LiteralPath $p -PathType Container; Assert-RuntimePathChain -Path $p -Directory:$directory; Assert-RuntimeReleaseProtection -Path $p -Directory:$directory} -AssertFreshBaseline {
     param($unused)
     $now=@(Get-RuntimeProjectContainers|Where-Object Project -CEQ 'riverchat')
     if(($records|ConvertTo-Json -Depth 30 -Compress) -cne ($now|ConvertTo-Json -Depth 30 -Compress)){throw 'RUNTIME_PROFILE_API_BASELINE_CHANGED'}
@@ -1786,7 +1786,7 @@ function Update-RuntimeStartupApiProfile {
   $candidate.transition=@{operationId=[Guid]::NewGuid().ToString('N');state='pending';service='api';sourceProfileSha256=$ExpectedHash;sourceComposeFile=$old.composeFile;sourceComposeSha256=$old.composeSha256;targetImage=$Image;priorServices=@($before|ForEach-Object {ConvertTo-RuntimeProfileIdentity $_})}
   # Keep the old Compose input pinned; release only the pointer handle for its atomic CAS.
   $script:runtimeProfile.ProfileInputLock.Dispose()
-  [void](Publish-RuntimeProfile -Candidate $candidate -ProfilePath $profilePath -ExpectedProfileSha256 $ExpectedHash -OperationLock $script:runtimeUpdateLock -TrustedRuntimeRoot $runtimeRoot -AssertProtected {param($p) Assert-RuntimeReleaseProtection $p} -AssertFreshBaseline {
+  [void](Publish-RuntimeProfile -Candidate $candidate -ProfilePath $profilePath -ExpectedProfileSha256 $ExpectedHash -OperationLock $script:runtimeUpdateLock -TrustedRuntimeRoot $runtimeRoot -AssertProtected {param($p) $directory=Test-Path -LiteralPath $p -PathType Container; Assert-RuntimePathChain -Path $p -Directory:$directory; Assert-RuntimeReleaseProtection -Path $p -Directory:$directory} -AssertFreshBaseline {
     param($unused)
     $current=@(Get-RuntimeProjectContainers|Where-Object Project -CEQ 'riverchat')
     if(($before|ConvertTo-Json -Depth 30 -Compress) -cne ($current|ConvertTo-Json -Depth 30 -Compress)){throw 'RUNTIME_PROFILE_API_BASELINE_CHANGED'}
