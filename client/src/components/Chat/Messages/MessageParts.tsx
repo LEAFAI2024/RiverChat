@@ -233,6 +233,7 @@ function MessageParts(props: TMessageProps) {
                   authorHeader={isCurrentUser ? undefined : RESUME_AUTHOR_HEADER}
                   setSiblingIdx={setSiblingIdx}
                   isCreatedByUser={message.isCreatedByUser}
+                  isUserSubmitted={message.isUserSubmitted}
                   conversationId={conversation?.conversationId}
                   foldLiveActivity={!autoExpandTools}
                   showThinking={showThinking}

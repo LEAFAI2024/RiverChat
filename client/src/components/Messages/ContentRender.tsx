@@ -277,6 +277,7 @@ const ContentRender = memo(function ContentRender({
                 isLatestMessage={isLatestMessage}
                 isSubmitting={isSubmitting}
                 isCreatedByUser={msg.isCreatedByUser}
+                isUserSubmitted={msg.isUserSubmitted}
                 createdAt={msg.createdAt ?? msg.clientTimestamp}
                 foldLiveActivity={!autoExpandTools}
                 showThinking={showThinking}

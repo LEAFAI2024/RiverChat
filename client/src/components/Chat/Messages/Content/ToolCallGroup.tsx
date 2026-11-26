@@ -339,6 +339,13 @@ export default function ToolCallGroup({
    *  hand (on reload the body is not even mounted). */
   const autoCollapse =
     !autoExpand &&
+    !parts.some(({ part }) => {
+      if (part.type !== ContentTypes.TOOL_CALL) return false;
+      return (
+        (part[ContentTypes.TOOL_CALL] as { name?: string } | undefined)?.name ===
+        'send_agent_message'
+      );
+    }) &&
     !(showThinking && hasReasoning) &&
     allCompleted &&
     (count >= 1 || activityLabelText.length > 0);

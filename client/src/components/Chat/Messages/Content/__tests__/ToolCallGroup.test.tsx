@@ -13,6 +13,10 @@ import { ToolAuthWarning } from '../auth';
 
 const mockMCPServerNames: string[] = [];
 
+jest.mock('~/Providers/MessagePartsHostContext', () => ({
+  useMessagePartsHost: () => ({ useAutoExpandTools: () => false }),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string | number, string>) => {
     if (key === 'com_ui_ran_n_actions') {
@@ -549,6 +553,19 @@ describe('ToolCallGroup image hoisting', () => {
     expect(screen.getByRole('button', { name: /^Ran 59 actions/ })).toBeInTheDocument();
     expect(renderPart).not.toHaveBeenCalled();
     expect(screen.queryByTestId('inner-0')).not.toBeInTheDocument();
+  });
+
+  it('keeps completed Agent message content visible after reload', () => {
+    const messageCall = completed(
+      makePart('agent-message-1', '{"status":"accepted"}', 'send_agent_message'),
+    );
+    renderGroup({
+      ...baseProps,
+      parts: [{ part: messageCall, idx: 0 }],
+      lastContentIdx: 0,
+    });
+
+    expect(screen.getByRole('button')).toHaveAttribute('aria-expanded', 'true');
   });
 
   it('mounts tool bodies when a collapsed group is expanded', () => {

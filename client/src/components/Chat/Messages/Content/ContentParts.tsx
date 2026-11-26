@@ -218,6 +218,7 @@ type PartWithContextProps = {
   isSubmitting: boolean;
   isLatestMessage?: boolean;
   isCreatedByUser: boolean;
+  isUserSubmitted?: boolean;
   isLast: boolean;
   partAttachments: TAttachment[] | undefined;
   hideAttachments?: boolean;
@@ -234,6 +235,7 @@ const PartWithContext = memo(function PartWithContext({
   isSubmitting,
   isLatestMessage,
   isCreatedByUser,
+  isUserSubmitted,
   isLast,
   partAttachments,
   hideAttachments,
@@ -276,6 +278,7 @@ const PartWithContext = memo(function PartWithContext({
       isSubmitting={isSubmitting}
       key={`part-${messageId}-${getPartKeyIndex(part, idx)}`}
       isCreatedByUser={isCreatedByUser}
+      isUserSubmitted={isUserSubmitted}
       isLast={holdsCursor}
       showCursor={holdsCursor}
       hideAttachments={hideAttachments}
@@ -322,6 +325,7 @@ type ContentPartsProps = {
   attachments?: TAttachment[];
   searchResults?: { [key: string]: SearchResultData };
   isCreatedByUser: boolean;
+  isUserSubmitted?: boolean;
   showThinking: boolean;
   isLast: boolean;
   isSubmitting: boolean;
@@ -395,6 +399,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
   authorHeader,
   conversationId,
   isCreatedByUser,
+  isUserSubmitted,
   showThinking,
   isLatestMessage,
   createdAt,
@@ -678,6 +683,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
           conversationId={conversationId}
           isLatestMessage={isLatestMessage}
           isCreatedByUser={isCreatedByUser}
+          isUserSubmitted={isUserSubmitted}
           nextType={content?.[localIdx + 1]?.type}
           isSubmitting={effectiveIsSubmitting}
           partAttachments={attachmentsForPart(part)}
@@ -694,6 +700,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
       effectiveIsSubmitting,
       hideAttachments,
       isCreatedByUser,
+      isUserSubmitted,
       isLast,
       isLatestMessage,
       messageId,
@@ -714,6 +721,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
           conversationId={conversationId}
           isLatestMessage={isLatestMessage}
           isCreatedByUser={isCreatedByUser}
+          isUserSubmitted={isUserSubmitted}
           nextType={content?.[localIdx + 1]?.type}
           isSubmitting={effectiveIsSubmitting}
           partAttachments={attachmentsForPart(part)}
@@ -730,6 +738,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
       conversationId,
       effectiveIsSubmitting,
       isCreatedByUser,
+      isUserSubmitted,
       isLast,
       isLatestMessage,
       messageId,
@@ -1024,6 +1033,7 @@ const ContentPartsBody = memo(function ContentPartsBody({
           attachments={inlineAttachments}
           searchResults={searchResults}
           isCreatedByUser={isCreatedByUser}
+          isUserSubmitted={isUserSubmitted}
           isLast={!ownsCursor && isLast && segmentIndices.includes(lastContentIdx)}
           isSubmitting={isSubmitting}
           isLatestMessage={isLatestMessage}

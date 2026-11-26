@@ -43,6 +43,8 @@ import {
   getPartKeyIndex,
 } from '~/utils';
 import { isCompanyWhatsAppTool } from '~/components/Chat/approval/whatsapp';
+import { getAgentMessageReceipt } from './Parts/agentMessageReceiptParser';
+import { AgentMessageReceipt } from './Parts/AgentMessageReceipt';
 import WhatsAppReceipt from '~/components/Chat/approval/Receipt';
 import { parseLeafReportResult } from './Parts/ReportResult';
 import BackgroundTaskCall from './Parts/BackgroundTaskCall';
@@ -409,6 +411,15 @@ const renderDefaultTool: ToolRenderer = ({
     toolExecutionDurationMs={toolCall.toolExecutionDurationMs}
   />
 );
+
+const renderAgentMessage: ToolRenderer = (props) => {
+  const receipt = getAgentMessageReceipt(props.toolCall, props.isSubmitting, props.isUserSubmitted);
+  if (receipt.state === 'pending' || receipt.state === 'unverified')
+    return renderDefaultTool(props);
+  return <AgentMessageReceipt receipt={receipt} />;
+};
+
+tools.send_agent_message = renderAgentMessage;
 
 const renderLeafReport: ToolRenderer = (props) => {
   const report = parseLeafReportResult(props.toolCall.output);
@@ -777,6 +788,7 @@ type PartProps = {
   isSubmitting: boolean;
   showCursor: boolean;
   isCreatedByUser: boolean;
+  isUserSubmitted?: boolean;
   attachments?: TAttachment[];
   hideAttachments?: boolean;
   onToolExpand?: () => void;

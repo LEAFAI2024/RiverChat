@@ -25,6 +25,8 @@ export type PartRenderProps<P extends TMessageContentParts = TMessageContentPart
   isSubmitting: boolean;
   showCursor: boolean;
   isCreatedByUser: boolean;
+  /** Server provenance for message-level behaviors that must not trust client-authored parts. */
+  isUserSubmitted?: boolean;
   attachments?: TAttachment[];
   hideAttachments?: boolean;
   onToolExpand?: () => void;
