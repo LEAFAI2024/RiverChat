@@ -77,12 +77,10 @@ function Invoke-ImageUpdate(
   Assert-ReleaseAcl $Root -Directory
   $source = Join-Path $Root 'release.env'
   Assert-ReleaseAcl $source
-  $backup = Join-Path $Root ('release.' + $ExpectedHash + '.env.bak')
   $lockPath = Join-Path $Root 'release-image-update.lock'
   $lock = $OperationLock
   $ownsLock = $false
   $read = $null
-  $backupRead = $null
   $stage = $null
   $displaced = $null
   $original = $null
@@ -95,7 +93,7 @@ function Invoke-ImageUpdate(
             [IO.Path]::GetFullPath($lockPath)
           ))) { throw 'UPDATE_OPERATION_LOCK_INVALID' }
     if (-not $InspectOnly -and -not $OperationLock) {
-      $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+      $lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
       $ownsLock = $true
       Assert-ReleaseAcl $lockPath
     }
@@ -104,19 +102,10 @@ function Invoke-ImageUpdate(
     if ((Get-UpdateHash $original) -cne $ExpectedHash) { throw 'UPDATE_SOURCE_CAS_MISMATCH' }
     $updated = Convert-UpdateBytes $original $Image $Key
     if ($InspectOnly) { return }
-    if (-not [IO.File]::Exists($backup)) {
-      Write-UpdatePrivate $backup $original
-      [IO.File]::SetAttributes($backup, ([IO.File]::GetAttributes($backup) -bor [IO.FileAttributes]::ReadOnly))
-    }
-    Assert-ReleaseAcl $backup
-    if (-not ([IO.File]::GetAttributes($backup) -band [IO.FileAttributes]::ReadOnly)) { throw 'UPDATE_BACKUP_NOT_READONLY' }
-    $backupRead = [IO.File]::Open($backup, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-    if ((Get-UpdateHash (Read-UpdateBytes $backupRead)) -cne $ExpectedHash) { throw 'UPDATE_BACKUP_HASH_MISMATCH' }
     $stage = Join-Path $Root ('release-image-' + [guid]::NewGuid().ToString('N') + '.stage')
     Write-UpdatePrivate $stage $updated
     Assert-ReleaseAcl $Root -Directory
     Assert-ReleaseAcl $source
-    Assert-ReleaseAcl $backup
     if ((Get-UpdateHash (Read-UpdateBytes $read)) -cne $ExpectedHash) { throw 'UPDATE_SOURCE_CAS_MISMATCH' }
     $read.Dispose(); $read = $null
     $current = [IO.File]::ReadAllBytes($source)
@@ -138,10 +127,9 @@ function Invoke-ImageUpdate(
     if ((Get-UpdateHash ([IO.File]::ReadAllBytes($source))) -cne (Get-UpdateHash $updated)) { throw 'UPDATE_POST_REPLACE_HASH_MISMATCH' }
     [IO.File]::Delete($displaced); $displaced = $null
   } finally {
-    if ($backupRead) { $backupRead.Dispose() }
     if ($read) { $read.Dispose() }
     if ($stage -and [IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
-    if ($ownsLock -and $lock) { $lock.Dispose() }
+    if ($ownsLock -and $lock) { $lock.Dispose(); [IO.File]::Delete($lockPath) }
     if ($original) { [Array]::Clear($original, 0, $original.Length) }
     if ($updated) { [Array]::Clear($updated, 0, $updated.Length) }
   }
@@ -154,6 +142,6 @@ try {
   Invoke-ImageUpdate $privateRoot $target.Image $SourceSha256 -InspectOnly:$CheckOnly -Key $target.Key
   Write-Output ('RUNTIME_IMAGE_UPDATE_VERIFIED; updated=' + (-not [bool]$CheckOnly).ToString().ToLowerInvariant() + '; services_changed=false')
 } catch {
-  [Console]::Error.WriteLine('RUNTIME_IMAGE_UPDATE_FAILED; inspect protected backup/displaced files before retry; no secret diagnostics emitted')
+  [Console]::Error.WriteLine('RUNTIME_IMAGE_UPDATE_FAILED; inspect protected transaction evidence before retry; no secret diagnostics emitted')
   exit 1
 }

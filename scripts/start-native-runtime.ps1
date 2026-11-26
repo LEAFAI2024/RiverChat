@@ -6,7 +6,8 @@ param(
   [switch]$FromStartupTask,
   [string[]]$StopServices,
   [string]$ApiImage,
-  [string]$SourceSha256
+  [string]$SourceSha256,
+  [string]$LegacyStopApprovalSha256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,6 +16,7 @@ $repoRoot = Split-Path $PSScriptRoot -Parent
 $runtimeRoot = Join-Path $repoRoot 'infrastructure/runtime'
 $composeFile = Join-Path $runtimeRoot 'compose.yaml'
 $voiceComposeFile = Join-Path $runtimeRoot 'voice-compose.yaml'
+$onlyOfficeComposeFile = Join-Path $runtimeRoot 'private/onlyoffice-local-override.yaml'
 $releaseFile = Join-Path $runtimeRoot 'private/release.env'
 $apiFile = Join-Path $runtimeRoot 'private/api.env'
 $composeArgs = @('compose', '--project-name', 'riverchat', '--project-directory', $runtimeRoot, '--env-file', $releaseFile, '--file', $composeFile)
@@ -26,7 +28,7 @@ $script:cooperativeStopLease = $null
 $script:cooperativeStopSessionStream = $null
 $script:cooperativeStopSession = $null
 $script:composeMutationAttempted = $false
-$script:composeRollbackProofVerified = $false
+$script:composeFailureSnapshotVerified = $false
 
 function Set-RuntimePhase {
   param([string]$Phase)
@@ -48,7 +50,7 @@ function Write-RuntimeProgress {
 
 function Get-SafeRuntimeDiagnosticCode {
   param([string]$StandardError)
-  $storageProgress = [regex]::Matches($StandardError, '(?m)^STORAGE_PROGRESS; phase=([a-z0-9-]+)\r?$')
+  $storageProgress = [regex]::Matches($StandardError, '(?m)^STORAGE_PROGRESS; phase=([a-z0-9-]+)$')
   if ($storageProgress.Count -gt 0) {
     return 'STORAGE_PHASE_' + ($storageProgress[$storageProgress.Count - 1].Groups[1].Value.ToUpperInvariant() -replace '-', '_')
   }
@@ -70,7 +72,7 @@ function Get-SafeRuntimeFailureCode {
 }
 
 function Invoke-BoundedCommand {
-  param([string]$Executable, [string[]]$Arguments, [int]$TimeoutSeconds = 30)
+  param([string]$Executable, [string[]]$Arguments, [int]$TimeoutSeconds = 30, [System.Collections.IDictionary]$ChildEnvironment = @{})
   $info = [Diagnostics.ProcessStartInfo]::new()
   if ($Executable -ceq 'pwsh.exe') {
     $hostExecutable = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
@@ -85,6 +87,19 @@ function Invoke-BoundedCommand {
   $info.RedirectStandardInput = $true
   $info.RedirectStandardOutput = $true
   $info.RedirectStandardError = $true
+  if ($Executable -ceq 'node.exe') {
+    $runtimeModules = Join-Path $runtimeRoot 'node_modules'
+    if (Test-Path -LiteralPath $runtimeModules -PathType Container) {
+      $info.Environment['NODE_PATH'] = $runtimeModules
+    }
+  }
+  foreach ($name in $ChildEnvironment.Keys) {
+    if ($name -cne 'RIVERCHAT_IMAGE' -or $ChildEnvironment[$name] -isnot [string] -or
+        [string]::IsNullOrWhiteSpace([string]$ChildEnvironment[$name])) {
+      throw 'RUNTIME_COMMAND_ENVIRONMENT_OVERRIDE_INVALID'
+    }
+    $info.Environment[$name] = [string]$ChildEnvironment[$name]
+  }
   foreach ($argument in $Arguments) { [void]$info.ArgumentList.Add($argument) }
   $process = [Diagnostics.Process]::new()
   $process.StartInfo = $info
@@ -180,9 +195,14 @@ function Assert-RuntimePorts {
     $configFilesLabel = Get-ComposeLabel $labels 'com.docker.compose.project.config_files'
     $workingDirLabel = Get-ComposeLabel $labels 'com.docker.compose.project.working_dir'
     $serviceLabel = Get-ComposeLabel $labels 'com.docker.compose.service'
+    $ownershipRecord = [pscustomobject]@{
+      ConfigFiles = $configFilesLabel
+      ConfigHash = Get-ComposeLabel $labels 'com.docker.compose.config-hash'
+      ImageRef = [string]$record.Config.Image
+      Service = $serviceLabel
+    }
     $owned = $projectLabel -ceq 'riverchat' -and
-      ((Test-ComposeLabelPaths $configFilesLabel @($composeFile)) -or
-        (Test-ComposeLabelPaths $configFilesLabel @($composeFile, $voiceComposeFile))) -and
+      (Test-RuntimeServiceComposeFileSet $configFilesLabel $serviceLabel $ownershipRecord) -and
       (Test-ComposeLabelPaths $workingDirLabel @($runtimeRoot))
     foreach ($mount in $record.Mounts) {
       if ($mount.Type -cne 'volume' -or $mount.Name -cnotin $PreservedVolumes) { continue }
@@ -292,13 +312,15 @@ function Enter-RuntimeUpdateLock {
   $privateRoot = Join-Path $runtimeRoot 'private'
   $lockPath = Join-Path $privateRoot 'release-image-update.lock'
   Assert-RuntimeReleaseProtection $privateRoot -Directory
-  try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+  try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
   catch { throw 'RUNTIME_OPERATION_LOCK_UNAVAILABLE' }
   try {
     Assert-RuntimeReleaseProtection $lockPath
     $script:runtimeUpdateLock = $lock
+    $script:runtimeUpdateLockPath = $lockPath
   } catch {
     $lock.Dispose()
+    if ([IO.File]::Exists($lockPath)) { [IO.File]::Delete($lockPath) }
     throw
   }
 }
@@ -306,8 +328,11 @@ function Enter-RuntimeUpdateLock {
 function Exit-RuntimeUpdateLock {
   if ($null -eq $script:runtimeUpdateLock) { return }
   $lock = $script:runtimeUpdateLock
+  $path = $script:runtimeUpdateLockPath
   $script:runtimeUpdateLock = $null
+  $script:runtimeUpdateLockPath = $null
   $lock.Dispose()
+  if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
 }
 
 function Get-RuntimeProjectContainers {
@@ -319,7 +344,7 @@ function Get-RuntimeProjectContainers {
     throw 'RUNTIME_CONTAINER_INVENTORY_INVALID'
   }
   if (-not $Ids.Count) { return @() }
-  $format = '{"Id":{{json .Id}},"Name":{{json .Name}},"Created":{{json .Created}},"Image":{{json .Image}},"ImageRef":{{json .Config.Image}},"Running":{{json .State.Running}},"Status":{{json .State.Status}},"StartedAt":{{json .State.StartedAt}},"Project":{{json (index .Config.Labels "com.docker.compose.project")}},"Service":{{json (index .Config.Labels "com.docker.compose.service")}},"ConfigFiles":{{json (index .Config.Labels "com.docker.compose.project.config_files")}},"WorkingDir":{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},"Mounts":{{json .Mounts}}}'
+  $format = '{"Id":{{json .Id}},"Name":{{json .Name}},"Created":{{json .Created}},"Image":{{json .Image}},"ImageRef":{{json .Config.Image}},"Running":{{json .State.Running}},"Status":{{json .State.Status}},"StartedAt":{{json .State.StartedAt}},"Project":{{json (index .Config.Labels "com.docker.compose.project")}},"Service":{{json (index .Config.Labels "com.docker.compose.service")}},"ConfigFiles":{{json (index .Config.Labels "com.docker.compose.project.config_files")}},"ConfigHash":{{json (index .Config.Labels "com.docker.compose.config-hash")}},"WorkingDir":{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},"Mounts":{{json .Mounts}}}'
   $raw = Invoke-BoundedCommand 'docker.exe' (@('container', 'inspect', '--format', $format) + $Ids)
   $records = @($raw -split '\r?\n' | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
   if ($records.Count -ne $Ids.Count) { throw 'RUNTIME_CONTAINER_INVENTORY_INCOMPLETE' }
@@ -333,8 +358,7 @@ function Assert-RuntimeProjectContainers {
   $counts = @{}
   $volumeWriters = @{}
   foreach ($record in $Records) {
-    $configOwned = (Test-ComposeLabelPaths $record.ConfigFiles @($composeFile)) -or
-      (Test-ComposeLabelPaths $record.ConfigFiles @($composeFile, $voiceComposeFile))
+    $configOwned = Test-RuntimeServiceComposeFileSet $record.ConfigFiles $record.Service $record
     if ($record.Id -cnotmatch '^[0-9a-f]{64}$' -or -not $record.Created -or
         $record.Project -cne 'riverchat' -or $record.Service -cnotin $services -or
         -not $configOwned -or -not (Test-ComposeLabelPaths $record.WorkingDir @($runtimeRoot))) {
@@ -369,9 +393,7 @@ function Get-RuntimeLockedComposeFiles {
     if ($index -ge $script:composeArgs.Count) { throw 'RUNTIME_COMPOSE_IDENTITY_INVALID' }
     $files += [IO.Path]::GetFullPath([string]$script:composeArgs[$index])
   }
-  if ($files.Count -notin @(1, 2) -or
-      -not [StringComparer]::OrdinalIgnoreCase.Equals($files[0], [IO.Path]::GetFullPath($composeFile)) -or
-      ($files.Count -eq 2 -and -not [StringComparer]::OrdinalIgnoreCase.Equals($files[1], [IO.Path]::GetFullPath($voiceComposeFile)))) {
+  if (-not (Test-RuntimeKnownComposeFileSet ($files -join ','))) {
     throw 'RUNTIME_COMPOSE_IDENTITY_INVALID'
   }
   return $files
@@ -380,45 +402,127 @@ function Get-RuntimeLockedComposeFiles {
 function Test-RuntimeKnownComposeFileSet {
   param([string]$Actual)
   return (Test-ComposeLabelPaths $Actual @($composeFile)) -or
-    (Test-ComposeLabelPaths $Actual @($composeFile, $voiceComposeFile))
+    (Test-ComposeLabelPaths $Actual @($composeFile, $voiceComposeFile)) -or
+    ((($Stop -eq $true) -or -not [string]::IsNullOrEmpty($ApiImage)) -and
+      (Test-ComposeLabelPaths $Actual @($composeFile, $voiceComposeFile, $onlyOfficeComposeFile)))
 }
 
-function Get-RuntimeComposeFilesFromRecords {
-  param([object[]]$Records)
-  if (-not $Records.Count) { throw 'RUNTIME_PRIOR_COMPOSE_SET_INVALID' }
-  $apiRecords = @($Records | Where-Object Service -CEQ 'api')
-  if ($apiRecords.Count -ne 1) { throw 'RUNTIME_PRIOR_COMPOSE_SET_INVALID' }
-  $files = @([IO.Path]::GetFullPath($composeFile))
-  if (Test-ComposeLabelPaths ([string]$apiRecords[0].ConfigFiles) @($composeFile, $voiceComposeFile)) {
-    $files += [IO.Path]::GetFullPath($voiceComposeFile)
-  } elseif (-not (Test-ComposeLabelPaths ([string]$apiRecords[0].ConfigFiles) @($composeFile))) {
-    throw 'RUNTIME_PRIOR_COMPOSE_SET_INVALID'
+function Get-RuntimeApiLegacyComposeFiles {
+  param([object]$Record)
+  if ($null -eq $Record -or $Record.Service -cne 'api' -or
+      [string]::IsNullOrEmpty([string]$Record.ConfigFiles)) {
+    throw 'RUNTIME_API_COMPOSE_TRANSITION_INVALID'
   }
-  foreach ($record in $Records) {
-    if (-not (Test-ComposeLabelPaths ([string]$record.ConfigFiles) $files)) {
-      throw 'RUNTIME_PRIOR_COMPOSE_SET_INVALID'
+  $actualFiles = @(([string]$Record.ConfigFiles).Split(','))
+  if ($actualFiles.Count -ne 55) { throw 'RUNTIME_API_COMPOSE_TRANSITION_INVALID' }
+  $repoPath = [IO.Path]::GetFullPath($repoRoot).TrimEnd('\')
+  $managedTempPath = [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent (Split-Path -Parent $repoRoot)) '_tmp')).TrimEnd('\')
+  $approvedRoots = @($repoPath, $managedTempPath)
+  $normalized = @()
+  foreach ($file in $actualFiles) {
+    if (-not [IO.Path]::IsPathFullyQualified($file)) { throw 'RUNTIME_API_COMPOSE_TRANSITION_INVALID' }
+    $fullPath = [IO.Path]::GetFullPath($file.Replace('/', '\')).TrimEnd('\')
+    $insideApprovedRoot = $false
+    foreach ($root in $approvedRoots) {
+      if ([StringComparer]::OrdinalIgnoreCase.Equals($fullPath, $root) -or
+          $fullPath.StartsWith(($root + '\'), [StringComparison]::OrdinalIgnoreCase)) {
+        $insideApprovedRoot = $true
+        break
+      }
+    }
+    if (-not $insideApprovedRoot -or -not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+      throw 'RUNTIME_API_COMPOSE_TRANSITION_INVALID'
+    }
+    Assert-RuntimePathChain -Path $fullPath
+    $normalized += $fullPath
+  }
+  if (@($normalized | Select-Object -Unique).Count -ne 55) { throw 'RUNTIME_API_COMPOSE_TRANSITION_INVALID' }
+  foreach ($anchor in @($composeFile, $voiceComposeFile, $onlyOfficeComposeFile)) {
+    $anchorPath = [IO.Path]::GetFullPath($anchor)
+    if (@($normalized | Where-Object { [StringComparer]::OrdinalIgnoreCase.Equals($_, $anchorPath) }).Count -ne 1) {
+      throw 'RUNTIME_API_COMPOSE_TRANSITION_INVALID'
     }
   }
-  return $files
+  return $actualFiles
+}
+
+function Get-RuntimeComposeServiceNames {
+  param([string[]]$Files)
+  $arguments = @('compose', '--project-name', 'riverchat', '--project-directory', $runtimeRoot, '--env-file', $releaseFile)
+  foreach ($file in $Files) { $arguments += @('--file', $file) }
+  $arguments += @('config', '--services')
+  $output = Invoke-BoundedCommand 'docker.exe' $arguments 60
+  return @($output -split '\r?\n' | Where-Object { $_ } | Sort-Object)
+}
+
+function Get-RuntimeComposeServiceHash {
+  param([string[]]$Files, [string]$Service, [string]$ImageReference)
+  if ($Service -cne 'api' -or [string]::IsNullOrWhiteSpace($ImageReference)) {
+    throw 'RUNTIME_API_COMPOSE_TRANSITION_INVALID'
+  }
+  $arguments = @('compose', '--project-name', 'riverchat', '--project-directory', $runtimeRoot, '--env-file', $releaseFile)
+  foreach ($file in $Files) { $arguments += @('--file', $file) }
+  $arguments += @('config', '--hash', $Service)
+  $output = Invoke-BoundedCommand 'docker.exe' $arguments 60 @{ RIVERCHAT_IMAGE = $ImageReference }
+  $hashes = @([regex]::Matches($output, '(?m)^api\s+(?<hash>[a-f0-9]{64})\s*$') | ForEach-Object { $_.Groups['hash'].Value })
+  if ($hashes.Count -ne 1) { throw 'RUNTIME_API_COMPOSE_TRANSITION_HASH_INVALID' }
+  return $hashes[0]
+}
+
+function Assert-RuntimeApiComposeTransition {
+  param([object]$Record)
+  if ([string]::IsNullOrEmpty($ApiImage)) { throw 'RUNTIME_API_COMPOSE_TRANSITION_NOT_REQUESTED' }
+  $files = @(Get-RuntimeApiLegacyComposeFiles $Record)
+  if ([string]$Record.ConfigHash -cnotmatch '^[a-f0-9]{64}$' -or
+      [string]::IsNullOrWhiteSpace([string]$Record.ImageRef)) {
+    throw 'RUNTIME_API_COMPOSE_TRANSITION_INVALID'
+  }
+  $expectedServices = @('admin-panel', 'api', 'leaf-postgres', 'mongodb', 'web')
+  $legacyServices = @(Get-RuntimeComposeServiceNames $files)
+  $canonicalFiles = @([IO.Path]::GetFullPath($composeFile), [IO.Path]::GetFullPath($voiceComposeFile), [IO.Path]::GetFullPath($onlyOfficeComposeFile))
+  $canonicalServices = @(Get-RuntimeComposeServiceNames $canonicalFiles)
+  if (($legacyServices -join "`n") -cne ($expectedServices -join "`n") -or
+      ($canonicalServices -join "`n") -cne ($expectedServices -join "`n")) {
+    throw 'RUNTIME_API_COMPOSE_TRANSITION_SERVICE_SET_MISMATCH'
+  }
+  $legacyHash = Get-RuntimeComposeServiceHash $files 'api' ([string]$Record.ImageRef)
+  if ($legacyHash -cne [string]$Record.ConfigHash) {
+    throw 'RUNTIME_API_COMPOSE_TRANSITION_LIVE_HASH_MISMATCH'
+  }
+  $canonicalHash = Get-RuntimeComposeServiceHash $canonicalFiles 'api' ([string]$Record.ImageRef)
+  if ($canonicalHash -cne [string]$Record.ConfigHash) {
+    throw 'RUNTIME_API_COMPOSE_TRANSITION_CANONICAL_HASH_MISMATCH'
+  }
+  return $true
+}
+
+function Test-RuntimeApiLegacyComposeFileSet {
+  param([object]$Record)
+  try { [void](Get-RuntimeApiLegacyComposeFiles $Record); return $true }
+  catch { return $false }
+}
+
+function Test-RuntimeServiceComposeFileSet {
+  param([string]$Actual, [string]$Service, [object]$Record)
+  if (Test-ComposeLabelPaths $Actual @($composeFile)) { return $true }
+  if (Test-ComposeLabelPaths $Actual @($composeFile, $voiceComposeFile)) { return $true }
+  if ($Service -cne 'api') { return $false }
+  if (($Stop -eq $true) -or -not [string]::IsNullOrEmpty($ApiImage)) {
+    if (Test-ComposeLabelPaths $Actual @($composeFile, $voiceComposeFile, $onlyOfficeComposeFile)) { return $true }
+  }
+  if ([string]::IsNullOrEmpty($ApiImage) -or -not (Test-RuntimeApiLegacyComposeFileSet $Record)) { return $false }
+  try { [void](Assert-RuntimeApiComposeTransition $Record); return $true }
+  catch { return $false }
 }
 
 function Set-RuntimeComposeFiles {
   param([string[]]$Files)
-  if ($Files.Count -notin @(1, 2) -or
-      -not [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath($Files[0]), [IO.Path]::GetFullPath($composeFile)) -or
-      ($Files.Count -eq 2 -and -not [StringComparer]::OrdinalIgnoreCase.Equals([IO.Path]::GetFullPath($Files[1]), [IO.Path]::GetFullPath($voiceComposeFile)))) {
+  if (-not (Test-RuntimeKnownComposeFileSet ($Files -join ','))) {
     throw 'RUNTIME_COMPOSE_IDENTITY_INVALID'
   }
   $arguments = @('compose', '--project-name', 'riverchat', '--project-directory', $runtimeRoot, '--env-file', $releaseFile)
   foreach ($file in $Files) { $arguments += @('--file', [IO.Path]::GetFullPath($file)) }
   $script:composeArgs = $arguments
-}
-
-function Set-RuntimeComposeFilesFromRecords {
-  param([object[]]$Records)
-  $files = @(Get-RuntimeComposeFilesFromRecords $Records)
-  Set-RuntimeComposeFiles $files
-  return $files
 }
 
 function Get-RuntimeContainerMountSignature {
@@ -434,6 +538,24 @@ function Set-RuntimePlanProperty {
   } else {
     $property.Value = $Value
   }
+}
+
+function Test-RuntimeLockedRecordConfig {
+  param([object]$Record, [object]$Plan, [string[]]$PlannedConfigFiles)
+  if (Test-ComposeLabelPaths ([string]$Record.ConfigFiles) $PlannedConfigFiles) { return $true }
+  $baseline = $Plan.PSObject.Properties['ComposeBaselineRecords']
+  if ($null -eq $baseline) { return $false }
+  $prior = @($baseline.Value | Where-Object { [string]$_.Id -ceq [string]$Record.Id })
+  if ($prior.Count -ne 1) { return $false }
+  if ($Record.Service -ceq 'api') {
+    if ($Plan.ApiOnlyActivation -ne $true -or
+        -not (Test-RuntimeApiLegacyComposeFileSet $Record) -or
+        -not (Test-RuntimeServiceComposeFileSet ([string]$Record.ConfigFiles) $Record.Service $Record)) { return $false }
+  } elseif (-not (Test-RuntimeKnownComposeFileSet ([string]$Record.ConfigFiles))) { return $false }
+  foreach ($property in @('Id', 'Created', 'StartedAt', 'Service', 'Image', 'ImageRef', 'Running', 'Status', 'Project', 'ConfigFiles', 'ConfigHash', 'WorkingDir')) {
+    if ([string]$prior[0].$property -cne [string]$Record.$property) { return $false }
+  }
+  return (Get-RuntimeContainerMountSignature $prior[0]) -ceq (Get-RuntimeContainerMountSignature $Record)
 }
 
 function Assert-RuntimeLockedComposeInventory {
@@ -455,7 +577,7 @@ function Assert-RuntimeLockedComposeInventory {
     }
     if ($record.Project -ceq 'riverchat' -or $claimsRuntimeFiles) {
       if ($record.Project -cne $Plan.ComposeProject -or
-          -not (Test-ComposeLabelPaths ([string]$record.ConfigFiles) $plannedConfigFiles) -or
+          -not (Test-RuntimeLockedRecordConfig $record $Plan $plannedConfigFiles) -or
           -not (Test-ComposeLabelPaths ([string]$record.WorkingDir) @($Plan.ComposeWorkingDir))) {
         throw 'RUNTIME_CONTAINER_OWNERSHIP_INVALID'
       }
@@ -464,7 +586,7 @@ function Assert-RuntimeLockedComposeInventory {
   $projectRecords = @($Inventory | Where-Object Project -CEQ $Plan.ComposeProject)
   $projectRecords = @(Assert-RuntimeProjectContainers $projectRecords $PreservedVolumes)
   foreach ($record in $projectRecords) {
-    if (-not (Test-ComposeLabelPaths ([string]$record.ConfigFiles) $plannedConfigFiles) -or
+    if (-not (Test-RuntimeLockedRecordConfig $record $Plan $plannedConfigFiles) -or
         -not (Test-ComposeLabelPaths ([string]$record.WorkingDir) @($Plan.ComposeWorkingDir))) {
       throw 'RUNTIME_CONTAINER_OWNERSHIP_INVALID'
     }
@@ -472,91 +594,10 @@ function Assert-RuntimeLockedComposeInventory {
   return $projectRecords
 }
 
-function Get-RuntimeReleaseProfile {
-  param([string]$CurrentPath, [string]$CandidatePath)
-  $program = 'const fs=require("node:fs"),{parse}=require("dotenv");const a=parse(fs.readFileSync(process.argv[1])),b=parse(fs.readFileSync(process.argv[2]));const ignored=new Set(["RIVERCHAT_IMAGE","RIVERCHAT_ADMIN_IMAGE"]);const ka=Object.keys(a).filter(k=>!ignored.has(k)).sort(),kb=Object.keys(b).filter(k=>!ignored.has(k)).sort();const same=JSON.stringify(ka)===JSON.stringify(kb)&&ka.every(k=>a[k]===b[k]);console.log(JSON.stringify({sameNonImageValues:same,apiImage:b.RIVERCHAT_IMAGE,adminImage:b.RIVERCHAT_ADMIN_IMAGE,volumes:[b.RIVERCHAT_MONGO_VOLUME,b.RIVERCHAT_MONGO_CONFIG_VOLUME,b.RIVERCHAT_POSTGRES_VOLUME]}));'
-  return Invoke-BoundedCommand 'node.exe' @('-e', $program, $CurrentPath, $CandidatePath) | ConvertFrom-Json
-}
-
-function Ensure-RuntimeHashBackup {
-  param([string]$Path, [string]$Hash, [byte[]]$Bytes)
-  if ($Hash -cnotmatch '^[a-f0-9]{64}$' -or (Get-RuntimeFileHash $Path) -cne $Hash) { throw 'RUNTIME_RELEASE_SOURCE_HASH_CHANGED' }
-  $privateRoot = Split-Path -Parent $Path
-  $backupPath = Join-Path $privateRoot ('release.' + $Hash + '.env.bak')
-  Assert-RuntimeReleaseProtection $privateRoot -Directory
-  if ([IO.File]::Exists($backupPath)) {
-    Assert-RuntimeReleaseProtection $backupPath -ReadOnly
-    if ((Get-RuntimeFileHash $backupPath) -cne $Hash) { throw 'RUNTIME_RELEASE_BACKUP_HASH_MISMATCH' }
-    return $backupPath
-  }
-  $stage = Join-Path $privateRoot ('release-runtime-backup-' + [guid]::NewGuid().ToString('N') + '.stage')
-  $stageCreated = $false
-  try {
-    $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-    $stageCreated = $true
-    try { Assert-RuntimeReleaseProtection $stage; $stream.Write($Bytes, 0, $Bytes.Length); $stream.Flush($true) }
-    finally { $stream.Dispose() }
-    Assert-RuntimeReleaseProtection $stage
-    if ((Get-RuntimeFileHash $stage) -cne $Hash -or (Get-RuntimeFileHash $Path) -cne $Hash) { throw 'RUNTIME_RELEASE_BACKUP_HASH_MISMATCH' }
-    [IO.File]::SetAttributes($stage, ([IO.File]::GetAttributes($stage) -bor [IO.FileAttributes]::ReadOnly))
-    Assert-RuntimeReleaseProtection $stage -ReadOnly
-    [IO.File]::Move($stage, $backupPath)
-    Assert-RuntimeReleaseProtection $backupPath -ReadOnly
-    if ((Get-RuntimeFileHash $backupPath) -cne $Hash) { throw 'RUNTIME_RELEASE_BACKUP_HASH_MISMATCH' }
-    return $backupPath
-  } finally {
-    if ($stageCreated -and [IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
-  }
-}
-
 function Get-RuntimeBytesHash([byte[]]$Bytes) {
   $sha = [Security.Cryptography.SHA256]::Create()
   try { return [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-', '').ToLowerInvariant() }
   finally { $sha.Dispose() }
-}
-
-function New-RuntimeApiPinRollbackPlan([string]$PriorHash, [string]$TargetHash, [byte[]]$PriorBytes) {
-  if ($PriorHash -cnotmatch '^[a-f0-9]{64}$' -or $TargetHash -cnotmatch '^[a-f0-9]{64}$' -or $PriorHash -ceq $TargetHash) {
-    throw 'RUNTIME_API_PIN_HASH_INVALID'
-  }
-  $releasePath = Join-Path $runtimeRoot 'private/release.env'
-  Assert-RuntimeReleaseProtection $releasePath
-  if ((Get-RuntimeFileHash $releasePath) -cne $PriorHash -or (Get-RuntimeBytesHash $PriorBytes) -cne $PriorHash) {
-    throw 'RUNTIME_RELEASE_SOURCE_HASH_CHANGED'
-  }
-  $privateRoot = Split-Path -Parent $releasePath
-  $priorBackup = Join-Path $privateRoot ('release.' + $PriorHash + '.env.bak')
-  $null = Ensure-RuntimeHashBackup $releasePath $PriorHash $PriorBytes
-  Assert-RuntimeReleaseProtection $priorBackup -ReadOnly
-  if ((Get-RuntimeFileHash $priorBackup) -cne $PriorHash) { throw 'RUNTIME_RELEASE_BACKUP_HASH_MISMATCH' }
-  return [pscustomobject]@{ PriorBackup = $priorBackup; PriorHash = $PriorHash; TargetHash = $TargetHash }
-}
-
-function Restore-RuntimeApiPin([object]$Plan) {
-  Assert-RuntimeReleaseProtection $Plan.PriorBackup -ReadOnly
-  if ((Get-RuntimeFileHash $Plan.PriorBackup) -cne $Plan.PriorHash) { throw 'RUNTIME_PRIOR_RELEASE_BACKUP_CHANGED' }
-  $releasePath = Join-Path $runtimeRoot 'private/release.env'
-  Assert-RuntimeReleaseProtection $releasePath
-  if ((Get-RuntimeFileHash $releasePath) -cne $Plan.TargetHash) { throw 'RUNTIME_RELEASE_SOURCE_CAS_MISMATCH' }
-  $bytes = [IO.File]::ReadAllBytes($Plan.PriorBackup)
-  $privateRoot = Split-Path -Parent $releasePath
-  $stage = Join-Path $privateRoot ('release-runtime-api-rollback-' + [guid]::NewGuid().ToString('N') + '.stage')
-  $stageCreated = $false
-  try {
-    $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-    $stageCreated = $true
-    try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
-    Assert-RuntimeReleaseProtection $stage
-    if ((Get-RuntimeBytesHash $bytes) -cne $Plan.PriorHash -or (Get-RuntimeFileHash $releasePath) -cne $Plan.TargetHash) {
-      throw 'RUNTIME_RELEASE_SOURCE_CAS_MISMATCH'
-    }
-    [IO.File]::Replace($stage, $releasePath, [NullString]::Value, $false)
-    Assert-RuntimeReleaseProtection $releasePath
-    if ((Get-RuntimeFileHash $releasePath) -cne $Plan.PriorHash) { throw 'RUNTIME_RELEASE_RESTORE_HASH_MISMATCH' }
-  } finally {
-    [Array]::Clear($bytes, 0, $bytes.Length)
-    if ($stageCreated -and [IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
-  }
 }
 
 function Assert-RuntimeApiOnlyScope([object]$Plan) {
@@ -601,176 +642,77 @@ function Assert-RuntimeApiOnlyBaseline([object[]]$Records) {
   }
 }
 
-function Resolve-RuntimePriorReleaseBackup {
-  param([string]$CurrentPath, [string[]]$PreservedVolumes, [object[]]$PriorContainers)
-  $api = @($PriorContainers | Where-Object Service -CEQ 'api')
-  $admin = @($PriorContainers | Where-Object Service -CEQ 'admin-panel')
-  if ($api.Count -ne 1 -or $admin.Count -ne 1) { throw 'RUNTIME_PRIOR_IMAGE_IDENTITY_INVALID' }
-  $backupCandidates = @()
-  foreach ($item in @(Get-ChildItem -LiteralPath (Split-Path -Parent $CurrentPath) -File -Filter 'release.*.env.bak')) {
-    if ($item.Name -cnotmatch '^release\.([a-f0-9]{64})\.env\.bak$') { continue }
-    $expectedHash = $Matches[1]
-    try {
-      Assert-RuntimeReleaseProtection $item.FullName -ReadOnly
-      if ((Get-RuntimeFileHash $item.FullName) -cne $expectedHash) { continue }
-      $profile = Get-RuntimeReleaseProfile $CurrentPath $item.FullName
-      if ($profile.sameNonImageValues -ne $true -or @($profile.volumes).Count -ne 3 -or
-          (@($profile.volumes) -join "`n") -cne ($PreservedVolumes -join "`n") -or
-          $profile.apiImage -cnotmatch '^(?:sha256:[a-f0-9]{64}|[^\s@]+@sha256:[a-f0-9]{64})$' -or
-          $profile.adminImage -cnotmatch '^(?:sha256:[a-f0-9]{64}|[^\s@]+@sha256:[a-f0-9]{64})$') { continue }
-      $apiImage = (Invoke-BoundedCommand 'docker.exe' @('image', 'inspect', '--format', '{{.Id}}', $profile.apiImage)).Trim()
-      $adminImage = (Invoke-BoundedCommand 'docker.exe' @('image', 'inspect', '--format', '{{.Id}}', $profile.adminImage)).Trim()
-      if ($apiImage -cne $api[0].Image -or $adminImage -cne $admin[0].Image) { continue }
-      $otherServicesMatch = $true
-      foreach ($service in @('web', 'mongodb', 'leaf-postgres')) {
-        $container = @($PriorContainers | Where-Object Service -CEQ $service)
-        if ($container.Count -ne 1) { $otherServicesMatch = $false; break }
-        $localImage = (Invoke-BoundedCommand 'docker.exe' @('image', 'inspect', '--format', '{{.Id}}', $container[0].ImageRef)).Trim()
-        if ($localImage -cne $container[0].Image) { $otherServicesMatch = $false; break }
-      }
-      if ($otherServicesMatch) { $backupCandidates += [pscustomobject]@{ Path = $item.FullName; Hash = $expectedHash; ApiImage = $apiImage; AdminImage = $adminImage } }
-    } catch { continue }
-  }
-  if ($backupCandidates.Count -ne 1) { throw 'RUNTIME_PRIOR_RELEASE_BACKUP_MISSING_OR_AMBIGUOUS' }
-  return $backupCandidates[0]
-}
 
-function New-RuntimeRollbackPlan {
+function New-RuntimeStartupPlan {
   param($Release)
-  Set-RuntimePhase 'rollback-preflight'
+  Set-RuntimePhase 'startup-preflight'
   $releasePath = Join-Path $runtimeRoot 'private/release.env'
   Assert-RuntimeReleaseProtection $releasePath
   $currentHash = Get-RuntimeFileHash $releasePath
-  $bytes = [IO.File]::ReadAllBytes($releasePath)
-  try {
-    if ($bytes.Length -gt 1048576) { throw 'RUNTIME_RELEASE_SOURCE_TOO_LARGE' }
-    $inventory = Get-RuntimeProjectContainers
-    $projectContainers = @($inventory | Where-Object Project -CEQ 'riverchat')
-    foreach ($record in $inventory) {
-      if ($record.Project -cne 'riverchat' -and @($record.Mounts | Where-Object { $_.Type -ceq 'volume' -and $_.Name -cin $Release.volumes }).Count) {
-        throw 'RUNTIME_PRESERVED_VOLUME_IN_USE'
-      }
-    }
-    if (-not $projectContainers.Count) {
-      return [pscustomobject]@{ Mode = 'new-install'; ApiOnlyActivation = $false; ApiOnlyExpectedImage = $null; TargetHash = $currentHash; PriorIds = @(); BaselineIds = @(); ComposeBaselineIds = $null; InvocationContainerIds = @(); InvocationCreatedContainerIds = @(); PriorComposeConfigFiles = @([IO.Path]::GetFullPath($composeFile)) }
-    }
-    $owned = @(Assert-RuntimeProjectContainers $projectContainers $Release.volumes -RequireFullServiceSet)
-    $priorComposeConfigFiles = @(Get-RuntimeComposeFilesFromRecords $owned)
-    $prior = Resolve-RuntimePriorReleaseBackup $releasePath $Release.volumes $owned
-    $targetBackup = Ensure-RuntimeHashBackup $releasePath $currentHash $bytes
-    return [pscustomobject]@{
-      Mode = 'existing-runtime'
-      ApiOnlyActivation = $false
-      ApiOnlyExpectedImage = $null
-      TargetHash = $currentHash
-      TargetBackup = $targetBackup
-      PriorBackup = $prior.Path
-      PriorHash = $prior.Hash
-      PriorApiImage = $prior.ApiImage
-      PriorAdminImage = $prior.AdminImage
-      PriorIds = @($owned | ForEach-Object { $_.Id })
-      BaselineIds = @($owned | ForEach-Object { $_.Id })
-      ComposeBaselineIds = $null
-      InvocationContainerIds = @()
-      InvocationCreatedContainerIds = @()
-      PriorContainers = $owned
-      PriorComposeConfigFiles = $priorComposeConfigFiles
-      PreservedVolumes = @($Release.volumes)
-    }
-  } finally { [Array]::Clear($bytes, 0, $bytes.Length) }
-}
-
-function Restore-RuntimePriorReleaseFile {
-  param([object]$Plan)
-  Assert-RuntimeReleaseProtection $Plan.PriorBackup -ReadOnly
-  if ((Get-RuntimeFileHash $Plan.PriorBackup) -cne $Plan.PriorHash) { throw 'RUNTIME_PRIOR_RELEASE_BACKUP_CHANGED' }
-  if ((Get-RuntimeFileHash $Plan.TargetBackup) -cne $Plan.TargetHash) { throw 'RUNTIME_TARGET_RELEASE_BACKUP_CHANGED' }
-  $releasePath = Join-Path $runtimeRoot 'private/release.env'
-  Assert-RuntimeReleaseProtection $releasePath
-  if ((Get-RuntimeFileHash $releasePath) -cne $Plan.TargetHash) { throw 'RUNTIME_RELEASE_SOURCE_CAS_MISMATCH' }
-  $bytes = [IO.File]::ReadAllBytes($Plan.PriorBackup)
-  $stage = Join-Path (Split-Path -Parent $releasePath) ('release-runtime-rollback-' + [guid]::NewGuid().ToString('N') + '.stage')
-  $stageCreated = $false
-  try {
-    $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-    $stageCreated = $true
-    try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
-    Assert-RuntimeReleaseProtection $stage
-    [IO.File]::Replace($stage, $releasePath, [NullString]::Value, $false)
-    Assert-RuntimeReleaseProtection $releasePath
-    if ((Get-RuntimeFileHash $releasePath) -cne $Plan.PriorHash) { throw 'RUNTIME_RELEASE_RESTORE_HASH_MISMATCH' }
-  } finally {
-    [Array]::Clear($bytes, 0, $bytes.Length)
-    if ($stageCreated -and [IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
-  }
-}
-
-function Stop-RuntimeCreatedContainers {
-  param([object]$Plan, [string[]]$PreservedVolumes)
-  if (@($Plan.PriorIds).Count) { throw 'RUNTIME_NEW_INSTALL_PRIOR_CONTAINERS_PRESENT' }
-  if ($null -eq $Plan.InvocationContainerIds) { throw 'RUNTIME_ROLLBACK_INVOCATION_SNAPSHOT_MISSING' }
-  if ($null -eq $Plan.ComposeBaselineIds -or @($Plan.ComposeBaselineIds).Count -or
-      $null -eq $Plan.InvocationCreatedContainerIds -or -not @($Plan.InvocationCreatedContainerIds).Count) {
-    if (@($Plan.InvocationContainerIds).Count -ne 0 -or
-        $null -eq $Plan.InvocationSnapshotVerified -or $Plan.InvocationSnapshotVerified -ne $true -or
-        $null -eq $Plan.InvocationCreatedContainerIds -or @($Plan.InvocationCreatedContainerIds).Count -ne 0) {
-      if ($null -eq $Plan.InvocationContainerIds -or -not @($Plan.InvocationContainerIds).Count) { throw 'RUNTIME_ROLLBACK_INVOCATION_SNAPSHOT_MISSING' }
-      throw 'RUNTIME_ROLLBACK_CREATED_CONTAINER_PROOF_MISSING'
-    }
-  }
   $inventory = @(Get-RuntimeProjectContainers)
-  $records = @(Assert-RuntimeLockedComposeInventory $inventory $Plan $PreservedVolumes)
+  foreach ($record in $inventory) {
+    if ($record.Project -cne 'riverchat' -and @($record.Mounts | Where-Object { $_.Type -ceq 'volume' -and $_.Name -cin $Release.volumes }).Count) {
+      throw 'RUNTIME_PRESERVED_VOLUME_IN_USE'
+    }
+  }
+  $projectContainers = @($inventory | Where-Object Project -CEQ 'riverchat')
+  $owned = @(Assert-RuntimeProjectContainers $projectContainers $Release.volumes -RequireFullServiceSet:($projectContainers.Count -gt 0))
+  $mode = if ($owned.Count) { 'existing-runtime' } else { 'new-install' }
+  return [pscustomobject]@{
+    Mode = $mode; ApiOnlyActivation = $false; ApiOnlyExpectedImage = $null
+    TargetHash = $currentHash; PriorIds = @($owned | ForEach-Object { $_.Id })
+    BaselineIds = @($owned | ForEach-Object { $_.Id }); PriorContainers = $owned
+    ComposeBaselineIds = $null; InvocationContainerIds = @(); InvocationCreatedContainerIds = @()
+    PreservedVolumes = @($Release.volumes)
+  }
+}
+
+
+function Stop-RuntimeFailedFeature {
+  param([object]$Plan, $Release, [string]$FailurePhase)
+  if ($null -eq $Plan) { throw 'RUNTIME_FAILURE_INVENTORY_UNVERIFIED' }
+  $verified = $Plan.PSObject.Properties['InvocationSnapshotVerified']
+  if ($null -eq $verified -or $verified.Value -isnot [bool] -or $verified.Value -ne $true) { throw 'RUNTIME_FAILURE_INVENTORY_UNVERIFIED' }
+  $inventory = @(Get-RuntimeProjectContainers)
+  $records = @(Assert-RuntimeLockedComposeInventory $inventory $Plan $Release.volumes)
   Assert-RuntimeInvocationContainerSnapshot $Plan $records
-  if (-not $records.Count) { return }
-  $createdIds = @($Plan.InvocationCreatedContainerIds | ForEach-Object { [string]$_ })
-  $targets = @($records | Where-Object { $_.Id -cin $createdIds })
-  if ($targets.Count -ne $createdIds.Count -or $targets.Count -ne $records.Count -or
-      @($targets | Where-Object { $_.Id -cin $Plan.ComposeBaselineIds }).Count) {
-    throw 'RUNTIME_ROLLBACK_CREATED_CONTAINER_PROOF_MISSING'
+  # Only the feature whose readiness failed is contained. Databases and other
+  # working services are never stopped as a release-version recovery action.
+  $service = if ($Plan.ApiOnlyActivation -eq $true) { 'api' }
+    elseif ($FailurePhase -ceq 'admin-health') { 'admin-panel' }
+    else { 'api' }
+  $targets = @($records | Where-Object Service -CEQ $service)
+  if (-not $targets.Count) { return 'not-created' }
+  if ($targets.Count -ne 1) { throw 'RUNTIME_FAILURE_SERVICE_IDENTITY_INVALID' }
+  $target = $targets[0]
+  $proof = @($Plan.InvocationRecords | Where-Object Id -CEQ $target.Id)
+  if ($proof.Count -ne 1) { throw 'RUNTIME_FAILURE_CONTAINER_PROOF_MISSING' }
+  foreach ($property in @('Created', 'StartedAt', 'Service', 'Image', 'ImageRef')) {
+    if ([string]$target.$property -cne [string]$proof[0].$property) { throw 'RUNTIME_FAILURE_CONTAINER_IDENTITY_CHANGED' }
   }
-  $script:cooperativeStopSession = New-CooperativeStopSession
-  $session = $script:cooperativeStopSession
-  $session.targets = @($targets | Select-Object Id, Created, StartedAt, Service)
-  Save-CooperativeStopSession $session
-  $stopOrder = @('web', 'admin-panel', 'api', 'mongodb', 'leaf-postgres')
-  foreach ($service in $stopOrder) {
-    $target = @($targets | Where-Object Service -CEQ $service)
-    if (-not $target.Count) { continue }
-    $currentInventory = @(Get-RuntimeProjectContainers | Where-Object Project -CEQ 'riverchat')
-    Assert-RuntimeInvocationContainerSnapshot $Plan $currentInventory
-    $current = @(Get-CooperativeStopRecords @($target[0].Id))[0]
-    Assert-CooperativeStopOwnership $current
-    if ($current.Created -cne $target[0].Created -or $current.StartedAt -cne $target[0].StartedAt -or
-        $current.Service -cne $target[0].Service -or $current.Image -cne $target[0].Image) {
-      throw 'RUNTIME_ROLLBACK_CONTAINER_IDENTITY_CHANGED'
-    }
-    if ($current.Running) {
-      [void](Invoke-CooperativeDockerCommand @('container', 'stop', '--signal', 'SIGTERM', '--timeout', '-1', $target[0].Id) 90)
-    }
-    $after = @(Get-CooperativeStopRecords @($target[0].Id))[0]
-    Assert-CooperativeStopOwnership $after
-    if ($after.Created -cne $target[0].Created -or $after.StartedAt -cne $target[0].StartedAt -or
-        $after.Service -cne $target[0].Service -or $after.Image -cne $target[0].Image) {
-      throw 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED'
-    }
-    Assert-CooperativeStopCleanExit $after 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED'
+  if (-not $target.Running) { return 'already-stopped' }
+  $baseline = @($Plan.ComposeBaselineRecords | Where-Object Id -CEQ $target.Id)
+  if ($FailurePhase -ceq 'compose-readiness' -and $baseline.Count -eq 1 -and
+      $baseline[0].Running -eq $true -and $baseline[0].StartedAt -ceq $target.StartedAt) {
+    return 'unchanged-service-preserved'
   }
-  $finalInventory = @(Get-RuntimeProjectContainers | Where-Object Project -CEQ 'riverchat')
-  Assert-RuntimeInvocationContainerSnapshot $Plan $finalInventory
-  $finalStopRecords = @(Get-CooperativeStopRecords @($targets | ForEach-Object { [string]$_.Id }))
-  if ($finalStopRecords.Count -ne $targets.Count) { throw 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED' }
-  foreach ($target in $targets) {
-    $final = @($finalStopRecords | Where-Object Id -CEQ $target.Id)
-    if ($final.Count -ne 1) { throw 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED' }
-    $final = $final[0]
-    Assert-CooperativeStopOwnership $final
-    if ($final.Created -cne $target.Created -or $final.StartedAt -cne $target.StartedAt -or
-        $final.Service -cne $target.Service -or $final.Image -cne $target.Image) {
-      throw 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED'
-    }
-    Assert-CooperativeStopCleanExit $final 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED'
+  $current = @(Get-CooperativeStopRecords @($target.Id))
+  if ($current.Count -ne 1) { throw 'RUNTIME_FAILURE_CONTAINER_PROOF_MISSING' }
+  Assert-CooperativeStopOwnership $current[0]
+  foreach ($property in @('Created', 'StartedAt', 'Service', 'Image')) {
+    if ([string]$current[0].$property -cne [string]$target.$property) { throw 'RUNTIME_FAILURE_CONTAINER_IDENTITY_CHANGED' }
   }
-  Complete-CooperativeStopSession $session
+  # The existing cooperative stop validates provenance, volume isolation and
+  # clean exit. A missing proof remains an explicit failure; never force-kill.
+  Stop-CooperativeNativeRuntime -Services @($service) -ExpectedTargets @($target) | Out-Null
+  $after = @(Get-CooperativeStopRecords @($target.Id))
+  if ($after.Count -ne 1) { throw 'RUNTIME_FAILURE_STOP_UNVERIFIED' }
+  Assert-CooperativeStopOwnership $after[0]
+  foreach ($property in @('Created', 'StartedAt', 'Service', 'Image')) {
+    if ([string]$after[0].$property -cne [string]$target.$property) { throw 'RUNTIME_FAILURE_STOP_UNVERIFIED' }
+  }
+  Assert-CooperativeStopCleanExit $after[0] 'RUNTIME_FAILURE_STOP_UNVERIFIED'
+  return 'stopped'
 }
 
 function Assert-RuntimeInvocationContainerSnapshot {
@@ -779,33 +721,33 @@ function Assert-RuntimeInvocationContainerSnapshot {
   $actualIds = @($Records | ForEach-Object { [string]$_.Id } | Sort-Object)
   if ((-not $expectedIds.Count -and ($null -eq $Plan.InvocationSnapshotVerified -or $Plan.InvocationSnapshotVerified -ne $true)) -or
       ($actualIds -join "`n") -cne ($expectedIds -join "`n")) {
-    throw 'RUNTIME_ROLLBACK_CONTAINER_OWNERSHIP_CHANGED'
+    throw 'RUNTIME_INVOCATION_CONTAINER_OWNERSHIP_CHANGED'
   }
 }
 
 function Set-RuntimeInvocationContainerSnapshot {
   param([object]$Plan, [string[]]$PreservedVolumes)
   if ($null -eq $script:runtimeUpdateLock) { throw 'RUNTIME_OPERATION_LOCK_REQUIRED' }
-  if ($null -eq $Plan.ComposeBaselineIds) { throw 'RUNTIME_ROLLBACK_BASELINE_SNAPSHOT_MISSING' }
+  if ($null -eq $Plan.ComposeBaselineIds) { throw 'RUNTIME_INVOCATION_BASELINE_SNAPSHOT_MISSING' }
   $inventory = @(Get-RuntimeProjectContainers)
   $records = @(Assert-RuntimeLockedComposeInventory $inventory $Plan $PreservedVolumes)
   $records = @(Assert-RuntimeProjectContainers $records $PreservedVolumes -RequireFullServiceSet)
   $ids = @($records | ForEach-Object { [string]$_.Id })
   if (@($ids | Select-Object -Unique).Count -ne $ids.Count -or
       ($Plan.Mode -ceq 'new-install' -and @($Plan.ComposeBaselineIds).Count -ne 0)) {
-    throw 'RUNTIME_ROLLBACK_CONTAINER_OWNERSHIP_CHANGED'
+    throw 'RUNTIME_INVOCATION_CONTAINER_OWNERSHIP_CHANGED'
   }
   $baselineIds = @($Plan.ComposeBaselineIds | ForEach-Object { [string]$_ })
   if ($Plan.Mode -ceq 'existing-runtime') {
     $baselineIdsSorted = (@($baselineIds | Sort-Object) -join "`n")
     $priorIdsSorted = (@($Plan.PriorIds | ForEach-Object { [string]$_ } | Sort-Object) -join "`n")
-    if ($baselineIdsSorted -cne $priorIdsSorted) { throw 'RUNTIME_ROLLBACK_CONTAINER_OWNERSHIP_CHANGED' }
+    if ($baselineIdsSorted -cne $priorIdsSorted) { throw 'RUNTIME_INVOCATION_CONTAINER_OWNERSHIP_CHANGED' }
   }
   $baselineSet = @{}
   foreach ($id in $baselineIds) { $baselineSet[$id] = $true }
   $Plan.InvocationCreatedContainerIds = @($ids | Where-Object { -not $baselineSet.ContainsKey($_) })
   if ($Plan.Mode -ceq 'new-install' -and -not @($Plan.InvocationCreatedContainerIds).Count) {
-    throw 'RUNTIME_ROLLBACK_CREATED_CONTAINER_PROOF_MISSING'
+    throw 'RUNTIME_INVOCATION_CREATED_CONTAINER_PROOF_MISSING'
   }
   $Plan.InvocationContainerIds = $ids
   Set-RuntimePlanProperty $Plan 'InvocationSnapshotVerified' $true
@@ -816,20 +758,20 @@ function Set-RuntimeFailedComposeSnapshot {
   param([object]$Plan, [string[]]$PreservedVolumes)
   if ($null -eq $script:runtimeUpdateLock) { throw 'RUNTIME_OPERATION_LOCK_REQUIRED' }
   if ($null -eq $Plan.ComposeBaselineIds -or $null -eq $Plan.ComposeBaselineRecords) {
-    throw 'RUNTIME_ROLLBACK_BASELINE_SNAPSHOT_MISSING'
+    throw 'RUNTIME_INVOCATION_BASELINE_SNAPSHOT_MISSING'
   }
   $baselineIds = @($Plan.ComposeBaselineIds | ForEach-Object { [string]$_ })
   if (@($baselineIds | Where-Object { $_ -cnotmatch '^[0-9a-f]{64}$' }).Count -or
       @($baselineIds | Select-Object -Unique).Count -ne $baselineIds.Count -or
       (@($Plan.ComposeBaselineRecords | ForEach-Object { [string]$_.Id } | Sort-Object) -join "`n") -cne (@($baselineIds | Sort-Object) -join "`n")) {
-    throw 'RUNTIME_ROLLBACK_BASELINE_SNAPSHOT_INVALID'
+    throw 'RUNTIME_INVOCATION_BASELINE_SNAPSHOT_INVALID'
   }
   if ($Plan.Mode -ceq 'new-install' -and $baselineIds.Count -ne 0) { throw 'RUNTIME_STARTUP_BASELINE_CHANGED' }
   if ($Plan.Mode -ceq 'existing-runtime' -and
       (@($baselineIds | Sort-Object) -join "`n") -cne (@($Plan.PriorIds | ForEach-Object { [string]$_ } | Sort-Object) -join "`n")) {
     throw 'RUNTIME_STARTUP_BASELINE_CHANGED'
   }
-  if ($Plan.Mode -cnotin @('new-install', 'existing-runtime')) { throw 'RUNTIME_ROLLBACK_PLAN_INVALID' }
+  if ($Plan.Mode -cnotin @('new-install', 'existing-runtime')) { throw 'RUNTIME_INVOCATION_PLAN_INVALID' }
 
   $inventory = @(Get-RuntimeProjectContainers)
   $records = @(Assert-RuntimeLockedComposeInventory $inventory $Plan $PreservedVolumes)
@@ -841,7 +783,7 @@ function Set-RuntimeFailedComposeSnapshot {
     if ($record.Created -cne $baseline.Created -or $record.Service -cne $baseline.Service -or
         $record.Image -cne $baseline.Image -or $record.ImageRef -cne $baseline.ImageRef -or
         (Get-RuntimeContainerMountSignature $record) -cne (Get-RuntimeContainerMountSignature $baseline)) {
-      throw 'RUNTIME_ROLLBACK_CONTAINER_OWNERSHIP_CHANGED'
+      throw 'RUNTIME_INVOCATION_CONTAINER_OWNERSHIP_CHANGED'
     }
   }
   $ids = @($records | ForEach-Object { [string]$_.Id })
@@ -857,12 +799,12 @@ function Set-RuntimeFailedComposeSnapshot {
 function Set-RuntimeInvocationContainerBaseline {
   param([object]$Plan, [object[]]$Records)
   if ($null -eq $script:runtimeUpdateLock) { throw 'RUNTIME_OPERATION_LOCK_REQUIRED' }
-  if ($null -eq $Records) { throw 'RUNTIME_ROLLBACK_BASELINE_SNAPSHOT_MISSING' }
+  if ($null -eq $Records) { throw 'RUNTIME_INVOCATION_BASELINE_SNAPSHOT_MISSING' }
   $records = @($Records | Where-Object Project -CEQ 'riverchat')
   $ids = @($records | ForEach-Object { [string]$_.Id })
   if (@($ids | Where-Object { $_ -cnotmatch '^[0-9a-f]{64}$' }).Count -or
       @($ids | Select-Object -Unique).Count -ne $ids.Count) {
-    throw 'RUNTIME_ROLLBACK_BASELINE_SNAPSHOT_INVALID'
+    throw 'RUNTIME_INVOCATION_BASELINE_SNAPSHOT_INVALID'
   }
   if ($Plan.Mode -ceq 'new-install' -and $ids.Count) { throw 'RUNTIME_STARTUP_BASELINE_CHANGED' }
   if ($Plan.Mode -ceq 'existing-runtime') {
@@ -870,7 +812,7 @@ function Set-RuntimeInvocationContainerBaseline {
     $priorIdsSorted = (@($Plan.PriorIds | ForEach-Object { [string]$_ } | Sort-Object) -join "`n")
     if ($baselineIdsSorted -cne $priorIdsSorted) { throw 'RUNTIME_STARTUP_BASELINE_CHANGED' }
   }
-  if ($Plan.Mode -cnotin @('new-install', 'existing-runtime')) { throw 'RUNTIME_ROLLBACK_PLAN_INVALID' }
+  if ($Plan.Mode -cnotin @('new-install', 'existing-runtime')) { throw 'RUNTIME_INVOCATION_PLAN_INVALID' }
   # This before/after proof assumes the locked native runtime is the only supported writer.
   # Docker inspection cannot establish creator identity for direct, concurrent Compose use.
   $Plan.ComposeBaselineIds = $ids
@@ -880,26 +822,6 @@ function Set-RuntimeInvocationContainerBaseline {
   Set-RuntimePlanProperty $Plan 'ComposeConfigFiles' @(Get-RuntimeLockedComposeFiles)
   Set-RuntimePlanProperty $Plan 'InvocationSnapshotVerified' $false
   Set-RuntimePlanProperty $Plan 'InvocationRecords' @()
-}
-
-function Assert-RuntimeRollbackOwnership {
-  param([object]$Plan, [string[]]$PreservedVolumes)
-  if ($null -eq $Plan.InvocationContainerIds -or
-      (@($Plan.InvocationContainerIds).Count -eq 0 -and ($null -eq $Plan.InvocationSnapshotVerified -or $Plan.InvocationSnapshotVerified -ne $true))) {
-    throw 'RUNTIME_ROLLBACK_INVOCATION_SNAPSHOT_MISSING'
-  }
-  $inventory = @(Get-RuntimeProjectContainers)
-  $projectContainers = @(Assert-RuntimeLockedComposeInventory $inventory $Plan $PreservedVolumes)
-  Assert-RuntimeInvocationContainerSnapshot $Plan $projectContainers
-  $current = @(Assert-RuntimeProjectContainers $projectContainers $PreservedVolumes)
-  Assert-RuntimePorts -PreservedVolumes $PreservedVolumes
-  foreach ($container in $current) {
-    $prior = @($Plan.PriorContainers | Where-Object Service -CEQ $container.Service)
-    if ($prior.Count -ne 1) {
-      throw 'RUNTIME_ROLLBACK_CONTAINER_OWNERSHIP_CHANGED'
-    }
-  }
-  return $current
 }
 
 function Assert-RuntimeStartupBaseline {
@@ -915,7 +837,7 @@ function Assert-RuntimeStartupBaseline {
     if ($current.Count) { throw 'RUNTIME_STARTUP_BASELINE_CHANGED' }
     return $current
   }
-  if ($Plan.Mode -cne 'existing-runtime') { throw 'RUNTIME_ROLLBACK_PLAN_INVALID' }
+  if ($Plan.Mode -cne 'existing-runtime') { throw 'RUNTIME_INVOCATION_PLAN_INVALID' }
   $current = @(Assert-RuntimeProjectContainers $current $PreservedVolumes -RequireFullServiceSet)
   if ($current.Count -ne $Plan.PriorContainers.Count -or
       (@($current | ForEach-Object Id | Sort-Object) -join "`n") -cne (@($Plan.PriorIds | Sort-Object) -join "`n")) {
@@ -936,77 +858,28 @@ function Assert-RuntimeStartupBaseline {
   return $current
 }
 
-function Assert-RuntimePriorComposeImages {
-  param([object]$Plan)
-  [void](Invoke-Compose @('config', '--quiet'))
-  $configuration = ConvertFrom-Json (Invoke-Compose @('config', '--format', 'json')) -ErrorAction Stop
-  $servicesProperty = $configuration.PSObject.Properties['services']
-  $volumesProperty = $configuration.PSObject.Properties['volumes']
-  if ($null -eq $servicesProperty -or $null -eq $servicesProperty.Value -or
-      $null -eq $volumesProperty -or $null -eq $volumesProperty.Value) { throw 'RUNTIME_PRIOR_CONFIG_INVALID' }
-  $serviceNames = @('api', 'web', 'admin-panel', 'mongodb', 'leaf-postgres')
-  $serviceProperties = @($servicesProperty.Value.PSObject.Properties)
-  if ($serviceProperties.Count -ne $serviceNames.Count) { throw 'RUNTIME_PRIOR_SERVICE_SET_INVALID' }
-  $expectedMounts = @{
-    mongodb = @{ '/data/db' = $Plan.PreservedVolumes[0]; '/data/configdb' = $Plan.PreservedVolumes[1] }
-    'leaf-postgres' = @{ '/var/lib/postgresql/data' = $Plan.PreservedVolumes[2] }
-  }
-  $actualMounts = @{}
-  foreach ($serviceName in $serviceNames) {
-    $serviceProperty = $servicesProperty.Value.PSObject.Properties[$serviceName]
-    $expected = @($Plan.PriorContainers | Where-Object Service -CEQ $serviceName)
-    $imageRef = if ($null -eq $serviceProperty) { $null } else { [string](Get-ComposeLabel $serviceProperty.Value 'image') }
-    if ($expected.Count -ne 1 -or -not $imageRef) { throw 'RUNTIME_PRIOR_CONFIG_INVALID' }
-    $imageId = (Invoke-BoundedCommand 'docker.exe' @('image', 'inspect', '--format', '{{.Id}}', $imageRef)).Trim()
-    if ($imageId -cne $expected[0].Image) { throw 'RUNTIME_PRIOR_IMAGE_IDENTITY_CHANGED' }
-    $mountProperty = $serviceProperty.Value.PSObject.Properties['volumes']
-    $mounts = @()
-    if ($null -ne $mountProperty -and $null -ne $mountProperty.Value) { $mounts = @($mountProperty.Value) }
-    foreach ($mount in $mounts) {
-      if ((Get-ComposeLabel $mount 'type') -cne 'volume') { continue }
-      $source = [string](Get-ComposeLabel $mount 'source')
-      $target = [string](Get-ComposeLabel $mount 'target')
-      $definition = $volumesProperty.Value.PSObject.Properties[$source]
-      if ($null -eq $definition -or $null -eq $expectedMounts[$serviceName] -or
-          -not $expectedMounts[$serviceName].ContainsKey($target) -or
-          (Get-ComposeLabel $definition.Value 'external') -cne 'True' -or
-          (Get-ComposeLabel $definition.Value 'name') -cne $expectedMounts[$serviceName][$target]) {
-        throw 'RUNTIME_PRIOR_VOLUME_MAPPING_INVALID'
-      }
-      $key = $serviceName + '|' + $target
-      if ($actualMounts.ContainsKey($key)) { throw 'RUNTIME_PRIOR_VOLUME_MAPPING_INVALID' }
-      $actualMounts[$key] = $source
-    }
-  }
-  $volumeNames = @($volumesProperty.Value.PSObject.Properties | ForEach-Object { [string](Get-ComposeLabel $_.Value 'name') })
-  if ($volumeNames.Count -ne 3 -or @($volumeNames | Where-Object { $_ -cnotin $Plan.PreservedVolumes }).Count -or
-      @($Plan.PreservedVolumes | Where-Object { $_ -cnotin $volumeNames }).Count -or $actualMounts.Count -ne 3) {
-    throw 'RUNTIME_PRIOR_VOLUME_SET_INVALID'
-  }
-}
-
 function Invoke-RuntimeComposeMutation {
   param([object]$Plan, [string[]]$PreservedVolumes, [string[]]$Arguments, [int]$TimeoutSeconds)
-  $script:composeRollbackProofVerified = $false
+  $script:composeFailureSnapshotVerified = $false
   try {
     $output = Invoke-Compose $Arguments $TimeoutSeconds
     Set-RuntimeInvocationContainerSnapshot $Plan $PreservedVolumes
     Assert-RuntimeApiOnlyScope $Plan
-    $script:composeRollbackProofVerified = $true
+    $script:composeFailureSnapshotVerified = $true
     return $output
   } catch {
     $failure = $_
     $failureDiagnostic = $script:lastRuntimeCommandDiagnostic
     if ($Plan.ApiOnlyActivation -eq $true -and $failure.Exception.Message -like 'RUNTIME_API_ONLY_*') {
-      $script:composeRollbackProofVerified = $false
+      $script:composeFailureSnapshotVerified = $false
       $script:lastRuntimeCommandDiagnostic = $failureDiagnostic
       throw $failure
     }
     try {
       Set-RuntimeFailedComposeSnapshot $Plan $PreservedVolumes
-      $script:composeRollbackProofVerified = $true
+      $script:composeFailureSnapshotVerified = $true
     } catch {
-      $script:composeRollbackProofVerified = $false
+      $script:composeFailureSnapshotVerified = $false
       $script:lastRuntimeCommandDiagnostic = $failureDiagnostic
       throw 'RUNTIME_COMPOSE_FAILURE_INVENTORY_UNVERIFIED'
     }
@@ -1016,23 +889,23 @@ function Invoke-RuntimeComposeMutation {
 }
 
 function Invoke-RuntimePostStartChecks {
-  param($Release, [string]$PreviousApiContainer, [string]$ApiContainer, [object]$RollbackPlan)
+  param($Release, [string]$PreviousApiContainer, [string]$ApiContainer, [object]$StartupPlan)
   if (-not $ApiContainer) { throw 'RUNTIME_API_CONTAINER_ID_MISSING' }
   if ($PreviousApiContainer -cne $ApiContainer) {
-    if ($null -ne $RollbackPlan -and $RollbackPlan.ApiOnlyActivation -eq $true) {
+    if ($null -ne $StartupPlan -and $StartupPlan.ApiOnlyActivation -eq $true) {
       # The web gateway uses Docker DNS with a five-second cache; keep its identity
       # stable and let that bounded cache expire after the API container is ready.
       Start-Sleep -Seconds 6
     } else {
       $arguments = @('up', '--detach', '--no-build', '--pull', 'never', '--force-recreate', '--wait', '--wait-timeout', '60', 'web')
-      if ($null -ne $RollbackPlan) {
-        [void](Invoke-RuntimeComposeMutation $RollbackPlan $Release.volumes $arguments 90)
+      if ($null -ne $StartupPlan) {
+        [void](Invoke-RuntimeComposeMutation $StartupPlan $Release.volumes $arguments 90)
       } else {
         [void](Invoke-Compose $arguments 90)
       }
     }
   }
-  if ($null -ne $RollbackPlan) { Assert-RuntimeApiOnlyScope $RollbackPlan }
+  if ($null -ne $StartupPlan) { Assert-RuntimeApiOnlyScope $StartupPlan }
   Set-RuntimePhase 'post-start-ownership'
   Assert-RuntimePorts -PreservedVolumes $Release.volumes -RequirePublishedPorts
   Set-RuntimePhase 'pair-readiness'
@@ -1040,61 +913,6 @@ function Invoke-RuntimePostStartChecks {
   Set-RuntimePhase 'admin-health'
   $health = Invoke-WebRequest -Uri 'http://127.0.0.1:3050/health' -TimeoutSec 10 -MaximumRedirection 0
   if ($health.StatusCode -ne 200) { throw 'RUNTIME_ADMIN_HEALTH_FAILED' }
-}
-
-function Invoke-RuntimeRollback {
-  param([object]$Plan, $Release)
-  if ($Plan.Mode -ceq 'new-install') {
-  Set-RuntimePhase 'rollback-new-install-stop'
-    Stop-RuntimeCreatedContainers $Plan $Release.volumes
-    return
-  }
-  if ($Plan.Mode -cne 'existing-runtime') { throw 'RUNTIME_ROLLBACK_PLAN_INVALID' }
-  Set-RuntimePhase 'rollback-ownership-check'
-  [void](Assert-RuntimeRollbackOwnership $Plan $Release.volumes)
-  Assert-RuntimePriorImages $Plan
-  Restore-RuntimePriorReleaseFile $Plan
-  if ($Plan.ApiOnlyActivation -eq $true) {
-    $priorApi = @($Plan.PriorContainers | Where-Object Service -CEQ 'api')
-    if ($priorApi.Count -ne 1) { throw 'RUNTIME_PRIOR_IMAGE_IDENTITY_INVALID' }
-    Set-RuntimePlanProperty $Plan 'ApiOnlyExpectedImage' $priorApi[0].ImageRef
-  }
-  $priorComposeFiles = @($Plan.PriorComposeConfigFiles)
-  if ($priorComposeFiles.Count -eq 2) {
-    $voiceOverlayStatus = Get-RuntimeVoiceOverlayStatus
-    if (-not $voiceOverlayStatus.Enabled) {
-      $priorComposeFiles = @([IO.Path]::GetFullPath($composeFile))
-      Write-RuntimeOptionalFeatureStatus 'voice' 'unavailable' $voiceOverlayStatus.Reason
-    }
-  }
-  Set-RuntimeComposeFiles $priorComposeFiles
-  Assert-RuntimePriorComposeImages $Plan
-  Set-RuntimePhase 'rollback-compose-readiness'
-  $previousApiContainer = (Invoke-Compose @('ps', '--quiet', 'api')).Trim()
-  $rollbackProjectContainers = @(Get-RuntimeProjectContainers | Where-Object Project -CEQ 'riverchat')
-  Assert-RuntimeInvocationContainerSnapshot $Plan $rollbackProjectContainers
-  $rollbackArguments = if ($Plan.ApiOnlyActivation -eq $true) {
-    @('up', '--detach', '--no-build', '--pull', 'never', '--force-recreate', '--no-deps', '--wait', '--wait-timeout', '180', 'api')
-  } else {
-    @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180')
-  }
-  if ($Plan.ApiOnlyActivation -eq $true) {
-    [void](Invoke-RuntimeComposeMutation $Plan $Plan.PreservedVolumes $rollbackArguments 240)
-  } else {
-    [void](Invoke-Compose $rollbackArguments 240)
-  }
-  $apiContainer = (Invoke-Compose @('ps', '--quiet', 'api')).Trim()
-  $priorRelease = [pscustomobject]@{ volumes = @($Plan.PreservedVolumes) }
-  $rollbackPlanForChecks = if ($Plan.ApiOnlyActivation -eq $true) { $Plan } else { $null }
-  Invoke-RuntimePostStartChecks $priorRelease $previousApiContainer $apiContainer $rollbackPlanForChecks
-}
-
-function Assert-RuntimePriorImages {
-  param([object]$Plan)
-  foreach ($container in $Plan.PriorContainers) {
-    $imageId = (Invoke-BoundedCommand 'docker.exe' @('image', 'inspect', '--format', '{{.Id}}', $container.ImageRef)).Trim()
-    if ($imageId -cne $container.Image) { throw 'RUNTIME_PRIOR_IMAGE_IDENTITY_CHANGED' }
-  }
 }
 
 function Assert-RenderedRuntimePorts {
@@ -1162,6 +980,39 @@ function Get-RuntimeVoiceOverlayStatus {
   }
 }
 
+function Assert-RuntimeApiRenderedImage {
+  param([object]$Configuration)
+  if ([string]::IsNullOrEmpty($ApiImage)) { return }
+  $servicesProperty = $Configuration.PSObject.Properties['services']
+  $services = if ($null -ne $servicesProperty) { $servicesProperty.Value } else { $null }
+  $apiProperty = if ($null -ne $services) { $services.PSObject.Properties['api'] } else { $null }
+  $api = if ($null -ne $apiProperty) { $apiProperty.Value } else { $null }
+  $imageProperty = if ($null -ne $api) { $api.PSObject.Properties['image'] } else { $null }
+  $image = if ($null -ne $imageProperty) { [string]$imageProperty.Value } else { '' }
+  if ($image -cne $ApiImage) { throw 'RUNTIME_API_RENDERED_IMAGE_MISMATCH' }
+}
+
+function Add-RuntimeApiOnlyOfficeOverlay {
+  param([object]$voiceOverlayStatus)
+  if (-not [string]::IsNullOrEmpty($ApiImage)) {
+    $existing = @(Get-RuntimeProjectContainers | Where-Object { $_.Project -ceq 'riverchat' -and $_.Service -ceq 'api' })
+    if ($existing.Count -eq 1) {
+      $configFiles = [string]$existing[0].ConfigFiles
+      $canonicalOverlay = Test-ComposeLabelPaths $configFiles @($composeFile, $voiceComposeFile, $onlyOfficeComposeFile)
+      $legacyOverlay = Test-RuntimeApiLegacyComposeFileSet $existing[0]
+      if ($legacyOverlay) { [void](Assert-RuntimeApiComposeTransition $existing[0]) }
+      if ($canonicalOverlay -or $legacyOverlay) {
+        if (-not $voiceOverlayStatus.Enabled) { throw 'RUNTIME_EXISTING_VOICE_OVERLAY_UNAVAILABLE' }
+        Assert-RuntimePathChain -Path $onlyOfficeComposeFile
+        Assert-RuntimeReleaseProtection $onlyOfficeComposeFile
+        if ($script:composeArgs -notcontains $onlyOfficeComposeFile) {
+          $script:composeArgs += @('--file', $onlyOfficeComposeFile)
+        }
+      }
+    }
+  }
+}
+
 function Test-RuntimePrerequisites {
   Set-RuntimePhase 'required-files'
   foreach ($file in @(
@@ -1209,6 +1060,7 @@ function Test-RuntimePrerequisites {
   } else {
     Write-RuntimeOptionalFeatureStatus 'voice' 'unavailable' $voiceOverlayStatus.Reason
   }
+  Add-RuntimeApiOnlyOfficeOverlay $voiceOverlayStatus
   Set-RuntimePhase 'compose-validation'
   [void](Invoke-Compose @('config', '--quiet'))
   $renderedConfiguration = $null
@@ -1218,6 +1070,7 @@ function Test-RuntimePrerequisites {
     throw 'RUNTIME_CONFIG_RENDER_INVALID'
   }
   Assert-RenderedRuntimePorts $renderedConfiguration
+  Assert-RuntimeApiRenderedImage $renderedConfiguration
   $readRelease = 'const fs=require("node:fs");const r=require("dotenv").parse(fs.readFileSync(process.argv[1]));console.log(JSON.stringify({images:[r.RIVERCHAT_IMAGE,r.RIVERCHAT_ADMIN_IMAGE],volumes:[r.RIVERCHAT_MONGO_VOLUME,r.RIVERCHAT_MONGO_CONFIG_VOLUME,r.RIVERCHAT_POSTGRES_VOLUME],logRoot:r.RIVERCHAT_LOG_ROOT}));'
   $release = ConvertFrom-Json (Invoke-BoundedCommand 'node.exe' @('-e', $readRelease, $releaseFile))
   if (@($release.volumes).Count -ne 3 -or @($release.volumes | Select-Object -Unique).Count -ne 3) { throw 'RUNTIME_VOLUME_SET_INVALID' }
@@ -1244,6 +1097,11 @@ function Test-RuntimePrerequisites {
   return $release
 }
 
+function Get-RuntimeDockerRemainingMilliseconds {
+  param([Diagnostics.Stopwatch]$Clock, [int]$TimeoutSeconds = 60)
+  return ($TimeoutSeconds * 1000) - $Clock.ElapsedMilliseconds
+}
+
 function Install-RuntimeStartupTask {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
   $shellCandidates = @(
@@ -1263,11 +1121,6 @@ function Install-RuntimeStartupTask {
   Register-ScheduledTask -TaskName 'LEAF Local Chat Startup' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
   $task = Get-ScheduledTask -TaskName 'LEAF Local Chat Startup'
   if ($task.Actions.Count -ne 1 -or $task.Actions[0].Execute -cne $shell -or $task.Actions[0].Arguments -cne $arguments -or $task.Actions[0].WorkingDirectory -cne $repoRoot) { throw 'RUNTIME_STARTUP_TASK_MISMATCH' }
-}
-
-function Get-RuntimeDockerRemainingMilliseconds {
-  param([Diagnostics.Stopwatch]$Clock, [int]$TimeoutSeconds = 60)
-  return ($TimeoutSeconds * 1000) - $Clock.ElapsedMilliseconds
 }
 
 function Wait-RuntimeDocker {
@@ -1732,7 +1585,7 @@ function Assert-CooperativeStopOwnership {
   if ($Record.Id -cnotmatch '^[0-9a-f]{64}$' -or -not $Record.Created -or -not $Record.StartedAt -or
       $Record.Project -cne 'riverchat' -or $Record.Service -cnotin @('web', 'admin-panel', 'api', 'mongodb', 'leaf-postgres') -or
       -not (Test-ComposeLabelPaths $Record.WorkingDir @($runtimeRoot)) -or
-      -not ((Test-ComposeLabelPaths $Record.ConfigFiles @($composeFile)) -or (Test-ComposeLabelPaths $Record.ConfigFiles @($composeFile, $voiceComposeFile)))) {
+      -not (Test-RuntimeServiceComposeFileSet $Record.ConfigFiles $Record.Service $Record)) {
     throw 'RUNTIME_STOP_TARGET_NOT_OWNED'
   }
 }
@@ -1763,7 +1616,7 @@ function ConvertTo-RuntimeBindPath {
   return [IO.Path]::GetFullPath($value).TrimEnd('\').ToLowerInvariant()
 }
 
-function Assert-CooperativeStopRuntimeContract {
+function Assert-CooperativeStopComposeGroup {
   param([object[]]$Records)
   $configuration = Invoke-Compose @('config', '--format', 'json') | ConvertFrom-Json
   if ((Get-RuntimeContractProperty $configuration 'name') -cne 'riverchat') { throw 'RUNTIME_STOP_COMPOSE_CONTRACT_INVALID' }
@@ -1773,11 +1626,8 @@ function Assert-CooperativeStopRuntimeContract {
   $configuredServices = if ($services -is [System.Collections.IDictionary]) { @($services.Keys | ForEach-Object { [string]$_ }) } else { @($services.PSObject.Properties | ForEach-Object { $_.Name }) }
   if ($configuredServices.Count -ne $expectedServices.Count -or @($configuredServices | Where-Object { $_ -cnotin $expectedServices }).Count -or
       @($expectedServices | Where-Object { $_ -cnotin $configuredServices }).Count) { throw 'RUNTIME_STOP_COMPOSE_CONTRACT_INVALID' }
-  $actualServices = @($Records | ForEach-Object { [string]$_.Service })
-  if ($actualServices.Count -ne $expectedServices.Count -or @($actualServices | Where-Object { $_ -cnotin $expectedServices }).Count -or
-      @($expectedServices | Where-Object { $_ -cnotin $actualServices }).Count) { throw 'RUNTIME_STOP_SERVICE_SET_INVALID' }
-  foreach ($serviceName in $expectedServices) {
-    $record = @($Records | Where-Object { $_.Service -ceq $serviceName })[0]
+  foreach ($record in $Records) {
+    $serviceName = $record.Service
     $service = Get-RuntimeContractProperty $services $serviceName
     $expectedImage = [string](Get-RuntimeContractProperty $service 'image')
     if (-not $expectedImage -or $record.ImageRef -cne $expectedImage -or $record.Image -cnotmatch '^sha256:[0-9a-f]{64}$') {
@@ -1818,30 +1668,125 @@ function Assert-CooperativeStopRuntimeContract {
   }
 }
 
+function Assert-CooperativeStopRuntimeContract {
+  param([object[]]$Records)
+  $expectedServices = @('web', 'admin-panel', 'api', 'mongodb', 'leaf-postgres')
+  $actualServices = @($Records | ForEach-Object { [string]$_.Service })
+  if ($actualServices.Count -ne $expectedServices.Count -or @($actualServices | Where-Object { $_ -cnotin $expectedServices }).Count -or
+      @($expectedServices | Where-Object { $_ -cnotin $actualServices }).Count) { throw 'RUNTIME_STOP_SERVICE_SET_INVALID' }
+
+  $baseRecords = @()
+  $voiceRecords = @()
+  $onlyOfficeRecords = @()
+  foreach ($record in $Records) {
+    if (Test-ComposeLabelPaths ([string]$record.ConfigFiles) @($composeFile)) { $baseRecords += $record }
+    elseif (Test-ComposeLabelPaths ([string]$record.ConfigFiles) @($composeFile, $voiceComposeFile)) { $voiceRecords += $record }
+    elseif ($record.Service -ceq 'api' -and (Test-RuntimeServiceComposeFileSet ([string]$record.ConfigFiles) $record.Service $record)) { $onlyOfficeRecords += $record }
+    else { throw 'RUNTIME_PRIOR_COMPOSE_SET_INVALID' }
+  }
+
+  $previousArgs = $script:composeArgs
+  try {
+    if ($baseRecords.Count) {
+      Set-RuntimeComposeFiles @($composeFile)
+      Assert-CooperativeStopComposeGroup $baseRecords
+    }
+    if ($voiceRecords.Count) {
+      Set-RuntimeComposeFiles @($composeFile, $voiceComposeFile)
+      Assert-CooperativeStopComposeGroup $voiceRecords
+    }
+    if ($onlyOfficeRecords.Count) {
+      Set-RuntimeComposeFiles @($composeFile, $voiceComposeFile, $onlyOfficeComposeFile)
+      Assert-CooperativeStopComposeGroup $onlyOfficeRecords
+    }
+  } finally { $script:composeArgs = $previousArgs }
+}
+
 function Assert-CooperativeStopVolumeIsolation {
   param([object[]]$OwnedRecords)
-  $ownedById = @{}
-  foreach ($record in $OwnedRecords) { $ownedById[$record.Id] = $record }
   $preservedVolumes = @($OwnedRecords | Where-Object { $_.Service -cin @('mongodb', 'leaf-postgres') } | ForEach-Object { $_.Mounts } | Where-Object { $_.Type -ceq 'volume' } | ForEach-Object { [string]$_.Name })
   if ($preservedVolumes.Count -ne 3 -or @($preservedVolumes | Select-Object -Unique).Count -ne 3 -or @($preservedVolumes | Where-Object { -not $_ }).Count) {
     throw 'RUNTIME_STOP_MOUNT_MISMATCH'
   }
-  $allIds = @((Invoke-CooperativeDockerCommand @('container', 'ls', '--all', '--no-trunc', '--format', '{{.ID}}')) -split '\r?\n' | Where-Object { $_ })
-  if (-not $allIds.Count -or @($allIds | Where-Object { $_ -cnotmatch '^[0-9a-f]{64}$' }).Count -or @($allIds | Select-Object -Unique).Count -ne $allIds.Count) {
-    throw 'RUNTIME_STOP_INVENTORY_INVALID'
-  }
-  foreach ($id in $ownedById.Keys) { if ($id -cnotin $allIds) { throw 'RUNTIME_STOP_INVENTORY_CHANGED' } }
-  $records = @(Get-CooperativeStopRecords $allIds)
-  foreach ($record in $records) {
-    foreach ($mount in @($record.Mounts)) {
-      if ($mount.Type -cne 'volume' -or $mount.Name -cnotin $preservedVolumes) { continue }
-      if (-not $ownedById.ContainsKey($record.Id)) { throw 'RUNTIME_STOP_PRESERVED_VOLUME_SHARED' }
+  foreach ($volume in $preservedVolumes) {
+    $expectedIds = @($OwnedRecords | Where-Object {
+      @($_.Mounts | Where-Object { $_.Type -ceq 'volume' -and $_.Name -ceq $volume }).Count -gt 0
+    } | ForEach-Object Id)
+    $matchedIds = @((Invoke-CooperativeDockerCommand @('container', 'ls', '--all', '--no-trunc', '--filter', "volume=$volume", '--format', '{{.ID}}')) -split '\r?\n' | Where-Object { $_ })
+    if (@($matchedIds | Where-Object { $_ -cnotmatch '^[0-9a-f]{64}$' }).Count -or
+        @($matchedIds | Select-Object -Unique).Count -ne $matchedIds.Count) {
+      throw 'RUNTIME_STOP_INVENTORY_INVALID'
     }
+    if (@($matchedIds | Where-Object { $_ -cnotin $expectedIds }).Count) { throw 'RUNTIME_STOP_PRESERVED_VOLUME_SHARED' }
+    if ($matchedIds.Count -ne $expectedIds.Count) { throw 'RUNTIME_STOP_INVENTORY_CHANGED' }
   }
 }
 
+function Assert-Legacy987eStopApproval {
+  param($Api, $Image, $Receipt, [string]$ReceiptHash, [string]$ApprovalHash)
+  $expectedImage = 'sha256:987e90654a840f5eefdc18efe11377837707ea6302274dca3e6f823d95d3606b'
+  $expectedRevision = 'c4d1097bfbdb366afb4053d0bfb3532436ebefca'
+  $expectedSource = '46e92fc4864805cd2cc2142a7053d38b9cc379cdae843735c469289580ee42ca'
+  if ($ApprovalHash -cnotmatch '^[a-f0-9]{64}$' -or $Api.Image -cne $expectedImage -or
+      $Image.Revision -cne $expectedRevision -or $Image.SourceGitBlobSHA256 -cne '' -or
+      $Receipt.shutdownGitBlobSha256 -cne '4e38f130d31bf854ec87864608019274b32855cd7ca2c46cc4145a4c14faa6d0' -or
+      $Receipt.evidenceManifestSha256 -cne '587f2eca51e9e5fa0a2b536746820895694e1b18f5512380d9d5e6a39632e7de' -or
+      $Receipt.shutdownSourceBytesSha256 -cne $expectedSource -or $Receipt.shutdownSourceMapContentSha256 -cne $expectedSource -or
+      $Receipt.runtimeBundleSha256 -cne '963e32be459013b181b93cc350ae96dc07b750088b4bd3e2f256e02cdfc1b38e' -or
+      $Receipt.runtimeShutdownChunkSha256 -cne 'a80c5ff229d9a33c2e0dae160e0082da1b635087a090a8c5852c1758ab8552db' -or
+      $Receipt.networkInternal -isnot [bool] -or -not $Receipt.networkInternal -or $null -eq $Receipt.publishedPorts -or
+      $Receipt.publishedPorts -ne 0 -or $Receipt.signalChainVerified -isnot [bool] -or
+      $Receipt.signal -cne 'SIGTERM' -or $Receipt.productionConfig -isnot [bool] -or $Receipt.productionConfig -or
+      $Receipt.whatsappEnabled -isnot [bool] -or $Receipt.whatsappEnabled -or
+      $null -eq $Receipt.apiExitCode -or $Receipt.apiExitCode -ne 0 -or
+      $Receipt.apiOomKilled -isnot [bool] -or $Receipt.apiOomKilled -or
+      $Receipt.forcedKill -isnot [bool] -or $Receipt.forcedKill -or
+      $Receipt.fullReadinessVerified -isnot [bool] -or -not $Receipt.fullReadinessVerified -or
+      $Receipt.healthHttpStatus -ne 200 -or $Receipt.restartHealthHttpStatus -ne 200 -or
+      $Receipt.apiId -cnotmatch '^[a-f0-9]{64}$' -or $Receipt.apiId -cne $Receipt.restartContainerId) {
+    throw 'RUNTIME_STOP_LEGACY_EVIDENCE_INVALID'
+  }
+
+  $privateRoot = Join-Path $runtimeRoot 'private'
+  $approvalPath = Join-Path $privateRoot 'legacy-987e-stop-approval.json'
+  Assert-RuntimeReleaseProtection $approvalPath
+  $approvalBytes = [IO.File]::ReadAllBytes($approvalPath)
+  if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($approvalBytes)).ToLowerInvariant() -cne $ApprovalHash) {
+    throw 'RUNTIME_STOP_LEGACY_APPROVAL_HASH_MISMATCH'
+  }
+  $approval = [Text.Encoding]::UTF8.GetString($approvalBytes).TrimStart([char]0xfeff) | ConvertFrom-Json
+  if ($approval.operationId -cnotmatch '^[a-f0-9]{32}$' -or $approval.scope -cne 'stop-api-only' -or
+      $approval.imageId -cne $expectedImage -or $approval.containerId -cne $Api.Id -or
+      $approval.createdAt -cne $Api.Created -or $approval.startedAt -cne $Api.StartedAt -or
+      $approval.receiptSha256 -cne $ReceiptHash -or $approval.expiresUnixSeconds -isnot [long] -or
+      $approval.expiresUnixSeconds -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) {
+    throw 'RUNTIME_STOP_LEGACY_APPROVAL_INVALID'
+  }
+  foreach ($item in @(
+      @{ Path = $releaseFile; Hash = $approval.releaseSha256 },
+      @{ Path = (Join-Path $privateRoot 'legacy-987e-rollback.env'); Hash = $approval.releaseSha256 },
+      @{ Path = (Join-Path $privateRoot 'legacy-987e-backup-plan.json'); Hash = $approval.backupPlanSha256 }
+    )) {
+    Assert-RuntimeReleaseProtection $item.Path
+    if ($item.Hash -cnotmatch '^[a-f0-9]{64}$' -or
+        (Get-FileHash -LiteralPath $item.Path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $item.Hash) {
+      throw 'RUNTIME_STOP_LEGACY_PLAN_CHANGED'
+    }
+  }
+  $fileHashes = [ordered]@{
+    '/app/packages/api/src/app/shutdown.ts' = $expectedSource
+    '/app/packages/api/dist/index.cjs' = $Receipt.runtimeBundleSha256
+    '/app/packages/api/dist/safeException-Bh14F7l7.cjs' = $Receipt.runtimeShutdownChunkSha256
+    '/app/packages/api/dist/safeException-Bh14F7l7.cjs.map' = '3af9031c204dd38dde474f43c583b01fe3c6f9ea845ed7add17282d326b03876'
+  }
+  $actual = (Invoke-CooperativeDockerCommand (@('exec', $Api.Id, 'sha256sum') + @($fileHashes.Keys))).Trim()
+  $expected = @($fileHashes.GetEnumerator() | ForEach-Object { "$($_.Value)  $($_.Key)" })
+  if (($actual -split '\r?\n' -join "`n") -cne ($expected -join "`n")) { throw 'RUNTIME_STOP_LEGACY_CONTENT_CHANGED' }
+  return $approval
+}
+
 function Assert-CooperativeStopImageProof {
-  param([object]$Api)
+  param([object]$Api, [string]$LegacyApprovalHash)
   # Trust only reviewed shutdown sources; each image still requires its own verified receipt.
   $trustedGitBlobSha256 = @(
     '5e6f6658fbd445d115bf6eef3394f05c17c0ffbf6dc0dfab1c04ab733c050483',
@@ -1854,18 +1799,22 @@ function Assert-CooperativeStopImageProof {
   if (-not $proof.receiptPath -or -not [IO.Path]::IsPathFullyQualified($proof.receiptPath)) { throw 'RUNTIME_STOP_IMAGE_PROOF_INVALID' }
   $receiptPath = [IO.Path]::GetFullPath($proof.receiptPath)
   if (-not $receiptPath.StartsWith($recordsRoot, [StringComparison]::OrdinalIgnoreCase) -or -not [IO.File]::Exists($receiptPath)) { throw 'RUNTIME_STOP_IMAGE_PROOF_INVALID' }
-  $receiptHash = (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
+  $receiptBytes = [IO.File]::ReadAllBytes($receiptPath)
+  $receiptHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($receiptBytes)).ToLowerInvariant()
   if ($receiptHash -cne $proof.receiptSha256 -or $proof.imageId -cne $Api.Image -or $proof.shutdownGitBlobSha256 -cnotin $trustedGitBlobSha256 -or $proof.sourceRevision -cnotmatch '^[0-9a-f]{40}$') { throw 'RUNTIME_STOP_IMAGE_PROOF_INVALID' }
   $expectedGitBlobSha256 = $proof.shutdownGitBlobSha256
-  $receipt = [IO.File]::ReadAllText($receiptPath) | ConvertFrom-Json
+  $receipt = [Text.Encoding]::UTF8.GetString($receiptBytes).TrimStart([char]0xfeff) | ConvertFrom-Json
   if ($receipt.result -cne 'passed' -or $receipt.imageId -cne $Api.Image -or $receipt.sourceRevision -cne $proof.sourceRevision -or $receipt.shutdownGitBlobSha256 -cne $expectedGitBlobSha256 -or $receipt.entrypoint -cne 'api/server/index.js' -or $receipt.mode -cne 'cooperative' -or $receipt.signalChainVerified -cne $true -or $receipt.signalTarget -cne 'api/server/index.js' -or $receipt.stopResult -cne 'normal-exit-no-force') { throw 'RUNTIME_STOP_IMAGE_PROOF_INVALID' }
   $format = '{"Id":{{json .Id}},"Revision":{{json (index .Config.Labels "org.opencontainers.image.revision")}},"Feature":{{json (index .Config.Labels "org.leaf.runtime.cooperative-shutdown")}},"SourceGitBlobSHA256":{{json (index .Config.Labels "org.leaf.runtime.shutdown-git-blob-sha256")}}}'
   $image = Invoke-CooperativeDockerCommand @('image', 'inspect', '--format', $format, $Api.Image) | ConvertFrom-Json
-  if ($image.Id -cne $Api.Image -or $image.Revision -cne $proof.sourceRevision -or $image.Feature -cne 'v1' -or $image.SourceGitBlobSHA256 -cne $expectedGitBlobSha256) { throw 'RUNTIME_STOP_COOPERATIVE_IMAGE_PROOF_REQUIRED' }
+  if ($image.Id -cne $Api.Image -or $image.Revision -cne $proof.sourceRevision -or $image.Feature -cne 'v1') { throw 'RUNTIME_STOP_COOPERATIVE_IMAGE_PROOF_REQUIRED' }
+  if ($LegacyApprovalHash) { return Assert-Legacy987eStopApproval $Api $image $receipt $receiptHash $LegacyApprovalHash }
+  if ($image.SourceGitBlobSHA256 -cne $expectedGitBlobSha256) { throw 'RUNTIME_STOP_COOPERATIVE_IMAGE_PROOF_REQUIRED' }
 }
 
 function Stop-CooperativeNativeRuntime {
-  param([string[]]$Services = @('web', 'admin-panel', 'api', 'mongodb', 'leaf-postgres'))
+  param([string[]]$Services = @('web', 'admin-panel', 'api', 'mongodb', 'leaf-postgres'), [object[]]$ExpectedTargets, [string]$LegacyApprovalHash)
+  if ($LegacyApprovalHash -and ($Services.Count -ne 1 -or $Services[0] -cne 'api')) { throw 'RUNTIME_STOP_LEGACY_SCOPE_INVALID' }
   $order = @('web', 'admin-panel', 'api', 'mongodb', 'leaf-postgres')
   if (-not $Services.Count -or @($Services | Where-Object { $_ -cnotin $order }).Count -or @($Services | Select-Object -Unique).Count -ne $Services.Count) { throw 'RUNTIME_STOP_SERVICE_SELECTION_INVALID' }
   Set-RuntimePhase 'cooperative-stop-preflight'
@@ -1886,21 +1835,31 @@ function Stop-CooperativeNativeRuntime {
     # stop subset. An unknown or duplicate service could still be a live volume
     # writer, so it must prevent a success receipt.
     foreach ($record in $all) { Assert-CooperativeStopOwnership $record }
-    [void](Set-RuntimeComposeFilesFromRecords $all)
     Assert-CooperativeStopRuntimeContract $all
     Assert-CooperativeStopVolumeIsolation $all
     $targets = @($all | Where-Object { $_.Service -cin $Services })
     if ($targets.Count -ne $Services.Count) { throw 'RUNTIME_STOP_SERVICE_SET_INVALID' }
+    if ($PSBoundParameters.ContainsKey('ExpectedTargets')) {
+      if ($null -eq $ExpectedTargets -or $ExpectedTargets.Count -ne $targets.Count) { throw 'RUNTIME_STOP_EXPECTED_IDENTITY_CHANGED' }
+      foreach ($target in $targets) {
+        $expected = @($ExpectedTargets | Where-Object Id -CEQ $target.Id)
+        if ($expected.Count -ne 1) { throw 'RUNTIME_STOP_EXPECTED_IDENTITY_CHANGED' }
+        foreach ($property in @('Created', 'StartedAt', 'Service', 'Image')) {
+          if ([string]$target.$property -cne [string]$expected[0].$property) { throw 'RUNTIME_STOP_EXPECTED_IDENTITY_CHANGED' }
+        }
+      }
+    }
     foreach ($service in @($order | Where-Object { $_ -cin $Services })) {
       if (@($targets | Where-Object { $_.Service -ceq $service }).Count -ne 1) { throw 'RUNTIME_STOP_SERVICE_SET_INVALID' }
     }
     foreach ($target in $targets) { Assert-CooperativeStopOwnership $target }
     $api = $targets | Where-Object { $_.Service -ceq 'api' }
+    if ($LegacyApprovalHash -and -not $api.Running) { throw 'RUNTIME_STOP_LEGACY_TARGET_NOT_RUNNING' }
     if ($api -and $api.Running) {
       $cmd = @($api.Command) -join ' '
       $entry = @($api.Entrypoint) -join ' '
       if ($api.Mode -cne 'cooperative' -or $cmd -notin @('npm run backend', 'node api/server/index.js') -or ($cmd + ' ' + $entry) -match 'experimental|cluster') { throw 'RUNTIME_STOP_COOPERATIVE_IMAGE_REQUIRED' }
-      Assert-CooperativeStopImageProof $api
+      [void](Assert-CooperativeStopImageProof $api -LegacyApprovalHash $LegacyApprovalHash)
     }
     if (@($Services | Where-Object { $_ -cin @('mongodb', 'leaf-postgres') }).Count -and 'api' -cnotin $Services) {
       $dependentApi = @($all | Where-Object { $_.Service -ceq 'api' })
@@ -1915,6 +1874,19 @@ function Stop-CooperativeNativeRuntime {
       if ($current.Created -cne $target.Created -or $current.StartedAt -cne $target.StartedAt) { throw 'RUNTIME_STOP_IDENTITY_CHANGED' }
       if ($current.Running) {
         Assert-CooperativeStopVolumeIsolation $all
+        if ($LegacyApprovalHash) {
+          $approval = Assert-CooperativeStopImageProof $current -LegacyApprovalHash $LegacyApprovalHash
+          $markerPath = Join-Path (Split-Path -Parent $session.marker) ('legacy-987e-' + $approval.operationId + '.used')
+          if ([IO.File]::Exists($markerPath)) { throw 'RUNTIME_STOP_LEGACY_APPROVAL_USED' }
+          $latest = @(Get-CooperativeStopRecords @($target.Id))[0]
+          if (-not $latest.Running -or $latest.Created -cne $current.Created -or
+              $latest.StartedAt -cne $current.StartedAt -or $latest.Image -cne $current.Image) {
+            throw 'RUNTIME_STOP_IDENTITY_CHANGED'
+          }
+          $used = New-CooperativeStopFileStream $markerPath
+          try { Write-CooperativeStopStream $used ([ordered]@{ approvalSha256 = $LegacyApprovalHash; sessionId = $session.id }) }
+          finally { $used.Dispose() }
+        }
         Set-RuntimePhase ('cooperative-stop-' + $service)
         [void](Invoke-CooperativeDockerCommand @('container', 'stop', '--signal', 'SIGTERM', '--timeout', '-1', $target.Id) 90)
       }
@@ -1944,6 +1916,10 @@ function Stop-CooperativeNativeRuntime {
 function Start-NativeRuntime {
   Set-RuntimePhase 'argument-validation'
   if (@($CheckOnly, $Stop, $InstallStartupTask, $FromStartupTask | Where-Object { $_ }).Count -gt 1) { throw 'RUNTIME_MODE_CONFLICT' }
+  if ($LegacyStopApprovalSha256 -and (-not $Stop -or $StopServices.Count -ne 1 -or
+      $StopServices[0] -cne 'api' -or $LegacyStopApprovalSha256 -cnotmatch '^[a-f0-9]{64}$')) {
+    throw 'RUNTIME_STOP_LEGACY_SCOPE_INVALID'
+  }
   if (($script:stopServicesSpecified -or $StopServices) -and -not $Stop) { throw 'RUNTIME_STOP_SERVICES_REQUIRE_STOP' }
   $apiImageSpecified = -not [string]::IsNullOrEmpty($ApiImage)
   $sourceHashSpecified = -not [string]::IsNullOrEmpty($SourceSha256)
@@ -1963,7 +1939,7 @@ function Start-NativeRuntime {
   if ($Stop) {
     Enter-RuntimeUpdateLock
     try {
-      if ($script:stopServicesSpecified -or $StopServices) { Stop-CooperativeNativeRuntime -Services $StopServices } else { Stop-CooperativeNativeRuntime }
+      if ($script:stopServicesSpecified -or $StopServices) { Stop-CooperativeNativeRuntime -Services $StopServices -LegacyApprovalHash $LegacyStopApprovalSha256 } else { Stop-CooperativeNativeRuntime }
     } finally {
       Exit-RuntimeUpdateLock
     }
@@ -1977,65 +1953,71 @@ function Start-NativeRuntime {
     Write-Output 'RUNTIME_CHECK_PASSED_NOT_STARTED'
     return
   }
+
   Enter-RuntimeUpdateLock
   try {
     Assert-NoPendingCooperativeStop
-    $apiPinRollbackPlan = $null
-    $apiPinMutationAttempted = $false
-    $apiPriorHash = $null
-    try {
-      if ($apiImageSpecified) {
-        $apiSourceHash = $SourceSha256
-        $apiPriorHash = Get-RuntimeFileHash $releaseFile
-        . (Join-Path $PSScriptRoot 'update-runtime-image.ps1')
-        $priorBytes = [IO.File]::ReadAllBytes($releaseFile)
-        $updatedBytes = $null
-        try {
-          if ((Get-RuntimeBytesHash $priorBytes) -cne $apiSourceHash) { throw 'UPDATE_SOURCE_CAS_MISMATCH' }
-          $updatedBytes = Convert-UpdateBytes $priorBytes $ApiImage -Key RIVERCHAT_IMAGE
-          $targetHash = Get-RuntimeBytesHash $updatedBytes
-          $apiPinRollbackPlan = New-RuntimeApiPinRollbackPlan $apiPriorHash $targetHash $priorBytes
-        } finally {
-          [Array]::Clear($priorBytes, 0, $priorBytes.Length)
-          if ($null -ne $updatedBytes) { [Array]::Clear($updatedBytes, 0, $updatedBytes.Length) }
-        }
-        $apiPinMutationAttempted = $true
-        [void](Invoke-ImageUpdate $privateRoot $ApiImage $apiSourceHash -Key RIVERCHAT_IMAGE -OperationLock $script:runtimeUpdateLock)
-        if ((Get-RuntimeFileHash $releaseFile) -cne $apiPinRollbackPlan.TargetHash) { throw 'RUNTIME_API_IMAGE_PIN_HASH_MISMATCH' }
-        Write-Output 'RUNTIME_API_IMAGE_PIN_UPDATED; activation_pending=true'
-      }
-    $release = Test-RuntimePrerequisites
-    Set-RuntimePhase 'rollback-preflight'
-    $rollbackPlan = New-RuntimeRollbackPlan $release
+    $script:composeMutationAttempted = $false
     if ($apiImageSpecified) {
-      Set-RuntimePlanProperty $rollbackPlan 'ApiOnlyActivation' $true
-      Set-RuntimePlanProperty $rollbackPlan 'ApiOnlyExpectedImage' $ApiImage
+      $apiSourceHash = $SourceSha256
+      . (Join-Path $PSScriptRoot 'update-runtime-image.ps1')
+      $sourceBytes = [IO.File]::ReadAllBytes($releaseFile)
+      $updatedBytes = $null
+      $imageAlreadyPinned = $false
+      try {
+        if ((Get-RuntimeBytesHash $sourceBytes) -cne $apiSourceHash) { throw 'UPDATE_SOURCE_CAS_MISMATCH' }
+        try {
+          $updatedBytes = Convert-UpdateBytes $sourceBytes $ApiImage -Key RIVERCHAT_IMAGE
+          $targetHash = Get-RuntimeBytesHash $updatedBytes
+        } catch {
+          if ($_.Exception.Message -cne 'UPDATE_IMAGE_UNCHANGED') { throw }
+          [void](Assert-ReleaseImage $ApiImage)
+          Assert-ReleaseAcl $privateRoot -Directory
+          Assert-ReleaseAcl $releaseFile
+          $imageAlreadyPinned = $true
+          $targetHash = $apiSourceHash
+        }
+      } finally {
+        [Array]::Clear($sourceBytes, 0, $sourceBytes.Length)
+        if ($null -ne $updatedBytes) { [Array]::Clear($updatedBytes, 0, $updatedBytes.Length) }
+      }
+      if (-not $imageAlreadyPinned) {
+        [void](Invoke-ImageUpdate $privateRoot $ApiImage $apiSourceHash -Key RIVERCHAT_IMAGE -OperationLock $script:runtimeUpdateLock)
+      }
+      if ((Get-RuntimeFileHash $releaseFile) -cne $targetHash) { throw 'RUNTIME_API_IMAGE_PIN_HASH_MISMATCH' }
+      if ($imageAlreadyPinned) { Write-Output 'RUNTIME_API_IMAGE_PIN_UNCHANGED; activation_pending=true' }
+      else { Write-Output 'RUNTIME_API_IMAGE_PIN_UPDATED; activation_pending=true' }
     }
-    $startupBaseline = @(Assert-RuntimeStartupBaseline $rollbackPlan $release.volumes)
+    $release = Test-RuntimePrerequisites
+    $startupPlan = New-RuntimeStartupPlan $release
+    if ($apiImageSpecified) {
+      Set-RuntimePlanProperty $startupPlan 'ApiOnlyActivation' $true
+      Set-RuntimePlanProperty $startupPlan 'ApiOnlyExpectedImage' $ApiImage
+    }
+    $startupBaseline = @(Assert-RuntimeStartupBaseline $startupPlan $release.volumes)
     if ($apiImageSpecified) { Assert-RuntimeApiOnlyBaseline $startupBaseline }
     if (-not $release.logRoot -or -not (Test-Path -LiteralPath $release.logRoot -PathType Container)) { throw 'RUNTIME_LOG_DIRECTORY_MISSING' }
     Record-RuntimeHostCapacity
     Set-RuntimePhase 'storage-initialization'
     Invoke-RuntimeStorage
     $log = Join-Path $release.logRoot 'native-runtime-startup.log'
-    $script:composeMutationAttempted = $false
     try {
       Set-RuntimePhase 'compose-readiness'
       $previousApiContainer = (Invoke-Compose @('ps', '--quiet', 'api')).Trim()
-      $composeBaseline = @(Assert-RuntimeStartupBaseline $rollbackPlan $release.volumes)
-      Set-RuntimeInvocationContainerBaseline $rollbackPlan $composeBaseline
-      $rollbackPlan.InvocationContainerIds = @()
-      $rollbackPlan.InvocationCreatedContainerIds = @()
-      $rollbackPlan.InvocationSnapshotVerified = $false
+      $composeBaseline = @(Assert-RuntimeStartupBaseline $startupPlan $release.volumes)
+      Set-RuntimeInvocationContainerBaseline $startupPlan $composeBaseline
+      $startupPlan.InvocationContainerIds = @()
+      $startupPlan.InvocationCreatedContainerIds = @()
+      $startupPlan.InvocationSnapshotVerified = $false
       $script:composeMutationAttempted = $true
       $arguments = if ($apiImageSpecified) {
         @('up', '--detach', '--no-build', '--pull', 'never', '--force-recreate', '--no-deps', '--wait', '--wait-timeout', '180', 'api')
       } else {
         @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180')
       }
-      [void](Invoke-RuntimeComposeMutation $rollbackPlan $release.volumes $arguments 240)
+      [void](Invoke-RuntimeComposeMutation $startupPlan $release.volumes $arguments 240)
       $currentApiContainer = (Invoke-Compose @('ps', '--quiet', 'api')).Trim()
-      Invoke-RuntimePostStartChecks $release $previousApiContainer $currentApiContainer $rollbackPlan
+      Invoke-RuntimePostStartChecks $release $previousApiContainer $currentApiContainer $startupPlan
       Add-Content -LiteralPath $log -Value "$([datetime]::UtcNow.ToString('o')) RUNTIME_READY"
       Set-RuntimePhase 'ready'
       Write-Output 'RUNTIME_READY'
@@ -2043,63 +2025,26 @@ function Start-NativeRuntime {
       $failurePhase = $script:runtimePhase
       $failureDiagnostic = $script:lastRuntimeCommandDiagnostic
       $failureCode = Get-SafeRuntimeFailureCode $_.Exception.Message
-      $rollbackStatus = 'not-needed'
-      $rollbackPhase = 'none'
-      $rollbackCode = 'none'
-      $rollbackFailed = $false
+      $containmentStatus = 'not-needed'; $containmentCode = 'none'; $containmentFailed = $false
       if ($script:composeMutationAttempted) {
-        if (-not $script:composeRollbackProofVerified) {
-          $rollbackStatus = 'not-proven'
-          $rollbackPhase = 'rollback-ownership-check'
-          $rollbackCode = 'RUNTIME_COMPOSE_FAILURE_INVENTORY_UNVERIFIED'
-          $rollbackFailed = $true
+        if (-not $script:composeFailureSnapshotVerified) {
+          $containmentStatus = 'not-proven'; $containmentCode = 'RUNTIME_COMPOSE_FAILURE_INVENTORY_UNVERIFIED'; $containmentFailed = $true
         } else {
-          try {
-            Invoke-RuntimeRollback $rollbackPlan $release
-            $rollbackStatus = 'succeeded'
-          } catch {
-            $rollbackStatus = 'failed'
-            $rollbackPhase = $script:runtimePhase
-            $rollbackCode = Get-SafeRuntimeFailureCode $_.Exception.Message
-            $rollbackFailed = $true
-          }
+          try { $containmentStatus = Stop-RuntimeFailedFeature $startupPlan $release $failurePhase }
+          catch { $containmentStatus = 'failed'; $containmentCode = Get-SafeRuntimeFailureCode $_.Exception.Message; $containmentFailed = $true }
         }
       }
-      $failureLogWriteFailed = $false
       $diagnosticCode = if ($failureDiagnostic -match '^[A-Z][A-Z0-9_]{0,95}$') { $failureDiagnostic } else { 'none' }
-      $failureLog = "$([datetime]::UtcNow.ToString('o')) RUNTIME_START_FAILED; phase=$failurePhase; cause=$failureCode; diagnostic=$diagnosticCode; rollback=$rollbackStatus; rollback_phase=$rollbackPhase; rollback_cause=$rollbackCode"
-      try { Add-Content -LiteralPath $log -Value $failureLog }
-      catch { $failureLogWriteFailed = $true }
-      if ($rollbackFailed) {
-        Set-RuntimePhase 'rollback-failed'
-        throw 'RUNTIME_START_FAILED_ROLLBACK_FAILED'
-      }
-      if ($script:composeMutationAttempted) { Set-RuntimePhase $failurePhase }
+      $failureLog = "$([datetime]::UtcNow.ToString('o')) RUNTIME_START_FAILED; phase=$failurePhase; cause=$failureCode; diagnostic=$diagnosticCode; containment=$containmentStatus; containment_cause=$containmentCode; activation_pending=true"
+      $failureLogWriteFailed = $false
+      try { Add-Content -LiteralPath $log -Value $failureLog } catch { $failureLogWriteFailed = $true }
+      Set-RuntimePhase $failurePhase
       $script:lastRuntimeCommandDiagnostic = $failureDiagnostic
       if ($failureLogWriteFailed) { throw 'RUNTIME_START_FAILED_LOG_WRITE_FAILED' }
+      if ($containmentFailed) { throw 'RUNTIME_START_FAILED_CONTAINMENT_FAILED' }
       throw 'RUNTIME_START_FAILED'
     }
-    } catch {
-      if ($apiPinMutationAttempted -and -not $script:composeMutationAttempted -and $null -ne $apiPinRollbackPlan) {
-        $currentHash = Get-RuntimeFileHash $releaseFile
-        if ($currentHash -ceq $apiPinRollbackPlan.TargetHash) {
-          try {
-            Restore-RuntimeApiPin $apiPinRollbackPlan
-            Write-Output 'RUNTIME_API_IMAGE_PIN_RESTORED; services_unchanged=true'
-          } catch {
-            Set-RuntimePhase 'api-pin-rollback-failed'
-            throw 'RUNTIME_API_IMAGE_PIN_ROLLBACK_FAILED'
-          }
-        } elseif ($currentHash -cne $apiPinRollbackPlan.PriorHash) {
-          Set-RuntimePhase 'api-pin-rollback-failed'
-          throw 'RUNTIME_API_IMAGE_PIN_STATE_UNVERIFIED'
-        }
-      }
-      throw
-    }
-  } finally {
-    Exit-RuntimeUpdateLock
-  }
+  } finally { Exit-RuntimeUpdateLock }
 }
 
 function Invoke-RuntimeStorage {
@@ -2109,7 +2054,9 @@ function Invoke-RuntimeStorage {
   $mode = if ($CheckOnly) { '-CheckOnly' } else { '-ExecuteInitialize' }
   # This Windows host measured 167.5 seconds for the unchanged initialization.
   # Keep the subprocess deadline and tree cleanup; this is not a voice timeout.
-  $output = Invoke-BoundedCommand 'pwsh.exe' @('-NoProfile', '-NonInteractive', '-File', $helper, $mode) 240
+  $storageArgs = @('-NoProfile', '-NonInteractive', '-File', $helper, $mode)
+  if (-not [string]::IsNullOrEmpty($ApiImage)) { $storageArgs += '-AllowOnlyOfficeOverlay' }
+  $output = Invoke-BoundedCommand 'pwsh.exe' $storageArgs 240
   try { $result = $output | ConvertFrom-Json } catch { throw 'RUNTIME_STORAGE_RESULT_INVALID' }
   if ($result.success -ne $true -or $result.storage_permissions_verified -ne $true) { throw 'RUNTIME_STORAGE_NOT_VERIFIED' }
   $expectedWriteAccess = -not $CheckOnly
