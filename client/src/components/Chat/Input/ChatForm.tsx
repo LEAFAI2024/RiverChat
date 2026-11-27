@@ -863,6 +863,17 @@ const ChatForm = memo(function ChatForm({
     },
     [composerReserved, disableInputs, methods, settleText],
   );
+  const insertComposerText = useCallback(
+    (text: string) => {
+      if (composerReserved || disableInputs || !text.trim()) return;
+      const draft = methods.getValues('text') ?? '';
+      const next = draft.trim() ? `${draft.replace(/\s+$/, '')}\n${text}` : text;
+      if (next === draft) return;
+      methods.setValue('text', next, { shouldDirty: true, shouldValidate: true });
+      settleText(next);
+    },
+    [composerReserved, disableInputs, methods, settleText],
+  );
   const textValue = useWatch({ control: methods.control, name: 'text' });
   const hasComposerDraft = (textValue?.trim() ?? '') !== '' || submittableFileCount > 0;
 
@@ -1462,6 +1473,7 @@ const ChatForm = memo(function ChatForm({
               >
                 <Bar
                   onReferencesSelected={insertSelectedReferences}
+                  onTextSelected={insertComposerText}
                   index={index}
                   isRTL={isRTL}
                   disabled={disableInputs}

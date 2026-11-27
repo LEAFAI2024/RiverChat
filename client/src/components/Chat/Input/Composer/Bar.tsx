@@ -212,6 +212,7 @@ interface BarProps {
   /** Owned by `ChatForm`, which also paints the trace over the textarea. */
   dictation: Dictation;
   onReferencesSelected: (references: SelectedReference[]) => void;
+  onTextSelected?: (text: string) => void;
 }
 
 /**
@@ -245,6 +246,7 @@ function Bar({
   actionSlot,
   dictation,
   onReferencesSelected,
+  onTextSelected,
 }: BarProps) {
   const localize = useLocalize();
   const context = useBadgeRowContext();
@@ -433,6 +435,7 @@ function Bar({
         >
           <Attach
             onReferencesSelected={onReferencesSelected}
+            onTextSelected={onTextSelected}
             index={index}
             disabled={disabled}
             dictating={dictating}

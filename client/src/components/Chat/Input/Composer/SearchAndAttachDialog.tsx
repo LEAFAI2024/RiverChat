@@ -8,6 +8,7 @@ import {
   ListTodo,
   Mail,
   MessageCircle,
+  Files,
   Search,
   UserRound,
   X,
@@ -46,8 +47,9 @@ import { useWorkSelection } from '../../Selection/context';
 import useLocalize from '../../../../hooks/useLocalize';
 import SearchSourcePreview from './SearchSourcePreview';
 import EmailSearch from './EmailSearch';
+import FilexFilePicker from './FilexFilePicker';
 
-type Tab = 'all' | 'contacts' | 'tasks' | 'whatsapp' | 'email';
+type Tab = 'all' | 'contacts' | 'tasks' | 'whatsapp' | 'email' | 'filex';
 type OrderPage = { scope: string; offset: number; snapshotToken?: string };
 
 export default function SearchAndAttachDialog({
@@ -55,11 +57,13 @@ export default function SearchAndAttachDialog({
   onOpenChange,
   conversationId,
   onReferencesSelected,
+  onTextSelected,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   conversationId?: string;
   onReferencesSelected: (references: SelectedReference[]) => void;
+  onTextSelected?: (text: string) => void;
 }) {
   const localize = useLocalize();
   const navigate = useNavigate();
@@ -91,7 +95,11 @@ export default function SearchAndAttachDialog({
     setHasMoreTabs(!!element && element.scrollLeft + element.clientWidth < element.scrollWidth - 1);
   }, []);
   const emailUserId = user?.provider === 'leaf' ? user.id : undefined;
-  const tab = requestedTab === 'email' && !emailUserId ? 'all' : requestedTab;
+  const canBrowseFilex = !!groupId && !lifecycle?.context.locked && !!user?.id;
+  const tab =
+    (requestedTab === 'email' && !emailUserId) || (requestedTab === 'filex' && !canBrowseFilex)
+      ? 'all'
+      : requestedTab;
   const [query, setQuery] = useState('');
   const [selectionError, setSelectionError] = useState<
     'scope' | 'whatsapp_limit' | 'selection_limit' | 'editor_blocked' | 'unavailable' | null
@@ -141,6 +149,7 @@ export default function SearchAndAttachDialog({
     tasks: null,
     whatsapp: null,
     email: null,
+    filex: null,
   });
   const changeOpen = (next: boolean) => {
     if (!next) {
@@ -320,6 +329,9 @@ export default function SearchAndAttachDialog({
   if (emailUserId) {
     tabs.push({ id: 'email', label: localize('com_ui_email_title'), Icon: Mail });
   }
+  if (canBrowseFilex) {
+    tabs.push({ id: 'filex', label: localize('com_ui_filex_files'), Icon: Files });
+  }
   useLayoutEffect(() => {
     if (!open) return;
     const element = tabsScroll.current;
@@ -456,7 +468,20 @@ export default function SearchAndAttachDialog({
                   </SearchCategory>
                 </div>
               )}
-              {tab !== 'email' && (query.trim().length > 0 || tab === 'contacts') && (
+              {tab === 'filex' && open && canBrowseFilex && groupId && user?.id && (
+                <FilexFilePicker
+                  key={groupId}
+                  groupId={groupId}
+                  userId={user.id}
+                  enabled={!lifecycle?.context.locked}
+                  query={query}
+                  onSelect={(text) => {
+                    onTextSelected?.(text);
+                    changeOpen(false);
+                  }}
+                />
+              )}
+              {tab !== 'email' && tab !== 'filex' && (query.trim().length > 0 || tab === 'contacts') && (
                 <>
                   {tab === 'all' && (
                     <div className="divide-y">
@@ -599,7 +624,7 @@ export default function SearchAndAttachDialog({
                 </>
               )}
             </div>
-            {tab !== 'email' && pendingReferences.length > 0 && (
+            {tab !== 'email' && tab !== 'filex' && pendingReferences.length > 0 && (
               <div className="border-border-light flex shrink-0 items-center justify-between gap-3 border-t pt-3">
                 <span className="text-text-secondary text-sm" aria-live="polite">
                   {pendingReferences.length}

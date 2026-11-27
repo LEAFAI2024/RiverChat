@@ -18,6 +18,7 @@ type AttachProps = Parameters<typeof useAttachItems>[0] & {
   onCancel: () => void;
   onOpened?: () => void;
   onReferencesSelected: (references: SelectedReference[]) => void;
+  onTextSelected?: (text: string) => void;
 };
 
 const getMainLandmark = () => document.querySelector<HTMLElement>('main');
@@ -30,6 +31,7 @@ export default function Attach({
   onCancel,
   onOpened,
   onReferencesSelected,
+  onTextSelected,
   ...params
 }: AttachProps) {
   const localize = useLocalize();
@@ -122,6 +124,7 @@ export default function Attach({
       />
       <SearchAndAttachDialog
         onReferencesSelected={onReferencesSelected}
+        onTextSelected={onTextSelected}
         open={searchOpen}
         onOpenChange={setSearchOpen}
         conversationId={params.conversationId}
