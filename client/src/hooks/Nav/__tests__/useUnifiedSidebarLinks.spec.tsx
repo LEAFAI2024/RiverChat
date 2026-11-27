@@ -19,9 +19,20 @@ const mockAuthContext = jest.fn();
 const mockUseSideNavLinks = jest.fn();
 let mockStartupConfig = { interface: {} as Record<string, unknown> };
 let mockPathname = '/c/new';
+let mockSearch = '';
+let mockHash = '';
+
+jest.mock('@librechat/client', () => {
+  const React = jest.requireActual<typeof import('react')>('react');
+  return {
+    Alert: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
+    Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
+      React.createElement('button', props, children),
+  };
+});
 
 jest.mock('react-router-dom', () => ({
-  useLocation: () => ({ pathname: mockPathname }),
+  useLocation: () => ({ pathname: mockPathname, search: mockSearch, hash: mockHash }),
   useNavigate: () => mockNavigate,
 }));
 jest.mock('recoil', () => ({ useRecoilValue: () => undefined }));
@@ -109,6 +120,8 @@ beforeEach(() => {
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockRejectedValue(new Error('disabled'));
   mockNavigate.mockReset();
   mockPathname = '/c/conversation-1';
+  mockSearch = '';
+  mockHash = '';
   mockAuthContext.mockReturnValue(authFor('USER'));
   mockUseSideNavLinks.mockReturnValue([existingLink]);
   mockStartupConfig = { interface: {} };
@@ -172,6 +185,37 @@ it('hides Browser when the loaded role lacks BROWSER.USE', () => {
   const { result } = renderHook(() => useUnifiedSidebarLinks());
   expect(result.current.find((link) => link.id === 'browser-viewer')).toBeUndefined();
 });
+
+it('preserves the current one-to-one chat when opening Email and returning', () => {
+  const auth = authFor('USER');
+  auth.roles.USER.permissions[PermissionTypes.LEAF_EMAIL] = { USE: true, READ: true };
+  mockAuthContext.mockReturnValue(auth);
+  mockPathname = '/c/conversation-42';
+  mockSearch = '?view=chat';
+  mockHash = '#latest';
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+
+  result.current.find((link) => link.id === 'leaf-email')?.onClick?.();
+
+  expect(mockNavigate).toHaveBeenCalledWith('/email', {
+    state: { returnTo: '/c/conversation-42?view=chat#latest' },
+  });
+});
+
+it.each(['/c/new', '/social/rooms', '/email'])(
+  'does not record a draft or non-chat route as the Email return chat when at %s',
+  (pathname) => {
+    const auth = authFor('USER');
+    auth.roles.USER.permissions[PermissionTypes.LEAF_EMAIL] = { USE: true, READ: true };
+    mockAuthContext.mockReturnValue(auth);
+    mockPathname = pathname;
+    const { result } = renderHook(() => useUnifiedSidebarLinks());
+
+    result.current.find((link) => link.id === 'leaf-email')?.onClick?.();
+
+    expect(mockNavigate).toHaveBeenCalledWith('/email', { state: undefined });
+  },
+);
 
 it('uses the verified chat return when Browser is opened from a non-chat page', () => {
   grantBrowser();
@@ -373,7 +417,9 @@ it('shows email and file links from their separate role access', () => {
   expect(result.current.map(({ id }) => id)).toContain('filex-files');
   expect(result.current.find(({ id }) => id === 'leaf-email')?.title).toBe('com_ui_email_title');
   result.current.find(({ id }) => id === 'leaf-email')?.onClick?.();
-  expect(mockNavigate).toHaveBeenCalledWith('/email');
+  expect(mockNavigate).toHaveBeenCalledWith('/email', {
+    state: { returnTo: '/c/conversation-1' },
+  });
 
   const updatedAuth = authFor('MANAGER');
   updatedAuth.roles.MANAGER.permissions[PermissionTypes.LEAF_EMAIL] = {

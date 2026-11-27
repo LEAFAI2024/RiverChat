@@ -321,7 +321,15 @@ export default function useUnifiedSidebarLinks(
               label: '',
               icon: Mail,
               id: 'leaf-email',
-              onClick: () => navigate('/email'),
+              onClick: () => {
+                const chatRoute = /^\/c\/([^/]+)\/?$/.test(location.pathname)
+                  ? `${location.pathname}${location.search}${location.hash}`
+                  : undefined;
+                const chatId = chatRoute?.match(/^\/c\/([^/?#]+)/)?.[1];
+                navigate('/email', {
+                  state: chatId && chatId !== 'new' ? { returnTo: chatRoute } : undefined,
+                });
+              },
             } satisfies NavLink,
           ]
         : []),

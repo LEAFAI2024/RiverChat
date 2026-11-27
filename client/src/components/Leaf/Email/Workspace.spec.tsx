@@ -1,6 +1,6 @@
-import { privateEmailSentPreviewUrl, privateEmailSourcePreviewUrl } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { privateEmailSentPreviewUrl, privateEmailSourcePreviewUrl } from 'librechat-data-provider';
 import EmailWorkspace from './Workspace';
 
 let mockIsAuthenticated = true;
@@ -225,12 +225,12 @@ beforeEach(() => {
 });
 
 it('keeps Email as a mailbox surface and returns to the originating assistant chat', () => {
-  mockLocationState = { returnTo: '/c/conversation-42' };
+  mockLocationState = { returnTo: '/c/conversation-42?view=chat#latest' };
   renderConnectedMailbox();
 
   expect(screen.queryByRole('button', { name: /AI assistance/i })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_back_to_chat' }));
-  expect(mockNavigate).toHaveBeenCalledWith('/c/conversation-42');
+  expect(mockNavigate).toHaveBeenCalledWith('/c/conversation-42?view=chat#latest');
 });
 
 it('guides a user without a mailbox to Email settings and does not show Roundcube login', () => {
