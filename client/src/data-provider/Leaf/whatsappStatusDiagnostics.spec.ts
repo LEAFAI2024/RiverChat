@@ -17,23 +17,12 @@ const userId = 'diagnostic-user';
 const accountId = 'diagnostic-account';
 
 describe('WhatsApp status diagnostic queue', () => {
-  const values = new Map<string, string>();
-
   beforeEach(() => {
-    values.clear();
+    window.localStorage.clear();
     jest
       .mocked(request.post)
       .mockReset()
       .mockResolvedValue({ data: { accepted: true } });
-    Object.defineProperty(globalThis, 'window', {
-      configurable: true,
-      value: {
-        localStorage: {
-          getItem: (key: string) => values.get(key) ?? null,
-          setItem: (key: string, value: string) => values.set(key, value),
-        },
-      },
-    });
   });
 
   test('queues an HTTP failure then records recovery after a successful status read', async () => {
@@ -46,9 +35,9 @@ describe('WhatsApp status diagnostic queue', () => {
     });
 
     recordWhatsAppStatusFailure(userId, 'connection', accountId, failure);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     resolveWhatsAppStatusFailure(userId, 'connection', accountId);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
     const events = jest.mocked(request.post).mock.calls.map(([, body]) => body);
     expect(events).toHaveLength(2);
