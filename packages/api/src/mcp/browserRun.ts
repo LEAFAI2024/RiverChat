@@ -18,6 +18,50 @@ type Lifecycle = Pick<
   'coordinateRunEnd' | 'onFailure' | 'closeForSuspend'
 >;
 
+type BrowserSessionCloseEvidence = Pick<
+  CapabilityHubMCPRuntime,
+  'runId' | 'hasVerifiedBrowserSessionClose'
+>;
+
+function containsErrorCode(error: unknown, code: string, seen = new Set<unknown>()): boolean {
+  if (error == null || seen.has(error)) return false;
+  seen.add(error);
+  if (typeof error !== 'object') return false;
+  if ('code' in error && error.code === code) return true;
+  if ('cause' in error && containsErrorCode(error.cause, code, seen)) return true;
+  return (
+    'errors' in error &&
+    Array.isArray(error.errors) &&
+    error.errors.some((nested: unknown) => containsErrorCode(nested, code, seen))
+  );
+}
+
+/**
+ * A missing MCP transport is benign only after this same run/source has a verified Browser
+ * session close receipt. A transport 404 by itself never proves that the Browser was stopped.
+ */
+export function isVerifiedClosedBrowserTransportNotFound(input: {
+  error: unknown;
+  reason: 'retired' | 'late_candidate' | 'suspended' | 'ended' | 'failed';
+  runId: string;
+  tenantId: string;
+  actorId: string;
+  sourceRef: string;
+  runtime: BrowserSessionCloseEvidence;
+}): boolean {
+  return (
+    input.reason === 'ended' &&
+    input.runId === input.runtime.runId &&
+    input.runtime.hasVerifiedBrowserSessionClose({
+      runId: input.runId,
+      tenantId: input.tenantId,
+      actorId: input.actorId,
+      sourceRef: input.sourceRef,
+    }) &&
+    containsErrorCode(input.error, 'MCP_SESSION_TERMINATION_HTTP_404')
+  );
+}
+
 /** Creates the run-owned scheduler; the caller owns startup and job-terminal coordination. */
 export function createCapabilityHubBrowserScheduler(input: {
   runtime: CapabilityHubMCPRuntime;
@@ -68,7 +112,25 @@ export function createCapabilityHubBrowserScheduler(input: {
           throw error;
         }
       },
-      dispose: async (_scope, session) => quiesceMCPRequestContext(session.connection.connections),
+      dispose: async (disposeScope, session, reason) => {
+        try {
+          await quiesceMCPRequestContext(session.connection.connections);
+        } catch (error) {
+          if (
+            !isVerifiedClosedBrowserTransportNotFound({
+              error,
+              reason,
+              runId: disposeScope.runId,
+              tenantId: disposeScope.tenantId,
+              actorId: disposeScope.actor.id,
+              sourceRef: disposeScope.sourceRef,
+              runtime,
+            })
+          ) {
+            throw error;
+          }
+        }
+      },
       retryActiveRenewal: runtime.browserRunSource === 'browser_ui',
       endRun: async () => {
         throw new Error('CAPABILITY_CLEANUP_FAILED');

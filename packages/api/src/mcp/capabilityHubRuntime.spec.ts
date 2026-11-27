@@ -249,6 +249,14 @@ describe('terminal cleanup deadline', () => {
       await runtime.endRun('lease_expired', AbortSignal.timeout(5000));
       expect(close).toHaveBeenCalledTimes(1);
       expect(runtime.hasClosedBrowserSession()).toBe(true);
+      expect(
+        runtime.hasVerifiedBrowserSessionClose({
+          runId: 'run',
+          tenantId: 'tenant',
+          actorId: 'user',
+          sourceRef,
+        }),
+      ).toBe(true);
       expect(hub.getOutcomes('tenant')).toEqual(
         expect.arrayContaining([expect.objectContaining({ action: 'close', outcome: 'success' })]),
       );

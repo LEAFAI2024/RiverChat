@@ -590,6 +590,10 @@ export class CapabilityHubMCPRuntime {
   private readonly openingSources = new Map<string, Promise<void>>();
   private readonly openCompletionResolvers = new Map<string, () => void>();
   private readonly closedSources = new Set<string>();
+  private readonly verifiedClosedSessions = new Map<
+    string,
+    { runId: string; tenantId: string; actorId: string; sessionId: string }
+  >();
   private readonly browserCloseFlights = new Set<Promise<void>>();
   private readonly closeSessions = new Map<
     string,
@@ -1038,6 +1042,7 @@ export class CapabilityHubMCPRuntime {
       throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
     }
     this.sessions.set(binding.sourceRef, sessionId);
+    this.verifiedClosedSessions.delete(binding.sourceRef);
     this.releaseOpenSession(binding);
     return sessionId;
   }
@@ -1353,6 +1358,7 @@ export class CapabilityHubMCPRuntime {
     result: unknown,
     authorizationId?: string,
   ): Promise<void> {
+    const sessionId = this.sessions.get(binding.sourceRef);
     const cleanup = parseCleanupEvidence(result);
     if (!isVerifiedCleanup(cleanup)) {
       await this.recordOutcome({
@@ -1378,6 +1384,38 @@ export class CapabilityHubMCPRuntime {
     });
     this.sessions.delete(binding.sourceRef);
     this.closedSources.add(binding.sourceRef);
+    if (sessionId) this.rememberVerifiedBrowserSessionClose(binding.sourceRef, sessionId);
+  }
+
+  /** True only after this run's exact Browser session passed the full cleanup receipt checks. */
+  public hasVerifiedBrowserSessionClose(input: {
+    runId: string;
+    tenantId: string;
+    actorId: string;
+    sourceRef: string;
+  }): boolean {
+    const receipt = this.verifiedClosedSessions.get(input.sourceRef);
+    return (
+      input.runId === this.context.runId &&
+      input.tenantId === this.context.tenantId &&
+      input.actorId === this.context.actor.id &&
+      this.closedSources.has(input.sourceRef) &&
+      !this.sessions.has(input.sourceRef) &&
+      receipt != null &&
+      receipt.runId === input.runId &&
+      receipt.tenantId === input.tenantId &&
+      receipt.actorId === input.actorId &&
+      receipt.sessionId.length > 0
+    );
+  }
+
+  private rememberVerifiedBrowserSessionClose(sourceRef: string, sessionId: string): void {
+    this.verifiedClosedSessions.set(sourceRef, {
+      runId: this.context.runId,
+      tenantId: this.context.tenantId,
+      actorId: this.context.actor.id,
+      sessionId,
+    });
   }
 
   public registerCloseSession(
@@ -1839,6 +1877,7 @@ export class CapabilityHubMCPRuntime {
       }
       this.sessions.delete(sourceRef);
       this.closedSources.add(sourceRef);
+      if (sessionId) this.rememberVerifiedBrowserSessionClose(sourceRef, sessionId);
     }
     if (failure) {
       throw failure;
