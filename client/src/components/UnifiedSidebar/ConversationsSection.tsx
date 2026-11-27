@@ -3,6 +3,8 @@ import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
+import { buttonVariants } from '@librechat/client';
+import { Plus } from 'lucide-react';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import type { InfiniteQueryObserverResult } from '@tanstack/react-query';
 import type { ConversationListResponse } from 'librechat-data-provider';
@@ -37,6 +39,7 @@ import PrimaryAssistant from '~/components/UnifiedSidebar/PrimaryAssistant';
 import ProjectsSection from '~/components/Conversations/ProjectsSection';
 import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
+import { openSocialRoomCreateDialog } from '~/components/Social/events';
 import SidebarGroupSwitch from '~/components/Leaf/SidebarGroupSwitch';
 import PinnedSection from '~/components/Conversations/PinnedSection';
 import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
@@ -48,13 +51,27 @@ import { cn, collectPinnedConversations } from '~/utils';
 import SearchBar from '~/components/Nav/SearchBar';
 import store from '~/store';
 
-const chatsHeaderTrailing = <ChatFilterMenu />;
-
 const ConversationsSection = memo(() => {
   const localize = useLocalize();
   const isSmallScreen = useDrawerViewport();
   const { setSidebarOpen } = useSidebarToggle();
   const { isAuthenticated, user } = useAuthContext();
+  const chatsHeaderTrailing = (
+    <>
+      {user?.provider === 'leaf' ? (
+        <button
+          type="button"
+          aria-label={localize('com_social_rooms_new_chat')}
+          title={localize('com_social_rooms_new_chat')}
+          className={cn(buttonVariants({ variant: 'section-action', size: 'icon-xs' }), 'shrink-0')}
+          onClick={openSocialRoomCreateDialog}
+        >
+          <Plus className="size-4" aria-hidden="true" />
+        </button>
+      ) : null}
+      <ChatFilterMenu />
+    </>
+  );
   const { conversationId } = useParams();
   const currentConversation = useQuery(
     [QueryKeys.conversation, conversationId],

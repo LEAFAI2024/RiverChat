@@ -47,7 +47,7 @@ export default function Room() {
     return (
       <main className="text-text-primary flex flex-col gap-4 p-6" role="status">
         <p>{localize('com_social_rooms_not_found')}</p>
-        <Button variant="outline" onClick={() => navigate('/c/new')}>
+        <Button variant="outline" onClick={() => navigate('/social/rooms')}>
           {localize('com_social_rooms_back')}
         </Button>
       </main>
@@ -55,7 +55,11 @@ export default function Room() {
 
   return (
     <main className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-4 md:p-8">
-      <Button variant="outline" className="self-start" onClick={() => navigate('/c/new')}>
+      <Button
+        variant="outline"
+        className="self-start"
+        onClick={() => navigate('/social/rooms')}
+      >
         {localize('com_social_rooms_back')}
       </Button>
       <header className="flex flex-col gap-2">

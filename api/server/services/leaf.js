@@ -66,6 +66,8 @@ const {
   findRolesByNames,
   listVerifiedLeafTenantUsers,
   listTenantLeafDirectoryAccounts,
+  findLeafNativeUserForTenant,
+  findVerifiedLeafNativeUser,
   createWorkHandoff,
   getReceivedWorkHandoff,
   listReceivedWorkHandoffs,
@@ -400,6 +402,13 @@ module.exports = createLeafRuntime({
   runAsSystem,
   tenantStorage,
   findNativeUser: (id) => findUser({ _id: id }),
+  findLeafNativeUserForTenant,
+  findVerifiedContactNativeUser: (id, identity) =>
+    findVerifiedLeafNativeUser({
+      tenantId: identity.tenantId,
+      riverUserId: id,
+      leafUserId: identity.leafUserId,
+    }),
   findOwnedComposerFiles: async (owner, ids) => {
     const files = await getFiles({ user: owner, file_id: { $in: ids } }, {}, 'file_id');
     return files.map((file) => file.file_id);
@@ -419,6 +428,28 @@ module.exports = createLeafRuntime({
   },
   updateNativeUser: async (id, identity) => {
     await updateUser(id, { email: identity.email, name: identity.name });
+  },
+  bindNativeUserTenant: async (id, identity, tenantId) => {
+    const bound = await runAsSystem(() =>
+      updateUser(
+        id,
+        { tenantId },
+        {
+          provider: 'leaf',
+          idOnTheSource: identity.leafUserId,
+          $or: [{ tenantId }, { tenantId: { $exists: false } }],
+        },
+        { preserveExpiresAt: true },
+      ),
+    );
+    if (
+      !bound ||
+      bound.provider !== 'leaf' ||
+      bound.idOnTheSource !== identity.leafUserId ||
+      bound.tenantId !== tenantId
+    ) {
+      throw new Error('NATIVE_TENANT_BINDING_NOT_APPLIED');
+    }
   },
   invalidateNativeUser: (id) =>
     invalidateCachedAuthUserDoc(getLogStores(CacheKeys.AUTH_USER_DOC), { userId: id }),

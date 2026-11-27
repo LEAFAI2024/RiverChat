@@ -186,6 +186,15 @@ export function createUserMethods(
     limit: number;
     search: string;
   }) => Promise<TenantLeafDirectoryPage>;
+  findLeafNativeUserForTenant: (input: {
+    tenantId: string;
+    riverUserId: string;
+  }) => Promise<IUser | null>;
+  findVerifiedLeafNativeUser: (input: {
+    tenantId: string;
+    riverUserId: string;
+    leafUserId: string;
+  }) => Promise<IUser | null>;
   findOwnerContactUsers: (
     ownerIds: string[],
   ) => Promise<Array<Pick<IUser, '_id' | 'name' | 'username'>>>;
@@ -601,6 +610,48 @@ export function createUserMethods(
       hasMore,
       nextRiverUserId: hasMore ? pageRows[pageRows.length - 1]._id.toString() : null,
     };
+  }
+
+  /** Resolves one tenant-bound LEAF account, including a legacy record without tenantId. */
+  async function findLeafNativeUserForTenant(input: {
+    tenantId: string;
+    riverUserId: string;
+  }): Promise<IUser | null> {
+    const { tenantId, riverUserId } = input;
+    if (
+      typeof tenantId !== 'string' ||
+      !tenantId.trim() ||
+      tenantId.trim() !== tenantId ||
+      tenantId === SYSTEM_TENANT_ID ||
+      typeof riverUserId !== 'string' ||
+      !/^[a-f\d]{24}$/i.test(riverUserId)
+    ) {
+      throw new Error('LEAF_SCOPED_NATIVE_USER_QUERY_INVALID');
+    }
+
+    const User = mongoose.models.User as mongoose.Model<IUser>;
+    return await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, async () =>
+      User.findOne({
+        _id: new mongoose.Types.ObjectId(riverUserId),
+        provider: 'leaf',
+        $or: [{ tenantId }, { tenantId: { $exists: false } }],
+      })
+        .select('_id provider idOnTheSource tenantId role name email avatar')
+        .lean<IUser | null>(),
+    );
+  }
+
+  async function findVerifiedLeafNativeUser(input: {
+    tenantId: string;
+    riverUserId: string;
+    leafUserId: string;
+  }): Promise<IUser | null> {
+    const { tenantId, riverUserId, leafUserId } = input;
+    if (typeof leafUserId !== 'string' || !leafUserId.trim() || leafUserId.trim() !== leafUserId) {
+      throw new Error('LEAF_VERIFIED_NATIVE_USER_QUERY_INVALID');
+    }
+    const user = await findLeafNativeUserForTenant({ tenantId, riverUserId });
+    return user?.idOnTheSource === leafUserId ? user : null;
   }
 
   async function findOwnerContactUsers(
@@ -1633,6 +1684,8 @@ export function createUserMethods(
     findUsers,
     listVerifiedLeafTenantUsers,
     listTenantLeafDirectoryAccounts,
+    findLeafNativeUserForTenant,
+    findVerifiedLeafNativeUser,
     findOwnerContactUsers,
     countUsers,
     createUser,

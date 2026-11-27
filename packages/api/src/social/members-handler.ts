@@ -25,6 +25,7 @@ export function createSocialRoomMembersHandler(deps: {
   getUserProfile: (
     req: SocialRequest,
     userId: string,
+    scope?: Pick<ScopedRoomInviteScope, 'tenantId'>,
   ) => ReturnType<Parameters<typeof inviteSocialRoomMembers>[0]['getUserProfile']>;
   getOpenIMConfig: () => OpenIMClientConfig | undefined;
   authorizeRoom?: (
@@ -76,7 +77,7 @@ export function createSocialRoomMembersHandler(deps: {
         roomId: req.params.roomId,
         actorUserId: req.user.id,
         invitedUserIds: parsedBody.data.userIds,
-        getUserProfile: (userId) => deps.getUserProfile(req, userId),
+        getUserProfile: (userId, scope) => deps.getUserProfile(req, userId, scope),
         verifyInvitees: (userIds, scope) =>
           deps.authorizeInvitees?.(req, req.params.roomId, userIds, scope) ??
           Promise.resolve(false),

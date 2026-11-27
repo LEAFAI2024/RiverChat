@@ -325,11 +325,12 @@ router.post(
     db,
     getOpenIMConfig,
     logError,
-    async getUserProfile(req, userId) {
-      const user = await db.findUser(
-        { _id: userId, provider: 'leaf', tenantId: getTenantId(req.user) },
-        'name avatar',
-      );
+    async getUserProfile(req, userId, scope) {
+      const tenantId = scope?.tenantId ?? getTenantId(req.user);
+      const user =
+        scope && leaf?.findLeafNativeUserForTenant
+          ? await leaf.findLeafNativeUserForTenant({ tenantId, riverUserId: userId })
+          : await db.findUser({ _id: userId, provider: 'leaf', tenantId }, 'name avatar');
       return user ? { name: user.name, avatar: user.avatar } : null;
     },
     async authorizeRoom(req, roomId, _action, expectedScope) {

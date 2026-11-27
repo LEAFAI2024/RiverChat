@@ -58,7 +58,10 @@ export interface ProjectInviteeHttpOptions {
     limit: number,
     search: string,
   ) => Promise<TenantLeafDirectoryPage>;
-  findNativeUser: (riverUserId: string) => Promise<NativeLeafUser | null>;
+  findNativeUser: (
+    riverUserId: string,
+    identity: { tenantId: string; leafUserId: string },
+  ) => Promise<NativeLeafUser | null>;
   verifyCandidateAccess: (input: {
     tenantId: string;
     riverUserId: string;
@@ -324,7 +327,10 @@ export function createProjectInviteeRouter(options: ProjectInviteeHttpOptions): 
               name: candidate.account.displayName,
               email: candidate.account.email,
             }
-          : await options.findNativeUser(candidate.riverUserId);
+          : await options.findNativeUser(candidate.riverUserId, {
+              tenantId: owner.tenantId,
+              leafUserId: candidate.leafUserId,
+            });
         if (!user) {
           coverage = 'partial';
           return undefined;
@@ -367,7 +373,10 @@ export function createProjectInviteeRouter(options: ProjectInviteeHttpOptions): 
           throw error;
         }
         if (!allowed) return undefined;
-        const refreshedUser = await options.findNativeUser(candidate.riverUserId);
+        const refreshedUser = await options.findNativeUser(candidate.riverUserId, {
+          tenantId: owner.tenantId,
+          leafUserId: candidate.leafUserId,
+        });
         if (!isCurrentNativeIdentity(refreshedUser, candidate, owner.tenantId)) {
           coverage = 'partial';
           return undefined;

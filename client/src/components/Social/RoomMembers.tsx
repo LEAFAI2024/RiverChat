@@ -69,9 +69,12 @@ export default function RoomMembers({ roomId, groupId, userId, directory }: Prop
     const entries = membersQuery.data?.pages.flatMap((page) => page.items) ?? [];
     return [...new Map(entries.map((entry) => [entry.userId, entry])).values()];
   }, [membersQuery.data]);
-  const hasPartialCoverage =
-    membersQuery.data?.pages.some((page) => page.coverage === 'partial') ?? false;
-  const loadMoreButton = membersQuery.hasNextPage ? (
+  const hasCompleteCoverage =
+    (membersQuery.data?.pages.length ?? 0) > 0 &&
+    membersQuery.data?.pages.every((page) => page.coverage === 'complete');
+  const rosterUnavailable =
+    membersQuery.isError || (membersQuery.data !== undefined && !hasCompleteCoverage);
+  const loadMoreButton = membersQuery.hasNextPage && !rosterUnavailable ? (
     <Button
       variant="outline"
       className="self-start"
@@ -80,9 +83,7 @@ export default function RoomMembers({ roomId, groupId, userId, directory }: Prop
     >
       {membersQuery.isFetchingNextPage
         ? localize('com_social_room_members_loading_more')
-        : membersQuery.isError
-          ? localize('com_ui_retry')
-          : localize('com_social_room_members_load_more')}
+        : localize('com_social_room_members_load_more')}
     </Button>
   ) : null;
 
@@ -181,12 +182,6 @@ export default function RoomMembers({ roomId, groupId, userId, directory }: Prop
         />
       </div>
 
-      {hasPartialCoverage ? (
-        <p className="text-text-secondary text-sm" role="status">
-          {localize('com_social_room_members_partial_coverage')}
-        </p>
-      ) : null}
-
       {membersQuery.isLoading ? (
         <p className="text-text-secondary text-sm" role="status">
           {localize('com_social_room_members_loading')}
@@ -200,41 +195,28 @@ export default function RoomMembers({ roomId, groupId, userId, directory }: Prop
             {localize('com_ui_retry')}
           </Button>
         </div>
+      ) : rosterUnavailable ? (
+        <div className="flex flex-col items-start gap-2" role="alert">
+          <p className="text-text-secondary text-sm">
+            {localize('com_social_room_members_load_error')}
+          </p>
+          <Button variant="outline" onClick={() => void membersQuery.refetch()}>
+            {localize('com_ui_retry')}
+          </Button>
+        </div>
       ) : candidates.length === 0 ? (
         <>
-          {membersQuery.isError ? (
-            <div className="flex flex-col items-start gap-2" role="alert">
-              <p className="text-text-secondary text-sm">
-                {localize('com_social_room_members_load_error')}
-              </p>
-              <Button variant="outline" onClick={() => void membersQuery.refetch()}>
-                {localize('com_ui_retry')}
-              </Button>
-            </div>
-          ) : (
-            <p className="text-text-secondary text-sm" role="status">
-              {localize(
-                membersQuery.hasNextPage
-                  ? 'com_social_room_members_page_empty'
-                  : 'com_social_room_members_empty',
-              )}
-            </p>
-          )}
-          {!membersQuery.isError ? loadMoreButton : null}
+          <p className="text-text-secondary text-sm" role="status">
+            {localize(
+              membersQuery.hasNextPage
+                ? 'com_social_room_members_page_empty'
+                : 'com_social_room_members_empty',
+            )}
+          </p>
+          {loadMoreButton}
         </>
       ) : (
         <>
-          {membersQuery.isError ? (
-            <div className="flex flex-col items-start gap-2" role="alert">
-              <p className="text-text-secondary text-sm">
-                {localize('com_social_room_members_load_error')}
-              </p>
-              <Button variant="outline" onClick={() => void membersQuery.refetch()}>
-                {localize('com_ui_retry')}
-              </Button>
-            </div>
-          ) : null}
-
           <ul className="border-border-light divide-border-light divide-y rounded-md border">
             {candidates.map((candidate) => {
               const checked = selected.has(candidate.userId);
@@ -310,7 +292,7 @@ export default function RoomMembers({ roomId, groupId, userId, directory }: Prop
 
       <Button
         className="self-start"
-        disabled={selected.size === 0 || invite.isLoading}
+        disabled={selected.size === 0 || invite.isLoading || rosterUnavailable}
         onClick={inviteSelected}
       >
         {invite.isLoading

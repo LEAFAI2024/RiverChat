@@ -396,6 +396,14 @@ export interface LeafRuntimeOptions
   ) => Promise<string | undefined>;
   canUseOpenAIModel?: (request: Request, model: string) => Promise<boolean>;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
+  findLeafNativeUserForTenant?: (input: {
+    tenantId: string;
+    riverUserId: string;
+  }) => Promise<NativeLeafUser | null>;
+  findVerifiedContactNativeUser?: (
+    id: string,
+    identity: { tenantId: string; leafUserId: string },
+  ) => Promise<NativeLeafUser | null>;
   listTenantLeafDirectoryAccounts?: (input: {
     tenantId: string;
     afterRiverUserId: string | null;
@@ -407,6 +415,11 @@ export interface LeafRuntimeOptions
   tenantStorage: LeafTenantContextStorage;
   createNativeUser: (id: string, identity: VerifiedIdentity, tenantId: string) => Promise<void>;
   updateNativeUser: (id: string, identity: VerifiedIdentity) => Promise<void>;
+  bindNativeUserTenant?: (
+    id: string,
+    identity: VerifiedIdentity,
+    tenantId: string,
+  ) => Promise<void>;
   invalidateNativeUser: (id: string) => Promise<void>;
   findOwnedComposerFiles?: ComposerFileLookup;
   detectWhatsAppUploadType?: WhatsAppUploadTypeDetector;
@@ -453,6 +466,7 @@ type SocialPinnedChatSelection = {
 
 export function createLeafRuntime(options: LeafRuntimeOptions): {
   getFilexConfigForRequest: FilexDependencies['getConfig'];
+  findLeafNativeUserForTenant?: LeafRuntimeOptions['findLeafNativeUserForTenant'];
   resolveSocialGroupScope: ReturnType<typeof createSocialGroupScopeResolver<Request>>;
   verifySocialSourceConversation: ReturnType<typeof createSocialSourceConversationCheck<Request>>;
   verifySocialRoomInvitees: (
@@ -1490,7 +1504,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       return false;
     const owner = await resolveSocialGroupScope(request, groupId);
     if (!owner) return false;
-    const initialUsers = await Promise.all(riverUserIds.map((id) => options.findNativeUser(id)));
+    const findInviteeUser = (id: string) =>
+      options.findLeafNativeUserForTenant
+        ? options.findLeafNativeUserForTenant({ tenantId: owner.scope.tenantId, riverUserId: id })
+        : options.findNativeUser(id);
+    const initialUsers = await Promise.all(riverUserIds.map(findInviteeUser));
     const candidates = initialUsers.map((user, index) => ({
       user,
       riverUserId: riverUserIds[index],
@@ -1537,7 +1555,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     if (access.some((allowed) => !allowed)) return false;
     const [latestOwner, latestUsers] = await Promise.all([
       resolveSocialGroupScope(request, groupId),
-      Promise.all(riverUserIds.map((id) => options.findNativeUser(id))),
+      Promise.all(riverUserIds.map(findInviteeUser)),
     ]);
     if (
       !latestOwner ||
@@ -4095,6 +4113,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       const resolvedPrincipal = principal ?? (await resolveFilexPrincipal(request));
       return getEffectiveFilexConfig(resolvedPrincipal.tenantId);
     },
+    findLeafNativeUserForTenant: options.findLeafNativeUserForTenant,
     resolveSocialGroupScope,
     verifySocialSourceConversation,
     verifySocialRoomInvitees,

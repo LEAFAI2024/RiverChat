@@ -99,7 +99,10 @@ export async function inviteSocialRoomMembers(input: {
   roomId: string;
   actorUserId: string;
   invitedUserIds: string[];
-  getUserProfile: (userId: string) => Promise<SocialUserProfile | null>;
+  getUserProfile: (
+    userId: string,
+    scope?: Pick<ScopedRoomInviteScope, 'tenantId'>,
+  ) => Promise<SocialUserProfile | null>;
   /** Live tenant/project check. Required for LEAF project rooms. */
   verifyInvitees?: (userIds: string[], scope: ScopedRoomInviteScope) => Promise<boolean>;
   /** Rechecks the current member's project/session access before remote changes. */
@@ -163,7 +166,11 @@ export async function inviteSocialRoomMembers(input: {
     throw new SocialMemberError('SOCIAL_MEMBER_NOT_FOUND');
   }
 
-  const profiles = await Promise.all(invitedUserIds.map((userId) => input.getUserProfile(userId)));
+  const profiles = await Promise.all(
+    invitedUserIds.map((userId) =>
+      input.getUserProfile(userId, scoped ? { tenantId: scope.tenantId } : undefined),
+    ),
+  );
   const verifiedProfiles = profiles.map((profile) => {
     if (!profile) {
       throw new SocialMemberError('SOCIAL_MEMBER_NOT_FOUND');

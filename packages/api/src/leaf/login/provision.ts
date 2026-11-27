@@ -9,6 +9,7 @@ export interface NativeLeafUser {
   tenantId?: string;
   name?: string;
   email?: string;
+  avatar?: string;
   createdAt?: Date | string;
 }
 
@@ -17,6 +18,11 @@ interface NativeUserProvisioningOptions {
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
   createNativeUser: (id: string, identity: VerifiedIdentity, tenantId: string) => Promise<void>;
   updateNativeUser: (id: string, identity: VerifiedIdentity) => Promise<void>;
+  bindNativeUserTenant?: (
+    id: string,
+    identity: VerifiedIdentity,
+    tenantId: string,
+  ) => Promise<void>;
   invalidateNativeUser: (id: string) => Promise<void>;
   reportFailure: (code: string) => void;
 }
@@ -80,6 +86,21 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
     }
   };
 
+  const refreshExistingUser = async (
+    id: string,
+    user: NativeLeafUser,
+    identity: VerifiedIdentity,
+  ): Promise<void> => {
+    verifyIdentity(id, user, identity);
+    if (user.tenantId === undefined && options.bindNativeUserTenant) {
+      await options.bindNativeUserTenant(id, identity, options.tenantId);
+      await options.invalidateNativeUser(id);
+      refreshWithoutBlockingLogin(id, identity);
+      return;
+    }
+    refreshWithoutBlockingLogin(id, identity);
+  };
+
   return async (id: string, identity: VerifiedIdentity): Promise<void> => {
     const previousProvisioning = provisioningTails.get(id) ?? Promise.resolve();
     let releaseProvisioning!: () => void;
@@ -94,8 +115,7 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
 
       const existing = await options.findNativeUser(id);
       if (existing) {
-        verifyIdentity(id, existing, identity);
-        refreshWithoutBlockingLogin(id, identity);
+        await refreshExistingUser(id, existing, identity);
         return;
       }
 
@@ -104,8 +124,7 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
       } catch (error) {
         const concurrent = await options.findNativeUser(id);
         if (!concurrent) throw error;
-        verifyIdentity(id, concurrent, identity);
-        refreshWithoutBlockingLogin(id, identity);
+        await refreshExistingUser(id, concurrent, identity);
         return;
       }
       await options.invalidateNativeUser(id);

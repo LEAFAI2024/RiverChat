@@ -172,7 +172,49 @@ describe('Project invitee directory HTTP', () => {
       groupId: '764',
       requireIdentity: true,
     });
-    expect(findNativeUser).toHaveBeenCalledWith(id(1));
+    expect(findNativeUser).toHaveBeenCalledWith(id(1), {
+      tenantId: owner.tenantId,
+      leafUserId: 'leaf-1',
+    });
+  });
+
+  test('resolves a tenantless legacy account only through its exact Foundation identity', async () => {
+    const candidateId = id(7);
+    const legacy = {
+      _id: { toString: () => candidateId },
+      provider: 'leaf',
+      idOnTheSource: 'leaf-legacy',
+      name: 'Legacy colleague',
+      email: 'legacy@example.test',
+    } satisfies NativeLeafUser;
+    const { app, findNativeUser, verifyCandidateAccess } = setup({
+      identities: [identity(candidateId, 'leaf-legacy', 'Foundation name')],
+      findNativeUser: async (riverUserId) => (riverUserId === candidateId ? legacy : null),
+    });
+
+    const response = await request(app).get('/contacts/groups/764/invitees').expect(200);
+
+    expect(response.body).toMatchObject({
+      coverage: 'complete',
+      items: [{ userId: candidateId, displayName: 'Legacy colleague', email: 'legacy@example.test' }],
+      hasMore: false,
+      nextCursor: null,
+    });
+    expect(verifyCandidateAccess).toHaveBeenCalledWith({
+      tenantId: owner.tenantId,
+      riverUserId: candidateId,
+      leafUserId: 'leaf-legacy',
+      groupId: '764',
+      requireIdentity: true,
+    });
+    expect(findNativeUser).toHaveBeenNthCalledWith(1, candidateId, {
+      tenantId: owner.tenantId,
+      leafUserId: 'leaf-legacy',
+    });
+    expect(findNativeUser).toHaveBeenNthCalledWith(2, candidateId, {
+      tenantId: owner.tenantId,
+      leafUserId: 'leaf-legacy',
+    });
   });
 
   test('searches server-side over both display name and registered account email', async () => {
@@ -351,6 +393,9 @@ describe('Project invitee directory HTTP', () => {
     const response = await request(app).get('/contacts/groups/764/invitees').expect(200);
 
     expect(response.body).toMatchObject({ coverage: 'partial', items: [], hasMore: false });
-    expect(findNativeUser).toHaveBeenCalledWith(id(1));
+    expect(findNativeUser).toHaveBeenCalledWith(id(1), {
+      tenantId: owner.tenantId,
+      leafUserId: 'leaf-1',
+    });
   });
 });

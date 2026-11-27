@@ -276,6 +276,27 @@ describe('LEAF native user provisioning', () => {
     expect(updateNativeUser).toHaveBeenCalledWith('native-user', identity);
   });
 
+  it('binds a verified tenantless legacy account before refreshing its profile', async () => {
+    const legacy = nativeUser();
+    delete legacy.tenantId;
+    const bindNativeUserTenant = jest.fn(async () => {});
+    const invalidateNativeUser = jest.fn(async () => {});
+    const provision = createLeafNativeUserProvisioner({
+      tenantId,
+      findNativeUser: async () => legacy,
+      createNativeUser: async () => {},
+      updateNativeUser: async () => {},
+      bindNativeUserTenant,
+      invalidateNativeUser,
+      reportFailure: jest.fn(),
+    });
+
+    await expect(provision('native-user', identity)).resolves.toBeUndefined();
+
+    expect(bindNativeUserTenant).toHaveBeenCalledWith('native-user', identity, tenantId);
+    expect(invalidateNativeUser).toHaveBeenCalled();
+  });
+
   it.each([null, '', undefined])(
     'rejects an explicitly present invalid namespace (%s)',
     async (value) => {

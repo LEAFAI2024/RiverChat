@@ -21,7 +21,10 @@ type CommunityContactsNative = Pick<
 > & {
   env: NodeJS.ProcessEnv;
   isLeafUser: (request: Request) => boolean;
-  findNativeUser?: (riverUserId: string) => Promise<NativeLeafUser | null>;
+  findVerifiedContactNativeUser?: (
+    riverUserId: string,
+    identity: { tenantId: string; leafUserId: string },
+  ) => Promise<NativeLeafUser | null>;
   listTenantLeafDirectoryAccounts?: (input: {
     tenantId: string;
     afterRiverUserId: string | null;
@@ -135,9 +138,10 @@ export function createCommunityContactsRuntime(options: {
           search,
         });
       },
-      async findNativeUser(riverUserId) {
-        if (!native.findNativeUser) throw new FoundationError('CONTACTS_DIRECTORY_UNAVAILABLE');
-        return native.findNativeUser(riverUserId);
+      async findNativeUser(riverUserId, identity) {
+        if (!native.findVerifiedContactNativeUser)
+          throw new FoundationError('CONTACTS_DIRECTORY_UNAVAILABLE');
+        return native.findVerifiedContactNativeUser(riverUserId, identity);
       },
       verifyCandidateAccess: (input) => foundation.verifyDirectoryProjectAccess(input),
       reportFailure: native.reportFailure,

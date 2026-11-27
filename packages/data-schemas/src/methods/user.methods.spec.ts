@@ -3073,6 +3073,54 @@ describe('listVerifiedLeafTenantUsers', () => {
 });
 
 describe('listTenantLeafDirectoryAccounts', () => {
+  it('resolves only the exact tenant LEAF identity, including an unclaimed legacy record', async () => {
+    const tenantId = 'tenant-directory-resolve';
+    const legacyId = new mongoose.Types.ObjectId('000000000000000000000011');
+    const foreignId = new mongoose.Types.ObjectId('000000000000000000000012');
+    await User.collection.insertMany([
+      {
+        _id: legacyId,
+        name: 'Legacy account',
+        email: 'legacy@example.test',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-legacy',
+      },
+      {
+        _id: foreignId,
+        name: 'Foreign account',
+        email: 'foreign@example.test',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-foreign',
+        tenantId: 'tenant-other',
+      },
+    ]);
+
+    const legacy = await methods.findVerifiedLeafNativeUser({
+      tenantId,
+      riverUserId: legacyId.toString(),
+      leafUserId: 'leaf-legacy',
+    });
+    const mismatchedIdentity = await methods.findVerifiedLeafNativeUser({
+      tenantId,
+      riverUserId: legacyId.toString(),
+      leafUserId: 'another-leaf-id',
+    });
+    const foreignTenant = await methods.findVerifiedLeafNativeUser({
+      tenantId,
+      riverUserId: foreignId.toString(),
+      leafUserId: 'leaf-foreign',
+    });
+
+    expect(legacy).toMatchObject({
+      _id: legacyId,
+      provider: 'leaf',
+      idOnTheSource: 'leaf-legacy',
+    });
+    expect(legacy).not.toHaveProperty('tenantId');
+    expect(mismatchedIdentity).toBeNull();
+    expect(foreignTenant).toBeNull();
+  });
+
   it('keyset-pages only explicit tenant LEAF accounts and marks cross-tenant source collisions', async () => {
     const tenantId = 'tenant-directory';
     const firstId = new mongoose.Types.ObjectId('000000000000000000000001');
