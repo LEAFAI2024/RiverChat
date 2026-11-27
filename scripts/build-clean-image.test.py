@@ -22,9 +22,17 @@ SHA = 'a' * 40
 IMAGE = 'sha256:' + 'b' * 64
 DIGEST = 'sha256:' + 'c' * 64
 TAG = 'riverchat-release-' + 'd' * 32 + ':candidate'
-CAMERA_SOURCE = (b"import CameraCaptureDialog from '~/components/Chat/Input/Composer/CameraCaptureDialog';\n"
-                 b'export function FilePicker(\nreturn <CameraCaptureDialog />;\n}\n'
-                 b'export function MemberSelector(\n')
+CAMERA_SOURCE = (
+    b"import CameraCaptureDialog from '~/components/Chat/Input/Composer/CameraCaptureDialog';\n"
+    b'export function FilePicker(\n'
+    b'const [cameraOpen, setCameraOpen] = useState(false);\n'
+    b"{ id: 'whatsapp-take-photo', label: localize('com_files_take_photo'), "
+    b'<Camera className="size-4" aria-hidden="true" />, '
+    b'onClick: () => setCameraOpen(true), }\n'
+    b'<CameraCaptureDialog open={cameraOpen} onOpenChange={setCameraOpen} '
+    b'onCapture={(file) => select(file)} />\n'
+    b'}\nexport function MemberSelector(\n'
+)
 
 
 class ArchiveStreamTests(unittest.TestCase):
@@ -54,9 +62,20 @@ class CameraPreflightTests(unittest.TestCase):
         self.assertEqual(module.camera_picker_source(CAMERA_SOURCE),
                          module.camera_picker_source(b'// other controls changed\n' + CAMERA_SOURCE))
 
+    def test_filex_menu_entry_can_be_added_without_changing_camera(self):
+        with_filex = CAMERA_SOURCE.replace(
+            b"{ id: 'whatsapp-take-photo'",
+            b"{ id: 'whatsapp-filex-file', onClick: () => setFilexOpen(true), }\n"
+            b"{ id: 'whatsapp-take-photo'",
+        )
+        self.assertEqual(module.camera_picker_source(CAMERA_SOURCE),
+                         module.camera_picker_source(with_filex))
+
     def test_camera_change_or_missing_dialog_is_detected(self):
-        self.assertNotEqual(module.camera_picker_source(CAMERA_SOURCE),
-                            module.camera_picker_source(CAMERA_SOURCE.replace(b'return <Camera', b'return <OtherCamera')))
+        with self.assertRaisesRegex(ValueError, 'camera picker behavior missing'):
+            module.camera_picker_source(CAMERA_SOURCE.replace(b'<CameraCaptureDialog', b'<OtherCameraDialog'))
+        with self.assertRaisesRegex(ValueError, 'camera picker behavior missing'):
+            module.camera_picker_source(CAMERA_SOURCE.replace(b'setCameraOpen(true)', b'setCameraOpen(false)'))
         with self.assertRaises(ValueError):
             module.camera_picker_source(CAMERA_SOURCE.replace(b'import CameraCaptureDialog', b'import OtherDialog'))
 

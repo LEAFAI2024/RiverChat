@@ -45,9 +45,30 @@ def camera_picker_source(source):
     if source.count(start) != 1 or source.count(end) != 1:
         raise ValueError('camera picker boundaries missing or ambiguous')
     first, last = source.index(start), source.index(end)
-    if first >= last or b"import CameraCaptureDialog from '~/components/Chat/Input/Composer/CameraCaptureDialog';" not in source:
+    camera_import = b"import CameraCaptureDialog from '~/components/Chat/Input/Composer/CameraCaptureDialog';"
+    if first >= last or source.count(camera_import) != 1:
         raise ValueError('camera picker or capture dialog import missing')
-    return source[first:last]
+    picker = source[first:last]
+    required_camera_parts = (
+        re.compile(rb'const \[cameraOpen, setCameraOpen\] = useState\(false\);'),
+        re.compile(
+            rb"\{\s*id: 'whatsapp-take-photo',\s*label: localize\('com_files_take_photo'\),\s*"
+            rb'<Camera className="size-4" aria-hidden="true" />,\s*'
+            rb'onClick: \(\) => setCameraOpen\(true\),\s*\}'
+        ),
+        re.compile(
+            rb'<CameraCaptureDialog\s+open=\{cameraOpen\}\s+'
+            rb'onOpenChange=\{setCameraOpen\}\s+'
+            rb'onCapture=\{\(file\) => select\(file\)\}\s*/>'
+        ),
+    )
+    parts = []
+    for pattern in required_camera_parts:
+        matches = list(pattern.finditer(picker))
+        if len(matches) != 1:
+            raise ValueError('camera picker behavior missing or ambiguous')
+        parts.append(matches[0].group(0))
+    return camera_import + b'\n' + b'\n'.join(parts)
 
 
 class ExportLimitExceeded(OSError):
