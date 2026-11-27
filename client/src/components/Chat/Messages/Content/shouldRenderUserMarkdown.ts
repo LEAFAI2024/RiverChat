@@ -6,5 +6,5 @@
 export function shouldRenderUserMarkdown(text: string, preference: boolean): boolean {
   if (preference) return true;
 
-  return /\[[^\]\n]+\]\(<\/files\/open\?[^>]*projectId=[^>]+>\)/.test(text);
+  return /\]\(<\/files\/open\?[^>\n]*projectId=[^>\n]+>\)/.test(text);
 }
