@@ -16,6 +16,7 @@ import { useLocalize } from '~/hooks';
 import Container from './Container';
 import Markdown from './Markdown';
 import { cn } from '~/utils';
+import { shouldRenderUserMarkdown } from './shouldRenderUserMarkdown';
 
 const ERROR_CONNECTION_TEXT = 'Error connecting to server, try refreshing the page.';
 const DELAYED_ERROR_TIMEOUT = 5500;
@@ -87,6 +88,7 @@ export const DisplayMessage = ({ text, isCreatedByUser, message, showCursor }: T
   const { useMessage, useUserTextPreferences } = useMessagePartsHost();
   const { isSubmitting = false, isLatestMessage = false } = useMessage();
   const { enableUserMsgMarkdown, collapseLongUserMessages } = useUserTextPreferences();
+  const renderUserMarkdown = shouldRenderUserMarkdown(text, enableUserMsgMarkdown);
   const smoothStreaming = useSmoothStreaming();
 
   // The word fade itself indicates streaming, so the trailing block cursor
@@ -100,11 +102,11 @@ export const DisplayMessage = ({ text, isCreatedByUser, message, showCursor }: T
     if (!isCreatedByUser) {
       return <Markdown content={text} isLatestMessage={isLatestMessage} />;
     }
-    if (enableUserMsgMarkdown) {
+    if (renderUserMarkdown) {
       return <MarkdownLite content={text} />;
     }
     return <>{text}</>;
-  }, [isCreatedByUser, enableUserMsgMarkdown, text, isLatestMessage]);
+  }, [isCreatedByUser, renderUserMarkdown, text, isLatestMessage]);
 
   return (
     <Container message={message}>
@@ -114,7 +116,7 @@ export const DisplayMessage = ({ text, isCreatedByUser, message, showCursor }: T
             'markdown prose message-content light w-full break-words',
             isSubmitting && 'submitting',
             showCursorState && text.length > 0 && 'result-streaming',
-            isCreatedByUser && !enableUserMsgMarkdown && 'whitespace-pre-wrap',
+            isCreatedByUser && !renderUserMarkdown && 'whitespace-pre-wrap',
             'text-text-primary',
           )}
         >
