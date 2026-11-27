@@ -21,6 +21,7 @@ jest.mock('librechat-data-provider', () => {
     ...actual,
     dataService: {
       ...actual.dataService,
+      getSocialIMSession: jest.fn(),
       createSocialRoom: jest.fn(),
       inviteSocialRoomMembers: jest.fn(),
       searchSocialRoomInvitees: jest.fn(),
@@ -45,6 +46,28 @@ jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: mockUser }),
   useLocalize: () => (key: string) => key,
 }));
+
+jest.mock(
+  '@librechat/client',
+  () => {
+    const React = jest.requireActual('react');
+    const Wrapper = ({ children }) => React.createElement('div', null, children);
+    return {
+      Button: ({ children, variant: _variant, size: _size, ...props }) =>
+        React.createElement('button', props, children),
+      Input: (props) => React.createElement('input', props),
+      Label: ({ children, ...props }) => React.createElement('label', props, children),
+      OGDialog: ({ open, children }) => (open ? React.createElement(Wrapper, null, children) : null),
+      OGDialogContent: Wrapper,
+      OGDialogDescription: ({ children }) => React.createElement('p', null, children),
+      OGDialogFooter: Wrapper,
+      OGDialogHeader: Wrapper,
+      OGDialogTitle: ({ children }) => React.createElement('h2', null, children),
+      Spinner: () => React.createElement('span'),
+    };
+  },
+  { virtual: true },
+);
 
 function LocationProbe() {
   const location = useLocation();
@@ -72,6 +95,15 @@ function enterTitle(title = 'Hillcrest maintenance') {
 }
 
 beforeEach(() => {
+  jest.mocked(dataService.getSocialIMSession).mockReset().mockResolvedValue({
+    principalId: 'owner-1',
+    hubAddress: 'person:owner-1',
+    userID: 'owner-1',
+    token: 'synthetic-openim-token',
+    expiresInSeconds: 600,
+    apiAddr: 'https://openim.invalid/api',
+    wsAddr: 'wss://openim.invalid/message',
+  });
   jest.mocked(dataService.createSocialRoom).mockReset();
   jest.mocked(dataService.inviteSocialRoomMembers).mockReset();
   jest.mocked(dataService.searchSocialRoomInvitees).mockReset();
@@ -114,6 +146,7 @@ const createdRoom = {
 };
 
 it('creates a titled room for the active Project without a Project or member picker', async () => {
+  const session = jest.mocked(dataService.getSocialIMSession);
   const create = jest.mocked(dataService.createSocialRoom).mockResolvedValue(createdRoom);
   renderDialog();
 
@@ -132,7 +165,41 @@ it('creates a titled room for the active Project without a Project or member pic
     scopeKind: 'leaf_group',
     groupId: 'project-1',
   });
+  expect(session).toHaveBeenCalledTimes(1);
+  expect(session.mock.invocationCallOrder[0]).toBeLessThan(create.mock.invocationCallOrder[0]);
   expect(dataService.inviteSocialRoomMembers).not.toHaveBeenCalled();
+});
+
+it('does not create a room when the social identity session cannot be initialized', async () => {
+  jest
+    .mocked(dataService.getSocialIMSession)
+    .mockRejectedValueOnce(new Error('SOCIAL_SESSION_UNAVAILABLE'));
+  renderDialog();
+
+  enterTitle();
+  fireEvent.click(screen.getByRole('button', { name: 'com_social_rooms_create_button' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_social_rooms_identity_error');
+  expect(dataService.createSocialRoom).not.toHaveBeenCalled();
+});
+
+it('does not create a room if the social session resolves to another principal', async () => {
+  jest.mocked(dataService.getSocialIMSession).mockResolvedValueOnce({
+    principalId: 'different-user',
+    hubAddress: 'person:different-user',
+    userID: 'different-user',
+    token: 'synthetic-openim-token',
+    expiresInSeconds: 600,
+    apiAddr: 'https://openim.invalid/api',
+    wsAddr: 'wss://openim.invalid/message',
+  });
+  renderDialog();
+
+  enterTitle();
+  fireEvent.click(screen.getByRole('button', { name: 'com_social_rooms_create_button' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_social_rooms_identity_error');
+  expect(dataService.createSocialRoom).not.toHaveBeenCalled();
 });
 
 it('requires a chat title', () => {

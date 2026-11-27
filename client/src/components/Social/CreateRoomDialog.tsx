@@ -63,15 +63,22 @@ export default function CreateRoomDialog({ open, onOpenChange }: Props) {
   const createRoom = useMutation<
     CreateSocialRoomResponse,
     Error,
-    { title: string; groupId: string; idempotencyKey: string }
+    { title: string; groupId: string; idempotencyKey: string; userId: string }
   >(
-    (input) =>
-      dataService.createSocialRoom({
+    async (input) => {
+      const session = await dataService.getSocialIMSession().catch(() => {
+        throw new Error('SOCIAL_SESSION_UNAVAILABLE');
+      });
+      if (session.principalId !== input.userId) {
+        throw new Error('SOCIAL_IDENTITY_UNAVAILABLE');
+      }
+      return dataService.createSocialRoom({
         idempotencyKey: input.idempotencyKey,
         title: input.title,
         scopeKind: 'leaf_group',
         groupId: input.groupId,
-      }),
+      });
+    },
     { mutationKey: [MutationKeys.socialRoomCreate] },
   );
 
@@ -113,6 +120,7 @@ export default function CreateRoomDialog({ open, onOpenChange }: Props) {
         title: title.trim(),
         groupId: requestGroupId,
         idempotencyKey: key,
+        userId: user?.id ?? '',
       });
       const currentRooms = queryClient.getQueryData<SocialRoomsResponse>(roomsKey);
       const roomSummary: SocialRoomSummary = { ...createdRoom, groupId: requestGroupId };
@@ -189,7 +197,12 @@ export default function CreateRoomDialog({ open, onOpenChange }: Props) {
           )}
           {createRoom.isError ? (
             <p role="alert" className="text-text-secondary text-sm">
-              {localize('com_social_rooms_create_error')}
+              {localize(
+                createRoom.error?.message === 'SOCIAL_SESSION_UNAVAILABLE' ||
+                  createRoom.error?.message === 'SOCIAL_IDENTITY_UNAVAILABLE'
+                  ? 'com_social_rooms_identity_error'
+                  : 'com_social_rooms_create_error',
+              )}
             </p>
           ) : null}
           {idempotencyError ? (

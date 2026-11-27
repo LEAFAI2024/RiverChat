@@ -1653,6 +1653,7 @@
   "com_social_rooms_projects_error": "Your projects could not be loaded.",
   "com_social_rooms_no_projects": "Open a single project before creating a group chat.",
   "com_social_rooms_create_error": "The group chat could not be created. Please try again.",
+  "com_social_rooms_identity_error": "Your chat identity could not be prepared. The group chat was not created. Please retry.",
   "com_social_rooms_create_retry": "Retry group creation",
   "com_social_rooms_creating": "Creating group chat…",
   "com_social_rooms_create_unavailable": "This browser could not create a safe retry key. Please update the browser and try again.",
