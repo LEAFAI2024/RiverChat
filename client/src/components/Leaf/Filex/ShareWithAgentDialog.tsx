@@ -120,7 +120,7 @@ export default function ShareWithAgentDialog({
     <Dialog open onOpenChange={(open) => !open && !sending && close()}>
       <DialogContent
         showCloseButton={false}
-        className="w-[calc(100vw-2rem)] min-w-0 max-w-lg max-h-[85dvh] overflow-x-hidden overflow-y-auto"
+        className="max-h-[85dvh] w-[calc(100vw-2rem)] max-w-lg min-w-0 overflow-x-hidden overflow-y-auto"
       >
         <DialogHeader className="min-w-0">
           <DialogTitle>{localize('com_ui_filex_share_with_ai')}</DialogTitle>
@@ -129,7 +129,7 @@ export default function ShareWithAgentDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="min-w-0 space-y-3 px-6 pb-4">
-          <ul className="text-text-primary min-w-0 max-h-32 overflow-y-auto text-sm">
+          <ul className="text-text-primary max-h-32 min-w-0 overflow-y-auto text-sm">
             {files.map((file) => (
               <li
                 key={`${file.projectId}:${file.path}`}

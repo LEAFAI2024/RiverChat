@@ -41,7 +41,7 @@ const ErrorBox = ({
     role="alert"
     aria-live="assertive"
     className={cn(
-      'min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere]',
+      'max-w-full min-w-0 [overflow-wrap:anywhere] break-words whitespace-pre-wrap',
       className,
     )}
   >

@@ -12,7 +12,7 @@ import { useListAgentsQuery } from '~/data-provider/Agents/queries';
 import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import { useLeafContext } from '~/data-provider/Leaf/hooks';
 import ShareWithAgentDialog from './ShareWithAgentDialog';
-import { useAuthContext, useLocalize } from '~/hooks';
+import { useAuthContext } from '~/hooks';
 
 const mockOpenSpecialAgent = jest.fn();
 const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
