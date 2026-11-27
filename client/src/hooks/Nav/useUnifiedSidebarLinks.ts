@@ -39,8 +39,8 @@ import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } fro
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
 import { getBrowserIndicatorDotClass } from '~/components/Chat/browser/indicator';
 import { getActiveRouteLinkId } from '~/components/UnifiedSidebar/route';
-import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
+import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext } from '~/hooks';
@@ -150,7 +150,10 @@ function BrowserStatusIcon(props: LucideProps) {
 }
 
 export default function useUnifiedSidebarLinks(
-  returnToChat?: (onReturned?: () => void) => void | Promise<void>,
+  returnToChat?: (
+    onReturned?: (route?: string) => void,
+    options?: { requireExistingChat?: boolean },
+  ) => void | Promise<void>,
 ) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -168,10 +171,6 @@ export default function useUnifiedSidebarLinks(
       routeConversationId = undefined;
     }
   }
-  const browserConfigConversationId =
-    user?.provider === 'leaf' && routeConversationId !== 'new'
-      ? routeConversationId
-      : undefined;
   const routeSnapshot = useMemo(
     () => ({
       pathname: location.pathname,
@@ -194,16 +193,6 @@ export default function useUnifiedSidebarLinks(
         : current,
     );
   }, [browserStore, routeSnapshot, setBrowserViewerState]);
-  const browserViewerConfig = useQuery({
-    queryKey: [QueryKeys.browserViewer, user?.provider, browserConfigConversationId],
-    queryFn: ({ signal }) =>
-      dataService.getBrowserViewerConfig(browserConfigConversationId, signal),
-    enabled:
-      isAuthenticated &&
-      (user?.provider !== 'leaf' || !!browserConfigConversationId),
-    retry: false,
-    staleTime: 0,
-  });
   const hasTasksAccess = useFeatureAccess(PermissionTypes.LEAF_TASKS, true);
   const hasMatterAccess = useFeatureAccess(PermissionTypes.LEAF_MATTER, true);
   const hasWorkOrdersAccess = useFeatureAccess(PermissionTypes.LEAF_WORK_ORDERS, true);
@@ -227,6 +216,10 @@ export default function useUnifiedSidebarLinks(
   const canReadFilex = useHasAccess({
     permissionType: PermissionTypes.FILEX_FILES,
     permission: Permissions.READ,
+  });
+  const canUseBrowser = useHasAccess({
+    permissionType: PermissionTypes.BROWSER,
+    permission: Permissions.USE,
   });
   /** Selector instead of the full conversation atom: the links only depend on
    * the endpoint, so parameter edits and other conversation writes stay out. */
@@ -292,20 +285,30 @@ export default function useUnifiedSidebarLinks(
       Component: ConversationsSection,
     };
 
-    const browserLink: NavLink | undefined = browserViewerConfig.data?.viewerUrl
+    const browserLink: NavLink | undefined = canUseBrowser
       ? {
           title: 'com_ui_browser_viewer_title',
           label: '',
           icon: BrowserStatusIcon,
           id: 'browser-viewer',
           onClick: () => {
-            const match = location.pathname.match(/^\/c\/([^/]+)/);
-            if (match?.[1]) {
-              setBrowserViewerConversation(decodeURIComponent(match[1]));
+            if (routeConversationId && routeConversationId !== 'new') {
+              setBrowserViewerConversation(routeConversationId);
               return;
             }
-            setBrowserViewerConversation('new');
-            navigate('/c/new');
+            void returnToChat?.(
+              (route) => {
+                if (!route) return;
+                const match = route.match(/^\/c\/([^/?#]+)/);
+                if (!match?.[1]) return;
+                try {
+                  setBrowserViewerConversation(decodeURIComponent(match[1]));
+                } catch {
+                  // The return resolver only supplies validated routes.
+                }
+              },
+              { requireExistingChat: true },
+            );
           },
         }
       : undefined;
@@ -481,10 +484,11 @@ export default function useUnifiedSidebarLinks(
     hasCalendarAccess,
     hasEmailAccess,
     emailPreviewEnabled,
-    browserViewerConfig.data?.viewerUrl,
+    canUseBrowser,
     location.pathname,
     navigate,
     setBrowserViewerConversation,
+    returnToChat,
     hasFilexAccess,
     canReadEmail,
     canReadFilex,

@@ -1,7 +1,7 @@
 import { useCallback, useState, useEffect, useRef, memo } from 'react';
 import { useAtom } from 'jotai';
 import { useForm } from 'react-hook-form';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import { pxToRem, useRemScale, useMediaQuery } from '@librechat/client';
 import type { ReactNode } from 'react';
 import type { ChatFormValues } from '~/common';
@@ -62,7 +62,6 @@ function UnifiedSidebar({
 }) {
   const localize = useLocalize();
   const location = useLocation();
-  const navigate = useNavigate();
   const { user, isAuthenticated } = useAuthContext();
   const ownerId = isAuthenticated ? user?.id : undefined;
   const lastChatRoute = useRef<{ ownerId: string | undefined; route?: string }>({ ownerId });
@@ -135,8 +134,8 @@ function UnifiedSidebar({
       ownerId && lastChatRoute.current.ownerId === ownerId
         ? lastChatRoute.current.route
         : undefined;
-    navigate(route ?? '/c/new');
-  }, [navigate, ownerId]);
+    return route;
+  }, [ownerId]);
   const returnToChat = useChatReturn(nativeChatReturn);
   const links = useUnifiedSidebarLinks(returnToChat);
   const handleLeaveInsights = useCallback(() => {

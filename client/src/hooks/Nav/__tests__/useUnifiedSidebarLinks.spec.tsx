@@ -10,8 +10,8 @@ import {
   browserViewerConversationAtom,
   browserViewerStateAtom,
 } from '~/components/Chat/browser/state';
-import useUnifiedSidebarLinks from '../useUnifiedSidebarLinks';
 import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
+import useUnifiedSidebarLinks from '../useUnifiedSidebarLinks';
 import { AuthContext } from '~/hooks/AuthContext';
 
 const mockNavigate = jest.fn();
@@ -85,6 +85,14 @@ const featureTypes = [
   PermissionTypes.LEAF_CONTACTS,
 ];
 
+function grantBrowser() {
+  const permissions = Object.fromEntries(
+    featureTypes.map((type) => [type, { USE: true, READ: true }]),
+  );
+  permissions[PermissionTypes.BROWSER] = { USE: true, READ: true };
+  mockAuthContext.mockReturnValue(authFor('USER', 'leaf', permissions));
+}
+
 function authFor(
   role: string,
   provider = 'leaf',
@@ -112,24 +120,79 @@ afterEach(() => {
 });
 
 it('opens the authorized Matter panel immediately after chat without leaving chat', async () => {
+  grantBrowser();
   const permissions = Object.fromEntries(
     featureTypes.map((type) => [type, { USE: true, READ: true }]),
   );
+  permissions[PermissionTypes.BROWSER] = { USE: true, READ: true };
   permissions[PermissionTypes.LEAF_MATTER] = { USE: true, READ: true };
   mockAuthContext.mockReturnValue(authFor('USER', 'leaf', permissions));
-  jest
-    .spyOn(dataService, 'getBrowserViewerConfig')
-    .mockResolvedValue({ viewerUrl: 'http://browser.test/viewer' });
   const { result } = renderHook(() => useUnifiedSidebarLinks());
-  await waitFor(() =>
-    expect(result.current.find((link) => link.id === 'browser-viewer')).toBeDefined(),
-  );
+  expect(result.current.find((link) => link.id === 'browser-viewer')).toBeDefined();
   const ids = result.current.map((link) => link.id);
   expect(ids.indexOf('leaf-matter')).toBe(ids.indexOf('conversations') + 1);
   result.current.find((link) => link.id === 'leaf-matter')?.onClick?.();
   expect(getDefaultStore().get(matterPanelOpenAtom)).toBe(true);
   expect(mockNavigate).not.toHaveBeenCalled();
   getDefaultStore().set(matterPanelOpenAtom, false);
+});
+
+it.each([
+  '/c/conversation-1',
+  '/c',
+  '/c/new',
+  '/assistant',
+  '/social/rooms',
+  '/email',
+  '/whatsapp',
+  '/contacts',
+  '/files',
+  '/admin/usage',
+])(
+  'shows Browser on %s from the loaded role without waiting for viewer config',
+  (path) => {
+    mockPathname = path;
+    grantBrowser();
+    jest.spyOn(dataService, 'getBrowserViewerConfig').mockImplementation(
+      () => new Promise(() => {}),
+    );
+    const { result } = renderHook(() => useUnifiedSidebarLinks());
+    expect(result.current.find((link) => link.id === 'browser-viewer')).toBeDefined();
+    expect(dataService.getBrowserViewerConfig).not.toHaveBeenCalled();
+  },
+);
+
+it('hides Browser when the loaded role lacks BROWSER.USE', () => {
+  const permissions = Object.fromEntries(
+    featureTypes
+      .filter((type) => type !== PermissionTypes.BROWSER)
+      .map((type) => [type, { USE: true, READ: true }]),
+  );
+  mockAuthContext.mockReturnValue(authFor('USER', 'leaf', permissions));
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  expect(result.current.find((link) => link.id === 'browser-viewer')).toBeUndefined();
+});
+
+it('uses the verified chat return when Browser is opened from a non-chat page', () => {
+  grantBrowser();
+  mockPathname = '/contacts';
+  const returnToChat = jest.fn();
+  const { result } = renderHook(() => useUnifiedSidebarLinks(returnToChat));
+  result.current.find((link) => link.id === 'browser-viewer')?.onClick?.();
+  expect(returnToChat).toHaveBeenCalledWith(expect.any(Function), { requireExistingChat: true });
+  expect(getDefaultStore().get(browserViewerConversationAtom)).toBeNull();
+  act(() => returnToChat.mock.calls[0][0]('/c/verified-chat?view=chat'));
+  expect(getDefaultStore().get(browserViewerConversationAtom)).toBe('verified-chat');
+});
+
+it('does not guess a new chat when Browser is opened from a draft route', () => {
+  grantBrowser();
+  mockPathname = '/c/new';
+  const returnToChat = jest.fn();
+  const { result } = renderHook(() => useUnifiedSidebarLinks(returnToChat));
+  result.current.find((link) => link.id === 'browser-viewer')?.onClick?.();
+  expect(returnToChat).toHaveBeenCalledWith(expect.any(Function), { requireExistingChat: true });
+  expect(mockNavigate).not.toHaveBeenCalledWith('/c/new');
 });
 
 it.each(['/whatsapp', '/files', '/tasks'])(
@@ -154,6 +217,7 @@ it.each(['/whatsapp', '/files', '/tasks'])(
 );
 
 it('uses the server session state to show a green Browser dot while its panel is hidden', async () => {
+  grantBrowser();
   mockPathname = '/c/conversation-1';
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
     viewerUrl: 'http://browser.test/viewer',
@@ -299,6 +363,7 @@ it.each(['ADMIN', 'USER'])('hides the four management entries from the %s sideba
 
 it('shows email and file links from their separate role access', () => {
   const auth = authFor('MANAGER');
+  auth.roles.MANAGER.permissions[PermissionTypes.BROWSER] = { USE: true, READ: true };
   auth.roles.MANAGER.permissions[PermissionTypes.LEAF_EMAIL] = { USE: true, READ: true };
   auth.roles.MANAGER.permissions[PermissionTypes.FILEX_FILES] = { USE: true, READ: true };
   mockAuthContext.mockReturnValue(auth);
@@ -326,11 +391,13 @@ it('shows email and file links from their separate role access', () => {
 });
 
 it('orders communication, work, and Browser links in their sidebar groups', async () => {
+  grantBrowser();
   mockPathname = '/c/conversation-1';
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
     viewerUrl: 'http://127.0.0.1:8325/viewer',
   });
   const auth = authFor('MANAGER');
+  auth.roles.MANAGER.permissions[PermissionTypes.BROWSER] = { USE: true, READ: true };
   auth.roles.MANAGER.permissions[PermissionTypes.LEAF_EMAIL] = { USE: true, READ: true };
   auth.roles.MANAGER.permissions[PermissionTypes.FILEX_FILES] = { USE: true, READ: true };
   auth.roles.MANAGER.permissions[PermissionTypes.LEAF_CALENDAR] = { USE: true, READ: true };
@@ -338,10 +405,7 @@ it('orders communication, work, and Browser links in their sidebar groups', asyn
 
   const { result } = renderHook(() => useUnifiedSidebarLinks());
   await waitFor(() => expect(result.current.at(-1)?.id).toBe('browser-viewer'));
-  expect(dataService.getBrowserViewerConfig).toHaveBeenCalledWith(
-    'conversation-1',
-    expect.any(AbortSignal),
-  );
+  expect(dataService.getBrowserViewerConfig).not.toHaveBeenCalled();
 
   expect(result.current.map(({ id }) => id)).toEqual([
     'conversations',
@@ -359,8 +423,9 @@ it('orders communication, work, and Browser links in their sidebar groups', asyn
   ]);
 });
 
-it('does not expose a LEAF Browser entry without an active Project conversation', () => {
+it('keeps the Browser entry available without an active Project conversation', () => {
   mockPathname = '/c/new';
+  grantBrowser();
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
     viewerUrl: 'http://127.0.0.1:8325/viewer',
   });
@@ -368,10 +433,11 @@ it('does not expose a LEAF Browser entry without an active Project conversation'
   const { result } = renderHook(() => useUnifiedSidebarLinks());
 
   expect(dataService.getBrowserViewerConfig).not.toHaveBeenCalled();
-  expect(result.current.map(({ id }) => id)).not.toContain('browser-viewer');
+  expect(result.current.map(({ id }) => id)).toContain('browser-viewer');
 });
 
 it('opens Browser beside the current River Chat without navigating away', async () => {
+  grantBrowser();
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
     viewerUrl: 'http://127.0.0.1:8325/viewer',
   });
@@ -389,6 +455,7 @@ it.each([
   { status: 'ended' as const, dotClass: 'bg-text-primary' },
   { status: 'error' as const, dotClass: 'bg-status-warning-strong' },
 ])('shows the hidden Browser $status state in the sidebar icon', async ({ status, dotClass }) => {
+  grantBrowser();
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
     viewerUrl: 'http://127.0.0.1:8325/viewer',
   });
@@ -422,6 +489,7 @@ it.each([
 ])(
   'uses the visible Browser panel $status state when the server is still connecting',
   async ({ status, dotClass }) => {
+    grantBrowser();
     jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
       viewerUrl: 'http://127.0.0.1:8325/viewer',
     });
@@ -455,6 +523,7 @@ it.each([
 );
 
 it('keeps the Browser dot green when the session is open but the visible viewer is still connecting', async () => {
+  grantBrowser();
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
     viewerUrl: 'http://127.0.0.1:8325/viewer',
   });
@@ -485,6 +554,7 @@ it('keeps the Browser dot green when the session is open but the visible viewer 
 });
 
 it('keeps a visible confirmed Browser state during a failed status poll', async () => {
+  grantBrowser();
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
     viewerUrl: 'http://127.0.0.1:8325/viewer',
   });
@@ -514,18 +584,18 @@ it('keeps a visible confirmed Browser state during a failed status poll', async 
   browserStore.set(browserViewerStateAtom, null);
 });
 
-it('opens a River Chat before showing Browser when clicked outside chat', async () => {
-  jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
-    viewerUrl: 'http://127.0.0.1:8325/viewer',
-  });
+it('uses the verified chat return before opening Browser when clicked outside chat', () => {
+  grantBrowser();
   mockPathname = '/email';
-  mockAuthContext.mockReturnValue(authFor('USER', 'local'));
-
-  const { result } = renderHook(() => useUnifiedSidebarLinks());
-  await waitFor(() => expect(result.current.some(({ id }) => id === 'browser-viewer')).toBe(true));
+  const localAuth = authFor('USER', 'local');
+  localAuth.roles.USER.permissions[PermissionTypes.BROWSER] = { USE: true, READ: true };
+  mockAuthContext.mockReturnValue(localAuth);
+  const returnToChat = jest.fn();
+  const { result } = renderHook(() => useUnifiedSidebarLinks(returnToChat));
+  expect(result.current.some(({ id }) => id === 'browser-viewer')).toBe(true);
   result.current.find(({ id }) => id === 'browser-viewer')?.onClick?.();
-
-  expect(mockNavigate).toHaveBeenCalledWith('/c/new');
+  expect(returnToChat).toHaveBeenCalledWith(expect.any(Function), { requireExistingChat: true });
+  expect(mockNavigate).not.toHaveBeenCalledWith('/c/new');
 });
 
 it('uses the LEAF calendar entry when the role has calendar access', () => {

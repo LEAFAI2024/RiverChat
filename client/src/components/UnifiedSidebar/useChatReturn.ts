@@ -22,7 +22,7 @@ import { useLocalize } from '~/hooks';
 const recentChats = atom<{ owner?: string; routes: Record<string, string> }>({ routes: {} });
 
 /** Tab-local navigation intent; never a grant of access or a new-chat action. */
-export default function useChatReturn(nativeReturn: () => void) {
+export default function useChatReturn(nativeReturn: (existingOnly?: boolean) => string | undefined) {
   const { user, isAuthenticated } = useAuthContext();
   const lifecycle = useOptionalLeafLifecycle();
   const client = useQueryClient();
@@ -60,10 +60,12 @@ export default function useChatReturn(nativeReturn: () => void) {
     bound?.state === 'READY' ? JSON.stringify([bound.type, [...bound.groupIds].sort()]) : undefined;
   const previousOwner = useRef(owner);
   const latestLocation = useRef(location);
+  const latestUserId = useRef(user?.id);
   const opening = useRef(0);
   useEffect(() => {
     latestLocation.current = location;
-  }, [location]);
+    latestUserId.current = user?.id;
+  }, [location, user?.id]);
 
   useEffect(() => {
     if (recent.owner !== owner) setRecent({ owner, routes: {} });
@@ -96,12 +98,86 @@ export default function useChatReturn(nativeReturn: () => void) {
     [],
   );
 
-  return async (onReturned?: () => void) => {
+  return async (
+    onReturned?: (route?: string) => void,
+    options?: { requireExistingChat?: boolean },
+  ) => {
     const attempt = ++opening.current;
     onMasterReturned.current = null;
     if (user?.provider !== 'leaf') {
-      nativeReturn();
-      onReturned?.();
+      const route = nativeReturn(options?.requireExistingChat);
+      if (!route) {
+        if (options?.requireExistingChat) {
+          showToast({
+            message: localize('com_ui_browser_viewer_chat_required'),
+            severity: NotificationSeverity.INFO,
+            showIcon: true,
+          });
+          return;
+        }
+        navigate('/c/new');
+        return;
+      }
+      if (options?.requireExistingChat) {
+        const id = /^\/c\/([^/?#]+)/.exec(route)?.[1];
+        if (!id || id === 'new') {
+          showToast({
+            message: localize('com_ui_browser_viewer_chat_required'),
+            severity: NotificationSeverity.INFO,
+            showIcon: true,
+          });
+          return;
+        }
+        let conversationId: string;
+        try {
+          conversationId = decodeURIComponent(id);
+        } catch {
+          showToast({
+            message: localize('com_ui_browser_viewer_chat_required'),
+            severity: NotificationSeverity.INFO,
+            showIcon: true,
+          });
+          return;
+        }
+        const initialHref = window.location.href;
+        try {
+          const conversation = await dataService.getConversationById(conversationId);
+          if (
+            attempt !== opening.current ||
+            latestLocation.current !== location ||
+            latestUserId.current !== user?.id ||
+            window.location.href !== initialHref
+          )
+            return;
+          if (conversation?.conversationId !== conversationId) {
+            showToast({
+              message: localize('com_ui_browser_viewer_chat_required'),
+              severity: NotificationSeverity.INFO,
+              showIcon: true,
+            });
+            return;
+          }
+        } catch (error) {
+          if (
+            attempt !== opening.current ||
+            latestLocation.current !== location ||
+            latestUserId.current !== user?.id ||
+            window.location.href !== initialHref
+          )
+            return;
+          if ([403, 404].includes(getResponseStatus(error) ?? 0)) {
+            showToast({
+              message: localize('com_ui_browser_viewer_chat_required'),
+              severity: NotificationSeverity.INFO,
+              showIcon: true,
+            });
+            return;
+          }
+          return failed();
+        }
+      }
+      navigate(route);
+      onReturned?.(route);
       return;
     }
     if (!owner || !scope || !session || !isLeafSessionCurrent(session)) return failed();
@@ -116,9 +192,29 @@ export default function useChatReturn(nativeReturn: () => void) {
         if (attempt === opening.current) onMasterReturned.current = null;
       }
     };
-    if (!saved) return openMaster();
+    if (!saved) {
+      if (options?.requireExistingChat) {
+        showToast({
+          message: localize('com_ui_browser_viewer_chat_required'),
+          severity: NotificationSeverity.INFO,
+          showIcon: true,
+        });
+        return;
+      }
+      return openMaster();
+    }
     const id = /^\/c\/([^/?#]+)/.exec(saved)?.[1];
-    if (!id) return openMaster();
+    if (!id || id === 'new') {
+      if (options?.requireExistingChat) {
+        showToast({
+          message: localize('com_ui_browser_viewer_chat_required'),
+          severity: NotificationSeverity.INFO,
+          showIcon: true,
+        });
+        return;
+      }
+      return openMaster();
+    }
     const intent = cancelSpecialAgentOpening();
     const from = window.location.href;
     const draft = getNewConversationDraftToken(0);
@@ -138,7 +234,7 @@ export default function useChatReturn(nativeReturn: () => void) {
       if (!current || JSON.stringify([current.type, [...current.groupIds].sort()]) !== scope)
         return;
       if (conversation?.conversationId !== id) throw new Error('CHAT_RETURN_UNAVAILABLE');
-      onReturned?.();
+      onReturned?.(saved);
       navigate(saved);
     } catch (error) {
       if (
@@ -159,6 +255,14 @@ export default function useChatReturn(nativeReturn: () => void) {
         ...value,
         routes: Object.fromEntries(Object.entries(value.routes).filter(([key]) => key !== scope)),
       }));
+      if (options?.requireExistingChat) {
+        showToast({
+          message: localize('com_ui_browser_viewer_chat_required'),
+          severity: NotificationSeverity.INFO,
+          showIcon: true,
+        });
+        return;
+      }
       await openMaster();
     }
   };

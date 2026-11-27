@@ -2,7 +2,6 @@ import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, fireEvent } from '@testing-library/react';
-import { SOCIAL_ROOM_CREATE_EVENT } from '~/components/Social/events';
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
@@ -39,9 +38,14 @@ jest.mock('~/Providers', () => ({
 /** The heavy reset itself is the unit under order-test; only the navigation
  *  internals below useNewChat are stubbed. */
 const mockNewConversation = jest.fn();
+const mockStartNewChat = jest.fn();
 jest.mock('~/hooks/useNewConvo', () => ({
   __esModule: true,
   default: () => ({ newConversation: mockNewConversation }),
+}));
+jest.mock('~/hooks/Conversations/useNewChat', () => ({
+  __esModule: true,
+  default: () => ({ startNewChat: mockStartNewChat }),
 }));
 
 import NewChat from '../NewChat';
@@ -52,6 +56,7 @@ describe('mobile header new chat', () => {
   beforeEach(() => {
     queryClient = new QueryClient();
     jest.clearAllMocks();
+    mockStartNewChat.mockImplementation(() => mockNewConversation());
   });
 
   afterEach(() => {
@@ -92,10 +97,8 @@ describe('mobile header new chat', () => {
     expect(order).toEqual(['close', 'reset']);
   });
 
-  it('opens group creation for LEAF after the mobile drawer closes', () => {
+  it('starts a Master Agent chat for LEAF after the mobile drawer closes', () => {
     mockProvider = 'leaf';
-    const onCreate = jest.fn();
-    window.addEventListener(SOCIAL_ROOM_CREATE_EVENT, onCreate);
     let afterSlide: (() => void) | undefined;
     const onNewChat = jest.fn((callback?: () => void) => {
       afterSlide = callback;
@@ -109,15 +112,12 @@ describe('mobile header new chat', () => {
         </QueryClientProvider>,
       );
       const newChat = screen.getByTestId('nav-new-chat-fab');
-      expect(newChat).toHaveAttribute('href', '/social/rooms');
+      expect(newChat).toHaveAttribute('href', '/c/new');
       fireEvent.click(newChat);
       expect(onNewChat).toHaveBeenCalledTimes(1);
-      expect(onCreate).not.toHaveBeenCalled();
       act(() => afterSlide?.());
-      expect(onCreate).toHaveBeenCalledTimes(1);
-      expect(mockNewConversation).not.toHaveBeenCalled();
+      expect(mockNewConversation).toHaveBeenCalledTimes(1);
     } finally {
-      window.removeEventListener(SOCIAL_ROOM_CREATE_EVENT, onCreate);
       mockProvider = 'local';
     }
   });

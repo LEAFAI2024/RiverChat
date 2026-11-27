@@ -61,11 +61,11 @@ beforeEach(() => {
   mockOpenSpecialAgent.mockReset().mockResolvedValue(true);
 });
 
-it('routes a bare Leaf new-chat URL away from the blank AI chat page', () => {
+it('routes a bare Leaf new-chat URL to the Master Agent chat route', () => {
   renderRoute('/c/new');
 
-  expect(screen.getByTestId('social-rooms-page')).toBeInTheDocument();
-  expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument();
+  expect(screen.getByTestId('chat-route')).toHaveAttribute('data-conversation-id', 'new');
+  expect(screen.queryByTestId('social-rooms-page')).not.toBeInTheDocument();
 });
 
 it('keeps the configured Master Agent on its persistent workspace', async () => {
@@ -91,11 +91,14 @@ it('offers a retry when a selected Special Agent cannot be opened', async () => 
   await waitFor(() => expect(mockOpenSpecialAgent).toHaveBeenCalledTimes(2));
 });
 
-it('routes Leaf new-chat URLs for other endpoints away from blank AI chats', () => {
+it('preserves selected non-agent endpoint on Leaf new-chat URLs', () => {
   renderRoute('/c/new?endpoint=chatgpt&model=gpt-test');
 
-  expect(screen.getByTestId('social-rooms-page')).toBeInTheDocument();
-  expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument();
+  expect(screen.getByTestId('chat-route')).toHaveAttribute(
+    'data-search',
+    '?endpoint=chatgpt&model=gpt-test',
+  );
+  expect(screen.queryByTestId('social-rooms-page')).not.toBeInTheDocument();
   expect(mockOpenSpecialAgent).not.toHaveBeenCalled();
 });
 

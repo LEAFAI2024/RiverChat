@@ -85,5 +85,5 @@ export default function MasterNewChatRoute() {
     return <OpenSpecialAgent agentId={selectedAgentId} />;
   }
 
-  return <Navigate to="/social/rooms" replace />;
+  return <ChatRoute />;
 }

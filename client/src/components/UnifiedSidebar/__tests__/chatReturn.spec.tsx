@@ -79,8 +79,13 @@ jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
 }));
 jest.mock('~/hooks/Nav/useUnifiedSidebarLinks', () => ({
   __esModule: true,
-  default: (returnToChat: (callback: () => void) => void) => [
+  default: (returnToChat: (callback: (route?: string) => void, options?: { requireExistingChat?: boolean }) => void) => [
     { id: 'leaf-matter', onClick: () => returnToChat(mockMatterOpened) },
+    {
+      id: 'browser-viewer',
+      onClick: () =>
+        returnToChat((route) => mockMatterOpened(route), { requireExistingChat: true }),
+    },
   ],
 }));
 jest.mock('~/utils', () => ({
@@ -119,6 +124,7 @@ jest.mock('../Sidebar', () => {
         <button onClick={onChatReturn ?? onLeaveInsights}>{'desktop history'}</button>
         <button onClick={onExpand}>{'desktop expand'}</button>
         <button onClick={links.find((link) => link.id === 'leaf-matter')?.onClick}>Matter</button>
+        <button onClick={links.find((link) => link.id === 'browser-viewer')?.onClick}>Browser</button>
         <Link to="/c/new">{'New chat'}</Link>
       </>
     ),
@@ -148,6 +154,8 @@ function Harness() {
       </output>
       <Link to="/c/A?view=chat#message-1">{'Chat A'}</Link>
       <Link to="/c/B">{'Chat B'}</Link>
+      <Link to="/email">Email</Link>
+      <Link to="/social/rooms">Group Chat</Link>
       <Link to="/tasks/764/2061">{'Tasks'}</Link>
       <Link to="/todos">{'ToDo'}</Link>
       <Link to="/whatsapp">WhatsApp</Link>
@@ -169,7 +177,7 @@ const click = (name: string) =>
   fireEvent.click(
     screen.getByRole(
       name === 'New chat' ||
-        ['Chat A', 'Chat B', 'Tasks', 'ToDo', 'Notebook', 'WhatsApp', 'FileX'].includes(name)
+        ['Chat A', 'Chat B', 'Email', 'Group Chat', 'Tasks', 'ToDo', 'Notebook', 'WhatsApp', 'FileX'].includes(name)
         ? 'link'
         : 'button',
       { name },
@@ -222,6 +230,67 @@ test('LEAF with no recent chat opens the fixed Master without navigating to New 
   await act(async () => click('desktop history'));
   expect(mockOpenMaster).toHaveBeenCalledTimes(1);
   expect(screen.getByTestId('route')).toHaveTextContent('/tasks');
+});
+
+test('Browser with no existing chat shows guidance without opening Master or a new chat', async () => {
+  leafUser();
+  render(view('/tasks'));
+  await act(async () => click('Browser'));
+  expect(mockToast).toHaveBeenCalledWith(
+    expect.objectContaining({ message: 'com_ui_browser_viewer_chat_required' }),
+  );
+  expect(mockOpenMaster).not.toHaveBeenCalled();
+  expect(screen.getByTestId('route')).toHaveTextContent('/tasks');
+});
+
+test('Browser with a revoked recent chat fails closed without opening Master', async () => {
+  leafUser();
+  mockReadConversation.mockRejectedValue({ status: 404 });
+  render(view('/c/A'));
+  click('Tasks');
+  await act(async () => click('Browser'));
+  expect(mockReadConversation).toHaveBeenCalledWith('A');
+  expect(mockToast).toHaveBeenCalledWith(
+    expect.objectContaining({ message: 'com_ui_browser_viewer_chat_required' }),
+  );
+  expect(mockOpenMaster).not.toHaveBeenCalled();
+  expect(screen.getByTestId('route')).toHaveTextContent('/tasks');
+});
+
+test('Browser from a native non-chat page revalidates and returns to its last chat', async () => {
+  render(view('/c/A'));
+  click('Tasks');
+  await act(async () => click('Browser'));
+  expect(mockReadConversation).toHaveBeenCalledWith('A');
+  expect(screen.getByTestId('route')).toHaveTextContent('/c/A');
+});
+
+test('Browser from a native page with no prior chat shows guidance without creating one', async () => {
+  render(view('/tasks'));
+  await act(async () => click('Browser'));
+  expect(mockToast).toHaveBeenCalledWith(
+    expect.objectContaining({ message: 'com_ui_browser_viewer_chat_required' }),
+  );
+  expect(screen.getByTestId('route')).toHaveTextContent('/tasks');
+});
+
+test('Email returns to the last one-to-one chat route instead of a group-chat list', async () => {
+  leafUser();
+  render(view('/c/A'));
+  click('Email');
+  await act(async () => click('desktop history'));
+  expect(screen.getByTestId('route')).toHaveTextContent('/c/A');
+  expect(screen.getByTestId('route')).not.toHaveTextContent('/social/rooms');
+});
+
+test('Group Chat to Email to Chat returns to the prior verified one-to-one chat', async () => {
+  leafUser();
+  render(view('/c/A'));
+  click('Group Chat');
+  click('Email');
+  await act(async () => click('desktop history'));
+  expect(screen.getByTestId('route')).toHaveTextContent('/c/A');
+  expect(mockOpenMaster).not.toHaveBeenCalled();
 });
 
 test.each(['/c/new', '/agents', '/files'])(
