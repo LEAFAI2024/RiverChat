@@ -291,18 +291,28 @@ export function createSocialRoomHandler(deps: {
       const ownerId = req.user.id;
       const context = await resolveCurrentScope();
       const resolved = scopeSchema.safeParse(context?.scope);
-      if (
-        !context ||
-        context.userId !== ownerId ||
-        !scopeId.safeParse(context.sessionId).success ||
-        req.user.id !== ownerId ||
-        !resolved.success ||
+      let denialReason:
+        | 'scope_unresolved'
+        | 'authenticated_user_mismatch'
+        | 'session_id_invalid'
+        | 'scope_shape_invalid'
+        | 'scope_selector_mismatch'
+        | undefined;
+      if (!context) denialReason = 'scope_unresolved';
+      else if (context.userId !== ownerId || req.user.id !== ownerId)
+        denialReason = 'authenticated_user_mismatch';
+      else if (!scopeId.safeParse(context.sessionId).success) denialReason = 'session_id_invalid';
+      else if (!resolved.success) denialReason = 'scope_shape_invalid';
+      else if (
         (scopeKind === 'leaf_group' &&
           (resolved.data.kind !== 'leaf_group' || resolved.data.groupId !== groupId)) ||
         (scopeKind === 'project' &&
           (resolved.data.kind !== 'project' || resolved.data.projectId !== projectId)) ||
         (scopeKind === 'standalone' && resolved.data.kind !== 'standalone')
-      ) {
+      )
+        denialReason = 'scope_selector_mismatch';
+      if (denialReason) {
+        deps.logError(`[Social] Room scope denied: ${denialReason}`);
         res.status(403).json({ code: 'SOCIAL_ROOM_SCOPE_DENIED' });
         return;
       }

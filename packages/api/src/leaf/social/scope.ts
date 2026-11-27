@@ -5,6 +5,20 @@ type RoomScope =
   | { kind: 'standalone'; tenantId: string }
   | { kind: 'project'; tenantId: string; projectId: string };
 
+export type SocialRoomScopeDenialReason =
+  | 'request_user_invalid'
+  | 'project_selector_invalid'
+  | 'authenticated_identity_mismatch'
+  | 'standalone_not_allowed'
+  | 'project_mapping_missing'
+  | 'live_project_access_denied'
+  | 'project_directory_missing'
+  | 'context_changed_during_check'
+  | 'project_mapping_changed'
+  | 'live_project_access_revoked'
+  | 'context_changed_before_return'
+  | 'group_scope_invalid';
+
 /** Resolve a room scope from the authenticated session and authoritative project membership. */
 export function createSocialRoomScopeResolver<Request>(deps: {
   context: (request: Request) => Promise<AuthContext>;
@@ -17,27 +31,37 @@ export function createSocialRoomScopeResolver<Request>(deps: {
   return async (
     request: Request,
     projectId?: string,
+    onDenied?: (reason: SocialRoomScopeDenialReason) => void,
   ): Promise<{
     scope: RoomScope;
     userId: string;
     sessionId: string;
   } | null> => {
     const userId = deps.getUserId(request);
-    if (!userId || userId.trim() !== userId) return null;
-    if (projectId !== undefined && (!projectId || projectId.trim() !== projectId)) return null;
+    const deny = (reason: SocialRoomScopeDenialReason) => {
+      onDenied?.(reason);
+      return null;
+    };
+    if (!userId || userId.trim() !== userId) return deny('request_user_invalid');
+    if (projectId !== undefined && (!projectId || projectId.trim() !== projectId))
+      return deny('project_selector_invalid');
     const actor = await deps.context(request);
     validateContext(actor);
-    if (actor.riverUserId !== userId) return null;
-    if (projectId === undefined && !(await deps.canCreateStandalone?.(actor))) return null;
+    if (actor.riverUserId !== userId) return deny('authenticated_identity_mismatch');
+    if (projectId === undefined && !(await deps.canCreateStandalone?.(actor)))
+      return deny('standalone_not_allowed');
     const groupId =
       projectId === undefined ? undefined : await deps.resolveProjectGroup?.(actor, projectId);
-    if (projectId !== undefined && (!groupId || groupId.trim() !== groupId)) return null;
+    if (projectId !== undefined && (!groupId || groupId.trim() !== groupId))
+      return deny('project_mapping_missing');
     if (projectId !== undefined && groupId !== undefined && groupId !== null) {
       const [projects, allowed] = await Promise.all([
         deps.listProjects(actor.tenantId),
         deps.canAccessProject(actor, groupId),
       ]);
-      if (!allowed || !projects.some((project) => project.groupId === groupId)) return null;
+      if (!allowed) return deny('live_project_access_denied');
+      if (!projects.some((project) => project.groupId === groupId))
+        return deny('project_directory_missing');
     }
     const latest = await deps.context(request);
     validateContext(latest);
@@ -48,12 +72,15 @@ export function createSocialRoomScopeResolver<Request>(deps: {
       latest.leafUserId !== actor.leafUserId ||
       latest.sessionId !== actor.sessionId
     )
-      return null;
+      return deny('context_changed_during_check');
     if (projectId !== undefined && groupId !== undefined && groupId !== null) {
       const latestGroup = await deps.resolveProjectGroup?.(latest, projectId);
-      if (latestGroup !== groupId || !(await deps.canAccessProject(latest, groupId))) return null;
+      if (latestGroup !== groupId) return deny('project_mapping_changed');
+      if (!(await deps.canAccessProject(latest, groupId)))
+        return deny('live_project_access_revoked');
     }
-    if (projectId === undefined && !(await deps.canCreateStandalone?.(latest))) return null;
+    if (projectId === undefined && !(await deps.canCreateStandalone?.(latest)))
+      return deny('standalone_not_allowed');
     const finalActor = await deps.context(request);
     validateContext(finalActor);
     if (
@@ -63,7 +90,7 @@ export function createSocialRoomScopeResolver<Request>(deps: {
       finalActor.leafUserId !== actor.leafUserId ||
       finalActor.sessionId !== actor.sessionId
     )
-      return null;
+      return deny('context_changed_before_return');
     return {
       scope:
         projectId === undefined
@@ -84,6 +111,7 @@ export function createSocialGroupScopeResolver<Request>(deps: {
 }): (
   request: Request,
   groupId: string,
+  onDenied?: (reason: SocialRoomScopeDenialReason) => void,
 ) => Promise<{
   scope: { kind: 'leaf_group'; tenantId: string; groupId: string };
   userId: string;
@@ -96,14 +124,17 @@ export function createSocialGroupScopeResolver<Request>(deps: {
   return async (
     request: Request,
     groupId: string,
+    onDenied?: (reason: SocialRoomScopeDenialReason) => void,
   ): Promise<{
     scope: { kind: 'leaf_group'; tenantId: string; groupId: string };
     userId: string;
     sessionId: string;
   } | null> => {
-    const result = await resolve(request, groupId);
-    if (!result || result.scope.kind !== 'project' || result.scope.projectId !== groupId)
+    const result = await resolve(request, groupId, onDenied);
+    if (!result || result.scope.kind !== 'project' || result.scope.projectId !== groupId) {
+      if (result) onDenied?.('group_scope_invalid');
       return null;
+    }
     return {
       ...result,
       scope: { kind: 'leaf_group' as const, tenantId: result.scope.tenantId, groupId },

@@ -67,6 +67,24 @@ it('denies an unknown project, revoked membership, or changed session', async ()
   await expect(f.resolve(f.request, 'group-a')).resolves.toBeNull();
 });
 
+it('reports only a bounded reason when the observed directory or live project check denies scope', async () => {
+  const f = fixture();
+  const reasons: string[] = [];
+  f.deps.listProjects.mockResolvedValueOnce([]);
+  await expect(
+    f.resolve(f.request, 'group-a', (reason) => reasons.push(reason)),
+  ).resolves.toBeNull();
+  expect(reasons).toEqual(['project_directory_missing']);
+
+  reasons.length = 0;
+  f.deps.canAccessProject.mockResolvedValueOnce(false);
+  await expect(
+    f.resolve(f.request, 'group-a', (reason) => reasons.push(reason)),
+  ).resolves.toBeNull();
+  expect(reasons).toEqual(['live_project_access_denied']);
+  expect(reasons.join(' ')).not.toMatch(/tenant|group-a|user|leaf|session/i);
+});
+
 it('denies when membership is revoked after the first authorization', async () => {
   const f = fixture();
   f.deps.canAccessProject.mockResolvedValueOnce(true).mockResolvedValueOnce(false);

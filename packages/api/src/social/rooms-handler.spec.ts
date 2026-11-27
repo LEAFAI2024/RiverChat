@@ -281,6 +281,7 @@ it('does not copy a private conversation title into a shared room', async () => 
 
 it('treats a LEAF community as an explicit selector and rejects scope mismatch', async () => {
   const resolveLeafGroupScope = jest.fn();
+  const logError = jest.fn();
   const handler = createSocialRoomHandler({
     db: {
       getSocialIdentity: jest.fn(),
@@ -300,7 +301,7 @@ it('treats a LEAF community as an explicit selector and rejects scope mismatch',
       timeoutMs: 1000,
     }),
     resolveLeafGroupScope,
-    logError: jest.fn(),
+    logError,
   });
   const app = express();
   app.use(express.json());
@@ -315,6 +316,7 @@ it('treats a LEAF community as an explicit selector and rejects scope mismatch',
     scope: { kind: 'leaf_group', tenantId: 'tenant', groupId: 'other' },
   });
   await request(app).post('/rooms').send(requestBody).expect(403);
+  expect(logError).toHaveBeenCalledWith('[Social] Room scope denied: scope_selector_mismatch');
   resolveLeafGroupScope.mockResolvedValueOnce({
     userId: 'user-a',
     sessionId: 'session',

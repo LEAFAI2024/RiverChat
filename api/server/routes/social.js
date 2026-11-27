@@ -10,7 +10,6 @@ const {
   getBrowserOpenIMAddresses,
   getConfiguredSocialTenantId,
   createNativeBindingAssessor,
-  createNativeBindingVerifier,
   createSocialRoomHandler,
   createSocialRoomsListHandler,
   createSocialRoomProvisioningListHandler,
@@ -53,10 +52,6 @@ agentRouter.use(
 );
 
 const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
-const verifyBinding = createNativeBindingVerifier({
-  getSecret: () => process.env.JWT_REFRESH_SECRET,
-  findSession: db.findSession,
-});
 const assessBinding = createNativeBindingAssessor({
   getSecret: () => process.env.JWT_REFRESH_SECRET,
   findSession: db.findSession,
@@ -66,8 +61,22 @@ const resolveGroupScope =
 const resolveGroup =
   leaf &&
   (async (req, groupId) => {
-    const scope = await resolveGroupScope(req, groupId);
-    if (!scope || !(await verifyBinding(req, scope.userId, scope.sessionId))) return null;
+    let denialReason = 'scope_unclassified';
+    const scope = await leaf.resolveSocialGroupScope(req, groupId, (reason) => {
+      denialReason = reason;
+    });
+    if (!scope) {
+      logger.warn('[Social] Group scope denied', { stage: 'project_scope', reason: denialReason });
+      return null;
+    }
+    const binding = await assessBinding(req, scope.userId, scope.sessionId);
+    if (!binding.valid) {
+      logger.warn('[Social] Group scope denied', {
+        stage: 'native_session_binding',
+        reason: binding.reason,
+      });
+      return null;
+    }
     return scope;
   });
 const authorizeRooms =
