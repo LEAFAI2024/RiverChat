@@ -734,6 +734,10 @@ export default function AdminUsage() {
     (sum, row) => sum + row.taskRoundUnpricedCalls,
     0,
   );
+  const browserInvolvedRounds = (usage?.breakdowns.workloadRounds ?? []).reduce(
+    (sum, row) => sum + row.browserInvolvedRounds,
+    0,
+  );
   const quickRanges = [
     { dayCount: 7, label: localize('com_ui_usage_quick_range_7') },
     { dayCount: 30, label: localize('com_ui_usage_quick_range_30') },
@@ -981,6 +985,11 @@ export default function AdminUsage() {
               {localize('com_ui_usage_workloads_title')}
             </h2>
             <p className="text-text-secondary text-sm">{localize('com_ui_usage_workloads_note')}</p>
+            <p className="text-text-secondary text-sm">
+              {localize('com_ui_usage_browser_involved_rounds', {
+                rounds: browserInvolvedRounds.toLocaleString(),
+              })}
+            </p>
             <div className="grid gap-3 md:grid-cols-3">
               <SummaryCard
                 label={localize('com_ui_usage_workload_total_cost')}

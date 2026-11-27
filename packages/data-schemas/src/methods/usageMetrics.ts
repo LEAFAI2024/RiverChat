@@ -206,6 +206,7 @@ export interface UsageMetricsSourceBreakdown {
 export interface UsageMetricsWorkloadRoundBreakdown {
   workType: string;
   taskRounds: number;
+  browserInvolvedRounds: number;
   estimatedCostUsd: number | null;
   partialEstimatedCostUsd: number;
   inputTokens: number;
@@ -418,6 +419,7 @@ interface UsageMetricsFacets {
   workloadRounds: Array<{
     workType: string;
     taskRounds: number;
+    browserInvolvedRounds: number;
     estimatedCostUsd: number;
     inputTokens: number;
     outputTokens: number;
@@ -2173,9 +2175,56 @@ export function createUsageMetricsMethods(
               },
             },
             {
+              $lookup: {
+                from: 'browser_payload_usage',
+                let: {
+                  tenantId: '$_id.tenantId',
+                  tenantIdMissing: '$_id.tenantIdMissing',
+                  userId: {
+                    $convert: {
+                      input: '$_id.user',
+                      to: 'string',
+                      onError: null,
+                      onNull: null,
+                    },
+                  },
+                  capabilityHubRunId: '$_id.capabilityHubRunId',
+                },
+                pipeline: [
+                  {
+                    $match: {
+                      $expr: {
+                        $and: [
+                          { $eq: ['$capabilityHubRunId', '$$capabilityHubRunId'] },
+                          { $eq: ['$userId', '$$userId'] },
+                          { $eq: [{ $ifNull: ['$tenantId', null] }, '$$tenantId'] },
+                          {
+                            $eq: [
+                              { $eq: [{ $type: '$tenantId' }, 'missing'] },
+                              '$$tenantIdMissing',
+                            ],
+                          },
+                          { $gte: ['$recordedAt', query.from] },
+                          { $lt: ['$recordedAt', query.to] },
+                        ],
+                      },
+                    },
+                  },
+                  { $limit: 1 },
+                  { $project: { _id: 1 } },
+                ],
+                as: '__browserActivity',
+              },
+            },
+            {
               $group: {
                 _id: '$workType',
                 taskRounds: { $sum: 1 },
+                browserInvolvedRounds: {
+                  $sum: {
+                    $cond: [{ $gt: [{ $size: '$__browserActivity' }, 0] }, 1, 0],
+                  },
+                },
                 estimatedCostUsd: { $sum: '$estimatedCostUsd' },
                 inputTokens: { $sum: '$inputTokens' },
                 outputTokens: { $sum: '$outputTokens' },
@@ -2188,6 +2237,7 @@ export function createUsageMetricsMethods(
                 _id: 0,
                 workType: '$_id',
                 taskRounds: 1,
+                browserInvolvedRounds: 1,
                 estimatedCostUsd: 1,
                 inputTokens: 1,
                 outputTokens: 1,
@@ -3062,6 +3112,7 @@ export function createUsageMetricsMethods(
         workloadRounds: (facets?.workloadRounds ?? []).map((round) => ({
           workType: round.workType,
           taskRounds: amount(round.taskRounds),
+          browserInvolvedRounds: amount(round.browserInvolvedRounds),
           estimatedCostUsd:
             amount(round.unpricedModelCalls) > 0 ? null : amount(round.estimatedCostUsd),
           partialEstimatedCostUsd: amount(round.estimatedCostUsd),

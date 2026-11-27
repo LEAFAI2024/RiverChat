@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import type { BrowserPayloadUsageRecord } from './browserPayloadUsage';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createTransactionModel } from '~/models/transaction';
 import { createUsageMetricsMethods } from './usageMetrics';
@@ -26,7 +27,12 @@ beforeAll(async () => {
 
 afterEach(async () => {
   await runAsSystem(async () => {
-    await Promise.all([Transaction.deleteMany({}), Message.deleteMany({}), User.deleteMany({})]);
+    await Promise.all([
+      Transaction.deleteMany({}),
+      Message.deleteMany({}),
+      User.deleteMany({}),
+      mongoose.connection.db?.collection('browser_payload_usage').deleteMany({}),
+    ]);
   });
 });
 
@@ -552,6 +558,36 @@ it('keeps mixed-target generation jobs together in the separate not-categorized 
       }),
     ),
   );
+  await runAsSystem(async () =>
+    mongoose.connection.db
+      ?.collection<BrowserPayloadUsageRecord & { _id: string }>('browser_payload_usage')
+      .insertMany([
+        {
+          _id: 'browser-event-same-run',
+          eventId: 'browser-event-same-run',
+          tenantId: TENANT_A,
+          userId: user.toString(),
+          capabilityHubRunId: 'mixed-generation-job',
+          serverName: 'leaf-browser',
+          toolName: 'Leaf_Browser_Session',
+          metadataStatus: 'present',
+          outcome: 'success',
+          recordedAt: new Date('2026-10-04T11:00:05.000Z'),
+        },
+        {
+          _id: 'browser-event-wrong-tenant',
+          eventId: 'browser-event-wrong-tenant',
+          tenantId: TENANT_B,
+          userId: user.toString(),
+          capabilityHubRunId: 'mixed-generation-job',
+          serverName: 'leaf-browser',
+          toolName: 'Leaf_Browser_Session',
+          metadataStatus: 'present',
+          outcome: 'success',
+          recordedAt: new Date('2026-10-04T11:00:05.000Z'),
+        },
+      ]),
+  );
 
   const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
     methods.getUsageMetrics({ scope: tenantAScope, from, to }),
@@ -572,6 +608,7 @@ it('keeps mixed-target generation jobs together in the separate not-categorized 
     expect.objectContaining({
       workType: 'unclassified',
       taskRounds: 1,
+      browserInvolvedRounds: 1,
       estimatedCostUsd: 0.1,
       inputTokens: 20,
       outputTokens: 10,

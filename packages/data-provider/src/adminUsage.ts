@@ -90,6 +90,7 @@ export interface AdminUsageSourceBreakdown extends AdminUsageAmount {
 export interface AdminUsageWorkloadRoundBreakdown {
   workType: string;
   taskRounds: number;
+  browserInvolvedRounds: number;
   estimatedCostUsd: number | null;
   partialEstimatedCostUsd: number;
   inputTokens: number;

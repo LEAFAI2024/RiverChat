@@ -23,7 +23,11 @@ jest.mock('~/data-provider/Admin', () => ({
 }));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, variables?: Record<string, string | number>) =>
-    variables?.[0] == null ? key : `${key}:${variables[0]}`,
+    variables?.rounds != null
+      ? `${key}:${variables.rounds}`
+      : variables?.[0] == null
+        ? key
+        : `${key}:${variables[0]}`,
 }));
 jest.mock('~/utils/date', () => ({
   formatDisplayDateTime: (date: Date) => date.toISOString(),
@@ -490,6 +494,7 @@ describe('AdminUsage', () => {
       {
         workType: 'conversation',
         taskRounds: 1,
+        browserInvolvedRounds: 0,
         estimatedCostUsd: 0.015,
         partialEstimatedCostUsd: 0.015,
         inputTokens: 100,
@@ -499,6 +504,7 @@ describe('AdminUsage', () => {
       {
         workType: 'unclassified',
         taskRounds: 1,
+        browserInvolvedRounds: 1,
         estimatedCostUsd: 0.01,
         partialEstimatedCostUsd: 0.01,
         inputTokens: 50,
@@ -518,6 +524,7 @@ describe('AdminUsage', () => {
     snapshot.breakdowns.workloadRounds.push({
       workType: 'tasks',
       taskRounds: 1,
+      browserInvolvedRounds: 0,
       estimatedCostUsd: 0.025,
       partialEstimatedCostUsd: 0.025,
       inputTokens: 100,
@@ -565,6 +572,7 @@ describe('AdminUsage', () => {
     expect(tasksRow).toHaveTextContent('1');
     expect(tasksRow).toHaveTextContent('100 / 20');
     expect(screen.getByText('com_ui_usage_workloads_pending_note')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_usage_browser_involved_rounds:1')).toBeInTheDocument();
     expect(screen.getByText(/com_ui_usage_workload_unclassified/)).toBeInTheDocument();
   });
 

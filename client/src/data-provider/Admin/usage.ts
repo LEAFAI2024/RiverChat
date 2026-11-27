@@ -110,6 +110,7 @@ const sourceBreakdownSchema = z.object({
 const workloadRoundSchema = z.object({
   workType: z.string().min(1),
   taskRounds: z.number().int().nonnegative(),
+  browserInvolvedRounds: z.number().int().nonnegative(),
   estimatedCostUsd: amountSchema.nullable(),
   partialEstimatedCostUsd: amountSchema,
   inputTokens: amountSchema,
