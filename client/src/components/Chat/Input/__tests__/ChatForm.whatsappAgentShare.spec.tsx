@@ -156,6 +156,7 @@ function renderHarness() {
       mutations: { retry: false },
     },
   });
+  queryClient.setQueryData([QueryKeys.messages, conversation.conversationId], []);
   queryClient.setQueryData<TFile[]>([QueryKeys.files], []);
   queryClient.setQueryData([QueryKeys.fileConfig], {});
   queryClient.setQueryData([QueryKeys.tokenConfig], {});
