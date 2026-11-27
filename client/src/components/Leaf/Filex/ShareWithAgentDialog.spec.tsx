@@ -5,7 +5,10 @@ import { Provider as JotaiProvider, createStore } from 'jotai';
 import { render, screen, waitFor } from '@testing-library/react';
 import { useListAgentsQuery } from '~/data-provider/Agents/queries';
 import { useLeafContext } from '~/data-provider/Leaf/hooks';
-import { whatsappAgentShareAtom } from '~/data-provider/Leaf/whatsappAgentShare';
+import {
+  whatsappAgentShareAtom,
+  whatsappAgentShareCompletionAtom,
+} from '~/data-provider/Leaf/whatsappAgentShare';
 import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import { useAuthContext, useLocalize } from '~/hooks';
 import type { FileSelection } from './Preview';
@@ -118,9 +121,11 @@ it('queues selected FileX paths as project-scoped references for an Agent', asyn
     targets: [{ agentId: 'special-agent', name: 'Project Agent' }],
   });
   expect(queued?.targets[0]?.message).toContain('Project: Hillcrest (project ID 764).');
-  expect(queued?.targets[0]?.message).toContain('- Contracts/Lease.docx (name: Lease.docx)');
   expect(queued?.targets[0]?.message).toContain(
-    '- Minutes/Board meeting.pdf (name: Board meeting.pdf)',
+    '[Lease.docx](</files/open?projectId=764&resourceId=hillcrest%3A1&path=Contracts%2FLease.docx&fileName=Lease.docx>)',
+  );
+  expect(queued?.targets[0]?.message).toContain(
+    '[Board meeting.pdf](</files/open?projectId=764&resourceId=hillcrest%3A1&path=Minutes%2FBoard+meeting.pdf&fileName=Board+meeting.pdf>)',
   );
   expect(queued?.targets[0]).not.toHaveProperty('file');
   expect(close).toHaveBeenCalledTimes(1);
@@ -136,4 +141,48 @@ it('keeps the share dialog and long file names within the viewport', () => {
     'overflow-x-hidden',
   );
   expect(screen.getByRole('list').firstElementChild).toHaveClass('max-w-full', 'truncate');
+});
+
+it('shows the opening handoff before the Agent chat lookup finishes', async () => {
+  const { store, close } = setup();
+  const user = userEvent.setup();
+  let resolveOpen: (opened: boolean) => void = () => undefined;
+  mockOpenSpecialAgent.mockReturnValueOnce(
+    new Promise<boolean>((resolve) => {
+      resolveOpen = resolve;
+    }),
+  );
+
+  await user.click(screen.getByRole('checkbox', { name: 'Project Agent' }));
+  await user.click(screen.getByRole('button', { name: 'com_ui_filex_share_with_ai_action' }));
+
+  expect(store.get(whatsappAgentShareCompletionAtom)).toMatchObject({
+    accountId: 'user-1',
+    chatId: 'filex',
+    delivered: [],
+    pending: [{ agentId: 'special-agent', name: 'Project Agent' }],
+    opening: true,
+  });
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(mockOpenSpecialAgent).toHaveBeenCalledWith('special-agent');
+
+  resolveOpen(true);
+  await waitFor(() => expect(store.get(whatsappAgentShareCompletionAtom)?.opening).toBe(true));
+});
+
+it('clears the queued share and reports when the Agent chat cannot be opened', async () => {
+  const { store } = setup();
+  const user = userEvent.setup();
+  mockOpenSpecialAgent.mockResolvedValueOnce(false);
+
+  await user.click(screen.getByRole('checkbox', { name: 'Project Agent' }));
+  await user.click(screen.getByRole('button', { name: 'com_ui_filex_share_with_ai_action' }));
+
+  await waitFor(() => {
+    expect(store.get(whatsappAgentShareAtom)).toBeNull();
+    expect(store.get(whatsappAgentShareCompletionAtom)).toMatchObject({
+      openFailed: true,
+      pending: [{ agentId: 'special-agent', name: 'Project Agent' }],
+    });
+  });
 });

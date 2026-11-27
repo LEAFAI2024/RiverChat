@@ -81,6 +81,7 @@ export const whatsappAgentShareCompletionAtom = atom<{
   masterAgentId?: string;
   openFailed?: boolean;
   sendFailed?: boolean;
+  opening?: boolean;
 } | null>(null);
 
 const claimedActions = new Set<string>();

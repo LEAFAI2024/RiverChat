@@ -10,7 +10,10 @@ import {
   DialogTitle,
 } from '@librechat/client';
 import type { FileSelection } from './Preview';
-import { whatsappAgentShareAtom } from '~/data-provider/Leaf/whatsappAgentShare';
+import {
+  whatsappAgentShareAtom,
+  whatsappAgentShareCompletionAtom,
+} from '~/data-provider/Leaf/whatsappAgentShare';
 import { useListAgentsQuery } from '~/data-provider/Agents/queries';
 import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
 import { useLeafContext } from '~/data-provider/Leaf/hooks';
@@ -32,6 +35,7 @@ export default function ShareWithAgentDialog({
   const agents = useListAgentsQuery({ requiredPermission: PermissionBits.VIEW });
   const openSpecialAgent = useSpecialAgent();
   const setShareQueue = useSetAtom(whatsappAgentShareAtom);
+  const setShareCompletion = useSetAtom(whatsappAgentShareCompletionAtom);
   const [selected, setSelected] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string>();
@@ -78,21 +82,38 @@ export default function ShareWithAgentDialog({
       index: 0,
       phase: 'opening',
     });
-    try {
-      const first = targets[0];
-      if (first.agentId === masterAgentId) {
-        window.dispatchEvent(new Event('leaf:open-master'));
-      } else if (!(await openSpecialAgent(first.agentId))) {
-        throw new Error('SPECIAL_AGENT_CONVERSATION_UNAVAILABLE');
-      }
-      close();
-    } catch {
-      setShareQueue(null);
-      setError(localize('com_ui_whatsapp_share_attachment_no_chat_received'));
-    } finally {
-      sendingRef.current = false;
-      setSending(false);
+    const first = targets[0];
+    setShareCompletion({
+      accountId: user.id,
+      chatId: 'filex',
+      returnTo,
+      delivered: [],
+      pending: targets,
+      ...(masterAgentId ? { masterAgentId } : {}),
+      opening: true,
+    });
+    close();
+
+    if (first.agentId === masterAgentId) {
+      window.dispatchEvent(new Event('leaf:open-master'));
+      return;
     }
+    void openSpecialAgent(first.agentId)
+      .then((opened) => {
+        if (!opened) throw new Error('SPECIAL_AGENT_CONVERSATION_UNAVAILABLE');
+      })
+      .catch(() => {
+        setShareQueue(null);
+        setShareCompletion({
+          accountId: user.id,
+          chatId: 'filex',
+          returnTo,
+          delivered: [],
+          pending: targets,
+          ...(masterAgentId ? { masterAgentId } : {}),
+          openFailed: true,
+        });
+      });
   };
 
   return (
@@ -172,7 +193,11 @@ export default function ShareWithAgentDialog({
               }
               onClick={() => void submit()}
             >
-              {localize(sending ? 'com_ui_whatsapp_share_attachment_submitting' : 'com_ui_filex_share_with_ai_action')}
+              {localize(
+                sending
+                  ? 'com_ui_whatsapp_share_attachment_submitting'
+                  : 'com_ui_filex_share_with_ai_action',
+              )}
             </Button>
           </div>
         </div>

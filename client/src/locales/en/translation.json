@@ -6080,6 +6080,8 @@
   "com_ui_whatsapp_share_attachment_sent_to": "Sent to: {{names}}.",
   "com_ui_whatsapp_share_attachment_not_sent_to": "Not sent to: {{names}}.",
   "com_ui_whatsapp_share_attachment_complete": "Attachment shared",
+  "com_ui_whatsapp_share_attachment_opening_title": "Opening Agent chat",
+  "com_ui_whatsapp_share_attachment_opening_description": "Opening a chat with {{names}}. The selected files will be sent there.",
   "com_ui_whatsapp_share_attachment_partial": "Attachment sharing stopped",
   "com_ui_whatsapp_share_attachment_open_failed": "Could not open the Agent chat. You can open it from the Agent list.",
   "com_ui_whatsapp_share_attachment_agent_read_failed": "The Agent could not read the attachment. The conversation has been kept for you to review.",
