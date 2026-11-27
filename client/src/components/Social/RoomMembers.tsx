@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Button, Input, Label } from '@librechat/client';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { dataService, DynamicQueryKeys, MutationKeys } from 'librechat-data-provider';
@@ -42,6 +42,17 @@ function parseDirectoryCursor(value: unknown): DirectoryCursor | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isIncompleteDirectoryError(error: unknown): boolean {
+  if (!isRecord(error)) return false;
+  const response = error.response;
+  if (!isRecord(response) || !isRecord(response.data)) return false;
+  return response.data.error_code === 'CONTACTS_DIRECTORY_INCOMPLETE';
+}
+
 export default function RoomMembers({ roomId, groupId, userId, directory }: Props) {
   const localize = useLocalize();
   const queryClient = useQueryClient();
@@ -72,8 +83,21 @@ export default function RoomMembers({ roomId, groupId, userId, directory }: Prop
   const hasCompleteCoverage =
     (membersQuery.data?.pages.length ?? 0) > 0 &&
     membersQuery.data?.pages.every((page) => page.coverage === 'complete');
+  const incompleteDirectory =
+    membersQuery.data?.pages.some((page) => page.coverage === 'partial') === true ||
+    isIncompleteDirectoryError(membersQuery.error);
   const rosterUnavailable =
     membersQuery.isError || (membersQuery.data !== undefined && !hasCompleteCoverage);
+  useEffect(() => {
+    if (!rosterUnavailable) return;
+    setSelected(new Map());
+    setInviteNotice('');
+  }, [rosterUnavailable]);
+  const rosterErrorMessage = localize(
+    incompleteDirectory
+      ? 'com_social_room_members_incomplete'
+      : 'com_social_room_members_load_error',
+  );
   const loadMoreButton = membersQuery.hasNextPage && !rosterUnavailable ? (
     <Button
       variant="outline"
@@ -188,18 +212,14 @@ export default function RoomMembers({ roomId, groupId, userId, directory }: Prop
         </p>
       ) : membersQuery.isError && !membersQuery.data ? (
         <div className="flex flex-col items-start gap-2" role="alert">
-          <p className="text-text-secondary text-sm">
-            {localize('com_social_room_members_load_error')}
-          </p>
+          <p className="text-text-secondary text-sm">{rosterErrorMessage}</p>
           <Button variant="outline" onClick={() => void membersQuery.refetch()}>
             {localize('com_ui_retry')}
           </Button>
         </div>
       ) : rosterUnavailable ? (
         <div className="flex flex-col items-start gap-2" role="alert">
-          <p className="text-text-secondary text-sm">
-            {localize('com_social_room_members_load_error')}
-          </p>
+          <p className="text-text-secondary text-sm">{rosterErrorMessage}</p>
           <Button variant="outline" onClick={() => void membersQuery.refetch()}>
             {localize('com_ui_retry')}
           </Button>

@@ -1687,6 +1687,7 @@
   "com_social_room_members_search_placeholder": "Search by name or email",
   "com_social_room_members_loading": "Searching project members…",
   "com_social_room_members_load_error": "Project members could not be loaded.",
+  "com_social_room_members_incomplete": "The complete invitation list could not be verified. Ask an administrator to resolve the affected account's tenant identity, profile details or current Project access, then retry.",
   "com_social_room_members_page_empty": "No matches on this page.",
   "com_social_room_members_empty": "No matching project members were found.",
   "com_social_room_members_load_more": "Load more",

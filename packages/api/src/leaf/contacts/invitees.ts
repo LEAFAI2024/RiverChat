@@ -331,10 +331,10 @@ export function createProjectInviteeRouter(options: ProjectInviteeHttpOptions): 
               tenantId: owner.tenantId,
               leafUserId: candidate.leafUserId,
             });
-        if (!user) {
-          coverage = 'partial';
-          return undefined;
-        }
+        // Verified LEAF identities can exist before a person registers a RiverChat account.
+        // Those people are outside this invite directory's scope, so omit them without treating
+        // the complete tenant-bound RiverChat account list as partial.
+        if (!user) return undefined;
         if (!isCurrentNativeIdentity(user, candidate, owner.tenantId)) {
           coverage = 'partial';
           return undefined;
@@ -407,6 +407,9 @@ export function createProjectInviteeRouter(options: ProjectInviteeHttpOptions): 
       const items = resolvedItems.filter((item): item is ProjectInvitee => item !== undefined);
 
       await authorizeCurrent();
+      if (coverage === 'partial') {
+        throw new FoundationError('CONTACTS_DIRECTORY_INCOMPLETE');
+      }
       const lastCandidate = pageCandidates[pageCandidates.length - 1];
       if (hasMore && !lastCandidate) throw new FoundationError('CONTACTS_DIRECTORY_PAGE_INVALID');
       const response: ProjectInviteePage = {

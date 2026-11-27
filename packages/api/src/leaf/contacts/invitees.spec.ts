@@ -147,7 +147,7 @@ describe('Project invitee directory HTTP', () => {
     const selected = account(id(1), 'leaf-1', 'Elaine Tan', 'elaine@example.test');
     const mismatched = account(id(2), 'leaf-wrong', 'Wrong mapping', 'wrong@example.test');
     const ownAccount = account(owner.riverUserId, owner.leafUserId, 'Owner', 'owner@example.test');
-    const { app, verifyCandidateAccess, findNativeUser } = setup({
+    const { app, verifyCandidateAccess, findNativeUser, reportFailure } = setup({
       identities: [
         identity(id(1), 'leaf-1', 'Foundation Elaine'),
         identity(id(2), 'leaf-2', 'Foundation Wrong'),
@@ -155,15 +155,14 @@ describe('Project invitee directory HTTP', () => {
       accounts: [selected, mismatched, ownAccount],
     });
 
-    const response = await request(app).get('/contacts/groups/764/invitees').expect(200);
+    const response = await request(app).get('/contacts/groups/764/invitees').expect(503);
 
-    expect(response.body).toMatchObject({
-      groupId: '764',
-      coverage: 'partial',
-      hasMore: false,
-      items: [{ userId: id(1), displayName: 'Elaine Tan', email: 'elaine@example.test' }],
-      nextCursor: null,
+    expect(response.body).toEqual({
+      success: false,
+      error_code: 'CONTACTS_DIRECTORY_INCOMPLETE',
     });
+    expect(response.body.items).toBeUndefined();
+    expect(reportFailure).toHaveBeenCalledWith('CONTACTS_DIRECTORY_INCOMPLETE');
     expect(verifyCandidateAccess).toHaveBeenCalledTimes(1);
     expect(verifyCandidateAccess).toHaveBeenCalledWith({
       tenantId: owner.tenantId,
@@ -246,9 +245,13 @@ describe('Project invitee directory HTTP', () => {
       accounts: [account(candidateId, 'leaf-9', '', '')],
     });
 
-    const response = await request(app).get('/contacts/groups/764/invitees').expect(200);
+    const response = await request(app).get('/contacts/groups/764/invitees').expect(503);
 
-    expect(response.body).toMatchObject({ coverage: 'partial', items: [], hasMore: false });
+    expect(response.body).toEqual({
+      success: false,
+      error_code: 'CONTACTS_DIRECTORY_INCOMPLETE',
+    });
+    expect(response.body.items).toBeUndefined();
     expect(verifyCandidateAccess).not.toHaveBeenCalled();
   });
 
@@ -414,23 +417,54 @@ describe('Project invitee directory HTTP', () => {
       ],
     });
 
-    const response = await request(app).get('/contacts/groups/764/invitees').expect(200);
-    expect(response.body).toMatchObject({ coverage: 'partial', items: [] });
+    const response = await request(app).get('/contacts/groups/764/invitees').expect(503);
+    expect(response.body).toEqual({
+      success: false,
+      error_code: 'CONTACTS_DIRECTORY_INCOMPLETE',
+    });
+    expect(response.body.items).toBeUndefined();
     expect(verifyCandidateAccess).not.toHaveBeenCalled();
   });
 
-  test('marks an identity without its exact registered Mongo account as partial', async () => {
+  test('omits a verified LEAF identity with no registered RiverChat account', async () => {
     const { app, findNativeUser } = setup({
       identities: [identity(id(1), 'leaf-1', 'No account')],
       findNativeUser: async () => null,
     });
 
     const response = await request(app).get('/contacts/groups/764/invitees').expect(200);
-
-    expect(response.body).toMatchObject({ coverage: 'partial', items: [], hasMore: false });
+    expect(response.body).toMatchObject({
+      coverage: 'complete',
+      items: [],
+      hasMore: false,
+      nextCursor: null,
+    });
     expect(findNativeUser).toHaveBeenCalledWith(id(1), {
       tenantId: owner.tenantId,
       leafUserId: 'leaf-1',
     });
   });
+
+  test.each(['identityCoverage', 'accountCoverage'] as const)(
+    'fails closed when the %s source reports partial coverage',
+    async (source) => {
+      const candidateId = id(2);
+      const sourceCoverage = source === 'identityCoverage'
+        ? { identityCoverage: 'partial' as const }
+        : { accountCoverage: 'partial' as const };
+      const { app, reportFailure } = setup({
+        identities: [identity(candidateId, 'leaf-2', 'Registered account')],
+        accounts: [account(candidateId, 'leaf-2', 'Registered account', 'member@example.test')],
+        ...sourceCoverage,
+      });
+
+      const response = await request(app).get('/contacts/groups/764/invitees').expect(503);
+      expect(response.body).toEqual({
+        success: false,
+        error_code: 'CONTACTS_DIRECTORY_INCOMPLETE',
+      });
+      expect(response.body.items).toBeUndefined();
+      expect(reportFailure).toHaveBeenCalledWith('CONTACTS_DIRECTORY_INCOMPLETE');
+    },
+  );
 });
