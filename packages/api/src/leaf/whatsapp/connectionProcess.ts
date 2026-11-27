@@ -141,7 +141,7 @@ export function assertWhatsAppStorePath(storePath: string): void {
 export function connectionArguments(
   storePath: string,
   pair: boolean,
-  receiverStaleThresholdMs = defaultReceiverStaleThresholdMs,
+  receiverStaleThresholdMs: number = defaultReceiverStaleThresholdMs,
 ): string[] {
   assertWhatsAppStorePath(storePath);
   if (

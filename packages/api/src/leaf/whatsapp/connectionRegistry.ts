@@ -113,7 +113,7 @@ const text = z
   .min(1)
   .max(256)
   .refine((v) => v === v.trim() && !v.includes('\0'));
-export const connectionCreateSchema = z
+export const connectionCreateSchema: z.ZodType<{ label: string; timeZone: string }> = z
   .object({
     label: text,
     timeZone: text.refine((zone) => {
