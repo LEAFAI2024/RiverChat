@@ -288,3 +288,25 @@ test('returns to FileX after the server accepts the prompt without waiting for t
   });
   expect(window.location.pathname + window.location.search).toBe(filexReturnTo);
 });
+
+test('shows the Agent chat opening handoff immediately for a FileX share', () => {
+  store.set(whatsappAgentShareAtom, null);
+  store.set(whatsappAgentShareCompletionAtom, {
+    accountId,
+    chatId: 'filex',
+    returnTo: filexReturnTo,
+    delivered: [],
+    pending: [{ agentId: 'special-agent-a', name: 'Finance Agent' }],
+    opening: true,
+  });
+
+  renderHarness();
+
+  expect(
+    screen.getByRole('heading', { name: 'Opening Agent chat' }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText('Opening a chat with Finance Agent. The selected files will be sent there.'),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Open .* chat/ })).not.toBeInTheDocument();
+});
