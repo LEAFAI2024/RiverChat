@@ -86,6 +86,13 @@ jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => mockStartupQuery,
 }));
 
+jest.mock('~/utils', () => ({
+  getResponseStatus: (error: unknown) =>
+    error && typeof error === 'object' && 'response' in error
+      ? (error.response as { status?: number } | undefined)?.status
+      : undefined,
+}));
+
 jest.mock('~/components/Nav/Settings/Dialog', () => ({
   __esModule: true,
   default: ({ open, initialTab }: { open: boolean; initialTab: string }) =>
