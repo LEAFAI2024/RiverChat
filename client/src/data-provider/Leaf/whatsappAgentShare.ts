@@ -27,6 +27,24 @@ export function createWhatsAppAgentSharePrompt(
   ].join('\n\n');
 }
 
+export function createAgentSharePrompt(
+  message: string | undefined,
+  prompt: string | undefined,
+  chatId: string,
+  returnTo: string,
+  sourceMediaUrl?: string,
+) {
+  if (chatId === 'filex') {
+    return (
+      message ??
+      prompt ??
+      'The user shared a FileX file with you. Use the authorized FileX tools for this project to read it.'
+    );
+  }
+
+  return createWhatsAppAgentSharePrompt(message, prompt, returnTo, sourceMediaUrl);
+}
+
 type AgentShareTargetBase = {
   agentId: string;
   name: string;

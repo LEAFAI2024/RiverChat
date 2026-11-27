@@ -2,6 +2,7 @@ jest.mock('librechat-data-provider', () => ({ apiBaseUrl: () => '/app' }), { vir
 
 import type { WhatsAppAgentShareQueue } from './whatsappAgentShare';
 import {
+  createAgentSharePrompt,
   createWhatsAppAgentSharePrompt,
   createWhatsAppOriginalMediaUrl,
 } from './whatsappAgentShare';
@@ -29,6 +30,36 @@ test('includes original conversation and source attachment links in the Agent pr
     undefined,
     '/whatsapp?accountId=account&chatId=chat',
     '/app/api/auth/leaf/whatsapp/accounts/account/chats/chat/messages/message/media',
+  );
+
+  expect(prompt).toContain('[Open the original WhatsApp conversation]');
+  expect(prompt).toContain('[Open the original WhatsApp attachment]');
+  expect(prompt).toContain('/messages/message/media');
+});
+
+test('keeps FileX Agent prompts free of WhatsApp conversation and media links', () => {
+  const prompt = createAgentSharePrompt(
+    'Read this FileX document: [Open original](http://localhost/files/open?projectId=764).',
+    undefined,
+    'filex',
+    '/files?projectId=764',
+    '/api/auth/leaf/whatsapp/accounts/account/chats/chat/messages/message/media',
+  );
+
+  expect(prompt).toBe(
+    'Read this FileX document: [Open original](http://localhost/files/open?projectId=764).',
+  );
+  expect(prompt).not.toContain('WhatsApp');
+  expect(prompt).not.toContain('/messages/message/media');
+});
+
+test('keeps WhatsApp conversation and media links in WhatsApp Agent prompts', () => {
+  const prompt = createAgentSharePrompt(
+    'Please review this attachment.',
+    undefined,
+    'source-chat@s.whatsapp.net',
+    '/whatsapp?accountId=account&chatId=source-chat',
+    '/api/auth/leaf/whatsapp/accounts/account/chats/source-chat/messages/message/media',
   );
 
   expect(prompt).toContain('[Open the original WhatsApp conversation]');

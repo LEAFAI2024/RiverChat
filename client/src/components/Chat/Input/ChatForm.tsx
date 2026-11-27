@@ -25,6 +25,13 @@ import type { ExtendedFile, FileSetter, ConvoGenerator, TAskFunction } from '~/c
 import type { QueuedMessageContext } from '~/hooks/Chat/useSteering';
 import type { SelectedReference } from '../Selection/work';
 import {
+  claimWhatsAppAgentShareAction,
+  clearWhatsAppAgentShareActions,
+  createAgentSharePrompt,
+  whatsappAgentShareCompletionAtom,
+  whatsappAgentShareAtom,
+} from '~/data-provider/Leaf/whatsappAgentShare';
+import {
   cn,
   getModelSpec,
   hasIncompleteFiles,
@@ -36,13 +43,6 @@ import {
   getFilesDraftCached,
   isPastedTextFileMarked,
 } from '~/utils';
-import {
-  claimWhatsAppAgentShareAction,
-  clearWhatsAppAgentShareActions,
-  createWhatsAppAgentSharePrompt,
-  whatsappAgentShareCompletionAtom,
-  whatsappAgentShareAtom,
-} from '~/data-provider/Leaf/whatsappAgentShare';
 import {
   useTextarea,
   useAutoSave,
@@ -502,9 +502,10 @@ const ChatForm = memo(function ChatForm({
       if (isSubmitting || !submissionReady || !canSubmit()) return;
       if (!claimWhatsAppAgentShareAction(agentShare.id, agentShare.index, 'submit')) return;
       const submitted = submitMessage({
-        text: createWhatsAppAgentSharePrompt(
+        text: createAgentSharePrompt(
           target.message,
           target.prompt,
+          agentShare.chatId,
           agentShare.returnTo,
           agentShare.sourceMediaUrl,
         ),

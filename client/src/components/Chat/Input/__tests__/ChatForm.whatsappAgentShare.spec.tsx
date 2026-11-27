@@ -31,6 +31,7 @@ import '~/Providers/SteerHostContext';
 
 const mockShowToast = jest.fn();
 const mockOpenSpecialAgent = jest.fn();
+const mockAsk = jest.fn();
 const failureText = 'PRIVATE_PROVIDER_ERROR_SHOULD_NOT_BE_SHOWN';
 const accountId = '11111111-1111-4111-8111-111111111111';
 const chatId = 'source-chat@s.whatsapp.net';
@@ -121,7 +122,9 @@ function Harness() {
         stopGenerating: () => undefined,
         getMessages: () => undefined,
         setMessages: () => undefined,
-        ask: () => undefined,
+        ask: mockAsk,
+        submissionReady: true,
+        canSubmit: () => true,
         regenerate: () => undefined,
         setSiblingIdx: () => undefined,
         abortScroll: false,
@@ -219,6 +222,7 @@ beforeEach(() => {
     error: failureText,
   } as unknown as ReturnType<typeof useChatActions>);
   mockOpenSpecialAgent.mockReset();
+  mockAsk.mockReset();
   mockShowToast.mockReset();
 });
 
@@ -277,9 +281,7 @@ test('returns to FileX after the server accepts the prompt without waiting for t
 
   renderHarness();
 
-  expect(
-    await screen.findByRole('heading', { name: 'Attachment shared' }),
-  ).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: 'Attachment shared' })).toBeInTheDocument();
   expect(store.get(whatsappAgentShareAtom)).toBeNull();
   expect(store.get(whatsappAgentShareCompletionAtom)).toMatchObject({
     chatId: 'filex',
@@ -287,6 +289,62 @@ test('returns to FileX after the server accepts the prompt without waiting for t
     pending: [],
   });
   expect(window.location.pathname + window.location.search).toBe(filexReturnTo);
+});
+
+test('submits FileX share content without WhatsApp conversation or media boilerplate', async () => {
+  const filexMessage =
+    'The user shared a FileX file. [Open the original](http://localhost/files/open?projectId=764).';
+  store.set(whatsappAgentShareAtom, {
+    id: 'filex-share-submit',
+    accountId,
+    chatId: 'filex',
+    returnTo: filexReturnTo,
+    sourceMediaUrl: '/api/auth/leaf/whatsapp/accounts/account/chats/chat/messages/message/media',
+    targets: [{ agentId: 'special-agent-a', name: 'Finance Agent', message: filexMessage }],
+    index: 0,
+    phase: 'ready',
+  });
+  useChatActionsMock.mockReturnValue({
+    status: 'submitted',
+    error: undefined,
+  } as unknown as ReturnType<typeof useChatActions>);
+
+  renderHarness();
+
+  await waitFor(() => expect(mockAsk).toHaveBeenCalledTimes(1));
+  const [submission] = mockAsk.mock.calls[0] as [{ text: string }];
+  expect(submission.text).toBe(filexMessage);
+  expect(submission.text).not.toContain('WhatsApp');
+  expect(submission.text).not.toContain('/messages/message/media');
+});
+
+test('submits WhatsApp Agent prompts with the original conversation and media links', async () => {
+  const sourceMediaUrl =
+    '/api/auth/leaf/whatsapp/accounts/account/chats/chat/messages/message/media';
+  store.set(whatsappAgentShareAtom, {
+    id: 'whatsapp-share-submit',
+    accountId,
+    chatId,
+    returnTo,
+    sourceMediaUrl,
+    targets: [
+      { agentId: 'special-agent-a', name: 'Finance Agent', message: 'Review the attachment.' },
+    ],
+    index: 0,
+    phase: 'ready',
+  });
+  useChatActionsMock.mockReturnValue({
+    status: 'submitted',
+    error: undefined,
+  } as unknown as ReturnType<typeof useChatActions>);
+
+  renderHarness();
+
+  await waitFor(() => expect(mockAsk).toHaveBeenCalledTimes(1));
+  const [submission] = mockAsk.mock.calls[0] as [{ text: string }];
+  expect(submission.text).toContain('[Open the original WhatsApp conversation]');
+  expect(submission.text).toContain('[Open the original WhatsApp attachment]');
+  expect(submission.text).toContain(sourceMediaUrl);
 });
 
 test('shows the Agent chat opening handoff immediately for a FileX share', () => {
@@ -302,9 +360,7 @@ test('shows the Agent chat opening handoff immediately for a FileX share', () =>
 
   renderHarness();
 
-  expect(
-    screen.getByRole('heading', { name: 'Opening Agent chat' }),
-  ).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Opening Agent chat' })).toBeInTheDocument();
   expect(
     screen.getByText('Opening a chat with Finance Agent. The selected files will be sent there.'),
   ).toBeInTheDocument();
