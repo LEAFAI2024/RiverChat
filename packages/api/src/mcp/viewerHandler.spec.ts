@@ -73,7 +73,7 @@ describe('Browser Viewer Project authorization', () => {
 
   it('does not return static Viewer configuration when the Project Browser switch is off', async () => {
     const req = makeRequest('GET');
-    const authorizeBrowserProject = jest.fn().mockResolvedValue(false);
+    const authorizeBrowserProject = jest.fn().mockResolvedValue(true);
     const res = makeResponse();
     const handler = createBrowserViewerHandler({
       getRoleForRequest: jest
@@ -84,15 +84,16 @@ describe('Browser Viewer Project authorization', () => {
         tenantId: 'tenant-1',
         riverUserId: 'river-user-1',
         groupId: '764',
+        browserEnabled: false,
         authorizeBrowserProject,
       }),
     });
 
     await handler(req, res);
 
-    expect(authorizeBrowserProject).toHaveBeenCalledWith('browser_viewer');
+    expect(authorizeBrowserProject).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(403);
-    expect(res.json).toHaveBeenCalledWith({ code: 'BROWSER_VIEWER_FORBIDDEN' });
+    expect(res.json).toHaveBeenCalledWith({ code: 'BROWSER_PROJECT_DISABLED' });
     expect(res.json).not.toHaveBeenCalledWith({ viewerUrl: 'http://127.0.0.1:8325/viewer' });
   });
 

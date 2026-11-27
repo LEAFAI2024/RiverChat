@@ -61,6 +61,41 @@ describe('createBrowserUiViewerHandler', () => {
     expect(status).toHaveBeenCalledWith(409);
     expect(json).toHaveBeenCalledWith({ code: 'BROWSER_SESSION_PENDING' });
   });
+
+  it('returns a Project-disabled code only after the conversation scope is reauthorized', async () => {
+    jest.spyOn(browserUiRunRegistry, 'getBrowserUiRunProjectScopeForActor').mockReturnValue({
+      tenantId: 'tenant-1',
+      conversationId: 'conversation-1',
+      projectId: '764',
+      authorizeBrowserProject: jest.fn().mockResolvedValue(true),
+    });
+    const authorizeBrowserProject = jest.fn().mockResolvedValue(false);
+    const authorizeProject = jest.fn().mockResolvedValue({
+      tenantId: 'tenant-1',
+      riverUserId: 'river-user-1',
+      groupId: '764',
+      browserEnabled: false,
+      authorizeBrowserProject,
+    });
+    const { response, json, status } = makeResponse();
+    const request = makeRequest({ method: 'POST' });
+    request.user!.provider = 'leaf';
+    request.body = { browserRunId: 'run-1' };
+    const handler = createBrowserUiViewerHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getRoleForRequest: jest
+        .fn()
+        .mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      authorizeProject,
+    });
+
+    await handler(request, response);
+
+    expect(authorizeProject).toHaveBeenCalledWith(request, response, 'conversation-1');
+    expect(authorizeBrowserProject).not.toHaveBeenCalled();
+    expect(status).toHaveBeenCalledWith(403);
+    expect(json).toHaveBeenCalledWith({ code: 'BROWSER_PROJECT_DISABLED' });
+  });
   it('defers retirement when the Viewer observes an ended session', async () => {
     jest.spyOn(browserUiRunRegistry, 'resolveBrowserUiRun').mockReturnValue({
       hasClosedBrowserSession: () => true,

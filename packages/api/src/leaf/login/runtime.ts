@@ -55,6 +55,7 @@ import type { WorkHandoffRuntimeDependencies } from '../handoff/runtime';
 import type { WorkspaceSessionResolver } from '../../workspace/session';
 import type { WhatsAppPhotoEvidence } from '../whatsapp/photoEvidence';
 import type { LeafFeatureDependencies } from '../features/permissions';
+import type { BrowserProjectScope } from '../../browser/projectAccess';
 import type { PrivateEmailSenderDependencies } from '../email/sender';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
 import type { PrivateEmailInitialAssistant } from '../email/initial';
@@ -566,12 +567,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     req: Request,
     res: Response,
     conversationId: string,
-  ) => Promise<{
-    tenantId: string;
-    riverUserId: string;
-    groupId: string;
-    authorizeBrowserProject: (operation: string) => Promise<boolean>;
-  } | null>;
+  ) => Promise<BrowserProjectScope | null>;
   releaseNewConversation: (req: Request, conversationId: string) => Promise<void>;
   addConversationWorkContext: (
     req: Request,
@@ -1442,23 +1438,32 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }
   })();
   void ready.catch(() => reportBootstrapFailure('LEAF_INTEGRATION_UNAVAILABLE'));
-  const isBrowserProjectEnabled = async (
+  const browserProjectDecision = async (
     scopeTenantId: string,
     riverUserId: string,
     leafUserId: string,
     groupId: string,
-  ): Promise<boolean> => {
+  ): Promise<'allowed' | 'disabled' | 'denied'> => {
     await ready;
-    if (scopeTenantId !== required('LEAF_TENANT_ID')) return false;
-    if (!(await projectServices.isBrowserEnabled(scopeTenantId, groupId))) return false;
-    return foundation.verifyDirectoryProjectAccess({
+    if (scopeTenantId !== required('LEAF_TENANT_ID')) return 'denied';
+    const hasProjectAccess = await foundation.verifyDirectoryProjectAccess({
       tenantId: scopeTenantId,
       riverUserId,
       leafUserId,
       groupId,
       requireIdentity: true,
     });
+    if (!hasProjectAccess) return 'denied';
+    if (!(await projectServices.isBrowserEnabled(scopeTenantId, groupId))) return 'disabled';
+    return 'allowed';
   };
+  const isBrowserProjectEnabled = async (
+    scopeTenantId: string,
+    riverUserId: string,
+    leafUserId: string,
+    groupId: string,
+  ): Promise<boolean> =>
+    (await browserProjectDecision(scopeTenantId, riverUserId, leafUserId, groupId)) === 'allowed';
   const socialContext = async (request: Request) => {
     await ready;
     if (!options.isLeafUser(request)) throw new FoundationError('SESSION_INVALID');
@@ -2376,12 +2381,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     req: Request,
     res: Response,
     conversationId: string,
-  ): Promise<{
-    tenantId: string;
-    riverUserId: string;
-    groupId: string;
-    authorizeBrowserProject: (operation: string) => Promise<boolean>;
-  } | null> => {
+  ): Promise<BrowserProjectScope | null> => {
     if (!options.isLeafUser(req) || !conversationId) return null;
     const protocol = req.get('X-LibreChat-Generation-Protocol') === '2' ? 2 : 1;
     if (!(await captureConversation(req, res, conversationId, false, protocol))) return null;
@@ -2407,15 +2407,22 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       !Array.isArray(scope.groupIds) ||
       scope.groupIds.length !== 1 ||
       typeof scope.groupIds[0] !== 'string' ||
-      !authorize ||
-      !(await authorize())
+      !authorize
     ) {
       return null;
     }
+    const decision = await browserProjectDecision(
+      scope.tenantId,
+      scope.riverUserId,
+      scope.leafUserId,
+      scope.groupIds[0],
+    );
+    if (decision === 'denied') return null;
     return {
       tenantId: scope.tenantId,
       riverUserId: scope.riverUserId,
       groupId: scope.groupIds[0],
+      browserEnabled: decision === 'allowed',
       authorizeBrowserProject: async () => authorize(),
     };
   };

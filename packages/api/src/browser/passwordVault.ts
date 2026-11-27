@@ -8,8 +8,10 @@ import type {
 } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { BrowserRole, BrowserRoleReader } from './role';
+import type { BrowserProjectScope } from './projectAccess';
 import type { ServerRequest } from '~/types';
 import { createBrowserPasswordVaultCryptography } from './passwordVaultCrypto';
+import { BROWSER_PROJECT_DISABLED } from './projectAccess';
 import { readBrowserRole } from './role';
 
 const conversationIdSchema = z.string().trim().min(1).max(256);
@@ -32,12 +34,7 @@ export interface BrowserPasswordVaultHandlerDependencies extends BrowserRoleRead
     req: ServerRequest,
     res: Response,
     conversationId: string,
-  ) => Promise<{
-    tenantId: string;
-    riverUserId: string;
-    groupId: string;
-    authorizeBrowserProject: (operation: string) => Promise<boolean>;
-  } | null>;
+  ) => Promise<BrowserProjectScope | null>;
   methods: BrowserPasswordVaultMethods;
   getEncryptionKey: () => string;
   withTenant: <T>(scope: VaultScope, operation: () => Promise<T>) => Promise<T>;
@@ -159,6 +156,10 @@ export function createBrowserPasswordVaultHandlers(
       (tenantId !== undefined && projectScope.tenantId !== tenantId)
     ) {
       res.status(403).json({ code: 'BROWSER_PASSWORD_FORBIDDEN' });
+      return null;
+    }
+    if (projectScope.browserEnabled === false) {
+      res.status(403).json({ code: BROWSER_PROJECT_DISABLED });
       return null;
     }
 

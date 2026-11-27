@@ -132,6 +132,37 @@ describe('BrowserViewerPanel', () => {
     expect(dataService.exchangeBrowserViewer).not.toHaveBeenCalled();
   });
 
+  it('explains a disabled Project and does not offer an ineffective Retry', async () => {
+    const error = Object.assign(new Error('forbidden'), {
+      isAxiosError: true,
+      response: { status: 403, data: { code: 'BROWSER_PROJECT_DISABLED' } },
+    });
+    jest.spyOn(dataService, 'getBrowserViewerConfig').mockRejectedValue(error);
+    const onStartBrowser = jest.fn(() => true);
+    renderPanel(null, onStartBrowser, undefined, 'browser-run-1');
+
+    expect(await screen.findByText('com_ui_browser_project_disabled')).toBeInTheDocument();
+    expect(
+      screen.getByRole('status', { name: 'com_ui_browser_project_disabled' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    expect(onStartBrowser).not.toHaveBeenCalled();
+    expect(dataService.exchangeBrowserViewer).not.toHaveBeenCalled();
+  });
+
+  it('shows a generic permission message for other Viewer 403 responses', async () => {
+    const error = Object.assign(new Error('forbidden'), {
+      isAxiosError: true,
+      response: { status: 403, data: { code: 'BROWSER_VIEWER_FORBIDDEN' } },
+    });
+    jest.spyOn(dataService, 'getBrowserViewerConfig').mockRejectedValue(error);
+    renderPanel(null, undefined, undefined, 'browser-run-1');
+
+    expect(await screen.findByText('com_ui_browser_access_denied')).toBeInTheDocument();
+    expect(screen.getByRole('status', { name: 'com_ui_browser_access_denied' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+  });
+
   it('waits for settings recovery before creating a Browser on the first explicit open', async () => {
     jest
       .spyOn(dataService, 'getBrowserViewerConfig')

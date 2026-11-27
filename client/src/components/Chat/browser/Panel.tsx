@@ -30,6 +30,7 @@ import type { BrowserPasswordCredentialSummary } from 'librechat-data-provider';
 import type { BrowserViewerIndicatorStatus } from './state';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { PasswordDraftRequest } from './Passwords';
+import { getResponseErrorCode, getResponseStatus } from '~/utils/errors';
 import { getBrowserIndicatorDotClass } from './indicator';
 import { PasswordsPanel } from './Passwords';
 import { useLocalize } from '~/hooks';
@@ -271,6 +272,10 @@ export function BrowserViewerPanel({
     queryFn: ({ signal }) => dataService.getBrowserViewerConfig(conversationId, signal),
     retry: false,
   });
+  const configErrorCode = getResponseErrorCode(config.error);
+  const configErrorStatus = getResponseStatus(config.error);
+  const projectBrowserDisabled = configErrorCode === 'BROWSER_PROJECT_DISABLED';
+  const configAccessDenied = configErrorStatus === 403 && !projectBrowserDisabled;
   const serverRunStatus = useQuery({
     queryKey: [QueryKeys.browserRunStatus, userId, conversationId],
     queryFn: ({ signal }) => dataService.getBrowserRunStatus(conversationId, signal),
@@ -748,7 +753,9 @@ export function BrowserViewerPanel({
   } else {
     indicatorCopy = localize(statusCopyKeys[indicatorStatus]);
   }
-  if (endError) indicatorCopy = localize('com_ui_browser_viewer_end_error');
+  if (projectBrowserDisabled) indicatorCopy = localize('com_ui_browser_project_disabled');
+  else if (configAccessDenied) indicatorCopy = localize('com_ui_browser_access_denied');
+  else if (endError) indicatorCopy = localize('com_ui_browser_viewer_end_error');
   else if (viewportCaptureError && indicatorStatus === 'error')
     indicatorCopy = localize('com_ui_browser_viewer_capture_error');
   const indicatorDotClass = getBrowserIndicatorDotClass(indicatorStatus);
@@ -1363,14 +1370,20 @@ export function BrowserViewerPanel({
               >
                 <p>
                   {config.isError
-                    ? localize('com_ui_browser_viewer_config_error')
+                    ? projectBrowserDisabled
+                      ? localize('com_ui_browser_project_disabled')
+                      : configAccessDenied
+                        ? localize('com_ui_browser_access_denied')
+                        : localize('com_ui_browser_viewer_config_error')
                     : viewportCaptureError
                       ? localize('com_ui_browser_viewer_capture_error')
                       : streamDisconnected && status === 'error'
                         ? localize('com_ui_browser_viewer_connection_error')
                         : statusCopy}
                 </p>
-                {(status === 'error' || viewportCaptureError) && (
+                {(status === 'error' || viewportCaptureError) &&
+                  !configAccessDenied &&
+                  !projectBrowserDisabled && (
                   <Button
                     variant="outline"
                     size="sm"

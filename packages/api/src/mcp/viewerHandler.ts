@@ -3,9 +3,11 @@ import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { BrowserRole, BrowserRoleReader } from '../browser/role';
+import type { BrowserProjectScope } from '../browser/projectAccess';
 import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types';
 import { hasBrowserRoleReader, readBrowserRole } from '../browser/role';
+import { BROWSER_PROJECT_DISABLED } from '../browser/projectAccess';
 import { createBrowserViewerService } from './viewerService';
 
 const requestSchema = z
@@ -24,12 +26,7 @@ export function createBrowserViewerHandler(
       req: ServerRequest,
       res: Response,
       conversationId: string,
-    ) => Promise<{
-      tenantId: string;
-      riverUserId: string;
-      groupId: string;
-      authorizeBrowserProject: (operation: string) => Promise<boolean>;
-    } | null>;
+    ) => Promise<BrowserProjectScope | null>;
   },
 ) {
   return async (req: ServerRequest, res: Response): Promise<void> => {
@@ -93,6 +90,10 @@ export function createBrowserViewerHandler(
         (authorizedTenantId !== undefined && projectScope.tenantId !== authorizedTenantId)
       ) {
         res.status(403).json({ code: 'BROWSER_VIEWER_FORBIDDEN' });
+        return;
+      }
+      if (projectScope.browserEnabled === false) {
+        res.status(403).json({ code: BROWSER_PROJECT_DISABLED });
         return;
       }
       authorizedTenantId = projectScope.tenantId;

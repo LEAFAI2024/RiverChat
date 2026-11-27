@@ -99,6 +99,8 @@
   "com_ui_browser_viewer_send_error": "The message could not be sent. Try again in the chat.",
   "com_ui_browser_viewer_error": "Unable to open the browser session. Please try again.",
   "com_ui_browser_viewer_config_error": "Browser settings could not be loaded. Retry to load them again.",
+  "com_ui_browser_project_disabled": "Browser is not enabled for this Project. Ask a Project administrator to enable it.",
+  "com_ui_browser_access_denied": "You do not have permission to use Browser in this conversation.",
   "com_ui_browser_viewer_connection_error": "The live view is disconnected. Background work may still be running. Retry to reconnect the view.",
   "com_ui_browser_viewer_capture_error": "Browser session is open, but the live view is unavailable.",
   "com_ui_browser_viewer_session_ended": "This browser session ended. Press Enter in the address bar to open a new browser.",

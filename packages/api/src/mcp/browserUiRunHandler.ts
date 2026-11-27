@@ -5,6 +5,7 @@ import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { CapabilityHubMCPComposition } from './capabilityHubRuntime';
 import type { BrowserRole, BrowserRoleReader } from '../browser/role';
+import type { BrowserProjectScope } from '../browser/projectAccess';
 import type { ServerRequest } from '~/types';
 import {
   beginBrowserUiRun,
@@ -19,6 +20,7 @@ import {
   resolveBrowserUiRun,
   waitForBrowserUiCleanup,
 } from './browserUiRunRegistry';
+import { BROWSER_PROJECT_DISABLED } from '../browser/projectAccess';
 import { readBrowserRole } from '../browser/role';
 
 const beginSchema = z
@@ -56,12 +58,7 @@ export function createBrowserUiRunHandler(
       req: ServerRequest,
       res: Response,
       conversationId: string,
-    ) => Promise<{
-      tenantId: string;
-      riverUserId: string;
-      groupId: string;
-      authorizeBrowserProject: (operation: string) => Promise<boolean>;
-    } | null>;
+    ) => Promise<BrowserProjectScope | null>;
     openBrowser?: (
       req: ServerRequest,
       runId: string,
@@ -97,6 +94,7 @@ export function createBrowserUiRunHandler(
     ): Promise<{
       tenantId: string;
       groupId?: string;
+      browserEnabled?: boolean;
       authorizeBrowserProject?: (operation: string) => Promise<boolean>;
     } | null> => {
       if (!leafUser) return req.user?.tenantId ? { tenantId: req.user.tenantId } : null;
@@ -141,6 +139,10 @@ export function createBrowserUiRunHandler(
       }
       if (!projectScope) {
         res.status(403).json({ code: 'BROWSER_RUN_FORBIDDEN' });
+        return;
+      }
+      if (leafUser && projectScope.browserEnabled === false) {
+        res.status(403).json({ code: BROWSER_PROJECT_DISABLED });
         return;
       }
       if (leafUser && (!projectScope.groupId || !projectScope.authorizeBrowserProject)) {
@@ -273,6 +275,10 @@ export function createBrowserUiRunHandler(
       }
       if (!projectScope) {
         res.status(403).json({ code: 'BROWSER_RUN_FORBIDDEN' });
+        return;
+      }
+      if (leafUser && projectScope.browserEnabled === false) {
+        res.status(403).json({ code: BROWSER_PROJECT_DISABLED });
         return;
       }
       if (leafUser && (!projectScope.groupId || !projectScope.authorizeBrowserProject)) {

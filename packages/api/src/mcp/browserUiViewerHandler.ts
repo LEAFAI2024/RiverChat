@@ -3,6 +3,7 @@ import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { BrowserRole, BrowserRoleReader } from '../browser/role';
+import type { BrowserProjectScope } from '../browser/projectAccess';
 import type { ServerRequest } from '~/types';
 import {
   activateBrowserUiRenewal,
@@ -15,6 +16,7 @@ import {
 } from './browserUiRunRegistry';
 import { createBrowserUiViewerService } from './browserUiViewerService';
 import { BrowserViewerExchangeError } from './browserUiViewerExchange';
+import { BROWSER_PROJECT_DISABLED } from '../browser/projectAccess';
 import { readBrowserRole } from '../browser/role';
 
 const requestSchema = z
@@ -30,12 +32,7 @@ export function createBrowserUiViewerHandler(
       req: ServerRequest,
       res: Response,
       conversationId: string,
-    ) => Promise<{
-      tenantId: string;
-      riverUserId: string;
-      groupId: string;
-      authorizeBrowserProject: (operation: string) => Promise<boolean>;
-    } | null>;
+    ) => Promise<BrowserProjectScope | null>;
     reauthorizeOwner?: (
       userId: string,
       tenantId: string,
@@ -108,6 +105,10 @@ export function createBrowserUiViewerHandler(
         (req.user.tenantId !== undefined && currentProjectScope.tenantId !== req.user.tenantId)
       ) {
         res.status(403).json({ code: 'BROWSER_VIEWER_FORBIDDEN' });
+        return;
+      }
+      if (currentProjectScope.browserEnabled === false) {
+        res.status(403).json({ code: BROWSER_PROJECT_DISABLED });
         return;
       }
       projectScope = { ...projectScope, authorizeBrowserProject: currentProjectScope.authorizeBrowserProject };

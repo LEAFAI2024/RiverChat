@@ -243,6 +243,33 @@ describe('createBrowserUiRunHandler permission gate', () => {
     expect(response.json).toHaveBeenCalledWith({ code: 'BROWSER_RUN_FORBIDDEN' });
   });
 
+  it('returns a Project-disabled code only for a verified Project scope', async () => {
+    const req = makeRequest({ conversationId: 'owned-chat' });
+    req.user = { id: 'user-1', role: 'USER', provider: 'leaf' } as ServerRequest['user'];
+    const authorizeProject = jest.fn().mockResolvedValue({
+      tenantId: 'trusted-tenant',
+      riverUserId: 'user-1',
+      groupId: '764',
+      browserEnabled: false,
+      authorizeBrowserProject: jest.fn().mockResolvedValue(false),
+    });
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn(),
+      getRoleForRequest: jest
+        .fn()
+        .mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getConversation: jest.fn().mockResolvedValue({ conversationId: 'owned-chat' }),
+      authorizeProject,
+    });
+    const response = makeResponse();
+
+    await handler(req, response);
+
+    expect(response.status).toHaveBeenCalledWith(403);
+    expect(response.json).toHaveBeenCalledWith({ code: 'BROWSER_PROJECT_DISABLED' });
+    expect(beginBrowserUiRun).not.toHaveBeenCalled();
+  });
+
   it('returns a retryable response when an explicit open races with session shutdown', async () => {
     jest.mocked(beginBrowserUiRun).mockRejectedValueOnce(new Error('BROWSER_RUN_ENDING'));
     const handler = createBrowserUiRunHandler({

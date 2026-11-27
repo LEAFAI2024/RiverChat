@@ -205,6 +205,34 @@ describe('Browser password vault handlers', () => {
     expect(methods.deleteBrowserPasswordCredential).not.toHaveBeenCalled();
   });
 
+  it('reports a disabled Project only after the scoped Project access check', async () => {
+    const authorizeBrowserProject = jest.fn();
+    const authorizeProject = jest.fn().mockResolvedValue({
+      tenantId: TENANT_ID,
+      riverUserId: USER_ID,
+      groupId: '764',
+      browserEnabled: false,
+      authorizeBrowserProject,
+    });
+    const { handlers, methods } = makeHandler({
+      authorizeProject,
+      getRoleForRequest: jest
+        .fn()
+        .mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+    });
+    const request = makeRequest({}, { provider: 'leaf', tenantId: undefined });
+    request.query = { conversationId: 'conversation-1' };
+    const response = makeResponse();
+
+    await handlers.list(request, response);
+
+    expect(authorizeProject).toHaveBeenCalledWith(request, response, 'conversation-1');
+    expect(authorizeBrowserProject).not.toHaveBeenCalled();
+    expect(response.status).toHaveBeenCalledWith(403);
+    expect(response.json).toHaveBeenCalledWith({ code: 'BROWSER_PROJECT_DISABLED' });
+    expect(methods.listBrowserPasswordCredentials).not.toHaveBeenCalled();
+  });
+
   it('denies a tenantful LEAF user when the Project membership check returns no scope', async () => {
     const authorizeProject = jest.fn().mockResolvedValue(null);
     const { handlers, methods } = makeHandler({

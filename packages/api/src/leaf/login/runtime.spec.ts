@@ -1786,6 +1786,7 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
           ),
       );
       expect(scope).toMatchObject({ tenantId, riverUserId, groupId });
+      expect(scope?.browserEnabled).toBe(true);
       expect(projectEnabled).toHaveBeenCalledWith(tenantId, groupId);
       expect(verifyProjectAccess).toHaveBeenCalledWith({
         tenantId,
@@ -1798,13 +1799,38 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
       projectEnabled.mockResolvedValue(false);
       await expect(scope?.authorizeBrowserProject('browser_open')).resolves.toBe(false);
       expect(projectEnabled).toHaveBeenCalledTimes(2);
-      expect(verifyProjectAccess).toHaveBeenCalledTimes(1);
+      expect(verifyProjectAccess).toHaveBeenCalledTimes(2);
 
       projectEnabled.mockResolvedValue(true);
       verifyProjectAccess.mockResolvedValue(false);
       await expect(scope?.authorizeBrowserProject('browser_open')).resolves.toBe(false);
-      expect(projectEnabled).toHaveBeenCalledTimes(3);
-      expect(verifyProjectAccess).toHaveBeenCalledTimes(2);
+      expect(projectEnabled).toHaveBeenCalledTimes(2);
+      expect(verifyProjectAccess).toHaveBeenCalledTimes(3);
+
+      verifyProjectAccess.mockResolvedValue(true);
+      projectEnabled.mockResolvedValue(false);
+      const disabledScope = await tenantStorage.run(
+        { tenantId, userId: 'native-account-42' },
+        async () =>
+          await activeFixture.runtime.authorizeBrowserProject(
+            activeFixture.request,
+            activeFixture.response,
+            conversationId,
+          ),
+      );
+      expect(disabledScope?.browserEnabled).toBe(false);
+
+      verifyProjectAccess.mockResolvedValue(false);
+      const deniedScope = await tenantStorage.run(
+        { tenantId, userId: 'native-account-42' },
+        async () =>
+          await activeFixture.runtime.authorizeBrowserProject(
+            activeFixture.request,
+            activeFixture.response,
+            conversationId,
+          ),
+      );
+      expect(deniedScope).toBeNull();
     } finally {
       await fixture?.dispose();
       poolConnect.mockRestore();
