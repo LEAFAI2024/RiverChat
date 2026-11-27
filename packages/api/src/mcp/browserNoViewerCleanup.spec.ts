@@ -3,12 +3,15 @@ import {
   createCapabilityHubLocalTestProvider,
   createCapabilityHubSourceRef,
 } from './capabilityHubLocalProvider';
-import { createBrowserLifecycleStop } from './browserLifecycleStop';
+import { createBrowserLifecycleStop, createBrowserRunLifecycleStop } from './browserLifecycleStop';
 import { CapabilityHubMCPRuntime } from './capabilityHubRuntime';
 import { createCapabilitySourceIdentity } from './capabilityHub';
 import { callCapabilityHubMCPTool } from './capabilityHubMCP';
 
-jest.mock('./browserLifecycleStop', () => ({ createBrowserLifecycleStop: jest.fn() }));
+jest.mock('./browserLifecycleStop', () => ({
+  createBrowserLifecycleStop: jest.fn(),
+  createBrowserRunLifecycleStop: jest.fn(),
+}));
 
 it.each(['chat', 'delegated', 'browser_ui'] as const)(
   'closes %s session via server-owned lifecycle without a Viewer',
@@ -75,6 +78,7 @@ it.each(['chat', 'delegated', 'browser_ui'] as const)(
       },
     });
     (createBrowserLifecycleStop as jest.Mock).mockReturnValue(lifecycle);
+    (createBrowserRunLifecycleStop as jest.Mock).mockReturnValue(lifecycle);
     const dispatch = jest.fn().mockResolvedValue({ structuredContent: { session_id: sessionId } });
     const policy = { allowedDomains: ['browser.example.test'], allowedAddresses: ['10.0.0.1'] };
     await callCapabilityHubMCPTool({
@@ -165,6 +169,7 @@ it('rejects malformed remaining process evidence', async () => {
     },
   });
   (createBrowserLifecycleStop as jest.Mock).mockReturnValue(lifecycle);
+  (createBrowserRunLifecycleStop as jest.Mock).mockReturnValue(lifecycle);
   const dispatch = jest.fn().mockResolvedValue({ structuredContent: { session_id: sessionId } });
   const policy = { allowedDomains: ['browser.example.test'], allowedAddresses: ['10.0.0.1'] };
   await callCapabilityHubMCPTool({

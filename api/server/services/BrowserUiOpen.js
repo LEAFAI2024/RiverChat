@@ -15,7 +15,7 @@ const { getLogStores } = require('~/cache');
 const { resolveConfigServers } = require('./MCP');
 
 /** Open a user-owned Browser run through the configured Hub source. */
-async function executeBrowserUiOperation(req, runId, signal, { url, close = false }, trustedTenantId) {
+async function executeBrowserUiOperation(req, runId, signal, { url }, trustedTenantId) {
   const composition = req.app.locals.capabilityHubMCPComposition;
   const user = req.user;
   const tenantId = trustedTenantId ?? user.tenantId;
@@ -25,7 +25,6 @@ async function executeBrowserUiOperation(req, runId, signal, { url, close = fals
     runId,
     tenantId,
     actorId: user.id,
-    allowClosing: close,
   });
   const names = composition?.listBrowserServers?.(tenantId) ?? [];
   if (!runtime || names.length !== 1 || !composition.browserSchedulerOptions) {
@@ -136,10 +135,6 @@ async function executeBrowserUiOperation(req, runId, signal, { url, close = fals
     });
   };
   let sessionId = runtime.getActiveViewerSession()?.sessionId;
-  if (close) {
-    if (sessionId) await invoke('browser_close', { session_id: sessionId });
-    return;
-  }
   if (!sessionId) {
     let opened;
     try {
@@ -165,7 +160,4 @@ async function executeBrowserUiOperation(req, runId, signal, { url, close = fals
 const openBrowserUiRun = (req, runId, url, signal, tenantId) =>
   executeBrowserUiOperation(req, runId, signal, { url }, tenantId);
 
-const stopBrowserUiRun = (req, runId, signal, tenantId) =>
-  executeBrowserUiOperation(req, runId, signal, { close: true }, tenantId);
-
-module.exports = { openBrowserUiRun, stopBrowserUiRun };
+module.exports = { openBrowserUiRun };

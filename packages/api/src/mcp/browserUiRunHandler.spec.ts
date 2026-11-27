@@ -317,21 +317,20 @@ describe('createBrowserUiRunHandler permission gate', () => {
   it.each([true, false])(
     'closes the UI registration after cleanup (already verified=%s)',
     async (closed) => {
-      const stopBrowser = jest.fn().mockResolvedValue(undefined);
       const handler = createBrowserUiRunHandler({
         getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
-        stopBrowser,
       });
       jest.mocked(resolveBrowserUiRun).mockReturnValue({
         hasClosedBrowserSession: () => closed,
+        getActiveViewerSession: () => ({ sourceRef: 'browser', sessionId: 'session-1' }),
       } as ReturnType<typeof resolveBrowserUiRun>);
       jest.mocked(closeBrowserUiRun).mockReturnValue(true);
       const request = makeRequest();
       request.method = 'DELETE';
       request.params = { runId: 'existing-run' };
       const response = makeResponse();
+      if (!closed) jest.mocked(waitForBrowserUiCleanup).mockResolvedValueOnce(undefined);
       await handler(request, response);
-      expect(stopBrowser).toHaveBeenCalledTimes(closed ? 0 : 1);
       expect(closeBrowserUiRun).toHaveBeenCalledWith({
         runId: 'existing-run',
         tenantId: 'tenant-1',
@@ -350,13 +349,13 @@ describe('createBrowserUiRunHandler permission gate', () => {
   it('returns 503 if terminal disposal fails and confirms only after retry succeeds', async () => {
     const handler = createBrowserUiRunHandler({
       getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
-      stopBrowser: jest.fn().mockResolvedValue(undefined),
     });
     jest
       .mocked(resolveBrowserUiRun)
-      .mockReturnValueOnce({ hasClosedBrowserSession: () => false } as ReturnType<
-        typeof resolveBrowserUiRun
-      >)
+      .mockReturnValueOnce({
+        hasClosedBrowserSession: () => false,
+        getActiveViewerSession: () => ({ sourceRef: 'browser', sessionId: 'session-1' }),
+      } as ReturnType<typeof resolveBrowserUiRun>)
       .mockReturnValueOnce(undefined);
     jest.mocked(closeBrowserUiRun).mockReturnValue(true);
     jest
@@ -377,13 +376,13 @@ describe('createBrowserUiRunHandler permission gate', () => {
   it('waits for verified owner cleanup when expiry races the Close request', async () => {
     const handler = createBrowserUiRunHandler({
       getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
-      stopBrowser: jest.fn().mockResolvedValue(undefined),
     });
     jest
       .mocked(resolveBrowserUiRun)
-      .mockReturnValueOnce({ hasClosedBrowserSession: () => false } as ReturnType<
-        typeof resolveBrowserUiRun
-      >);
+      .mockReturnValueOnce({
+        hasClosedBrowserSession: () => false,
+        getActiveViewerSession: () => ({ sourceRef: 'browser', sessionId: 'session-1' }),
+      } as ReturnType<typeof resolveBrowserUiRun>);
     jest.mocked(closeBrowserUiRun).mockReturnValueOnce(false).mockReturnValueOnce(true);
     jest.mocked(waitForBrowserUiCleanup).mockResolvedValueOnce(undefined);
     const request = makeRequest();
@@ -398,17 +397,19 @@ describe('createBrowserUiRunHandler permission gate', () => {
   it('keeps the run and reports failure when cleanup has not been verified', async () => {
     const handler = createBrowserUiRunHandler({
       getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
-      stopBrowser: jest.fn().mockRejectedValue(new Error('BROWSER_CLEANUP_FAILED')),
     });
     jest.mocked(resolveBrowserUiRun).mockReturnValue({
       hasClosedBrowserSession: () => false,
+      getActiveViewerSession: () => ({ sourceRef: 'browser', sessionId: 'session-1' }),
     } as ReturnType<typeof resolveBrowserUiRun>);
     const request = makeRequest();
     request.method = 'DELETE';
     request.params = { runId: 'existing-run' };
     const response = makeResponse();
+    jest.mocked(closeBrowserUiRun).mockReturnValue(true);
+    jest.mocked(waitForBrowserUiCleanup).mockRejectedValue(new Error('BROWSER_CLEANUP_FAILED'));
     await handler(request, response);
-    expect(closeBrowserUiRun).not.toHaveBeenCalled();
+    expect(closeBrowserUiRun).toHaveBeenCalledTimes(1);
     expect(response.status).toHaveBeenCalledWith(503);
     expect(setBrowserUiRunCloseStatus).toHaveBeenLastCalledWith({
       runId: 'existing-run',
@@ -421,20 +422,18 @@ describe('createBrowserUiRunHandler permission gate', () => {
   it.each([true, false])(
     'accepts an already-retired run only with a verified close receipt (%s)',
     async (verified) => {
-      const stopBrowser = jest.fn();
       const handler = createBrowserUiRunHandler({
         getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
-        stopBrowser,
       });
       jest.mocked(resolveBrowserUiRun).mockReturnValue(undefined);
       jest.mocked(closeBrowserUiRun).mockReturnValue(verified);
+      jest.mocked(waitForBrowserUiCleanup).mockReturnValue(undefined);
       const request = makeRequest();
       request.method = 'DELETE';
       request.params = { runId: 'retired-run' };
       const response = makeResponse();
       await handler(request, response);
       expect(response.status).toHaveBeenCalledWith(verified ? 204 : 404);
-      expect(stopBrowser).not.toHaveBeenCalled();
       expect(closeBrowserUiRun).toHaveBeenCalledWith({
         runId: 'retired-run',
         tenantId: 'tenant-1',

@@ -66,12 +66,6 @@ export function createBrowserUiRunHandler(
       signal: AbortSignal,
       tenantId: string,
     ) => Promise<void>;
-    stopBrowser?: (
-      req: ServerRequest,
-      runId: string,
-      signal: AbortSignal,
-      tenantId: string,
-    ) => Promise<void>;
   },
 ) {
   const pendingStops = new Map<string, Promise<boolean>>();
@@ -215,15 +209,10 @@ export function createBrowserUiRunHandler(
         if (!stop) {
           stop = (async () => {
             try {
-              // A successful MCP close already verified cleanup. Retire its UI
-              // registration without attempting another close on the ended source.
-              if (!runtime.hasClosedBrowserSession()) {
-                if (!dependencies.stopBrowser) throw new Error('BROWSER_RUN_UNAVAILABLE');
-                const signal = AbortSignal.timeout(30_000);
-                await dependencies.stopBrowser(req, runId, signal, owner.tenantId);
-              }
+              // Close through the lifecycle bound to this run. A separate browser_close
+              // operation re-resolves mutable MCP config and can fail before this cleanup.
               const retired = closeBrowserUiRun(owner);
-              // Expiry can retire this exact run while stopBrowser is in flight.
+              // Expiry can retire this exact run while terminal cleanup is in flight.
               const cleanup = waitForBrowserUiCleanup(owner);
               if (cleanup) {
                 await cleanup;

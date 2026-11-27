@@ -210,14 +210,13 @@ const browserUiViewerHandler = createBrowserUiViewerHandler({
   authorizeProject: leaf?.authorizeBrowserProject,
   reauthorizeOwner: reauthorizeBrowserOwner,
 });
-const { openBrowserUiRun, stopBrowserUiRun } = require('~/server/services/BrowserUiOpen');
+const { openBrowserUiRun } = require('~/server/services/BrowserUiOpen');
 const browserUiRunHandler = createBrowserUiRunHandler({
   getRoleByName,
   getRoleForRequest: leaf?.readRoleForRequest,
   getConversation: getConvo,
   authorizeProject: leaf?.authorizeBrowserProject,
   openBrowser: openBrowserUiRun,
-  stopBrowser: stopBrowserUiRun,
 });
 const browserPasswordVaultHandlers = createBrowserPasswordVaultHandlers({
   getRoleByName,
