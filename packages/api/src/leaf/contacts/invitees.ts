@@ -339,16 +339,19 @@ export function createProjectInviteeRouter(options: ProjectInviteeHttpOptions): 
           coverage = 'partial';
           return undefined;
         }
+        const email =
+          (typeof user.email === 'string' && user.email.trim()) ||
+          candidate.identity?.email?.trim() ||
+          undefined;
         const displayName =
           (typeof user.name === 'string' && user.name.trim()) ||
           candidate.identity?.displayName?.trim() ||
+          email ||
           '';
         if (!displayName) {
           coverage = 'partial';
           return undefined;
         }
-        const email =
-          typeof user.email === 'string' && user.email.trim() ? user.email.trim() : undefined;
         if (!matchesSearch(displayName, email, search)) return undefined;
 
         let allowed: boolean;
@@ -381,18 +384,19 @@ export function createProjectInviteeRouter(options: ProjectInviteeHttpOptions): 
           coverage = 'partial';
           return undefined;
         }
+        const refreshedEmail =
+          (typeof refreshedUser.email === 'string' && refreshedUser.email.trim()) ||
+          candidate.identity?.email?.trim() ||
+          undefined;
         const refreshedDisplayName =
           (typeof refreshedUser.name === 'string' && refreshedUser.name.trim()) ||
           candidate.identity?.displayName?.trim() ||
+          refreshedEmail ||
           '';
         if (!refreshedDisplayName) {
           coverage = 'partial';
           return undefined;
         }
-        const refreshedEmail =
-          typeof refreshedUser.email === 'string' && refreshedUser.email.trim()
-            ? refreshedUser.email.trim()
-            : undefined;
         if (!matchesSearch(refreshedDisplayName, refreshedEmail, search)) return undefined;
         return {
           userId: candidate.riverUserId,

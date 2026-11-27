@@ -217,6 +217,41 @@ describe('Project invitee directory HTTP', () => {
     });
   });
 
+  test('uses a verified email as the display label when a registered account has no name', async () => {
+    const candidateId = id(8);
+    const { app } = setup({
+      identities: [identity(candidateId, 'leaf-8', '', false, 'colleague@example.test')],
+      accounts: [account(candidateId, 'leaf-8', '', '')],
+    });
+
+    const response = await request(app).get('/contacts/groups/764/invitees').expect(200);
+
+    expect(response.body).toMatchObject({
+      coverage: 'complete',
+      items: [
+        {
+          userId: candidateId,
+          displayName: 'colleague@example.test',
+          email: 'colleague@example.test',
+        },
+      ],
+      hasMore: false,
+    });
+  });
+
+  test('keeps an account without a name or email out of the invite list and marks coverage partial', async () => {
+    const candidateId = id(9);
+    const { app, verifyCandidateAccess } = setup({
+      identities: [identity(candidateId, 'leaf-9', '')],
+      accounts: [account(candidateId, 'leaf-9', '', '')],
+    });
+
+    const response = await request(app).get('/contacts/groups/764/invitees').expect(200);
+
+    expect(response.body).toMatchObject({ coverage: 'partial', items: [], hasMore: false });
+    expect(verifyCandidateAccess).not.toHaveBeenCalled();
+  });
+
   test('searches server-side over both display name and registered account email', async () => {
     const filler = Array.from({ length: 24 }, (_, index) =>
       account(
