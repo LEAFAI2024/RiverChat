@@ -53,7 +53,7 @@ def camera_picker_source(source):
         re.compile(rb'const \[cameraOpen, setCameraOpen\] = useState\(false\);'),
         re.compile(
             rb"\{\s*id: 'whatsapp-take-photo',\s*label: localize\('com_files_take_photo'\),\s*"
-            rb'<Camera className="size-4" aria-hidden="true" />,\s*'
+            rb'icon:\s*<Camera className="size-4" aria-hidden="true" />,\s*'
             rb'onClick: \(\) => setCameraOpen\(true\),\s*\}'
         ),
         re.compile(

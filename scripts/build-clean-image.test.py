@@ -27,7 +27,7 @@ CAMERA_SOURCE = (
     b'export function FilePicker(\n'
     b'const [cameraOpen, setCameraOpen] = useState(false);\n'
     b"{ id: 'whatsapp-take-photo', label: localize('com_files_take_photo'), "
-    b'<Camera className="size-4" aria-hidden="true" />, '
+    b'icon: <Camera className="size-4" aria-hidden="true" />, '
     b'onClick: () => setCameraOpen(true), }\n'
     b'<CameraCaptureDialog open={cameraOpen} onOpenChange={setCameraOpen} '
     b'onCapture={(file) => select(file)} />\n'
