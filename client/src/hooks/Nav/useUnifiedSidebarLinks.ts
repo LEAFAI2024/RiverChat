@@ -494,6 +494,8 @@ export default function useUnifiedSidebarLinks(
     emailPreviewEnabled,
     canUseBrowser,
     location.pathname,
+    location.search,
+    location.hash,
     navigate,
     setBrowserViewerConversation,
     returnToChat,

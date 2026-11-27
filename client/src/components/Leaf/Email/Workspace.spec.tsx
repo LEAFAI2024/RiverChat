@@ -27,6 +27,7 @@ let mockStartupQuery: {
   refetch: jest.Mock;
 };
 const mockNavigate = jest.fn();
+const mockReturnToChat = jest.fn();
 const mockSignInTicket = jest.fn();
 const mockGetDraftPreview = jest.fn();
 jest.mock('@librechat/client', () => {
@@ -56,6 +57,14 @@ jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
   useLocation: () => ({ state: mockLocationState, hash: mockLocationHash }),
   useNavigate: () => mockNavigate,
+}));
+
+jest.mock('~/components/UnifiedSidebar/useChatReturn', () => ({
+  __esModule: true,
+  default: (nativeReturn: () => string) => () => {
+    mockReturnToChat();
+    mockNavigate(nativeReturn());
+  },
 }));
 
 jest.mock('~/data-provider/Leaf/session', () => ({
@@ -210,6 +219,7 @@ beforeEach(() => {
   mockLocationHash = '';
   mockSessionCurrent = true;
   mockNavigate.mockReset();
+  mockReturnToChat.mockReset();
   mockMailboxesQuery = {
     data: { mailboxes: [] },
     isLoading: false,
@@ -230,6 +240,7 @@ it('keeps Email as a mailbox surface and returns to the originating assistant ch
 
   expect(screen.queryByRole('button', { name: /AI assistance/i })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_back_to_chat' }));
+  expect(mockReturnToChat).toHaveBeenCalledTimes(1);
   expect(mockNavigate).toHaveBeenCalledWith('/c/conversation-42?view=chat#latest');
 });
 

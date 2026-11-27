@@ -186,14 +186,18 @@ it('hides Browser when the loaded role lacks BROWSER.USE', () => {
   expect(result.current.find((link) => link.id === 'browser-viewer')).toBeUndefined();
 });
 
-it('preserves the current one-to-one chat when opening Email and returning', () => {
+it('uses the latest query and hash when opening Email without a pathname change', () => {
   const auth = authFor('USER');
   auth.roles.USER.permissions[PermissionTypes.LEAF_EMAIL] = { USE: true, READ: true };
   mockAuthContext.mockReturnValue(auth);
   mockPathname = '/c/conversation-42';
+  mockSearch = '?view=old';
+  mockHash = '#old';
+  const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
+
   mockSearch = '?view=chat';
   mockHash = '#latest';
-  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  rerender();
 
   result.current.find((link) => link.id === 'leaf-email')?.onClick?.();
 

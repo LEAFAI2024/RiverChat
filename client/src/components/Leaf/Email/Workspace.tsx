@@ -1,23 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@librechat/client';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import {
   privateEmailSentPreviewSchema,
   readPrivateEmailSourcePreview,
 } from 'librechat-data-provider';
 import type { PrivateEmailSentPreview } from 'librechat-data-provider';
+import type { EmailShareSelection } from './ShareWithAgentDialog';
 import type { TranslationKeys } from '~/hooks';
 import {
   usePrivateEmailMailboxes,
   usePrivateEmailSignInTicket,
 } from '~/data-provider/Leaf/privateEmail';
+import useChatReturn from '~/components/UnifiedSidebar/useChatReturn';
 import SettingsDialog from '~/components/Nav/Settings/Dialog';
+import ShareWithAgentDialog from './ShareWithAgentDialog';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { getResponseStatus } from '~/utils';
-import ShareWithAgentDialog from './ShareWithAgentDialog';
-import type { EmailShareSelection } from './ShareWithAgentDialog';
 
 type RoundcubeFrameState =
   | { status: 'loading' }
@@ -133,8 +134,7 @@ function submitRoundcubeTicket(
 
 export default function EmailWorkspace() {
   const location = useLocation();
-  const navigate = useNavigate();
-  const returnToChat = getReturnToChat(location.state);
+  const returnToChat = useChatReturn(() => getReturnToChat(location.state));
   const localize = useLocalize();
   const { isAuthenticated, user } = useAuthContext();
   const userId = user?.id;
@@ -449,7 +449,7 @@ export default function EmailWorkspace() {
           size="sm"
           className="shrink-0"
           aria-label={localize('com_ui_email_back_to_chat')}
-          onClick={() => navigate(returnToChat)}
+          onClick={() => void returnToChat()}
         >
           <ArrowLeft aria-hidden="true" className="size-4" />
           <span>{localize('com_ui_email_back_to_chat')}</span>
