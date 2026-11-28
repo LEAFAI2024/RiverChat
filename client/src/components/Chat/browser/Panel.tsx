@@ -224,6 +224,7 @@ export function BrowserViewerPanel({
   const pendingControl = useRef<{ action: 'takeover' | 'return-control'; requestId: string }>();
   const [controlError, setControlError] = useState(false);
   const [streamDisconnected, setStreamDisconnected] = useState(false);
+  const [streamPaused, setStreamPaused] = useState(false);
   const [streamRecoveryExpired, setStreamRecoveryExpired] = useState(false);
   const [viewportCaptureError, setViewportCaptureError] = useState(false);
   const viewportCaptureErrorSessionId = useRef<string>();
@@ -379,6 +380,7 @@ export function BrowserViewerPanel({
     pendingControl.current = undefined;
     setControlError(false);
     setStreamDisconnected(false);
+    setStreamPaused(false);
     setControlStatus('waiting');
     lastConfirmedControlStatus.current = 'waiting';
     if (config.isLoading) {
@@ -418,6 +420,7 @@ export function BrowserViewerPanel({
       lastConfirmedControlStatus.current = 'waiting';
       setControlStatus('waiting');
       setStreamDisconnected(true);
+      setStreamPaused(false);
       setStatus(nextStatus);
       if (
         nextStatus === 'ended' &&
@@ -524,6 +527,17 @@ export function BrowserViewerPanel({
         replaceEndedRunAfterInitialOpen.current = false;
         setStreamDisconnected(false);
         setStreamRecoveryExpired(false);
+        setStreamPaused(false);
+        setStatus('connected');
+      } else if (
+        event.data?.type === 'leaf-browser-viewer:stream-paused' &&
+        access.current &&
+        event.data.sessionId === access.current.sessionId
+      ) {
+        window.clearTimeout(streamRecoveryTimer);
+        setStreamRecoveryExpired(false);
+        setStreamPaused(true);
+        setStreamDisconnected(true);
         setStatus('connected');
       } else if (
         event.data?.type === 'leaf-browser-viewer:status' &&
@@ -575,6 +589,7 @@ export function BrowserViewerPanel({
           event.data.type === 'leaf-browser-viewer:stream-live')
       ) {
         const disconnected = event.data.type === 'leaf-browser-viewer:stream-disconnected';
+        setStreamPaused(false);
         window.clearTimeout(streamRecoveryTimer);
         setStreamDisconnected(disconnected);
         if (disconnected) {
@@ -719,6 +734,7 @@ export function BrowserViewerPanel({
   const controlCopy = localize(controlCopyKeys[controlStatus]);
   let indicatorStatus: BrowserViewerIndicatorStatus = status;
   if (status === 'connected' && streamDisconnected) indicatorStatus = 'connecting';
+  if (status === 'connected' && streamPaused) indicatorStatus = 'session-open';
   if (streamRecoveryExpired) indicatorStatus = 'error';
   if (
     status === 'connected' &&
@@ -1369,12 +1385,12 @@ export function BrowserViewerPanel({
         <div className="grid w-full grid-cols-[auto_1fr] items-center gap-2 sm:grid-cols-3 sm:gap-4">
           <div
             className={
-              status === 'connected' && !viewportCaptureError
+              status === 'connected' && !viewportCaptureError && !streamPaused
                 ? 'hidden sm:block'
                 : 'col-span-2 min-w-0 sm:col-span-1'
             }
           >
-            {(status !== 'connected' || viewportCaptureError) && (
+            {(status !== 'connected' || viewportCaptureError || streamPaused) && (
               <div
                 className={`${viewportCaptureError ? 'text-status-warning-strong' : 'text-text-secondary'} flex min-w-0 flex-wrap items-center gap-2 text-left text-xs`}
                 role={status === 'error' || viewportCaptureError ? 'alert' : 'status'}
@@ -1390,6 +1406,8 @@ export function BrowserViewerPanel({
                         : localize('com_ui_browser_viewer_config_error')
                     : viewportCaptureError
                       ? localize('com_ui_browser_viewer_capture_error')
+                      : streamPaused && status === 'connected'
+                        ? localize('com_ui_browser_viewer_stream_paused')
                       : streamDisconnected && status === 'error'
                         ? localize('com_ui_browser_viewer_connection_error')
                         : statusCopy}

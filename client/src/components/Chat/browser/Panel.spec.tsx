@@ -885,6 +885,50 @@ describe('BrowserViewerPanel', () => {
     expect(screen.getByTestId('browser-viewer-frame')).toBe(frame);
   });
 
+  it('keeps an intentional stream pause open without a recovery error or another exchange', async () => {
+    const onStatusChange = jest.fn();
+    renderPanel(
+      null,
+      undefined,
+      undefined,
+      'browser-run-1',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      false,
+      false,
+      onStatusChange,
+    );
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    fireEvent.load(frame);
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
+    const send = (type: string) =>
+      act(() =>
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            origin: new URL(viewerUrl).origin,
+            source: frame.contentWindow,
+            data: { type, sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75' },
+          }),
+        ),
+      );
+    send('leaf-browser-viewer:connected');
+    send('leaf-browser-viewer:stream-paused');
+    expect(onStatusChange).toHaveBeenLastCalledWith('session-open');
+    expect(screen.getByText('com_ui_browser_viewer_stream_paused')).toBeInTheDocument();
+    jest.useFakeTimers();
+    act(() => jest.advanceTimersByTime(10_000));
+    expect(onStatusChange).toHaveBeenLastCalledWith('session-open');
+    expect(screen.queryByText('com_ui_browser_viewer_connection_error')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1);
+    send('leaf-browser-viewer:stream-live');
+    expect(onStatusChange).toHaveBeenLastCalledWith('connected');
+    expect(screen.queryByText('com_ui_browser_viewer_stream_paused')).not.toBeInTheDocument();
+    jest.useRealTimers();
+  });
+
   it('marks a stream that does not recover as an error and returns to connected when it recovers', async () => {
     const onStatusChange = jest.fn();
     renderPanel(
