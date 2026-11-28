@@ -37,11 +37,19 @@ Persistent lifetime never makes an expired grant usable.
 
 An established authorized Viewer subscription must not be deliberately disconnected
 at each short credential expiry and rebuilt as a lifetime-renewal mechanism.
-Expired credentials still cannot initiate new requests. Persistent subscription
+Expired Viewer credentials still cannot initiate new HTTP access. Persistent subscription
 authorization must explicitly cover the owner/run/session and support termination
 on actual authorization revocation, Hide or Close. The API/Engine adapter must
 demonstrate that revocation path before claiming this behavior implemented;
 removing an expiry timer without that authority is not sufficient verification.
+
+An established persistent MCP transport must likewise remain connected without a
+300-second teardown or background replacement. Its original transport credential
+may identify only that exact already-authenticated transport after its initial
+expiry; it cannot initialize another transport or select another owner/session.
+Each tool call still requires a fresh valid operation grant. Validate the service
+credential once per incoming request, with the established server-owned transport
+binding determining continuation, rather than failing one check and repeating it.
 
 Current permission checks apply on each operation. Losing authorization must not
 be translated into a false `session ended` report or authorization-timeout cleanup.
@@ -68,6 +76,11 @@ headers, passwords, page bodies, submitted forms, raw upstream errors or URLs
 containing query/fragment secrets. Missing evidence stays unknown; process absence
 alone is not a verified cleanup receipt. Log retention/access follows existing
 service policy; this batch does not invent an unlimited retention policy.
+Prefer the existing signed operation `request_id`: API records its association
+with its diagnostic correlation ID, and Engine records the same value as
+`request_ref`. Independently generated diagnostic IDs or process-local HMACs do
+not establish a cross-service join. Test this parity before claiming support can
+follow an operation across services.
 
 ## Reminders and resumption
 
