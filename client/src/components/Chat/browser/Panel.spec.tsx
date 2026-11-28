@@ -26,7 +26,7 @@ function renderPanel(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <BrowserViewerPanel
         conversationId="conversation-1"
@@ -45,6 +45,7 @@ function renderPanel(
       />
     </QueryClientProvider>,
   );
+  return { ...view, queryClient };
 }
 
 describe('BrowserViewerPanel', () => {
@@ -640,7 +641,7 @@ describe('BrowserViewerPanel', () => {
   );
 
   it('still notifies the user when a browser ends without a close request', async () => {
-    renderPanel(null, undefined, undefined, 'browser-run-1');
+    const { queryClient } = renderPanel(null, undefined, undefined, 'browser-run-1');
     const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
     const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
     fireEvent.load(frame);
@@ -663,9 +664,11 @@ describe('BrowserViewerPanel', () => {
       ),
     );
     expect(await screen.findByText('com_ui_browser_ended_title')).toBeInTheDocument();
+    expect(queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']))
+      .toEqual({ status: 'ended' });
   });
 
-  it('retries by replacing the ended browser run when the first replacement fails', async () => {
+  it('opens a replacement explicitly when the first replacement of an ended run fails', async () => {
     jest.mocked(dataService.exchangeBrowserViewer).mockRejectedValueOnce({
       response: { status: 410, data: { code: 'BROWSER_SESSION_ENDED' } },
     });
@@ -676,7 +679,10 @@ describe('BrowserViewerPanel', () => {
     await waitFor(() =>
       expect(onStartBrowser).toHaveBeenNthCalledWith(1, 'https://duckduckgo.com/', true),
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+    const address = screen.getByTestId('browser-viewer-start-url');
+    fireEvent.change(address, { target: { value: 'https://duckduckgo.com/' } });
+    fireEvent.submit(address.closest('form')!);
 
     await waitFor(() =>
       expect(onStartBrowser).toHaveBeenNthCalledWith(2, 'https://duckduckgo.com/', true),

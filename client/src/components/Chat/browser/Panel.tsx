@@ -426,6 +426,10 @@ export function BrowserViewerPanel({
       setStreamDisconnected(true);
       setStreamPaused(false);
       setStatus(nextStatus);
+      if (nextStatus === 'ended' && !closeRequested.current) {
+        void queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
+        queryClient.setQueryData(runStatusQueryKey, { status: 'ended' });
+      }
       if (
         nextStatus === 'ended' &&
         !closeRequested.current &&
@@ -972,7 +976,7 @@ export function BrowserViewerPanel({
     setStartInFlight(true);
     try {
       await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
-      const opened = await (status === 'ended'
+      const opened = await (status === 'ended' || replaceEndedRunOnRetry.current
         ? onStartBrowser(target, true)
         : onStartBrowser(target));
       if (!opened) {
