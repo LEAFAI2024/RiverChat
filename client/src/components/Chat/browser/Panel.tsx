@@ -761,8 +761,12 @@ export function BrowserViewerPanel({
   const indicatorDotClass = getBrowserIndicatorDotClass(indicatorStatus);
 
   useEffect(() => {
-    if (serverLifecycle !== 'ended' || status !== 'connected') return;
+    if (serverLifecycle !== 'ended' || status === 'ended' || startInFlight || ending) return;
     access.current = undefined;
+    pendingControl.current = undefined;
+    window.clearTimeout(controlTimeout.current);
+    lastConfirmedControlStatus.current = 'waiting';
+    setControlStatus('waiting');
     setStreamDisconnected(true);
     setStatus('ended');
     if (
@@ -771,7 +775,7 @@ export function BrowserViewerPanel({
       !replaceEndedRunAfterInitialOpen.current
     )
       setEndedNoticeOpen(true);
-  }, [serverLifecycle, status]);
+  }, [serverLifecycle, status, startInFlight, ending]);
 
   useLayoutEffect(() => {
     onStatusChange?.(indicatorStatus);
@@ -1369,7 +1373,9 @@ export function BrowserViewerPanel({
                 role={status === 'error' || viewportCaptureError ? 'alert' : 'status'}
               >
                 <p>
-                  {config.isError
+                  {indicatorStatus === 'ended'
+                    ? indicatorCopy
+                    : config.isError
                     ? projectBrowserDisabled
                       ? localize('com_ui_browser_project_disabled')
                       : configAccessDenied
@@ -1382,6 +1388,7 @@ export function BrowserViewerPanel({
                         : statusCopy}
                 </p>
                 {(status === 'error' || viewportCaptureError) &&
+                  indicatorStatus !== 'ended' &&
                   !configAccessDenied &&
                   !projectBrowserDisabled && (
                   <Button

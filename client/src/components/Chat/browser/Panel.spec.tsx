@@ -229,6 +229,40 @@ describe('BrowserViewerPanel', () => {
     ).toBeInTheDocument();
   });
 
+  it('does not offer Viewer retry when the server confirms an ended session after an exchange error', async () => {
+    jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'ended' });
+    jest.spyOn(dataService, 'exchangeBrowserViewer').mockRejectedValue(new Error('unavailable'));
+    const onStatusChange = jest.fn();
+    const onStartBrowser = jest.fn(() => true);
+    renderPanel(
+      null,
+      onStartBrowser,
+      undefined,
+      'browser-run-1',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      false,
+      false,
+      onStatusChange,
+    );
+    const frame = await screen.findByTestId('browser-viewer-frame');
+    fireEvent.load(frame);
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalled());
+    await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('ended'));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText('com_ui_browser_viewer_connection_error')).not.toBeInTheDocument();
+    expect(screen.getAllByText('com_ui_browser_viewer_session_ended').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
+    const address = screen.getByTestId('browser-viewer-start-url');
+    fireEvent.change(address, { target: { value: 'https://example.com' } });
+    fireEvent.submit(address.closest('form')!);
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/', true));
+  });
+
   it('lets the server ended state retire a stale connected Viewer', async () => {
     jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
