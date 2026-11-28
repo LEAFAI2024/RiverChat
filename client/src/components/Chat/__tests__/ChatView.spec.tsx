@@ -415,7 +415,8 @@ describe('ChatView Browser panel workspace', () => {
       })
       .mockResolvedValueOnce({
         runId: 'replacement-run',
-        leaseExpiresAt: '2099-01-01T00:00:00Z',
+        openedAt: '2026-11-29T00:00:00Z',
+        sessionLifetime: 'until_closed',
         policyRevision: 'rev-2',
       });
     const store = createStore();
@@ -446,7 +447,8 @@ describe('ChatView Browser panel workspace', () => {
       .mockRejectedValue({ response: { status: 404 } });
     let finishOpening!: (value: {
       runId: string;
-      leaseExpiresAt: string;
+      openedAt: string;
+      sessionLifetime: 'until_closed';
       policyRevision: string;
     }) => void;
     const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
@@ -469,7 +471,8 @@ describe('ChatView Browser panel workspace', () => {
     expect(close).not.toHaveBeenCalled();
     finishOpening({
       runId: 'run-pending',
-      leaseExpiresAt: '2099-01-01T00:00:00Z',
+      openedAt: '2026-11-29T00:00:00Z',
+      sessionLifetime: 'until_closed',
       policyRevision: 'rev-1',
     });
     await waitFor(() => expect(close).toHaveBeenCalledWith('run-pending'));
@@ -553,7 +556,8 @@ describe('ChatView Browser panel workspace', () => {
   test('stops an allocated run before its open request returns and ignores a late response', async () => {
     let finishOpening!: (value: {
       runId: string;
-      leaseExpiresAt: string;
+      openedAt: string;
+      sessionLifetime: 'until_closed';
       policyRevision: string;
     }) => void;
     const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
@@ -579,7 +583,8 @@ describe('ChatView Browser panel workspace', () => {
     await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
     finishOpening({
       runId: 'pending-run',
-      leaseExpiresAt: '2099-01-01T00:00:00Z',
+      openedAt: '2026-11-29T00:00:00Z',
+      sessionLifetime: 'until_closed',
       policyRevision: 'rev-1',
     });
     await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
@@ -591,7 +596,8 @@ describe('ChatView Browser panel workspace', () => {
   test('retains the exact run for retry when closing during open fails', async () => {
     let finishOpening!: (value: {
       runId: string;
-      leaseExpiresAt: string;
+      openedAt: string;
+      sessionLifetime: 'until_closed';
       policyRevision: string;
     }) => void;
     const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
@@ -623,7 +629,8 @@ describe('ChatView Browser panel workspace', () => {
     expect(close).toHaveBeenLastCalledWith('retry-run');
     finishOpening({
       runId: 'retry-run',
-      leaseExpiresAt: '2099-01-01T00:00:00Z',
+      openedAt: '2026-11-29T00:00:00Z',
+      sessionLifetime: 'until_closed',
       policyRevision: 'rev-1',
     });
     begin.mockRestore();
