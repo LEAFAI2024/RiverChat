@@ -166,6 +166,100 @@ it('uses the authenticated tenant/group binding and returns only relative paths'
   expect(JSON.stringify(t.json.mock.calls)).not.toContain('actor@leaf.com.my');
 });
 
+it('searches only under the selected folder and returns authorized relative entries', async () => {
+  const t = setup();
+  t.req.query.path = 'folder';
+  t.req.query.query = 'lease';
+  t.fetcher
+    .mockReset()
+    .mockResolvedValueOnce(
+      Response.json({ user: { email: 'actor@leaf.com.my', role: 'viewer' }, realm: 'alpha' }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        results: [
+          {
+            storage: 'docs',
+            path: '/shared/folder/subfolder/lease.pdf',
+            name: 'lease.pdf',
+            type: 'file',
+          },
+        ],
+        total: 1,
+        truncated: false,
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        dirname: 'docs://shared/folder/subfolder',
+        files: [
+          {
+            path: 'docs://shared/folder/subfolder/lease.pdf',
+            basename: 'lease.pdf',
+            type: 'file',
+            size: 12,
+            mime_type: 'application/pdf',
+          },
+        ],
+      }),
+    );
+
+  await t.handlers.searchEntries(t.req, t.res);
+
+  expect(t.status).toHaveBeenCalledWith(200);
+  expect(t.json).toHaveBeenCalledWith(
+    expect.objectContaining({
+      path: 'folder',
+      entries: [expect.objectContaining({ name: 'lease.pdf', path: 'folder/subfolder/lease.pdf' })],
+      total: 1,
+      truncated: false,
+    }),
+  );
+  const searchUrl = new URL(String(t.fetcher.mock.calls[1][0]));
+  expect(searchUrl.pathname).toBe('/api/files/search');
+  expect(searchUrl.searchParams.get('q')).toBe('lease');
+  expect(searchUrl.searchParams.get('scope')).toBe('name');
+  expect(searchUrl.searchParams.get('under')).toBe('docs://shared/folder');
+  const verifyUrl = new URL(String(t.fetcher.mock.calls[2][0]));
+  expect(verifyUrl.pathname).toBe('/api/files/manager');
+  expect(verifyUrl.searchParams.get('action')).toBe('index');
+  expect(verifyUrl.searchParams.get('path')).toBe('docs://shared/folder/subfolder');
+});
+
+it('withholds search hits that are absent from the authorized folder listing', async () => {
+  const t = setup();
+  t.req.query.path = 'folder';
+  t.req.query.query = 'lease';
+  t.fetcher
+    .mockReset()
+    .mockResolvedValueOnce(
+      Response.json({ user: { email: 'actor@leaf.com.my', role: 'viewer' }, realm: 'alpha' }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        results: [
+          {
+            storage: 'docs',
+            path: '/shared/folder/subfolder/lease.pdf',
+            name: 'lease.pdf',
+            type: 'file',
+          },
+        ],
+        total: 1,
+        truncated: false,
+      }),
+    )
+    .mockResolvedValueOnce(Response.json({ dirname: 'docs://shared/folder/subfolder', files: [] }));
+
+  await t.handlers.searchEntries(t.req, t.res);
+
+  expect(t.status).toHaveBeenCalledWith(409);
+  expect(t.json).toHaveBeenCalledWith({
+    success: false,
+    error_code: 'FILEX_SEARCH_ENTRY_UNAVAILABLE',
+  });
+});
+
 it('refuses a non-member before calling FileX', async () => {
   const t = setup();
   t.deps.isProjectMember.mockResolvedValue(false);

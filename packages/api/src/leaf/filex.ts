@@ -439,9 +439,7 @@ export function createFilexHandlers(deps: FilexDependencies) {
           }
           const parsed = filexSearchSchema.safeParse(
             JSON.parse(
-              (
-                await readFilexBytes(response, config.maxDirectoryResponseBytes)
-              ).toString('utf8'),
+              (await readFilexBytes(response, config.maxDirectoryResponseBytes)).toString('utf8'),
             ),
           );
           if (!parsed.success || parsed.data.total < parsed.data.results.length)
@@ -520,7 +518,9 @@ export function createFilexHandlers(deps: FilexDependencies) {
               path: item.path,
               directory: item.type === 'dir',
               modified:
-                item.last_modified === undefined ? null : new Date(item.last_modified).toISOString(),
+                item.last_modified === undefined
+                  ? null
+                  : new Date(item.last_modified).toISOString(),
               size: item.size ?? null,
               contentType: item.mime_type ?? null,
               unsupported: false,
@@ -632,7 +632,7 @@ export function createFilexHandlers(deps: FilexDependencies) {
   return {
     listEntries: (req: FilexActorRequest, res: Response): Promise<unknown> =>
       handle(req, res, false),
-    searchEntries: search,
+    searchEntries: (req: FilexActorRequest, res: Response): Promise<unknown> => search(req, res),
     readFile: (req: FilexActorRequest, res: Response): Promise<unknown> => handle(req, res, true),
   };
 }
