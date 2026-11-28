@@ -63,9 +63,12 @@ export default function CreateRoomDialog({ open, onOpenChange }: Props) {
   const createRoom = useMutation<
     CreateSocialRoomResponse,
     Error,
-    { title: string; groupId: string; idempotencyKey: string; userId: string }
+    { title: string; groupId: string; idempotencyKey: string; userId: string | undefined }
   >(
     async (input) => {
+      if (!input.userId) {
+        throw new Error('SOCIAL_IDENTITY_UNAVAILABLE');
+      }
       const session = await dataService.getSocialIMSession().catch(() => {
         throw new Error('SOCIAL_SESSION_UNAVAILABLE');
       });
@@ -120,7 +123,7 @@ export default function CreateRoomDialog({ open, onOpenChange }: Props) {
         title: title.trim(),
         groupId: requestGroupId,
         idempotencyKey: key,
-        userId: user?.id ?? '',
+        userId: user?.id,
       });
       const currentRooms = queryClient.getQueryData<SocialRoomsResponse>(roomsKey);
       const roomSummary: SocialRoomSummary = { ...createdRoom, groupId: requestGroupId };

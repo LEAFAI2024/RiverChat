@@ -95,6 +95,7 @@ function enterTitle(title = 'Hillcrest maintenance') {
 }
 
 beforeEach(() => {
+  mockUser.id = 'owner-1';
   jest.mocked(dataService.getSocialIMSession).mockReset().mockResolvedValue({
     principalId: 'owner-1',
     hubAddress: 'person:owner-1',
@@ -180,6 +181,19 @@ it('does not create a room when the social identity session cannot be initialize
   fireEvent.click(screen.getByRole('button', { name: 'com_social_rooms_create_button' }));
 
   expect(await screen.findByRole('alert')).toHaveTextContent('com_social_rooms_identity_error');
+  expect(dataService.createSocialRoom).not.toHaveBeenCalled();
+});
+
+it('does not initialize a social session when the current user ID is missing', async () => {
+  mockUser.id = '';
+  const session = jest.mocked(dataService.getSocialIMSession);
+  renderDialog();
+
+  enterTitle();
+  fireEvent.click(screen.getByRole('button', { name: 'com_social_rooms_create_button' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_social_rooms_identity_error');
+  expect(session).not.toHaveBeenCalled();
   expect(dataService.createSocialRoom).not.toHaveBeenCalled();
 });
 
