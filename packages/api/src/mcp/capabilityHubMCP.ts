@@ -5,8 +5,8 @@ import type {
   CapabilityHubBrowserManifestResolver,
   CapabilityHubMCPRuntime,
 } from './capabilityHubRuntime';
+import type { CapabilityBinding, VerifiedBrowserProjectScope } from './capabilityHub';
 import type { LCAvailableTools, ParsedServerConfig } from '~/mcp/types';
-import type { CapabilityBinding } from './capabilityHub';
 import {
   CAPABILITY_HUB_BROWSER_OPERATIONS,
   constrainCapabilityToolSchema,
@@ -291,6 +291,7 @@ export async function callCapabilityHubMCPTool(input: {
   bindings: readonly CapabilityBinding[];
   dispatch: CapabilityHubMCPDispatch;
   lifecyclePolicy?: { allowedDomains?: string[] | null; allowedAddresses?: string[] | null };
+  projectAuthorization?: VerifiedBrowserProjectScope;
 }): Promise<unknown> {
   if (input.operation === 'browser_close' && input.runtime.browserRunSource === 'browser_ui') {
     return input.runtime.trackBrowserClose(() => callCapabilityHubMCPToolOnce(input));
@@ -379,6 +380,7 @@ async function callCapabilityHubMCPToolOnce(
       binding: input.binding,
       operation: input.operation,
       ...(runId != null && { runId }),
+      ...(input.projectAuthorization && { projectAuthorization: input.projectAuthorization }),
       ...(typeof actionKind === 'string' && { actionKind }),
       ...(typeof sessionId === 'string' && { sessionId }),
       ...(input.signal != null && { signal: input.signal }),

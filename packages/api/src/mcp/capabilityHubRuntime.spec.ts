@@ -82,6 +82,63 @@ describe('job-owned Capability Hub runtime', () => {
   });
 });
 
+describe('persistent Browser UI terminal behavior', () => {
+  it('keeps an established Browser transport after its short credential expires', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const runtime = new CapabilityHubMCPRuntime({
+      port: {} as CapabilityHubPort,
+      context: {
+        requestId: 'persistent-request',
+        tenantId: 'tenant',
+        actor: { kind: 'user', id: 'user' },
+        runId: 'persistent-run',
+        source: 'browser_ui',
+        sessionLifetime: 'until_closed',
+      },
+      control: { signal: new AbortController().signal },
+      resolveSourceRevision: () => undefined,
+    });
+    const transport = {
+      token: 'short-lived-transport-token',
+      jti: 'transport-jti',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    };
+    const connection = runtime.createBrowserConnection(transport);
+    try {
+      jest.advanceTimersByTime(2 * 60 * 60_000);
+      await expect(connection.resolveRequestHeaders()).resolves.toEqual({
+        authorization: `Bearer ${transport.token}`,
+      });
+      expect(() => runtime.createBrowserConnection(transport)).toThrow('CAPABILITY_RUN_REVOKED');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not pass a lease expiry through to Browser cleanup', async () => {
+    const endRun = jest.fn();
+    const runtime = new CapabilityHubMCPRuntime({
+      port: { endRun } as unknown as CapabilityHubPort,
+      context: {
+        requestId: 'persistent-request',
+        tenantId: 'tenant',
+        actor: { kind: 'user', id: 'user' },
+        runId: 'persistent-run',
+        source: 'browser_ui',
+        sessionLifetime: 'until_closed',
+      },
+      control: { signal: new AbortController().signal },
+      resolveSourceRevision: () => undefined,
+    });
+
+    await expect(runtime.endRun('lease_expired', AbortSignal.timeout(1000))).rejects.toThrow(
+      'CAPABILITY_RUN_REVOKED',
+    );
+    expect(endRun).not.toHaveBeenCalled();
+  });
+});
+
 describe('Browser Project authorization', () => {
   it('rechecks the trusted Project gate before a Browser operation', async () => {
     const hub = createCapabilityHubLocalTestProvider({
@@ -123,6 +180,7 @@ describe('Browser Project authorization', () => {
         actor: { kind: 'user', id: 'user' },
         runId: 'run',
         source: 'browser_ui',
+        sessionLifetime: 'until_closed',
         conversationId: 'conversation',
       },
       control: { signal: new AbortController().signal },
@@ -140,6 +198,83 @@ describe('Browser Project authorization', () => {
       }),
     ).rejects.toThrow('CAPABILITY_RUN_REVOKED');
     expect(authorizeBrowserProject).toHaveBeenCalledWith('browser_open');
+  });
+
+  it('accepts a one-request Project proof only for its exact user, tenant, conversation, and Project', async () => {
+    const hub = createCapabilityHubLocalTestProvider({
+      enabled: true,
+      maxOutcomeRecords: 20,
+      runtimeMode: 'test',
+    });
+    const config = {
+      type: 'streamable-http' as const,
+      url: 'https://browser.example.test/mcp',
+      source: 'yaml' as const,
+    };
+    const revision = 'browser-revision';
+    const { sourceRevision: _revision, ...sourceIdentity } = createCapabilitySourceIdentity({
+      serverName: 'browser',
+      config,
+      sourceRevision: revision,
+    });
+    const sourceRef = createCapabilityHubSourceRef();
+    const bindings = createCapabilityHubBrowserBindings({
+      sourceRef,
+      sourceRevision: revision,
+      sourceIdentity,
+    });
+    hub.registerSource({
+      tenantId: 'tenant',
+      sourceRef,
+      sourceRevision: revision,
+      sourceIdentity,
+      enabled: true,
+      bindings,
+    });
+    const authorizeBrowserProject = jest.fn().mockResolvedValue(false);
+    const runtime = new CapabilityHubMCPRuntime({
+      port: hub.port,
+      context: {
+        requestId: 'request',
+        tenantId: 'tenant',
+        actor: { kind: 'user', id: 'user' },
+        runId: 'run',
+        source: 'browser_ui',
+        sessionLifetime: 'until_closed',
+        conversationId: 'conversation',
+        projectId: 'project',
+      },
+      control: { signal: new AbortController().signal },
+      resolveSourceRevision: () => ({ sourceRevision: revision }),
+      authorizeBrowserProject,
+    });
+    const request = {
+      serverName: 'browser',
+      config,
+      binding: bindings.find((binding) => binding.operation === 'browser_open')!,
+      operation: 'browser_open',
+      runId: 'run',
+    };
+    const proof = {
+      tenantId: 'tenant',
+      actorId: 'user',
+      conversationId: 'conversation',
+      projectId: 'project',
+    };
+
+    await expect(
+      runtime.authorize({ ...request, projectAuthorization: proof }),
+    ).resolves.toMatchObject({
+      request: { runId: 'run' },
+    });
+    expect(authorizeBrowserProject).not.toHaveBeenCalled();
+    await expect(
+      runtime.authorize({
+        ...request,
+        projectAuthorization: { ...proof, projectId: 'other-project' },
+      }),
+    ).rejects.toThrow('CAPABILITY_CONTEXT_REQUIRED');
+    expect(authorizeBrowserProject).not.toHaveBeenCalled();
   });
 });
 
@@ -307,6 +442,7 @@ describe('terminal cleanup retry', () => {
         requestId: 'open',
         runId: run.runId,
         source: 'browser_ui' as const,
+        sessionLifetime: 'until_closed' as const,
       };
       const runtime = new CapabilityHubMCPRuntime({
         port: hub.port,

@@ -7,6 +7,7 @@ it('logs only opaque IDs and fixed lifecycle metadata', () => {
   const info = jest.spyOn(logger, 'info').mockImplementation(() => logger);
   logBrowserLifecycle({
     correlationId: 'a8f3a11a-64a2-4cc3-935c-502171f21d08',
+    requestRef: 'a3bd74cc-40a5-4ddf-b397-30c7f1758b42',
     transportCorrelationId: 'ce0a8e3f-9448-49aa-8187-564a50c33580',
     stage: 'transport_disposed',
     durationMs: 12.7,
@@ -15,6 +16,7 @@ it('logs only opaque IDs and fixed lifecycle metadata', () => {
 
   expect(info).toHaveBeenCalledTimes(1);
   const message = String(info.mock.calls[0][0]);
+  expect(message).toContain('"request_ref":"a3bd74cc-40a5-4ddf-b397-30c7f1758b42"');
   expect(message).toContain('"stage":"transport_disposed"');
   expect(message).toContain('"duration_ms":13');
   expect(message).not.toContain('tenant');
@@ -25,5 +27,12 @@ it('logs only opaque IDs and fixed lifecycle metadata', () => {
     correlationId: 'private-user-id-canary',
     stage: 'cleanup_started',
   } as Parameters<typeof logBrowserLifecycle>[0]);
+  expect(info).not.toHaveBeenCalled();
+
+  logBrowserLifecycle({
+    correlationId: 'a8f3a11a-64a2-4cc3-935c-502171f21d08',
+    requestRef: 'not-a-server-request-id',
+    stage: 'cleanup_started',
+  });
   expect(info).not.toHaveBeenCalled();
 });

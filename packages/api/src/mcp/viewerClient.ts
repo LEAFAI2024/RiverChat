@@ -70,32 +70,6 @@ export function createBrowserViewerClient(options: {
     }
   }
   return {
-    async renewLease(session: Session, grant: string, signal: AbortSignal) {
-      const data = await post(
-        session,
-        `/v1/sessions/${encodeURIComponent(session.sessionId)}/lease`,
-        {},
-        signal,
-        grant,
-        200,
-      );
-      if (
-        data.version !== 1 ||
-        typeof data.session_id !== 'string' ||
-        typeof data.run_id !== 'string' ||
-        typeof data.renewal_id !== 'string' ||
-        typeof data.deadline_at !== 'string'
-      ) {
-        throw new Error('BROWSER_LEASE_INVALID_ACK');
-      }
-      return {
-        version: data.version,
-        session_id: data.session_id,
-        run_id: data.run_id,
-        renewal_id: data.renewal_id,
-        deadline_at: data.deadline_at,
-      };
-    },
     async issueTicket(session: Session, grant: string, signal: AbortSignal) {
       const data = await post(session, '/v1/viewer/tickets', {}, signal, grant);
       if (typeof data?.ticket !== 'string') throw new Error('BROWSER_VIEWER_UNAVAILABLE');

@@ -49,6 +49,7 @@ export function createBrowserViewerExchange<TAudit>(dependencies: {
     browserRunId: string;
     user: { id?: string; tenantId?: string };
     signal: AbortSignal;
+    requestId?: string;
   }): Promise<{
     viewerToken: string;
     sessionId: string;
@@ -79,7 +80,11 @@ export function createBrowserViewerExchange<TAudit>(dependencies: {
       if (typeof input.browserRunId !== 'string' || !input.browserRunId.trim())
         throw new BrowserViewerExchangeError();
       original = await resolve();
-      authorized = await dependencies.issueGrant(original, randomUUID(), input.signal);
+      authorized = await dependencies.issueGrant(
+        original,
+        input.requestId ?? randomUUID(),
+        input.signal,
+      );
       if (!authorized.grant?.trim()) throw new BrowserViewerExchangeError();
       await resolve();
       const issued = await dependencies.issueTicket(original, authorized.grant, input.signal);

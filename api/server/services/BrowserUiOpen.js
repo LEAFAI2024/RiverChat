@@ -15,7 +15,14 @@ const { getLogStores } = require('~/cache');
 const { resolveConfigServers } = require('./MCP');
 
 /** Open a user-owned Browser run through the configured Hub source. */
-async function executeBrowserUiOperation(req, runId, signal, { url }, trustedTenantId) {
+async function executeBrowserUiOperation(
+  req,
+  runId,
+  signal,
+  { url },
+  trustedTenantId,
+  projectAuthorization,
+) {
   const composition = req.app.locals.capabilityHubMCPComposition;
   const user = req.user;
   const tenantId = trustedTenantId ?? user.tenantId;
@@ -97,6 +104,7 @@ async function executeBrowserUiOperation(req, runId, signal, { url }, trustedTen
         allowedDomains: req.config?.mcpSettings?.allowedDomains,
         allowedAddresses: req.config?.mcpSettings?.allowedAddresses,
       },
+      projectAuthorization,
       dispatch: createCapabilityHubBrowserDispatch({
         runtime,
         serverName,
@@ -157,7 +165,7 @@ async function executeBrowserUiOperation(req, runId, signal, { url }, trustedTen
   if (navigated?.isError) throw new Error('BROWSER_RUN_UNAVAILABLE');
 }
 
-const openBrowserUiRun = (req, runId, url, signal, tenantId) =>
-  executeBrowserUiOperation(req, runId, signal, { url }, tenantId);
+const openBrowserUiRun = (req, runId, url, signal, tenantId, projectAuthorization) =>
+  executeBrowserUiOperation(req, runId, signal, { url }, tenantId, projectAuthorization);
 
 module.exports = { openBrowserUiRun };

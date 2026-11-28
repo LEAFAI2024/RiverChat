@@ -203,12 +203,10 @@ const browserViewerHandler = createBrowserViewerHandler({
   getRoleForRequest: leaf?.readRoleForRequest,
   authorizeProject: leaf?.authorizeBrowserProject,
 });
-const { reauthorizeBrowserOwner } = require('~/server/services/BrowserOwnerAuthorization');
 const browserUiViewerHandler = createBrowserUiViewerHandler({
   getRoleByName,
   getRoleForRequest: leaf?.readRoleForRequest,
   authorizeProject: leaf?.authorizeBrowserProject,
-  reauthorizeOwner: reauthorizeBrowserOwner,
 });
 const { openBrowserUiRun } = require('~/server/services/BrowserUiOpen');
 const browserUiRunHandler = createBrowserUiRunHandler({

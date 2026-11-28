@@ -4,18 +4,6 @@ export const browserLifecycleStages = [
   'run_created',
   'session_opened',
   'session_end_observed',
-  'lease_renewal_armed',
-  'lease_renewal_started',
-  'lease_renewal_authorized',
-  'lease_renewal_denied',
-  'lease_renewal_grant_issued',
-  'lease_renewal_engine_acknowledged',
-  'lease_renewal_engine_ack_invalid',
-  'lease_renewal_engine_ack_missing',
-  'lease_renewal_commit_failed',
-  'lease_renewal_committed',
-  'lease_renewal_succeeded',
-  'lease_renewal_failed',
   'cleanup_started',
   'cleanup_verified',
   'cleanup_unverified',
@@ -35,7 +23,6 @@ export const browserLifecycleStages = [
 
 export type BrowserLifecycleStage = (typeof browserLifecycleStages)[number];
 export type BrowserLifecycleCause =
-  | 'lease_expired'
   | 'owner_close_requested'
   | 'scope_revoked'
   | 'engine_session_closed_observed'
@@ -47,7 +34,6 @@ export type BrowserLifecycleCode =
   | 'BROWSER_CLEANUP_NOT_VERIFIED'
   | 'BROWSER_TRANSPORT_INITIALIZE_FAILED'
   | 'BROWSER_TRANSPORT_DISPOSE_FAILED'
-  | 'BROWSER_LEASE_RENEWAL_FAILED'
   | 'BROWSER_SESSION_ENDED'
   | 'BROWSER_VIEWER_UNAVAILABLE';
 
@@ -56,6 +42,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 /** Emit only fixed lifecycle fields and server-generated opaque correlation values. */
 export function logBrowserLifecycle(input: {
   correlationId: string;
+  requestRef?: string;
   stage: BrowserLifecycleStage;
   durationMs?: number;
   cause?: BrowserLifecycleCause;
@@ -66,6 +53,7 @@ export function logBrowserLifecycle(input: {
 }): void {
   if (
     !UUID_PATTERN.test(input.correlationId) ||
+    (input.requestRef != null && !UUID_PATTERN.test(input.requestRef)) ||
     (input.transportCorrelationId != null && !UUID_PATTERN.test(input.transportCorrelationId)) ||
     (input.attemptCorrelationId != null && !UUID_PATTERN.test(input.attemptCorrelationId))
   ) {
@@ -75,6 +63,7 @@ export function logBrowserLifecycle(input: {
     `[browser-lifecycle] ${JSON.stringify({
       schema_version: 1,
       correlation_id: input.correlationId,
+      ...(input.requestRef && { request_ref: input.requestRef }),
       ...(input.transportCorrelationId && {
         transport_correlation_id: input.transportCorrelationId,
       }),

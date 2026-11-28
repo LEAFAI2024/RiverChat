@@ -6,6 +6,7 @@ import type { Response } from 'express';
 import type { CapabilityHubMCPComposition } from './capabilityHubRuntime';
 import type { BrowserRole, BrowserRoleReader } from '../browser/role';
 import type { BrowserProjectScope } from '../browser/projectAccess';
+import type { VerifiedBrowserProjectScope } from './capabilityHub';
 import type { ServerRequest } from '~/types';
 import {
   beginBrowserUiRun,
@@ -13,7 +14,7 @@ import {
   clearBrowserUiRunCloseError,
   closeBrowserUiRun,
   findBoundBrowserUiRun,
-  getBrowserUiConversationStatus,
+  getBrowserUiConversationStatusForActor,
   getBoundBrowserUiRunStatus,
   getBrowserUiRunOwnerForActor,
   setBrowserUiRunCloseStatus,
@@ -65,6 +66,7 @@ export function createBrowserUiRunHandler(
       url: string | undefined,
       signal: AbortSignal,
       tenantId: string,
+      projectAuthorization?: VerifiedBrowserProjectScope,
     ) => Promise<void>;
   },
 ) {
@@ -72,7 +74,8 @@ export function createBrowserUiRunHandler(
   return async (req: ServerRequest, res: Response): Promise<void> => {
     const local = req.config?.config.capabilityHub?.localPoc;
     const composition = req.app?.locals?.capabilityHubMCPComposition as
-      CapabilityHubMCPComposition | undefined;
+      | CapabilityHubMCPComposition
+      | undefined;
     if (
       local?.enabled !== true ||
       !composition ||
@@ -100,56 +103,16 @@ export function createBrowserUiRunHandler(
     };
     if (req.method === 'GET') {
       const parsed = statusParamsSchema.safeParse(req.params);
-      if (!parsed.success || !dependencies.getConversation) {
+      if (!parsed.success) {
         res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
-        return;
-      }
-      try {
-        if (!(await dependencies.getConversation(req.user.id, parsed.data.conversationId))) {
-          res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
-          return;
-        }
-      } catch {
-        res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
-        return;
-      }
-      let role: BrowserRole | null;
-      try {
-        role = await readBrowserRole(dependencies, req);
-      } catch {
-        res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
-        return;
-      }
-      if (role?.permissions?.[PermissionTypes.BROWSER]?.[Permissions.USE] !== true) {
-        res.status(403).json({ code: 'BROWSER_RUN_FORBIDDEN' });
-        return;
-      }
-      let projectScope: Awaited<ReturnType<typeof getProjectScope>>;
-      try {
-        projectScope = await getProjectScope(parsed.data.conversationId);
-      } catch {
-        res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
-        return;
-      }
-      if (!projectScope) {
-        res.status(403).json({ code: 'BROWSER_RUN_FORBIDDEN' });
-        return;
-      }
-      if (leafUser && projectScope.browserEnabled === false) {
-        res.status(403).json({ code: BROWSER_PROJECT_DISABLED });
-        return;
-      }
-      if (leafUser && (!projectScope.groupId || !projectScope.authorizeBrowserProject)) {
-        res.status(403).json({ code: 'BROWSER_RUN_FORBIDDEN' });
         return;
       }
       res.set('Cache-Control', 'no-store');
       res.status(200).json({
-        status: getBrowserUiConversationStatus({
-          tenantId: projectScope.tenantId,
+        status: getBrowserUiConversationStatusForActor({
+          ...(req.user.tenantId && { tenantId: req.user.tenantId }),
           actorId: req.user.id,
           conversationId: parsed.data.conversationId,
-          ...(leafUser && projectScope.groupId && { projectId: projectScope.groupId }),
         }),
       });
       return;
@@ -270,10 +233,24 @@ export function createBrowserUiRunHandler(
         res.status(403).json({ code: BROWSER_PROJECT_DISABLED });
         return;
       }
-      if (leafUser && (!projectScope.groupId || !projectScope.authorizeBrowserProject)) {
+      if (
+        leafUser &&
+        (projectScope.browserEnabled !== true ||
+          !projectScope.groupId ||
+          !projectScope.authorizeBrowserProject)
+      ) {
         res.status(403).json({ code: 'BROWSER_RUN_FORBIDDEN' });
         return;
       }
+      const projectAuthorization =
+        leafUser && projectScope.groupId && parsed.data.conversationId
+          ? {
+              tenantId: projectScope.tenantId,
+              actorId: req.user.id,
+              conversationId: parsed.data.conversationId,
+              projectId: projectScope.groupId,
+            }
+          : undefined;
       if (req.params && Object.prototype.hasOwnProperty.call(req.params, 'lookup')) {
         const lookup = lookupParamsSchema.safeParse(req.params);
         if (
@@ -341,6 +318,7 @@ export function createBrowserUiRunHandler(
           parsed.data.url,
           controller.signal,
           projectScope.tenantId,
+          projectAuthorization,
         );
         if (!controller.signal.aborted) {
           clearBrowserUiRunCloseError({
@@ -359,9 +337,13 @@ export function createBrowserUiRunHandler(
         actorId: req.user.id,
         conversationId: parsed.data.conversationId,
         ...(leafUser && projectScope.groupId && { projectId: projectScope.groupId }),
-        ...(leafUser && projectScope.authorizeBrowserProject && {
-          authorizeBrowserProject: projectScope.authorizeBrowserProject,
-        }),
+        ...(projectAuthorization && { projectAuthorization }),
+        ...(leafUser &&
+          projectScope.authorizeBrowserProject && {
+            authorizeBrowserProject: projectScope.authorizeBrowserProject,
+          }),
+        allowedDomains: req.config?.mcpSettings?.allowedDomains,
+        allowedAddresses: req.config?.mcpSettings?.allowedAddresses,
         bindToConversation: Boolean(parsed.data.conversationId),
         signal: controller.signal,
         onRunAllocated: (runId) => {
@@ -370,7 +352,14 @@ export function createBrowserUiRunHandler(
         initialize: parsed.data.url
           ? async (runId, runSignal) => {
               if (!dependencies.openBrowser) throw new Error('BROWSER_RUN_UNAVAILABLE');
-              await dependencies.openBrowser(req, runId, undefined, runSignal, projectScope.tenantId);
+              await dependencies.openBrowser(
+                req,
+                runId,
+                undefined,
+                runSignal,
+                projectScope.tenantId,
+                projectAuthorization,
+              );
               try {
                 await dependencies.openBrowser(
                   req,
@@ -378,6 +367,7 @@ export function createBrowserUiRunHandler(
                   parsed.data.url,
                   runSignal,
                   projectScope.tenantId,
+                  projectAuthorization,
                 );
                 return {};
               } catch {

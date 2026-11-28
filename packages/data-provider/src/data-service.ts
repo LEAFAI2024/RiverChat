@@ -142,7 +142,8 @@ export const beginBrowserRun = (
   signal?: AbortSignal,
 ): Promise<{
   runId: string;
-  leaseExpiresAt: string;
+  openedAt: string;
+  sessionLifetime: 'until_closed';
   policyRevision: string;
   initialNavigationFailed?: boolean;
 }> => request.post(endpoints.browserRun(), input, { signal, timeout: 60_000 });
