@@ -229,6 +229,28 @@ describe('BrowserViewerPanel', () => {
     ).toBeInTheDocument();
   });
 
+  it('retries an unavailable run without declaring it ended or creating a replacement', async () => {
+    const unavailable = Object.assign(new Error('unavailable'), {
+      response: { status: 503, data: { code: 'BROWSER_VIEWER_UNAVAILABLE' } },
+    });
+    jest.spyOn(dataService, 'getBrowserRunStatus').mockRejectedValue(unavailable);
+    jest.spyOn(dataService, 'exchangeBrowserViewer').mockRejectedValue(unavailable);
+    const onStartBrowser = jest.fn(() => true);
+    const onEndSession = jest.fn(async () => undefined);
+    const onStatusChange = jest.fn();
+    renderPanel(null, onStartBrowser, undefined, 'browser-run-1', undefined,
+      onEndSession, false, undefined, false, false, onStatusChange);
+    fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(2));
+    for (const [request] of jest.mocked(dataService.exchangeBrowserViewer).mock.calls) {
+      expect(request).toEqual({ browserRunId: 'browser-run-1' });
+    }
+    expect(onStatusChange).not.toHaveBeenCalledWith('ended');
+    expect(onStartBrowser).not.toHaveBeenCalled();
+    expect(onEndSession).not.toHaveBeenCalled();
+  });
+
   it('does not offer Viewer retry when the server confirms an ended session after an exchange error', async () => {
     jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'ended' });
     jest.spyOn(dataService, 'exchangeBrowserViewer').mockRejectedValue(new Error('unavailable'));
