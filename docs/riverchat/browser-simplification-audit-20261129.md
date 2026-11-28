@@ -19,7 +19,7 @@ Candidate changes and live behavior must not be conflated.
 | R3 | API schedules background renewal, reauthorization, grant issue, Engine acknowledgement, local deadline commit and renewal retries. Viewer exchange can also request renewal. `browserUiRunRegistry.ts`, `browserLeaseCoordinator.ts`, `browserUiViewerHandler.ts`. | Remove the lifetime-renewal cycle for persistent sessions, including Viewer-triggered activation and bind-time renewal. |
 | R4 | One Viewer exchange checks Project permission under `browser_viewer` and again under `browser_viewer_exchange`; its scope resolution already calls `browserProjectDecision`. `browserUiViewerHandler.ts`, Leaf `login/runtime.ts`. | Resolve and validate the exact request scope once, reuse its decision within that operation. Do not turn request-scoped reuse into an indefinite permission cache. |
 | R5 | Renewal re-reads role, then owner authorization separately reads user/role/conversation, then checks Project again. `browserUiViewerHandler.ts`, `browserOwnerAuthorization.ts`. | Delete the renewal-only chain with R3. Reuse verified RiverChat context for remaining explicit operations. |
-| R6 | While enabled and mounted, Panel polls status every 3 seconds (up to 20 requests/minute). Each GET runs conversation, role and Project authorization paths. `Panel.tsx`, `browserUiRunHandler.ts`. | Avoid continuously replaying the full access pipeline for health display; use lifecycle events as primary state, with a bounded reconciliation fallback. Actual DB/cache/remote-call counts still require measurement. |
+| R6 | Both Panel and the shared sidebar Browser icon poll status every 3 seconds. Each GET runs conversation, role and Project authorization paths. `Panel.tsx`, `useUnifiedSidebarLinks.ts`, `browserUiRunHandler.ts`. | Both frontend intervals are physically removed, including automatic focus/reconnect refetch. The rendered sidebar regression observed five calls over ten seconds plus focus/online before removal, then one initial call after removal. API GET simplification remains a separate owner deliverable. Actual DB/cache/remote-call counts still require measurement. |
 | R7 | Status GET explicitly checks `getConversation`, then Leaf Project authorization invokes `captureConversation` and reconstructs context, including Master/Agent bindings. `browserUiRunHandler.ts`, Leaf `login/runtime.ts`. | Carry the verified conversation/Project scope forward; a Browser status read should not rebuild unrelated agent context. Verify loaded-data reuse before deleting an ownership check. |
 | R8 | Project callback checks Directory membership and the Project Browser switch. The callback is invoked on creation, Viewer access, renewal and individual Browser operations. `capabilityHubRuntime.ts`, `browserUiRunRegistry.ts`, Leaf `login/runtime.ts`. | Centralize RiverChat's decision at the operation boundary; eliminate repeated calls within that operation. Distinct later mutations and cross-service signature verification are not automatically redundant. |
 | R9 | Closing during pending open can perform up to 20 lookup attempts, separated by 250 ms waits, while also observing the same opening promise. `ChatView.tsx`. | Physically removed in `9bf4a54d7472b21d2769e54f39b6c7c361de7674`. Look up an allocated run once; otherwise await the existing opening promise and close that run. No repeated lookup or 250 ms race remains. If allocation has not been returned, closing waits for that response; this does not implement server-side cancellation of an unknown allocation. |
@@ -55,10 +55,18 @@ Candidate changes and live behavior must not be conflated.
 
 - Persistent lifetime/no renewal: API K and Engine owner; source candidates must
   be paired before deployment. Engine candidate reported 94/94 focused tests.
-- D4 UI terminal/race fixes: `fc04acdbeb`, `31edd698df`; final Panel tests 54/54
-  including pause and deletion of three-second status polling (`47284b836d`).
+- D4 UI terminal/race fixes include `fc04acdbeb`, `31edd698df` and the follow-ups
+  through `20b5c312db21d32df77c7ffb41e25290bb456128`. Final Panel tests 58/58
+  and shared-sidebar tests 62/62 pass, including pause, all status-poll removal,
+  unavailable versus ended, same-conversation reopen and late open after Close.
   The receipt-contract fixture batch is `d2764088da`.
 - D4 UI intentional-pause consumer: `cc9ee0f5f1`; English localized copy included.
+- Default/dialog, address submission, queued navigation and bookmarks share one
+  open-completion boundary. It cancels the obsolete status read and records a
+  successful open only while no Close intent supersedes it. Verified ended
+  events update the shared sidebar state; a pending explicit Close still waits
+  for its cleanup result. Both late-open consumers were reproduced failing
+  before correction, rather than accepted solely from a static review.
 - Standard D4 client typecheck is blocked by missing dependency type definitions.
   An additional source/dependency diagnostic has unrelated resolution errors;
   it does not constitute a clean workspace typecheck.
@@ -66,6 +74,12 @@ Candidate changes and live behavior must not be conflated.
   after removal, the focused ChatView Browser/close suite passes 13/13 (37
   unrelated cases skipped). Evidence: `close-poll-before.json` and
   `close-no-poll-final.json` under the external lifecycle evidence directory.
+- Final UI report: `unified-start-final.json` (120/120). Hide/show and pending
+  open/close report: `hide-show-final.json` (13/13, 37 unrelated cases skipped).
+- Final standard client typecheck attempt: `client-tsc-rail-reopen.log`, exit 2
+  before source checking because four required type libraries cannot resolve.
+  The test runner reused existing XYZ dependencies; no dependency installation
+  or rejected junction operation was used to hide the typecheck failure.
 - R4/R6/R7/R8/C4/C5 require owner review against the final API/Engine candidates;
   their presence in this table is not a claim they have all been removed.
 - Engine owner additionally reports real transport retry/backoff and in-memory
