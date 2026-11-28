@@ -929,6 +929,7 @@ async function createMCPTools({
   oboIdentityContext,
   mcpApps,
   capabilityHubRuntime,
+  capabilityHubRunId,
   streamId = null,
   jobCreatedAt,
 }) {
@@ -1025,6 +1026,7 @@ async function createMCPTools({
       mcpApps,
       config: serverConfig,
       capabilityHubRuntime,
+      capabilityHubRunId,
     });
     if (toolInstance) {
       serverTools.push(toolInstance);
@@ -1080,6 +1082,7 @@ async function createMCPTool({
   oboIdentityContext,
   mcpApps,
   capabilityHubRuntime,
+  capabilityHubRunId,
   serverName: resolvedServerName,
   onAvailableTools,
   streamId = null,
@@ -1308,6 +1311,7 @@ async function createMCPTool({
     jobCreatedAt,
     recoveryPolicy,
     capabilityHubRuntime,
+    capabilityHubRunId,
     capabilityHubBinding,
     capabilityHubBindings,
   });
@@ -1337,6 +1341,7 @@ function createToolInstance({
   jobCreatedAt,
   recoveryPolicy,
   capabilityHubRuntime,
+  capabilityHubRunId,
   capabilityHubBinding,
   capabilityHubBindings,
 }) {
@@ -1499,7 +1504,7 @@ function createToolInstance({
         if (!isBrowserMCPServer) return invokeMCPTool();
         return runBrowserPayloadUsageCall({
           user: effectiveUser,
-          capabilityHubRunId: capabilityHubRuntime?.runId,
+          capabilityHubRunId,
           assistantToolCallId: toolCall.id,
           serverName,
           toolName: callToolName,

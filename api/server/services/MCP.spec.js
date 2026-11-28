@@ -1735,7 +1735,11 @@ describe('User parameter passing tests', () => {
           toolKey,
           provider: 'openai',
           userMCPAuthMap: {},
-          capabilityHubRuntime: { runId: 'run-1', getActiveViewerSession: () => undefined },
+          capabilityHubRuntime: {
+            runId: 'browser-session-run',
+            getActiveViewerSession: () => undefined,
+          },
+          capabilityHubRunId: 'generation-run-1',
           availableTools: {
             [toolKey]: {
               function: {
@@ -1754,7 +1758,7 @@ describe('User parameter passing tests', () => {
         expect(mockRecordBrowserPayloadUsage).toHaveBeenCalledWith(
           expect.objectContaining({
             userId: 'browser-owner',
-            capabilityHubRunId: 'run-1',
+            capabilityHubRunId: 'generation-run-1',
             assistantToolCallId: 'assistant-call-1',
             metadataStatus: 'present',
             rawVisibleTextUtf8Bytes: 12,

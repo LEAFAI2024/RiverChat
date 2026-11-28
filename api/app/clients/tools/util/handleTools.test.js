@@ -596,6 +596,7 @@ describe('Tool Handlers', () => {
         tools: [toolKey],
         options: {
           capabilityHubRuntime: runtime,
+          capabilityHubRunId: 'generation-run-1',
           req: { user: { id: fakeUser._id.toString(), role: 'USER', tenantId: 'tenant-1' } },
           res: {
             locals: {
@@ -625,6 +626,7 @@ describe('Tool Handlers', () => {
       expect(mockCreateMCPTool).toHaveBeenCalledWith(
         expect.objectContaining({
           capabilityHubRuntime: runtime,
+          capabilityHubRunId: 'generation-run-1',
           serverName,
           availableTools: expect.objectContaining({ [toolKey]: expect.anything() }),
         }),

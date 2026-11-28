@@ -638,6 +638,7 @@ const loadTools = async ({
         agentId: agent?.id,
         mcpPermissionContext,
         capabilityHubRuntime: options.capabilityHubRuntime,
+        capabilityHubRunId: options.capabilityHubRunId,
         signal,
         user: safeUser,
         userMCPAuthMap,
