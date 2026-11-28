@@ -22,7 +22,7 @@ Candidate changes and live behavior must not be conflated.
 | R6 | While enabled and mounted, Panel polls status every 3 seconds (up to 20 requests/minute). Each GET runs conversation, role and Project authorization paths. `Panel.tsx`, `browserUiRunHandler.ts`. | Avoid continuously replaying the full access pipeline for health display; use lifecycle events as primary state, with a bounded reconciliation fallback. Actual DB/cache/remote-call counts still require measurement. |
 | R7 | Status GET explicitly checks `getConversation`, then Leaf Project authorization invokes `captureConversation` and reconstructs context, including Master/Agent bindings. `browserUiRunHandler.ts`, Leaf `login/runtime.ts`. | Carry the verified conversation/Project scope forward; a Browser status read should not rebuild unrelated agent context. Verify loaded-data reuse before deleting an ownership check. |
 | R8 | Project callback checks Directory membership and the Project Browser switch. The callback is invoked on creation, Viewer access, renewal and individual Browser operations. `capabilityHubRuntime.ts`, `browserUiRunRegistry.ts`, Leaf `login/runtime.ts`. | Centralize RiverChat's decision at the operation boundary; eliminate repeated calls within that operation. Distinct later mutations and cross-service signature verification are not automatically redundant. |
-| R9 | Closing during pending open can perform up to 20 lookup attempts, separated by 250 ms waits, while also observing the same opening promise. `ChatView.tsx`. | Prefer the allocated run/opening result and one serialized close; retain a fallback only for genuinely uncertain allocation. Existing close-during-open and failure tests must remain. |
+| R9 | Closing during pending open can perform up to 20 lookup attempts, separated by 250 ms waits, while also observing the same opening promise. `ChatView.tsx`. | Physically removed in `9bf4a54d7472b21d2769e54f39b6c7c361de7674`. Look up an allocated run once; otherwise await the existing opening promise and close that run. No repeated lookup or 250 ms race remains. If allocation has not been returned, closing waits for that response; this does not implement server-side cancellation of an unknown allocation. |
 | R10 | Viewer access expiry can terminate an established stream; Viewer requests credentials and reconnects. This is independent of idle pause and session expiry. Engine `live-session-server.mjs`, `viewer.js`; Panel credential-required handling. | Do not maintain an established authorized stream by periodically tearing it down. Reject expired credentials for new requests; verify the established subscription's explicit owner/revocation contract. |
 | R11 | Engine owner confirms candidate `07a2629` still limits MCP transport authentication to 300 seconds and terminates that control transport on expiry. Browser survival alone does not remove control-channel reconnects. `live-session-mcp.mjs`. | API and Engine must agree a persistent established-transport contract, retain fresh per-operation grants and genuine revocation/close handling. This remains open, not part of the reported 94/94 result. |
 | R12 | Engine `authorizeLifecycleScope` callbacks run on protected requests and an additional revocation subscription is installed for the stream. The callback is not itself proof of a DB or remote query. | Inspect the deployed adapter; reuse trusted scope and avoid repeated online policy work where the signed operation already carries authority. Preserve a working revocation signal. Deployment/adapter presence must be evidenced. |
@@ -55,13 +55,18 @@ Candidate changes and live behavior must not be conflated.
 
 - Persistent lifetime/no renewal: API K and Engine owner; source candidates must
   be paired before deployment. Engine candidate reported 94/94 focused tests.
-- D4 UI terminal/race fixes: `fc04acdbeb`, `31edd698df`; Panel tests 52/52 before
-  adding pause, 53/53 with pause. The receipt-contract fixture batch is `d2764088da`.
+- D4 UI terminal/race fixes: `fc04acdbeb`, `31edd698df`; final Panel tests 54/54
+  including pause and deletion of three-second status polling (`47284b836d`).
+  The receipt-contract fixture batch is `d2764088da`.
 - D4 UI intentional-pause consumer: `cc9ee0f5f1`; English localized copy included.
 - Standard D4 client typecheck is blocked by missing dependency type definitions.
   An additional source/dependency diagnostic has unrelated resolution errors;
   it does not constitute a clean workspace typecheck.
-- R4/R6/R7/R8/R9/C4/C5 require owner review against the final candidates;
+- R9 regression fails on the previous source with five lookups in one second;
+  after removal, the focused ChatView Browser/close suite passes 13/13 (37
+  unrelated cases skipped). Evidence: `close-poll-before.json` and
+  `close-no-poll-final.json` under the external lifecycle evidence directory.
+- R4/R6/R7/R8/C4/C5 require owner review against the final API/Engine candidates;
   their presence in this table is not a claim they have all been removed.
 - Engine owner additionally reports real transport retry/backoff and in-memory
   ownership registries remain. Neither is evidence of a durable restart recovery

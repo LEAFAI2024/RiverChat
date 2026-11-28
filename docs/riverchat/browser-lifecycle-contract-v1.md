@@ -27,7 +27,7 @@ Persistent lifetime never makes an expired grant usable.
 | --- | --- |
 | Open | Resolve the owner's existing session before creating; serialize duplicate opens within the same scope. Do not share across owners. |
 | Hide | Release the visible stream subscription; preserve session, page and controller. |
-| Show or reconnect | Reauthorize and connect to the same live session. A failed viewer handshake does not imply process termination. |
+| Show or reconnect | RiverChat supplies its verified request context and internal connection credential for the same live session. Do not introduce a second user authorization flow. A failed viewer handshake does not imply process termination. |
 | Operation authorization expires | Deny the operation, retain the session and allow fresh current authorization for that same identity. |
 | Elapsed idle or former lease limit | Do not close, retire, cancel or forget the persistent session/run. |
 | Background renewal | Do not schedule lifetime-renewal timers, requests or retry loops for persistent sessions, including Viewer exchange. |
@@ -84,6 +84,19 @@ unsaved form restoration. Storage of screenshots, profiles or credentials and
 their retention must be separately specified; do not add it implicitly.
 
 ## Delivery and acceptance order
+
+Obsolete persistent-session expiry and renewal implementations must be physically
+deleted together with their callers, dedicated types, configuration and tests.
+A disabled switch, unreachable branch, bypass or renewal endpoint that only
+returns an error is not removal. Shared bounded-task code may remain only where
+its current caller and distinct lifetime are documented. Review the final source
+and residual references, not only the behavior of the default configuration.
+
+RiverChat owns the user/Project decision and reuses it within that same explicit
+operation. Status display does not repeat that decision. Engine owns validation
+of RiverChat/Hub service credentials and exact session binding; it does not
+reconstruct Master/Agent context or create another user permission flow.
+Credential validation must not retire an already established Browser session.
 
 1. Remove persistent idle/lease cleanup and lifetime renewal in both API and Engine.
 2. Verify fresh operation authorization and same-session reconnect after expiry.
