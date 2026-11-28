@@ -20,6 +20,7 @@ import {
   MAX_MCP_APP_ACTIVE_VIEWS,
   MAX_MCP_APP_ACTION_PREVIEW_CHARS,
   DEFAULT_MCP_APP_OPERATION_LIMITS,
+  DEFAULT_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS,
   MAX_MCP_APP_PERSISTED_BYTES,
   resolveMCPAppRateLimits,
   resolveMCPAppsPolicy,
@@ -226,6 +227,32 @@ describe('LEAF Contacts config', () => {
       configSchema.safeParse({
         version: '1.0',
         leafContacts: { personalCardImageMaxBytes: 16 * 1024 * 1024 },
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('LEAF Social room config', () => {
+  it('sets a bounded OpenIM connection-ready timeout', () => {
+    expect(configSchema.parse({ version: '1.0' }).leafSocialRooms.connectionReadyTimeoutMs).toBe(
+      DEFAULT_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS,
+    );
+    expect(
+      configSchema.parse({
+        version: '1.0',
+        leafSocialRooms: { connectionReadyTimeoutMs: 25_000 },
+      }).leafSocialRooms.connectionReadyTimeoutMs,
+    ).toBe(25_000);
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        leafSocialRooms: { connectionReadyTimeoutMs: 999 },
+      }).success,
+    ).toBe(false);
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        leafSocialRooms: { connectionReadyTimeoutMs: 60_001 },
       }).success,
     ).toBe(false);
   });

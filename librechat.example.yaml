@@ -1758,3 +1758,8 @@ endpoints:
 #   maxWriteAttempts: 3 # Integer 1-100, including the first attempt.
 #   leaseTtlMs: 30000 # Integer 1000-600000. Sharing updates on deployments without transactions hold a per-resource lease this long between renewals.
 #   leaseWaitMs: 3000 # Integer 0-60000. How long an update waits for a contended lease before answering 409.
+
+# OpenIM group-chat WebSocket readiness wait. The room stays unavailable until
+# OpenIM reports OnConnectSuccess; valid range is 1000-60000 milliseconds.
+#leafSocialRooms:
+#  connectionReadyTimeoutMs: 15000

@@ -146,6 +146,7 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'leafSocialRooms.revocationBatchSize',
   'leafSocialRooms.revocationPageSize',
   'leafSocialRooms.revocationInviteSettleMs',
+  'leafSocialRooms.connectionReadyTimeoutMs',
 ] as const;
 
 export const defaultRetrievalModels = [
@@ -2681,7 +2682,10 @@ export const traceViewerDefaults = {
 } as const;
 
 type TraceViewerLimitField =
-  'maxRecords' | 'maxContentLength' | 'requestsPerMinute' | 'requestTimeoutMs';
+  | 'maxRecords'
+  | 'maxContentLength'
+  | 'requestsPerMinute'
+  | 'requestTimeoutMs';
 
 /** Inclusive bounds for the numeric `interface.traceViewer` fields. */
 export const traceViewerLimits: Readonly<
@@ -4261,6 +4265,9 @@ export type TUserRoleDirectoryConfig = z.infer<typeof userRoleDirectorySchema>;
 
 /** Keep stored business-card photos small enough for bounded request memory and Postgres bytea rows. */
 export const MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES = 15 * 1024 * 1024;
+export const MIN_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS = 1_000;
+export const MAX_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS = 60_000;
+export const DEFAULT_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS = 15_000;
 
 export const configSchema = z.object({
   /** Operator-owned USER definition authority; never changes user identity or content scope. */
@@ -4336,6 +4343,13 @@ export const configSchema = z.object({
       revocationBatchSize: z.number().int().min(1).max(100).default(10),
       revocationPageSize: z.number().int().min(1).max(100).default(50),
       revocationInviteSettleMs: z.number().int().min(1_000).max(600_000).default(60_000),
+      /** Maximum wait for an OpenIM WebSocket to report OnConnectSuccess. */
+      connectionReadyTimeoutMs: z
+        .number()
+        .int()
+        .min(MIN_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS)
+        .max(MAX_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS)
+        .default(DEFAULT_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS),
     })
     .strict()
     .default(() => ({
@@ -4344,6 +4358,7 @@ export const configSchema = z.object({
       revocationBatchSize: 10,
       revocationPageSize: 50,
       revocationInviteSettleMs: 60_000,
+      connectionReadyTimeoutMs: DEFAULT_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS,
     })),
   /** Provider-side silent socket failure detection for the LEAF WhatsApp receiver. */
   leafWhatsApp: z
@@ -6273,7 +6288,7 @@ export type TSpecialVarLabel = `com_ui_special_var_${keyof typeof specialVariabl
  * Does not infer or default any endpoint type when absent.
  */
 export function getEndpointField<
-  K extends (TConfig[keyof TConfig] extends never ? never : keyof TConfig),
+  K extends TConfig[keyof TConfig] extends never ? never : keyof TConfig,
 >(
   endpointsConfig: TEndpointsConfig | undefined | null,
   endpoint: EModelEndpoint | string | null | undefined,

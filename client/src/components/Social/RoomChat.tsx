@@ -4,7 +4,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { MessageType, SessionType } from '@openim/wasm-client-sdk';
 import { dataService, DynamicQueryKeys, MutationKeys } from 'librechat-data-provider';
 import type { MessageItem } from '@openim/wasm-client-sdk/lib/types/entity';
-import type { SocialRoomConnection } from './openim';
+import type { SocialRoomConnection, SocialRoomConnectionState } from './openim';
 import { acquireSocialRoomConnection } from './openim';
 import { useAuthContext, useLocalize } from '~/hooks';
 
@@ -36,6 +36,7 @@ export default function RoomChat({
   const { user } = useAuthContext();
   const userId = user?.id ?? '';
   const [connection, setConnection] = useState<SocialRoomConnection>();
+  const [connectionState, setConnectionState] = useState<SocialRoomConnectionState>('connecting');
   const [connectionError, setConnectionError] = useState(false);
   const [connectionRequiresReload, setConnectionRequiresReload] = useState(false);
   const [connectionAttempt, setConnectionAttempt] = useState(0);
@@ -73,29 +74,42 @@ export default function RoomChat({
       return;
     }
     let cancelled = false;
+    const controller = new AbortController();
     let ownedConnection: SocialRoomConnection | undefined;
+    let unsubscribeConnectionState: () => void = () => {};
     setConnection(undefined);
+    setConnectionState('connecting');
     setConnectionError(false);
     setConnectionRequiresReload(false);
     setMessages([]);
     setHasMore(false);
-    void acquireSocialRoomConnection(session, openIMGroupId, receiveMessages)
+    void acquireSocialRoomConnection(session, openIMGroupId, receiveMessages, {
+      signal: controller.signal,
+    })
       .then((nextConnection) => {
         ownedConnection = nextConnection;
         if (cancelled) {
           return nextConnection.release();
         }
+        setConnectionState(nextConnection.getConnectionState());
+        unsubscribeConnectionState = nextConnection.subscribeConnectionState((state) => {
+          if (!cancelled) setConnectionState(state);
+        });
         setConnection(nextConnection);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
+        setConnectionState('disconnected');
         setConnectionError(true);
         setConnectionRequiresReload(
-          error instanceof Error && error.message === 'SOCIAL_IM_RELOAD_REQUIRED',
+          error instanceof Error &&
+            ['SOCIAL_IM_RELOAD_REQUIRED', 'SOCIAL_IM_LOGIN_PENDING'].includes(error.message),
         );
       });
     return () => {
       cancelled = true;
+      controller.abort();
+      unsubscribeConnectionState();
       if (ownedConnection) void ownedConnection.release().catch(() => undefined);
     };
   }, [connectionAttempt, openIMGroupId, receiveMessages, sessionQuery.data, userId]);
@@ -163,7 +177,12 @@ export default function RoomChat({
   const oldestMessageId = messages[0]?.clientMsgID ?? '';
   const connectionLoading =
     sessionQuery.isLoading || (!!sessionQuery.data && !connection && !connectionError);
-  const connectionFailed = sessionQuery.isError || connectionError;
+  const connectionReconnecting = !!connection && connectionState === 'reconnecting';
+  const connectionReady = !!connection && connectionState === 'connected';
+  const connectionFailed =
+    sessionQuery.isError ||
+    connectionError ||
+    (!!connection && ['disconnected', 'authentication_required'].includes(connectionState));
   const historyFailed = historyQuery.isError;
 
   return (
@@ -175,6 +194,12 @@ export default function RoomChat({
         <p className="text-text-secondary flex items-center gap-2" role="status">
           <Spinner className="size-4" />
           {localize('com_social_room_chat_connecting')}
+        </p>
+      ) : null}
+      {connectionReconnecting ? (
+        <p className="text-text-secondary flex items-center gap-2" role="status">
+          <Spinner className="size-4" />
+          {localize('com_social_room_chat_reconnecting')}
         </p>
       ) : null}
       {connectionFailed ? (
@@ -228,11 +253,11 @@ export default function RoomChat({
           {localize('com_social_room_chat_empty')}
         </p>
       ) : null}
-      {connection && historyQuery.data && hasMore ? (
+      {connection && connectionReady && historyQuery.data && hasMore ? (
         <div className="flex flex-wrap items-center gap-3">
           <Button
             variant="outline"
-            disabled={olderMessages.isLoading || !oldestMessageId}
+            disabled={!connectionReady || olderMessages.isLoading || !oldestMessageId}
             onClick={() => {
               setOlderError(false);
               olderMessages.mutate(oldestMessageId);
@@ -279,7 +304,7 @@ export default function RoomChat({
           event.preventDefault();
           const text = draft.trim();
           if (
-            connection &&
+            connectionReady &&
             !historyQuery.isLoading &&
             !historyQuery.isError &&
             text &&
@@ -294,7 +319,10 @@ export default function RoomChat({
             aria-label={localize('com_social_room_chat_input_label')}
             className="border-border-medium bg-surface-primary text-text-primary min-h-20 w-full resize-y rounded-md border px-3 py-2"
             disabled={
-              !connection || historyQuery.isLoading || historyQuery.isError || sendMessage.isLoading
+              !connectionReady ||
+              historyQuery.isLoading ||
+              historyQuery.isError ||
+              sendMessage.isLoading
             }
             value={draft}
             onChange={(event) => {
@@ -306,7 +334,7 @@ export default function RoomChat({
         <Button
           type="submit"
           disabled={
-            !connection ||
+            !connectionReady ||
             historyQuery.isLoading ||
             historyQuery.isError ||
             !draft.trim() ||
