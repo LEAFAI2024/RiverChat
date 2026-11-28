@@ -7,6 +7,7 @@ const { getLogStores } = require('~/cache');
 const { isOAuthNavigation, redirectOAuthFailure } = require('./oauthNavigation');
 const denyRequest = require('./denyRequest');
 const { findUser } = require('~/models');
+const createUserBanLookup = require('./userBanAuthority');
 
 const banCache = new Keyv({ store: keyvMongo, namespace: ViolationTypes.BAN, ttl: 0 });
 const message = 'Your account has been temporarily banned due to violations of our service.';
@@ -170,5 +171,13 @@ const checkBan = async (req, res, next = () => {}) => {
     return next(error);
   }
 };
+
+checkBan.isUserBanned = createUserBanLookup({
+  isEnabled,
+  getBanCacheKey,
+  banCache,
+  getBanLogs: () => getLogStores(ViolationTypes.BAN),
+  logger,
+});
 
 module.exports = checkBan;
