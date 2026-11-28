@@ -645,7 +645,9 @@ describe('ChatView Browser panel workspace', () => {
     close.mockRestore();
   });
 
-  test('closing Browser hides the panel and keeps its session without changing the route', async () => {
+  test('hiding and showing Browser keeps the same session without opening or closing it', async () => {
+    const begin = jest.spyOn(dataService, 'beginBrowserRun');
+    const close = jest.spyOn(dataService, 'closeBrowserRun');
     mockUser = { id: 'owner-A' };
     window.history.pushState({}, '', '/c/new');
     const store = createStore();
@@ -672,6 +674,18 @@ describe('ChatView Browser panel workspace', () => {
     );
     expect(store.get(browserWorkspaceOpenAtom)).toBe(false);
     expect(window.location.pathname).toBe('/c/new');
+    expect(screen.queryByTestId('browser-panel')).not.toBeInTheDocument();
+
+    act(() => store.set(browserViewerConversationAtom, 'new'));
+    expect(await screen.findByTestId('browser-panel')).toHaveAttribute(
+      'data-browser-run-id',
+      'run-1',
+    );
+    expect(begin).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/c/new');
+    begin.mockRestore();
+    close.mockRestore();
   });
 });
 
