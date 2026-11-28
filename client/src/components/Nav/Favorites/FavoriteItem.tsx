@@ -190,7 +190,7 @@ export default function FavoriteItem(props: FavoriteItemProps) {
               size={44}
               strokeWidth={1.9}
               bgOpacity={0.14}
-              className="pointer-events-none absolute top-1/2 left-1/2 size-11 -translate-x-1/2 -translate-y-1/2"
+              className="pointer-events-none absolute left-1/2 top-1/2 size-11 -translate-x-1/2 -translate-y-1/2"
             />
           )}
         </span>
@@ -239,9 +239,9 @@ export default function FavoriteItem(props: FavoriteItemProps) {
       aria-current={isActive ? 'page' : undefined}
       aria-keyshortcuts={keyShortcuts}
       className={cn(
-        'text-text-primary focus-visible:ring-text-primary group relative flex w-full cursor-pointer items-center justify-between rounded-lg p-2 text-sm outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
+        'text-text-primary focus-visible:ring-text-primary outline-hidden focus-visible:outline-hidden group relative flex w-full cursor-pointer items-center justify-between rounded-lg p-2 text-sm focus-visible:ring-2 focus-visible:ring-inset',
         isActive
-          ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:top-1 before:bottom-1 before:left-0 before:w-0.5 before:rounded-full'
+          ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:bottom-1 before:left-0 before:top-1 before:w-0.5 before:rounded-full'
           : 'hover:bg-surface-nav-hover',
       )}
       onClick={handleClick}
@@ -267,7 +267,7 @@ export default function FavoriteItem(props: FavoriteItemProps) {
               <Ariakit.MenuButton
                 ref={menuButtonRef}
                 aria-label={localize('com_nav_convo_menu_options')}
-                className="text-text-secondary hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 focus-visible:ring-2 focus-visible:outline-none"
+                className="text-text-secondary hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 focus-visible:outline-none focus-visible:ring-2"
                 onClick={(event) => event.stopPropagation()}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' || event.key === ' ') {

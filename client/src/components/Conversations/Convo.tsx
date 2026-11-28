@@ -343,9 +343,9 @@ function Conversation({
       ref={containerRef}
       data-conversation-id={conversationId}
       className={cn(
-        'focus-visible:ring-text-primary group relative flex h-12 w-full items-center rounded-lg outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset md:h-9',
+        'focus-visible:ring-text-primary outline-hidden focus-visible:outline-hidden group relative flex h-12 w-full items-center rounded-lg focus-visible:ring-2 focus-visible:ring-inset md:h-9',
         isActiveConvo || isPopoverActive
-          ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:top-1 before:bottom-1 before:left-0 before:w-0.5 before:rounded-full'
+          ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:bottom-1 before:left-0 before:top-1 before:w-0.5 before:rounded-full'
           : 'hover:bg-surface-nav-hover',
       )}
       onPointerEnter={(event) => {
@@ -428,7 +428,7 @@ function Conversation({
                 size={34}
                 strokeWidth={1.9}
                 bgOpacity={0.14}
-                className="pointer-events-none absolute top-1/2 left-1/2 size-[2.125rem] -translate-x-1/2 -translate-y-1/2"
+                className="pointer-events-none absolute left-1/2 top-1/2 size-[2.125rem] -translate-x-1/2 -translate-y-1/2"
               />
             )}
             {isUnseen && !isGenerating && (
@@ -436,7 +436,7 @@ function Conversation({
               <span
                 aria-hidden="true"
                 className={cn(
-                  'bg-status-info pointer-events-none absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2',
+                  'bg-status-info pointer-events-none absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2',
                   isActiveConvo || isPopoverActive
                     ? 'ring-surface-nav-selected'
                     : 'ring-surface-sidebar group-hover:ring-surface-nav-hover',
