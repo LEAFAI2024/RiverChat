@@ -985,12 +985,7 @@ export default function AdminUsage() {
               {localize('com_ui_usage_workloads_title')}
             </h2>
             <p className="text-text-secondary text-sm">{localize('com_ui_usage_workloads_note')}</p>
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_usage_browser_involved_rounds', {
-                rounds: browserInvolvedRounds.toLocaleString(),
-              })}
-            </p>
-            <div className="grid gap-3 md:grid-cols-3">
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
               <SummaryCard
                 label={localize('com_ui_usage_workload_total_cost')}
                 value={formatAggregateUsd(
@@ -999,6 +994,17 @@ export default function AdminUsage() {
                   localize,
                 )}
               />
+              <div className="border-border-light rounded-lg border p-4">
+                <p className="text-text-secondary text-sm">
+                  {localize('com_ui_usage_browser_involved_rounds_label')}
+                </p>
+                <p className="text-xl font-semibold tabular-nums">
+                  {browserInvolvedRounds.toLocaleString()}
+                </p>
+                <p className="text-text-secondary text-xs">
+                  {localize('com_ui_usage_browser_involved_rounds_note')}
+                </p>
+              </div>
               <SummaryCard
                 label={localize('com_ui_usage_workload_total_rounds')}
                 value={totalWorkloadRounds.toLocaleString()}

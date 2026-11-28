@@ -560,6 +560,10 @@ describe('AdminUsage', () => {
     expect(screen.getByText('com_ui_usage_workload_total_tokens')).toBeInTheDocument();
     expect(screen.getByText('com_ui_usage_workload_total_cost')).toBeInTheDocument();
     expect(screen.getByText('com_ui_usage_workload_total_rounds')).toBeInTheDocument();
+    const browserRoundsLabel = screen.getByText('com_ui_usage_browser_involved_rounds_label');
+    const browserRoundsCard = browserRoundsLabel.parentElement;
+    expect(browserRoundsCard).toHaveTextContent('1');
+    expect(browserRoundsCard).toHaveTextContent('com_ui_usage_browser_involved_rounds_note');
     const totalRow = within(table).getByRole('row', { name: /com_ui_usage_total/ });
     expect(totalRow).toHaveTextContent('US$0.050');
     expect(totalRow).toHaveTextContent('3');
@@ -568,11 +572,14 @@ describe('AdminUsage', () => {
     const tasksRow = within(table).getByRole('row', {
       name: /com_ui_usage_workload_tasks/,
     });
+    const browserRow = within(table).getByRole('row', {
+      name: /com_ui_usage_workload_browser/,
+    });
+    expect(browserRow).toHaveTextContent('com_ui_usage_no_recorded_usage');
     expect(tasksRow).toHaveTextContent('US$0.025');
     expect(tasksRow).toHaveTextContent('1');
     expect(tasksRow).toHaveTextContent('100 / 20');
     expect(screen.getByText('com_ui_usage_workloads_pending_note')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_usage_browser_involved_rounds:1')).toBeInTheDocument();
     expect(screen.getByText(/com_ui_usage_workload_unclassified/)).toBeInTheDocument();
   });
 
