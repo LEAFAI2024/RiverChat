@@ -3,8 +3,8 @@ import { Button } from '@librechat/client';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, File, Folder, LoaderCircle, RefreshCw } from 'lucide-react';
 import { dataService, filexMarkdownLink, filexOpenUrl, QueryKeys } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
 import type { FilexFileEntry, FilexFilesPage, FilexSearchPage } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import useDebounce from '../../../../hooks/Input/useDebounce';
 import { useLocalize } from '~/hooks';
 
@@ -58,8 +58,7 @@ function visibleEntries(entries: FilexFileEntry[] | undefined): FilexFileEntry[]
         !/[\u0000-\u001f\u007f]/.test(entry.name),
     )
     .filter(
-      (entry) =>
-        isSafeRelativePath(entry.path) && entry.path.split('/').at(-1) === entry.name,
+      (entry) => isSafeRelativePath(entry.path) && entry.path.split('/').at(-1) === entry.name,
     )
     .sort((left, right) => {
       if (left.directory !== right.directory) return left.directory ? -1 : 1;
@@ -288,8 +287,7 @@ export default function FilexFilePicker({
         ? directory.isLoading
         : root.isLoading);
   const isError =
-    session.isError ||
-    (searchReady ? search.isError : !searchText && !!path && directory.isError);
+    session.isError || (searchReady ? search.isError : !searchText && !!path && directory.isError);
   const retry = () => {
     if (session.isError || !activeSession) void session.refetch();
     else if (searchReady) void search.refetch();
@@ -352,7 +350,9 @@ export default function FilexFilePicker({
           {location && (
             <span className="text-text-secondary max-w-40 truncate text-xs">{location}</span>
           )}
-          {entry.directory && <ChevronRight className="text-text-secondary size-4 shrink-0" aria-hidden="true" />}
+          {entry.directory && (
+            <ChevronRight className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+          )}
         </button>
       </li>
     );
@@ -365,35 +365,38 @@ export default function FilexFilePicker({
           <li className="shrink-0">
             <button
               type="button"
-              className="hover:text-text-primary rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary"
+              className="hover:text-text-primary focus-visible:ring-text-primary rounded-sm focus-visible:outline-none focus-visible:ring-2"
               aria-current={path === '' ? 'page' : undefined}
               onClick={() => setPath('')}
             >
               {activeSession.displayName}
             </button>
           </li>
-          {path.split('/').filter(Boolean).map((segment, index, parts) => {
-            const segmentPath = parts.slice(0, index + 1).join('/');
-            const current = index === parts.length - 1;
-            return (
-              <li key={segmentPath} className="flex min-w-0 shrink-0 items-center gap-1">
-                <ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />
-                {current ? (
-                  <span className="text-text-primary max-w-48 truncate" aria-current="page">
-                    {segment}
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    className="hover:text-text-primary max-w-48 truncate rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary"
-                    onClick={() => setPath(segmentPath)}
-                  >
-                    {segment}
-                  </button>
-                )}
-              </li>
-            );
-          })}
+          {path
+            .split('/')
+            .filter(Boolean)
+            .map((segment, index, parts) => {
+              const segmentPath = parts.slice(0, index + 1).join('/');
+              const current = index === parts.length - 1;
+              return (
+                <li key={segmentPath} className="flex min-w-0 shrink-0 items-center gap-1">
+                  <ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />
+                  {current ? (
+                    <span className="text-text-primary max-w-48 truncate" aria-current="page">
+                      {segment}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="hover:text-text-primary focus-visible:ring-text-primary max-w-48 truncate rounded-sm focus-visible:outline-none focus-visible:ring-2"
+                      onClick={() => setPath(segmentPath)}
+                    >
+                      {segment}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
         </ol>
       </nav>
       {!!searchText && (
@@ -431,7 +434,9 @@ export default function FilexFilePicker({
         !root.isError &&
         currentFolders.length === 0 &&
         currentFiles.length === 0 && (
-        <p className="text-text-secondary px-1 py-3 text-sm">{localize('com_ui_filex_picker_empty')}</p>
+          <p className="text-text-secondary px-1 py-3 text-sm">
+            {localize('com_ui_filex_picker_empty')}
+          </p>
         )}
       {!isLoading && !isError && searchReady && !searchTooLong && entries.length === 0 && (
         <p className="text-text-secondary px-1 py-3 text-sm">
@@ -457,7 +462,9 @@ export default function FilexFilePicker({
             </p>
           ) : root.isError ? (
             <div role="alert" className="px-2 py-2 text-xs">
-              <p className="text-status-error-strong mb-2">{localize('com_ui_filex_unavailable')}</p>
+              <p className="text-status-error-strong mb-2">
+                {localize('com_ui_filex_unavailable')}
+              </p>
               <Button type="button" variant="outline" size="sm" onClick={() => void root.refetch()}>
                 <RefreshCw className="mr-2 size-3" aria-hidden="true" />
                 {localize('com_ui_retry')}
@@ -486,9 +493,7 @@ export default function FilexFilePicker({
         </section>
         <section
           className="min-w-0"
-          aria-label={localize(
-            searchText ? 'com_ui_filex_picker_search_results' : 'com_ui_files',
-          )}
+          aria-label={localize(searchText ? 'com_ui_filex_picker_search_results' : 'com_ui_files')}
         >
           <h3 className="text-text-secondary px-2 pb-1 text-xs font-medium uppercase">
             {localize(searchText ? 'com_ui_filex_picker_search_results' : 'com_ui_files')}

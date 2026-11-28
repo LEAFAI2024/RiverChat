@@ -10,7 +10,9 @@ jest.mock('~/hooks/Input/useDebounce', () => ({
   default: (value: string) => value,
 }));
 jest.mock('@librechat/client', () => ({
-  Button: ({ children, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props}>{children}</button>,
+  Button: ({ children, ...props }: ButtonHTMLAttributes<HTMLButtonElement>) => (
+    <button {...props}>{children}</button>
+  ),
 }));
 jest.mock('librechat-data-provider', () => ({
   dataService: {
@@ -26,7 +28,10 @@ jest.mock('librechat-data-provider', () => ({
   filexMarkdownLink: (fileName: string, url: string) => `[${fileName}](<${url}>)`,
 }));
 
-function setup({ query = '', onSelect = jest.fn() }: { query?: string; onSelect?: jest.Mock } = {}) {
+function setup({
+  query = '',
+  onSelect = jest.fn(),
+}: { query?: string; onSelect?: jest.Mock } = {}) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, cacheTime: 0 } },
   });
@@ -54,12 +59,15 @@ function readySession() {
   };
 }
 
-function filePage(path: string, entries: Array<{
-  name: string;
-  path: string;
-  directory: boolean;
-  unsupported: boolean;
-}>) {
+function filePage(
+  path: string,
+  entries: Array<{
+    name: string;
+    path: string;
+    directory: boolean;
+    unsupported: boolean;
+  }>,
+) {
   return {
     resource: { id: 'mount:3', projectId: '764', displayName: 'Hillcrest' },
     path,
@@ -72,11 +80,7 @@ function filePage(path: string, entries: Array<{
   };
 }
 
-function searchPage(
-  path: string,
-  entries: Parameters<typeof filePage>[1],
-  truncated = false,
-) {
+function searchPage(path: string, entries: Parameters<typeof filePage>[1], truncated = false) {
   return { ...filePage(path, entries), total: entries.length, truncated };
 }
 
@@ -99,18 +103,20 @@ it('shows a loading state while verifying the project FileX session', async () =
 
 it('browses folders and inserts a project-scoped link for the selected file', async () => {
   jest.spyOn(dataService, 'getFilexNativeSession').mockResolvedValue(readySession());
-  const listFiles = jest.spyOn(dataService, 'listFilexFiles').mockImplementation(async (_project, path) =>
-    path === ''
-      ? filePage('', [{ name: 'Reports', path: 'Reports', directory: true, unsupported: false }])
-      : filePage('Reports', [
-          {
-            name: 'annual report.pdf',
-            path: 'Reports/annual report.pdf',
-            directory: false,
-            unsupported: false,
-          },
-        ]),
-  );
+  const listFiles = jest
+    .spyOn(dataService, 'listFilexFiles')
+    .mockImplementation(async (_project, path) =>
+      path === ''
+        ? filePage('', [{ name: 'Reports', path: 'Reports', directory: true, unsupported: false }])
+        : filePage('Reports', [
+            {
+              name: 'annual report.pdf',
+              path: 'Reports/annual report.pdf',
+              directory: false,
+              unsupported: false,
+            },
+          ]),
+    );
   const { onSelect } = setup();
 
   fireEvent.click(await screen.findByRole('button', { name: 'Reports' }));
@@ -125,17 +131,21 @@ it('browses folders and inserts a project-scoped link for the selected file', as
 
 it('searches the selected folder and its descendants, showing the verified FileX results', async () => {
   jest.spyOn(dataService, 'getFilexNativeSession').mockResolvedValue(readySession());
-  jest.spyOn(dataService, 'listFilexFiles').mockResolvedValue(
-    filePage('', [{ name: 'Reports', path: 'Reports', directory: true, unsupported: false }]),
-  );
-  const searchFiles = jest.spyOn(dataService, 'searchFilexFiles').mockResolvedValue(
-    searchPage('', [
-      { name: 'notes.txt', path: 'Reports/notes.txt', directory: false, unsupported: false },
-    ]),
-  );
+  jest
+    .spyOn(dataService, 'listFilexFiles')
+    .mockResolvedValue(
+      filePage('', [{ name: 'Reports', path: 'Reports', directory: true, unsupported: false }]),
+    );
+  const searchFiles = jest
+    .spyOn(dataService, 'searchFilexFiles')
+    .mockResolvedValue(
+      searchPage('', [
+        { name: 'notes.txt', path: 'Reports/notes.txt', directory: false, unsupported: false },
+      ]),
+    );
   setup({ query: 'notes' });
 
-  expect(await screen.findByRole('button', { name: 'notes.txt' })).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: /notes\.txt/ })).toBeInTheDocument();
   expect(searchFiles).toHaveBeenCalledWith('764', 'notes', '', 'mount:3');
   expect(screen.getAllByText('Reports').length).toBeGreaterThan(0);
 });

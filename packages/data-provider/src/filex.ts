@@ -108,7 +108,8 @@ export function parseFilexOpenUrl(openUrl: string): FilexOpenTarget | null {
     resourceIds.length !== 1 ||
     !/^[A-Za-z0-9_-]+:[1-9]\d*$/.test(resourceIds[0]) ||
     paths.length !== 1 ||
-    (kinds.length > 1 || (kinds.length === 1 && !directory)) ||
+    kinds.length > 1 ||
+    (kinds.length === 1 && !directory) ||
     (path === '' && !directory) ||
     path === undefined ||
     path.length > 1024 ||
@@ -117,7 +118,8 @@ export function parseFilexOpenUrl(openUrl: string): FilexOpenTarget | null {
     path.includes('//') ||
     path.includes('\\') ||
     hasControlCharacters(path) ||
-    (path !== '' && pathSegments.some((segment) => !segment || segment === '.' || segment === '..')) ||
+    (path !== '' &&
+      pathSegments.some((segment) => !segment || segment === '.' || segment === '..')) ||
     fileNames.length !== 1 ||
     !fileName ||
     fileName.length > 255 ||

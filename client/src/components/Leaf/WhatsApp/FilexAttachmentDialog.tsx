@@ -1,16 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
 import { dataService } from 'librechat-data-provider';
-import type { FilexFileEntry, FilexNativeSession } from 'librechat-data-provider';
-import {
-  Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  Input,
-} from '@librechat/client';
 import {
   ArrowLeft,
   ChevronDown,
@@ -20,6 +9,17 @@ import {
   LoaderCircle,
   Search,
 } from 'lucide-react';
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  Input,
+} from '@librechat/client';
+import type { FilexFileEntry, FilexNativeSession } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import { useLeafContext } from '~/data-provider/Leaf/hooks';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -268,11 +268,13 @@ export default function FilexAttachmentDialog({
             variant="ghost"
             size="icon-sm"
             className="size-7 shrink-0"
-            aria-label={localize(
-              expanded
-                ? 'com_ui_whatsapp_filex_collapse_folder'
-                : 'com_ui_whatsapp_filex_expand_folder',
-            ) + ` ${folder.name}`}
+            aria-label={
+              localize(
+                expanded
+                  ? 'com_ui_whatsapp_filex_collapse_folder'
+                  : 'com_ui_whatsapp_filex_expand_folder',
+              ) + ` ${folder.name}`
+            }
             aria-expanded={expanded}
             disabled={loading || downloading}
             onClick={() => {
@@ -488,49 +490,50 @@ export default function FilexAttachmentDialog({
                   </p>
                 )}
                 <div className="max-h-72 space-y-1 overflow-y-auto">
-                  {(search.trim() ? searchResults : entries.filter((entry) => !entry.directory)).map(
-                    (entry) => {
-                      const tooLarge = entry.size !== null && entry.size > MAX_WHATSAPP_FILE_BYTES;
-                      const validPath = isSafeRelativePath(entry.path);
-                      const resultPath = entry.path.includes('/')
-                        ? entry.path.slice(0, entry.path.lastIndexOf('/'))
-                        : '';
-                      return (
-                        <Button
-                          key={`${entry.directory ? 'directory' : 'file'}:${entry.path}`}
-                          type="button"
-                          variant="row-action"
-                          className="w-full justify-start"
-                          disabled={
-                            loading ||
-                            downloading ||
-                            !validPath ||
-                            (!entry.directory && (entry.unsupported || tooLarge))
-                          }
-                          onClick={() =>
-                            entry.directory ? void openDirectory(entry.path) : void selectFile(entry)
-                          }
-                        >
-                          {entry.directory ? (
-                            <Folder aria-hidden="true" className="size-4 shrink-0" />
-                          ) : (
-                            <FileIcon aria-hidden="true" className="size-4 shrink-0" />
-                          )}
-                          <span className="min-w-0 flex-1 truncate text-left">{entry.name}</span>
-                          {search.trim() && resultPath && (
-                            <span className="text-text-secondary max-w-40 truncate text-xs">
-                              {resultPath}
-                            </span>
-                          )}
-                          {tooLarge && (
-                            <span className="text-text-secondary text-xs">
-                              {localize('com_ui_whatsapp_filex_too_large')}
-                            </span>
-                          )}
-                        </Button>
-                      );
-                    },
-                  )}
+                  {(search.trim()
+                    ? searchResults
+                    : entries.filter((entry) => !entry.directory)
+                  ).map((entry) => {
+                    const tooLarge = entry.size !== null && entry.size > MAX_WHATSAPP_FILE_BYTES;
+                    const validPath = isSafeRelativePath(entry.path);
+                    const resultPath = entry.path.includes('/')
+                      ? entry.path.slice(0, entry.path.lastIndexOf('/'))
+                      : '';
+                    return (
+                      <Button
+                        key={`${entry.directory ? 'directory' : 'file'}:${entry.path}`}
+                        type="button"
+                        variant="row-action"
+                        className="w-full justify-start"
+                        disabled={
+                          loading ||
+                          downloading ||
+                          !validPath ||
+                          (!entry.directory && (entry.unsupported || tooLarge))
+                        }
+                        onClick={() =>
+                          entry.directory ? void openDirectory(entry.path) : void selectFile(entry)
+                        }
+                      >
+                        {entry.directory ? (
+                          <Folder aria-hidden="true" className="size-4 shrink-0" />
+                        ) : (
+                          <FileIcon aria-hidden="true" className="size-4 shrink-0" />
+                        )}
+                        <span className="min-w-0 flex-1 truncate text-left">{entry.name}</span>
+                        {search.trim() && resultPath && (
+                          <span className="text-text-secondary max-w-40 truncate text-xs">
+                            {resultPath}
+                          </span>
+                        )}
+                        {tooLarge && (
+                          <span className="text-text-secondary text-xs">
+                            {localize('com_ui_whatsapp_filex_too_large')}
+                          </span>
+                        )}
+                      </Button>
+                    );
+                  })}
                 </div>
               </section>
             </div>

@@ -55,7 +55,7 @@ export default function Attach({
           aria-label={label}
           data-testid="composer-palette-button"
           data-upload-shortcut="true"
-          className="hover:bg-surface-composer-hover focus-visible:ring-text-primary size-theme-control rounded-theme-control-round flex items-center justify-center p-1 focus-visible:ring-2 focus-visible:outline-none"
+          className="hover:bg-surface-composer-hover focus-visible:ring-text-primary flex size-theme-control items-center justify-center rounded-theme-control-round p-1 focus-visible:outline-none focus-visible:ring-2"
         >
           <Plus className="size-5" aria-hidden="true" />
         </Ariakit.MenuButton>

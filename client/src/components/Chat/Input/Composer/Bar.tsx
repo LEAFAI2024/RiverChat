@@ -143,7 +143,7 @@ export function ChipModes({ modes }: ChipModesProps) {
             : localize('com_ui_mode')
         }
         onClick={(e) => e.stopPropagation()}
-        className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-border-xheavy -mr-0.5 flex shrink-0 items-center gap-0.5 rounded px-1 text-xs transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
+        className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-border-xheavy focus-visible:outline-hidden -mr-0.5 flex shrink-0 items-center gap-0.5 rounded px-1 text-xs transition-colors focus-visible:ring-2"
       >
         {active != null && <span className="max-w-[7rem] truncate">{active.label}</span>}
         <ChevronDown
@@ -159,7 +159,7 @@ export function ChipModes({ modes }: ChipModesProps) {
         gutter={6}
         unmountOnHide
         onClick={(event) => event.stopPropagation()}
-        className="animate-composer-popover border-border-menu bg-surface-menu rounded-theme-menu-panel z-50 min-w-[10rem] border p-1 shadow-lg outline-hidden"
+        className="animate-composer-popover border-border-menu bg-surface-menu outline-hidden z-50 min-w-[10rem] rounded-theme-menu-panel border p-1 shadow-lg"
       >
         {modes.map((mode) => (
           <Ariakit.MenuItem
