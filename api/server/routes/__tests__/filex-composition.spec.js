@@ -4,6 +4,7 @@ const mockIsProjectMember = jest.fn();
 const mockRouteHandler = jest.fn();
 const mockCreateFilexHandlers = jest.fn(() => ({
   listEntries: mockRouteHandler,
+  searchEntries: mockRouteHandler,
   readFile: mockRouteHandler,
 }));
 const mockCreateFilexNativeHandlers = jest.fn(() => ({

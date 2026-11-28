@@ -93,6 +93,18 @@ const listingSchema = z.object({
     }),
   ),
 });
+const filexSearchSchema = z.object({
+  results: z.array(
+    z.object({
+      storage: z.string().min(1),
+      path: z.string().min(1),
+      name: z.string().min(1),
+      type: z.enum(['file', 'dir']),
+    }),
+  ),
+  total: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+});
 
 /** Verify native provider entries before exposing any reference outside its assigned root. */
 export function parseFilexListing(root: string, path: string, value: unknown): FilexListingEntry[] {
@@ -393,6 +405,154 @@ export function createFilexIdentitySynchronizer(
 export function createFilexHandlers(deps: FilexDependencies) {
   const access = createFilexAccess(deps);
 
+  async function search(req: FilexActorRequest, res: Response): Promise<unknown> {
+    res.setHeader('Cache-Control', 'no-store');
+    const groupId = typeof req.query.projectId === 'string' ? req.query.projectId : '';
+    const path = typeof req.query.path === 'string' ? req.query.path : '';
+    const query = typeof req.query.query === 'string' ? req.query.query.trim() : '';
+    const resourceId = typeof req.query.resourceId === 'string' ? req.query.resourceId : '';
+    if (
+      !/^[1-9]\d{0,15}$/.test(groupId) ||
+      !resourceId ||
+      !isSafeFilexPath(path) ||
+      !query ||
+      query.length > 256 ||
+      hasControlCharacters(query)
+    ) {
+      return res.status(400).json({ success: false, error_code: 'FILEX_INVALID_REQUEST' });
+    }
+    if (!req.user?._id)
+      return res.status(401).json({ success: false, error_code: 'AUTHENTICATED_ACTOR_REQUIRED' });
+    try {
+      const page = await access(
+        req,
+        groupId,
+        async ({ resource, config, request }) => {
+          const response = await request('/api/files/search', {
+            q: query,
+            scope: 'name',
+            under: filexScopedPath(resource.rootPath, path),
+          });
+          if (!response.ok) {
+            await response.body?.cancel();
+            throw new FilexAccessError('FILEX_SEARCH_FAILED', response.status === 403 ? 403 : 502);
+          }
+          const parsed = filexSearchSchema.safeParse(
+            JSON.parse(
+              (
+                await readFilexBytes(response, config.maxDirectoryResponseBytes)
+              ).toString('utf8'),
+            ),
+          );
+          if (!parsed.success || parsed.data.total < parsed.data.results.length)
+            throw new FilexAccessError('FILEX_SEARCH_RESPONSE_INVALID', 502);
+
+          const seen = new Set<string>();
+          const candidates = parsed.data.results.map((hit) => {
+            if (!isSafeFilexPath(hit.path, true))
+              throw new FilexAccessError('FILEX_SEARCH_RESPONSE_INVALID', 502);
+            const relative = filexRelativePath(
+              resource.rootPath,
+              `${hit.storage}://${hit.path.slice(1)}`,
+            );
+            if (
+              !relative ||
+              (path && !relative.startsWith(`${path}/`)) ||
+              relative.split('/').at(-1) !== hit.name ||
+              seen.has(relative)
+            ) {
+              throw new FilexAccessError('FILEX_SEARCH_RESPONSE_INVALID', 502);
+            }
+            seen.add(relative);
+            return {
+              path: relative,
+              name: hit.name,
+              directory: hit.type === 'dir',
+              parent: relative.includes('/') ? relative.slice(0, relative.lastIndexOf('/')) : '',
+            };
+          });
+
+          // Search indexes can retain stale or newly inaccessible paths. Verify each
+          // result against the same authorized directory listing before returning it.
+          const selected = candidates.slice(0, 100);
+          const parents = [...new Set(selected.map((item) => item.parent))];
+          const verified = new Map<string, ReturnType<typeof parseFilexListing>[number]>();
+          for (let start = 0; start < parents.length; start += 5) {
+            const outcomes = await Promise.allSettled(
+              parents.slice(start, start + 5).map(async (parent) => {
+                const listingResponse = await request('/api/files/manager', {
+                  action: 'index',
+                  path: filexScopedPath(resource.rootPath, parent),
+                });
+                if (!listingResponse.ok) {
+                  await listingResponse.body?.cancel();
+                  throw new FilexAccessError(
+                    'FILEX_SEARCH_VERIFY_FAILED',
+                    listingResponse.status === 403 ? 403 : 502,
+                  );
+                }
+                const listing = parseFilexListing(
+                  resource.rootPath,
+                  parent,
+                  JSON.parse(
+                    (
+                      await readFilexBytes(listingResponse, config.maxDirectoryResponseBytes)
+                    ).toString('utf8'),
+                  ),
+                );
+                const wanted = new Set(
+                  selected.filter((item) => item.parent === parent).map((item) => item.path),
+                );
+                for (const item of listing) {
+                  if (wanted.has(item.path)) verified.set(item.path, item);
+                }
+              }),
+            );
+            const failed = outcomes.find((outcome) => outcome.status === 'rejected');
+            if (failed?.status === 'rejected') throw failed.reason;
+          }
+          const entries = selected.map((candidate) => {
+            const item = verified.get(candidate.path);
+            if (!item || (item.type === 'dir') !== candidate.directory)
+              throw new FilexAccessError('FILEX_SEARCH_ENTRY_UNAVAILABLE', 409);
+            return {
+              name: item.basename,
+              path: item.path,
+              directory: item.type === 'dir',
+              modified:
+                item.last_modified === undefined ? null : new Date(item.last_modified).toISOString(),
+              size: item.size ?? null,
+              contentType: item.mime_type ?? null,
+              unsupported: false,
+            };
+          });
+          return {
+            resource: {
+              id: `${resource.id}:${resource.revision}`,
+              projectId: groupId,
+              displayName: resource.displayName,
+            },
+            path,
+            entries,
+            total: parsed.data.total,
+            truncated: parsed.data.truncated || entries.length < parsed.data.total,
+          };
+        },
+        resourceId,
+      );
+      return res.status(200).json(page);
+    } catch (error) {
+      deps.logError('[filex] Search failed', getSafeErrorMetadata(error));
+      if (error instanceof FilexAccessError)
+        return res.status(error.status).json({ success: false, error_code: error.code });
+      const large = error instanceof Error && error.message === 'FILEX_RESPONSE_TOO_LARGE';
+      return res.status(large ? 413 : 503).json({
+        success: false,
+        error_code: large ? 'FILEX_RESPONSE_TOO_LARGE' : 'FILEX_UNAVAILABLE',
+      });
+    }
+  }
+
   async function handle(req: FilexActorRequest, res: Response, content: boolean) {
     res.setHeader('Cache-Control', 'no-store');
     const groupId = typeof req.query.projectId === 'string' ? req.query.projectId : '';
@@ -472,6 +632,7 @@ export function createFilexHandlers(deps: FilexDependencies) {
   return {
     listEntries: (req: FilexActorRequest, res: Response): Promise<unknown> =>
       handle(req, res, false),
+    searchEntries: search,
     readFile: (req: FilexActorRequest, res: Response): Promise<unknown> => handle(req, res, true),
   };
 }

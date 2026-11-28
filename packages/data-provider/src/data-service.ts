@@ -5,7 +5,13 @@ import type {
   BrowserPasswordCredentialSummary,
   BrowserPasswordCredentialUpdateInput,
 } from './types/browserPasswords';
-import type { FilexNativeSession, FilexUploadReceipt, FilexUploadCapability } from './filex';
+import type {
+  FilexFilesPage,
+  FilexNativeSession,
+  FilexSearchPage,
+  FilexUploadCapability,
+  FilexUploadReceipt,
+} from './filex';
 export { getActionLog } from './actionLog';
 export { getPrivateEmailSourceDetail } from './private-email';
 
@@ -71,7 +77,6 @@ import type {
   CompanyMailboxSummary,
   CompanyMailboxUpdate,
 } from './company-mailboxes';
-import type { FilexFilesPage } from './filex';
 import type {
   NotebookInput,
   NotebookEdit,
@@ -2656,6 +2661,14 @@ export function listFilexFiles(
   resourceId?: string,
 ): Promise<FilexFilesPage> {
   return request.get(endpoints.filexEntries(projectId, path, resourceId));
+}
+export function searchFilexFiles(
+  projectId: string,
+  query: string,
+  path: string,
+  resourceId: string,
+): Promise<FilexSearchPage> {
+  return request.get(endpoints.filexSearch(projectId, query, path, resourceId));
 }
 export function getFilexNativeSession(projectId: string): Promise<FilexNativeSession> {
   return request.get(endpoints.filexNativeSession(projectId));

@@ -39,6 +39,11 @@ export interface FilexFilesPage {
   entries: FilexFileEntry[];
 }
 
+export interface FilexSearchPage extends FilexFilesPage {
+  total: number;
+  truncated: boolean;
+}
+
 export interface FilexOpenTarget {
   projectId: string;
   resourceId: string;

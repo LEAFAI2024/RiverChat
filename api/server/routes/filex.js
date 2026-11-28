@@ -33,6 +33,7 @@ const realtime = createFilexRealtimeHandlers(
 router.use(requireJwtAuth);
 router.post(/^\/native\/([1-9]\d{0,15})\/api\/files\/ws-ticket$/, realtime.ticket);
 router.get('/entries', handlers.listEntries);
+router.get('/search', handlers.searchEntries);
 router.get('/content', handlers.readFile);
 router.get('/native-session', native.session);
 router.get('/upload-capability', upload.capability);

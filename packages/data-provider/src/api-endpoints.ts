@@ -910,6 +910,13 @@ export const resetToolApprovalGrants = (): string => `${BASE_URL}/api/agents/too
 
 export const filexEntries = (projectId: string, path: string, resourceId?: string) =>
   `${BASE_URL}/api/filex/entries?projectId=${encodeURIComponent(projectId)}&path=${encodeURIComponent(path)}${resourceId ? `&resourceId=${encodeURIComponent(resourceId)}` : ''}`;
+export const filexSearch = (
+  projectId: string,
+  query: string,
+  path: string,
+  resourceId: string,
+) =>
+  `${BASE_URL}/api/filex/search?projectId=${encodeURIComponent(projectId)}&query=${encodeURIComponent(query)}&path=${encodeURIComponent(path)}&resourceId=${encodeURIComponent(resourceId)}`;
 export const filexNativeSession = (projectId: string) =>
   `${BASE_URL}/api/filex/native-session?projectId=${encodeURIComponent(projectId)}`;
 export const filexNativeBase = (projectId: string) =>
