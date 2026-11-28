@@ -386,6 +386,61 @@ describe('BrowserViewerPanel', () => {
     },
   );
 
+  it.each(['viewer', 'status'])(
+    'does not let a late navigation response overwrite a %s ended event',
+    async (source) => {
+      jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      let finishNavigation!: (opened: boolean) => void;
+      const onStartBrowser = jest.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishNavigation = resolve;
+          }),
+      );
+      render(
+        <QueryClientProvider client={queryClient}>
+          <BrowserViewerPanel
+            conversationId="conversation-1"
+            browserRunId="same-run"
+            userId="test-user"
+            createdAt={null}
+            onClose={jest.fn()}
+            onStartBrowser={onStartBrowser}
+            onReplyToAssistant={jest.fn()}
+          />
+        </QueryClientProvider>,
+      );
+      const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+      fireEvent.load(frame);
+      await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
+      const address = screen.getByTestId('browser-viewer-start-url');
+      fireEvent.change(address, { target: { value: 'https://example.com/' } });
+      fireEvent.submit(address.closest('form')!);
+      await waitFor(() => expect(onStartBrowser).toHaveBeenCalledTimes(1));
+      act(() =>
+        source === 'status'
+          ? queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1'], {
+              status: 'ended',
+            })
+          : window.dispatchEvent(
+              new MessageEvent('message', {
+                origin: new URL(viewerUrl).origin,
+                source: frame.contentWindow,
+                data: {
+                  type: 'leaf-browser-viewer:ended',
+                  sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+                },
+              }),
+            ),
+      );
+      await act(async () => finishNavigation(true));
+      expect(
+        queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
+      ).toEqual({ status: 'ended' });
+    },
+  );
+
   it('does not let a late Viewer exchange resurrect a server-confirmed ended session', async () => {
     jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
     let finishExchange!: (

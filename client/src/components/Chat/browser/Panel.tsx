@@ -187,6 +187,7 @@ export function BrowserViewerPanel({
   }, [conversationId, browserRunId]);
   const starting = useRef(false);
   const closeRequested = useRef(false);
+  const endedRevision = useRef(0);
   const [startInFlight, setStartInFlight] = useState(false);
   const [queuedUrl, setQueuedUrl] = useState<string>();
   const autoStarted = useRef(false);
@@ -200,10 +201,22 @@ export function BrowserViewerPanel({
   startRef.current = onStartBrowser;
   const requestStart = useCallback(
     async (operation: () => boolean | Promise<boolean>) => {
+      const revision = endedRevision.current;
       await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
       if (closeRequested.current) return false;
+      const initiallyEnded =
+        queryClient.getQueryData<Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>>(
+          runStatusQueryKey,
+        )?.status === 'ended';
       const opened = await operation();
-      if (!opened || closeRequested.current) return false;
+      if (!opened || closeRequested.current || endedRevision.current !== revision) return false;
+      if (
+        !initiallyEnded &&
+        queryClient.getQueryData<Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>>(
+          runStatusQueryKey,
+        )?.status === 'ended'
+      )
+        return false;
       queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
       return true;
     },
@@ -438,6 +451,7 @@ export function BrowserViewerPanel({
       setStreamPaused(false);
       setStatus(nextStatus);
       if (nextStatus === 'ended' && !closeRequested.current) {
+        endedRevision.current += 1;
         void queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
         queryClient.setQueryData(runStatusQueryKey, { status: 'ended' });
       }
