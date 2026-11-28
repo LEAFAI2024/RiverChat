@@ -207,6 +207,7 @@ export function BrowserViewerPanel({
         .then(() => queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true }))
         .then(() => startRef.current('https://duckduckgo.com/', options.replaceFailedRun))
         .then((ok) => {
+          if (closeRequested.current) return;
           if (!ok) {
             setStatus('error');
           } else {

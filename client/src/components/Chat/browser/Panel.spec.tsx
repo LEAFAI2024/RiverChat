@@ -309,6 +309,36 @@ describe('BrowserViewerPanel', () => {
       .toEqual({ status: 'session-open' });
   });
 
+  it('does not let a late open response overwrite a completed close', async () => {
+    jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'ended' });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let finishOpening!: (opened: boolean) => void;
+    const onStartBrowser = jest.fn(() => new Promise<boolean>((resolve) => {
+      finishOpening = resolve;
+    }));
+    const onEndSession = jest.fn(async () => undefined);
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <BrowserViewerPanel conversationId="conversation-1" browserRunId="old-run"
+          userId="test-user" createdAt={null} onClose={jest.fn()} onStartBrowser={onStartBrowser}
+          onEndSession={onEndSession} onReplyToAssistant={jest.fn()} />
+      </QueryClientProvider>,
+    );
+    await screen.findByText('com_ui_browser_ended_title');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_open' }));
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
+    await waitFor(() => expect(onEndSession).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(queryClient.getQueryData(
+      [QueryKeys.browserRunStatus, 'test-user', 'conversation-1'],
+    )).toEqual({ status: 'ended' }));
+    view.unmount();
+    await act(async () => finishOpening(true));
+    expect(queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']))
+      .toEqual({ status: 'ended' });
+  });
+
   it('does not let a late Viewer exchange resurrect a server-confirmed ended session', async () => {
     jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
     let finishExchange!: (value: Awaited<ReturnType<typeof dataService.exchangeBrowserViewer>>) => void;
