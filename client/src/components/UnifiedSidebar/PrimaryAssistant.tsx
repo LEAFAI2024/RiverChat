@@ -115,26 +115,29 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
         className={cn(
           'relative',
           masterId && activeId === masterId
-            ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:top-1 before:bottom-1 before:left-0 before:w-0.5 before:rounded-full'
+            ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:bottom-1 before:left-0 before:top-1 before:w-0.5 before:rounded-full'
             : 'hover:bg-surface-nav-hover',
           compact
-            ? 'focus-visible:ring-border-heavy flex size-10 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-none'
-            : 'text-text-primary focus-visible:ring-border-heavy flex min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none motion-reduce:transition-none',
+            ? 'focus-visible:ring-border-heavy flex size-10 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2'
+            : 'text-text-primary focus-visible:ring-border-heavy flex min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 motion-reduce:transition-none',
         )}
       >
-        <span className="relative flex shrink-0 items-center justify-center">
-          <span
-            data-testid="primary-assistant-running-avatar"
-            className={isGenerating ? 'convo-running-avatar' : undefined}
-          >
-            {assistantAvatar(compact ? 'size-7' : 'size-7 shrink-0 md:size-9')}
+        <span
+          data-testid="primary-assistant-running-avatar"
+          className={cn(
+            'relative flex shrink-0 items-center justify-center',
+            isGenerating && 'convo-running-avatar',
+          )}
+        >
+          <span className={compact ? 'size-7' : 'size-7 shrink-0 md:size-9'}>
+            {assistantAvatar('size-full')}
           </span>
           {isGenerating && (
             <Spinner
               size={34}
               strokeWidth={1.9}
               bgOpacity={0.14}
-              className="pointer-events-none absolute -top-[0.4375rem] -left-[0.4375rem] size-[2.125rem]"
+              className="pointer-events-none absolute left-1/2 top-1/2 size-[2.125rem] -translate-x-1/2 -translate-y-1/2"
             />
           )}
         </span>
@@ -178,7 +181,7 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
               <Ariakit.MenuButton
                 ref={menuButtonRef}
                 aria-label={localize('com_nav_convo_menu_options')}
-                className="text-text-secondary hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 focus-visible:ring-2 focus-visible:outline-none"
+                className="text-text-secondary hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 focus-visible:outline-none focus-visible:ring-2"
               >
                 <Ellipsis className="size-4" aria-hidden="true" />
               </Ariakit.MenuButton>

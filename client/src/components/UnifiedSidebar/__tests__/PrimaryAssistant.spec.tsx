@@ -12,6 +12,7 @@ const mockAuthUser = { id: 'account-1', provider: 'local' };
 const mockRoom = { type: 'single', groupIds: ['1'] };
 const mockBootstrap = jest.fn();
 const mockUnread = jest.fn();
+const mockActiveJobIds: string[] = [];
 function CurrentPath() {
   return <span data-testid="current-path">{useLocation().pathname}</span>;
 }
@@ -25,7 +26,7 @@ jest.mock('~/data-provider/Leaf/masterBootstrap', () => ({
   ],
 }));
 jest.mock('~/data-provider', () => ({
-  useActiveJobs: () => ({ data: { activeJobIds: [] } }),
+  useActiveJobs: () => ({ data: { activeJobIds: mockActiveJobIds } }),
   useMarkConversationUnreadMutation: () => ({ mutate: mockUnread, isLoading: false }),
   useGetStartupConfig: () => ({
     data: {
@@ -150,6 +151,7 @@ describe('PrimaryAssistant', () => {
   });
   beforeEach(() => {
     mockAuthUser.provider = 'local';
+    mockActiveJobIds.length = 0;
     mockStartNewChat.mockClear();
     mockNavigateToConvo.mockClear();
     mockBootstrap.mockReset();
@@ -223,7 +225,9 @@ describe('PrimaryAssistant', () => {
     expect(link.querySelector('svg')).toHaveAttribute('data-mood', 'neutral');
     expect(link.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
     expect(link.parentElement).toHaveClass('h-12', 'md:h-11');
-    expect(link.querySelector('svg')).toHaveClass('size-7', 'md:size-9');
+    expect(
+      link.querySelector('[data-testid="primary-assistant-running-avatar"] > span'),
+    ).toHaveClass('size-7', 'md:size-9');
     expect(link.querySelector('svg rect')).toHaveAttribute('fill', 'var(--brand-leaf)');
 
     fireEvent.click(link);
@@ -411,7 +415,9 @@ describe('PrimaryAssistant', () => {
       expect(entry).toHaveAttribute('href', '/c/new');
       if (compact) {
         expect(entry.textContent).toBe('');
-        expect(entry.querySelector('svg')).toHaveClass('size-7');
+        expect(
+          entry.querySelector('[data-testid="primary-assistant-running-avatar"] > span'),
+        ).toHaveClass('size-7');
       }
       fireEvent.click(entry);
       expect(mockHandleNewChatClick).toHaveBeenCalledTimes(1);
@@ -424,6 +430,16 @@ describe('PrimaryAssistant', () => {
       settings.mockRestore();
       ensure.mockRestore();
     }
+  });
+
+  it('centers the running ring over the assistant avatar', () => {
+    mockActiveJobIds.push('master-id');
+    renderAssistant(jest.fn(), undefined, false, undefined, 'master-id');
+
+    const avatar = screen.getByTestId('primary-assistant-running-avatar');
+    const ring = avatar.querySelector('svg.absolute');
+    expect(avatar).toHaveClass('convo-running-avatar');
+    expect(ring).toHaveClass('top-1/2', 'left-1/2', '-translate-x-1/2', '-translate-y-1/2');
   });
 });
 import { createRef } from 'react';

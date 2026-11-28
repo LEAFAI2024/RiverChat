@@ -343,9 +343,9 @@ function Conversation({
       ref={containerRef}
       data-conversation-id={conversationId}
       className={cn(
-        'focus-visible:ring-text-primary group relative flex h-12 w-full items-center rounded-lg outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset md:h-9',
+        'focus-visible:ring-text-primary outline-hidden focus-visible:outline-hidden group relative flex h-12 w-full items-center rounded-lg focus-visible:ring-2 focus-visible:ring-inset md:h-9',
         isActiveConvo || isPopoverActive
-          ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:top-1 before:bottom-1 before:left-0 before:w-0.5 before:rounded-full'
+          ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:bottom-1 before:left-0 before:top-1 before:w-0.5 before:rounded-full'
           : 'hover:bg-surface-nav-hover',
       )}
       onPointerEnter={(event) => {
@@ -413,21 +413,22 @@ function Conversation({
           }
         >
           {/* Status sits on the avatar so the row's trailing edge stays free for its badges
-              and menu. The ring is 2.125rem around the 1.25rem icon: offset by half the
-              difference. Both are rem so the ring follows the icon box at any UI scale. */}
-          <span className="relative flex size-5 shrink-0 items-center justify-center">
-            <span
-              data-testid="convo-running-avatar"
-              className={isGenerating ? 'convo-running-avatar' : undefined}
-            >
-              <ConversationEndpointIcon conversation={conversation} size={20} context="menu-item" />
-            </span>
+              and menu. Center the ring against the full avatar box to keep it aligned while
+              the working animation moves the icon. */}
+          <span
+            data-testid="convo-running-avatar"
+            className={cn(
+              'relative flex size-5 shrink-0 items-center justify-center',
+              isGenerating && 'convo-running-avatar',
+            )}
+          >
+            <ConversationEndpointIcon conversation={conversation} size={20} context="menu-item" />
             {isGenerating && (
               <Spinner
                 size={34}
                 strokeWidth={1.9}
                 bgOpacity={0.14}
-                className="pointer-events-none absolute -top-[0.4375rem] -left-[0.4375rem] size-[2.125rem]"
+                className="pointer-events-none absolute left-1/2 top-1/2 size-[2.125rem] -translate-x-1/2 -translate-y-1/2"
               />
             )}
             {isUnseen && !isGenerating && (
@@ -435,7 +436,7 @@ function Conversation({
               <span
                 aria-hidden="true"
                 className={cn(
-                  'bg-status-info pointer-events-none absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2',
+                  'bg-status-info pointer-events-none absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-2',
                   isActiveConvo || isPopoverActive
                     ? 'ring-surface-nav-selected'
                     : 'ring-surface-sidebar group-hover:ring-surface-nav-hover',
