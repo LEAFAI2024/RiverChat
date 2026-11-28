@@ -3,12 +3,21 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import MasterNewChatRoute from '../MasterNewChatRoute';
 
-let mockMasterAgentId: string | undefined = 'master-agent';
+let mockMasterAgentId: string | null | undefined = 'master-agent';
 let mockProvider: 'leaf' | 'openai' = 'leaf';
+let mockContextSource: 'server' | 'cache' = 'server';
+let mockContextRefetch: jest.Mock;
+let mockContextFetching = false;
 const mockOpenSpecialAgent = jest.fn();
 
 jest.mock('~/data-provider/Leaf/provider', () => ({
-  useOptionalLeafLifecycle: () => ({ context: { data: { masterAgentId: mockMasterAgentId } } }),
+  useOptionalLeafLifecycle: () => ({
+    context: {
+      data: { masterAgentId: mockMasterAgentId, source: mockContextSource },
+      refetch: mockContextRefetch,
+      isFetching: mockContextFetching,
+    },
+  }),
 }));
 jest.mock('~/data-provider/Leaf/useSpecialAgent', () => ({
   __esModule: true,
@@ -26,9 +35,10 @@ jest.mock('@librechat/client', () => ({
 }));
 jest.mock('../ChatRoute', () => ({
   __esModule: true,
-  default: function MockChatRoute() {
-    const { useLocation, useParams } = jest.requireActual('react-router-dom');
+  default: function MockChatRoute({ defaultAgentId }: { defaultAgentId?: string }) {
+    const { useLocation, useNavigate, useParams } = jest.requireActual('react-router-dom');
     const location = useLocation();
+    const navigate = useNavigate();
     const { conversationId } = useParams();
     return (
       <div
@@ -37,13 +47,24 @@ jest.mock('../ChatRoute', () => ({
         data-conversation-id={conversationId}
         data-search={location.search}
         data-hash={location.hash}
-      />
+        data-default-agent-id={defaultAgentId}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            mockMasterAgentId = 'updated-master-agent';
+            navigate('/c/new?projectId=bbbbbbbbbbbbbbbbbbbbbbbb');
+          }}
+        >
+          switch-project-context
+        </button>
+      </div>
     );
   },
 }));
 
-function renderRoute(entry: string) {
-  return render(
+function routeElement(entry: string) {
+  return (
     <MemoryRouter initialEntries={[entry]}>
       <Routes>
         <Route path="/c/:conversationId" element={<MasterNewChatRoute />} />
@@ -51,13 +72,20 @@ function renderRoute(entry: string) {
         <Route path="/agents" element={<div data-testid="agent-marketplace" />} />
         <Route path="/social/rooms" element={<div data-testid="social-rooms-page" />} />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+}
+
+function renderRoute(entry: string) {
+  return render(routeElement(entry));
 }
 
 beforeEach(() => {
   mockMasterAgentId = 'master-agent';
   mockProvider = 'leaf';
+  mockContextSource = 'server';
+  mockContextRefetch = jest.fn().mockResolvedValue({ data: { masterAgentId: 'master-agent' } });
+  mockContextFetching = false;
   mockOpenSpecialAgent.mockReset().mockResolvedValue(true);
 });
 
@@ -65,7 +93,55 @@ it('routes a bare Leaf new-chat URL to the Master Agent chat route', () => {
   renderRoute('/c/new');
 
   expect(screen.getByTestId('chat-route')).toHaveAttribute('data-conversation-id', 'new');
+  expect(screen.getByTestId('chat-route')).toHaveAttribute('data-default-agent-id', 'master-agent');
   expect(screen.queryByTestId('social-rooms-page')).not.toBeInTheDocument();
+});
+
+it.each([
+  ['764', 'aaaaaaaaaaaaaaaaaaaaaaaa'],
+  ['765', 'bbbbbbbbbbbbbbbbbbbbbbbb'],
+])('binds the server Master to a new chat in Project %s', (_projectLabel, expectedProjectId) => {
+  renderRoute(`/c/new?projectId=${expectedProjectId}`);
+
+  expect(screen.getByTestId('chat-route')).toHaveAttribute('data-default-agent-id', 'master-agent');
+  expect(screen.getByTestId('chat-route')).toHaveAttribute(
+    'data-search',
+    `?projectId=${expectedProjectId}`,
+  );
+});
+
+it('uses the latest server Master identity after Project context changes', () => {
+  renderRoute('/c/new?projectId=aaaaaaaaaaaaaaaaaaaaaaaa');
+
+  expect(screen.getByTestId('chat-route')).toHaveAttribute('data-default-agent-id', 'master-agent');
+  fireEvent.click(screen.getByRole('button', { name: 'switch-project-context' }));
+
+  expect(screen.getByTestId('chat-route')).toHaveAttribute(
+    'data-default-agent-id',
+    'updated-master-agent',
+  );
+  expect(screen.getByTestId('chat-route')).toHaveAttribute(
+    'data-search',
+    '?projectId=bbbbbbbbbbbbbbbbbbbbbbbb',
+  );
+});
+
+it('does not choose a default assistant when the server confirms no Master is configured', () => {
+  mockMasterAgentId = null;
+  renderRoute('/c/new');
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_master_not_configured');
+  expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument();
+});
+
+it('requires a fresh server identity instead of using the cached Master ID', () => {
+  mockContextSource = 'cache';
+  renderRoute('/c/new');
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_master_identity_unverified');
+  expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
+  expect(mockContextRefetch).toHaveBeenCalledTimes(1);
 });
 
 it('keeps the configured Master Agent on its persistent workspace', async () => {
@@ -80,6 +156,15 @@ it('opens a selected Special Agent in its saved conversation', async () => {
 
   expect(screen.getByRole('status')).toHaveTextContent('com_social_special_agent_opening');
   await waitFor(() => expect(mockOpenSpecialAgent).toHaveBeenCalledWith('staff-agent'));
+});
+
+it('preserves an explicitly selected different agent instead of replacing it with the Master', async () => {
+  mockContextSource = 'cache';
+  renderRoute('/c/new?endpoint=agents&agent_id=staff-agent');
+
+  expect(screen.getByRole('status')).toHaveTextContent('com_social_special_agent_opening');
+  await waitFor(() => expect(mockOpenSpecialAgent).toHaveBeenCalledWith('staff-agent'));
+  expect(screen.queryByTestId('chat-route')).not.toBeInTheDocument();
 });
 
 it('offers a retry when a selected Special Agent cannot be opened', async () => {

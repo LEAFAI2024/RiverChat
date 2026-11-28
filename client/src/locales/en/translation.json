@@ -1635,6 +1635,8 @@
   "com_ui_asking_n_questions": "Asking {{0}} questions",
   "com_ui_assistant": "Assistant",
   "com_ui_leaf_master_open_failed": "Could not open your assistant. Please try again.",
+  "com_ui_leaf_master_not_configured": "A Master Agent is not configured for this account. Contact your administrator before starting a new chat.",
+  "com_ui_leaf_master_identity_unverified": "The Master Agent could not be verified. Retry before starting a new chat.",
   "com_ui_leaf_assistant": "LEAF Assistant",
   "com_social_special_agent_opening": "Opening your assistant…",
   "com_social_special_agent_open_error": "This assistant could not be opened. Please try again.",

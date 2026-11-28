@@ -60,9 +60,33 @@ function OpenSpecialAgent({ agentId }: { agentId: string }) {
   );
 }
 
+function MasterIdentityUnavailable({
+  refetch,
+  isFetching,
+}: {
+  refetch?: () => unknown;
+  isFetching?: boolean;
+}) {
+  const localize = useLocalize();
+
+  return (
+    <main className="text-text-primary flex flex-1 flex-col items-center justify-center gap-3 p-4">
+      <p role="alert">{localize('com_ui_leaf_master_identity_unverified')}</p>
+      <Button
+        variant="outline"
+        disabled={!refetch || isFetching}
+        onClick={() => void refetch?.()}
+      >
+        {localize('com_ui_leaf_retry')}
+      </Button>
+    </main>
+  );
+}
+
 export default function MasterNewChatRoute() {
   const { user } = useAuthContext();
   const lifecycle = useOptionalLeafLifecycle();
+  const localize = useLocalize();
   const location = useLocation();
   const { conversationId = '' } = useParams();
 
@@ -76,14 +100,35 @@ export default function MasterNewChatRoute() {
     selectedEndpoint === EModelEndpoint.agents || selectedEndpoint == null
       ? requestedAgentId
       : undefined;
+  const context = lifecycle?.context;
+  const viewContext = context?.data;
+  const serverContext = viewContext?.source === 'server' ? viewContext : undefined;
+  const hasAuthoritativeMasterIdentity = !!serverContext;
+  const masterAgentId =
+    typeof serverContext?.masterAgentId === 'string'
+      ? serverContext.masterAgentId.trim()
+      : '';
 
   if (selectedAgentId) {
-    const masterAgentId = lifecycle?.context.data?.masterAgentId;
-    if (masterAgentId && selectedAgentId === masterAgentId) {
+    if (hasAuthoritativeMasterIdentity && masterAgentId && selectedAgentId === masterAgentId) {
       return <Navigate to="/assistant" replace />;
     }
     return <OpenSpecialAgent agentId={selectedAgentId} />;
   }
 
-  return <ChatRoute />;
+  if (selectedEndpoint && selectedEndpoint !== EModelEndpoint.agents) return <ChatRoute />;
+
+  if (!hasAuthoritativeMasterIdentity) {
+    return <MasterIdentityUnavailable refetch={context?.refetch} isFetching={context?.isFetching} />;
+  }
+
+  if (!masterAgentId) {
+    return (
+      <main className="text-text-primary flex flex-1 items-center justify-center p-4">
+        <p role="alert">{localize('com_ui_leaf_master_not_configured')}</p>
+      </main>
+    );
+  }
+
+  return <ChatRoute defaultAgentId={masterAgentId} />;
 }
