@@ -1,4 +1,12 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { type ReactElement, type ReactNode, useState } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter } from 'react-router-dom';
+import {
+  render as testingLibraryRender,
+  screen,
+  fireEvent,
+  waitFor,
+} from '@testing-library/react';
 import type { Agent, TModelSpec } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
 import FavoriteItem from '../FavoriteItem';
@@ -10,6 +18,10 @@ const mockRemoveFavoriteSpec = jest.fn();
 jest.mock('~/data-provider/Leaf/useSpecialAgent', () => ({
   __esModule: true,
   default: () => async () => false,
+}));
+
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { id: 'account-1', provider: 'local' } }),
 }));
 
 jest.mock('@librechat/client', () => ({
@@ -37,6 +49,19 @@ jest.mock('~/utils', () => ({
   ...jest.requireActual('~/utils'),
   renderAgentAvatar: () => <span data-testid="agent-avatar" />,
 }));
+
+function TestProviders({ children }: { children: ReactNode }) {
+  const [queryClient] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  );
+  return (
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>{children}</MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
+const render = (ui: ReactElement) => testingLibraryRender(ui, { wrapper: TestProviders });
 
 const baseAgent: Agent = {
   id: 'agent-123',
@@ -79,7 +104,23 @@ describe('FavoriteItem', () => {
       const onSelectEndpoint = jest.fn();
       render(<FavoriteItem type="agent" item={baseAgent} onSelectEndpoint={onSelectEndpoint} />);
       expect(screen.getByText('Research Agent')).toBeInTheDocument();
-      expect(screen.getByTestId('agent-avatar')).toBeInTheDocument();
+      expect(
+        screen.getByTestId('favorite-running-avatar').querySelector('svg'),
+      ).toBeInTheDocument();
+    });
+
+    it('centers the running ring over the favorite avatar', () => {
+      render(<FavoriteItem type="agent" item={baseAgent} isGenerating />);
+
+      const avatar = screen.getByTestId('favorite-running-avatar');
+      const ring = avatar.querySelector('svg.absolute');
+      expect(avatar).toHaveClass('convo-running-avatar');
+      expect(ring).toHaveClass(
+        'top-1/2',
+        'left-1/2',
+        '-translate-x-1/2',
+        '-translate-y-1/2',
+      );
     });
 
     it('has aria-label formatted as "<name> (com_ui_agent)"', () => {

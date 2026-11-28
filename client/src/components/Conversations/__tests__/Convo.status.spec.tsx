@@ -117,12 +117,14 @@ describe('Conversation row status', () => {
     expect(screen.getByTestId('status-ring').getAttribute('class')).toContain('size-[2.125rem]');
   });
 
-  it('offsets the ring in rem so it stays centered on the avatar at any UI scale', () => {
+  it('centers the ring on the avatar at any UI scale', () => {
     renderRow({ isGenerating: true });
 
     const className = screen.getByTestId('status-ring').getAttribute('class') ?? '';
-    expect(className).toContain('-top-[0.4375rem]');
-    expect(className).toContain('-left-[0.4375rem]');
+    expect(className).toContain('top-1/2');
+    expect(className).toContain('left-1/2');
+    expect(className).toContain('-translate-x-1/2');
+    expect(className).toContain('-translate-y-1/2');
     expect(className).not.toMatch(/\[\d+px\]/);
   });
 
