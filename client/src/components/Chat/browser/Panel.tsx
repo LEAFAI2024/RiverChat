@@ -456,6 +456,13 @@ export function BrowserViewerPanel({
           }
           await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
           if (finished || controller.signal.aborted) return;
+          if (
+            queryClient.getQueryData<Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>>(
+              runStatusQueryKey,
+            )?.status === 'ended'
+          ) {
+            return fail('ended');
+          }
           queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
           frame.current?.contentWindow?.postMessage(
             { type: 'leaf-browser-viewer:connect', ...value },

@@ -263,6 +263,34 @@ describe('BrowserViewerPanel', () => {
     await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/', true));
   });
 
+  it('does not let a late Viewer exchange resurrect a server-confirmed ended session', async () => {
+    jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
+    let finishExchange!: (value: Awaited<ReturnType<typeof dataService.exchangeBrowserViewer>>) => void;
+    jest.spyOn(dataService, 'exchangeBrowserViewer').mockReturnValue(new Promise((resolve) => {
+      finishExchange = resolve;
+    }));
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onStatusChange = jest.fn();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BrowserViewerPanel conversationId="conversation-1" browserRunId="browser-run-1"
+          userId="test-user" createdAt={null} onClose={jest.fn()} onStartBrowser={jest.fn()}
+          onReplyToAssistant={jest.fn()} onStatusChange={onStatusChange} />
+      </QueryClientProvider>,
+    );
+    fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
+    act(() => queryClient.setQueryData(
+      [QueryKeys.browserRunStatus, 'test-user', 'conversation-1'], { status: 'ended' },
+    ));
+    await act(async () => finishExchange({ viewerToken: 'a'.repeat(43),
+      sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(), accessMode: 'read_only' }));
+    expect(queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']))
+      .toEqual({ status: 'ended' });
+    expect(onStatusChange).toHaveBeenLastCalledWith('ended');
+  });
+
   it('lets the server ended state retire a stale connected Viewer', async () => {
     jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
