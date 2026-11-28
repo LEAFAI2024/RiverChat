@@ -46,8 +46,8 @@ import { displayReferenceName } from '../../Selection/work';
 import { useWorkSelection } from '../../Selection/context';
 import useLocalize from '../../../../hooks/useLocalize';
 import SearchSourcePreview from './SearchSourcePreview';
-import EmailSearch from './EmailSearch';
 import FilexFilePicker from './FilexFilePicker';
+import EmailSearch from './EmailSearch';
 
 type Tab = 'all' | 'contacts' | 'tasks' | 'whatsapp' | 'email' | 'filex';
 type OrderPage = { scope: string; offset: number; snapshotToken?: string };

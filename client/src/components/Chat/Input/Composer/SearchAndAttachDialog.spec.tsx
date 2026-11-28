@@ -86,6 +86,15 @@ jest.mock('./SearchSourcePreview', () => ({
   ),
 }));
 
+jest.mock('./FilexFilePicker', () => ({
+  __esModule: true,
+  default: ({ onSelect }: { onSelect: (text: string) => void }) => (
+    <button type="button" onClick={() => onSelect('[report.pdf](</files/open?projectId=764>)')}>
+      {'Select FileX file'}
+    </button>
+  ),
+}));
+
 function LocationSummary() {
   const { pathname, search } = useLocation();
   return (
@@ -115,6 +124,7 @@ function SeedSelection({ references }: { references?: SelectedReference[] }) {
 function setup(seed?: SelectedReference | SelectedReference[]) {
   const onOpenChange = jest.fn();
   const onReferencesSelected = jest.fn();
+  const onTextSelected = jest.fn();
   let references: SelectedReference[] | undefined;
   if (Array.isArray(seed)) references = seed;
   else if (seed) references = [seed];
@@ -125,6 +135,7 @@ function setup(seed?: SelectedReference | SelectedReference[]) {
           open
           onOpenChange={onOpenChange}
           onReferencesSelected={onReferencesSelected}
+          onTextSelected={onTextSelected}
         />
         <SeedSelection references={references} />
         <SelectionSummary />
@@ -132,8 +143,18 @@ function setup(seed?: SelectedReference | SelectedReference[]) {
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
-  return { ...view, onOpenChange, onReferencesSelected };
+  return { ...view, onOpenChange, onReferencesSelected, onTextSelected };
 }
+
+it('inserts a selected FileX link into the composer and closes the picker', () => {
+  const { onOpenChange, onTextSelected, onReferencesSelected } = setup();
+  fireEvent.click(screen.getByRole('tab', { name: 'com_ui_filex_files' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Select FileX file' }));
+
+  expect(onTextSelected).toHaveBeenCalledWith('[report.pdf](</files/open?projectId=764>)');
+  expect(onOpenChange).toHaveBeenCalledWith(false);
+  expect(onReferencesSelected).not.toHaveBeenCalled();
+});
 
 it('offers a more-categories control only while tabs extend beyond the visible area', () => {
   setup();
@@ -940,7 +961,12 @@ test('retries only the failed WhatsApp source while preserving successful contac
   view.rerender(
     <MemoryRouter>
       <WorkSelectionProvider>
-        <SearchAndAttachDialog open onOpenChange={jest.fn()} onReferencesSelected={jest.fn()} />
+        <SearchAndAttachDialog
+          open
+          onOpenChange={jest.fn()}
+          onReferencesSelected={jest.fn()}
+          onTextSelected={jest.fn()}
+        />
         <SelectionSummary />
         <LocationSummary />
       </WorkSelectionProvider>
