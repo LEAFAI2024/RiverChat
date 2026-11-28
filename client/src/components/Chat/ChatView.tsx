@@ -213,27 +213,10 @@ function ChatView({
         ? browserViewerState.browserRunId
         : undefined;
     if (!runId) {
-      for (let attempt = 0; attempt < (opening ? 20 : 1) && !runId; attempt++) {
-        try {
-          runId = (await dataService.lookupBrowserRun(scope)).runId;
-        } catch (error) {
-          if ((error as { response?: { status?: number } })?.response?.status !== 404) throw error;
-        }
-        if (!runId && opening) {
-          const settled = await Promise.race([
-            opening.then(
-              (run) => ({ done: true as const, runId: run.runId }),
-              () => ({ done: true as const, runId: undefined }),
-            ),
-            new Promise<{ done: false; runId: undefined }>((resolve) =>
-              window.setTimeout(() => resolve({ done: false, runId: undefined }), 250),
-            ),
-          ]);
-          if (settled.done) {
-            runId = settled.runId;
-            break;
-          }
-        }
+      try {
+        runId = (await dataService.lookupBrowserRun(scope)).runId;
+      } catch (error) {
+        if ((error as { response?: { status?: number } })?.response?.status !== 404) throw error;
       }
       if (!runId && opening) runId = (await opening).runId;
     }

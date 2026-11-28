@@ -441,7 +441,7 @@ describe('ChatView Browser panel workspace', () => {
     beginBrowserRun.mockRestore();
   });
 
-  test('closing while an open is pending closes the run that was created', async () => {
+  test('closing while an open is pending looks up once and closes the run that was created', async () => {
     const lookup = jest
       .spyOn(dataService, 'lookupBrowserRun')
       .mockRejectedValue({ response: { status: 404 } });
@@ -466,8 +466,15 @@ describe('ChatView Browser panel workspace', () => {
       </JotaiProvider>,
     );
 
-    fireEvent.click(await screen.findByTestId('start-browser'));
+    await screen.findByTestId('start-browser');
+    jest.useFakeTimers();
+    fireEvent.click(screen.getByTestId('start-browser'));
     fireEvent.click(screen.getByTestId('end-browser'));
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1000);
+    });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
     expect(close).not.toHaveBeenCalled();
     finishOpening({
       runId: 'run-pending',
