@@ -18,7 +18,10 @@ import SettingsDialog from '~/components/Nav/Settings/Dialog';
 import ShareWithAgentDialog from './ShareWithAgentDialog';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
+import FilexAttachmentDialog from '~/components/Leaf/WhatsApp/FilexAttachmentDialog';
 import { getResponseStatus } from '~/utils';
+
+const MAX_EMAIL_FILE_BYTES = 25 * 1024 * 1024;
 
 type RoundcubeFrameState =
   | { status: 'loading' }
@@ -166,6 +169,8 @@ export default function EmailWorkspace() {
   );
   const roundcubeFrame = useRef<HTMLIFrameElement>(null);
   const signInSubmitted = useRef(false);
+  const filexUploadPending = useRef(false);
+  const composeReady = useRef(false);
   const canRenderFrame =
     isAuthenticated &&
     !!user?.role &&
@@ -189,6 +194,8 @@ export default function EmailWorkspace() {
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shareSelection, setShareSelection] = useState<EmailShareSelection>();
+  const [filexPickerOpen, setFilexPickerOpen] = useState(false);
+  const [filexPickerError, setFilexPickerError] = useState<string>();
   useEffect(() => {
     setFrameState({ status: 'loading' });
     const frame = roundcubeFrame.current;
@@ -229,6 +236,7 @@ export default function EmailWorkspace() {
         folder?: unknown;
         uidValidity?: unknown;
         uids?: unknown;
+        action?: unknown;
       };
       if (message.type === 'riverchat:roundcube:session-changed') {
         fail('com_ui_email_roundcube_session_changed');
@@ -259,6 +267,32 @@ export default function EmailWorkspace() {
           uidValidity: message.uidValidity,
           uids: message.uids as string[],
         });
+        return;
+      }
+      if (message.type === 'riverchat:roundcube:attachment-result') {
+        if (!filexUploadPending.current) return;
+        filexUploadPending.current = false;
+        if (message.task === 'attached') {
+          setFilexPickerOpen(false);
+          setFilexPickerError(undefined);
+        } else if (message.task === 'error') {
+          setFilexPickerOpen(false);
+          setFilexPickerError('com_ui_email_filex_attach_failed');
+        }
+        return;
+      }
+      if (message.type === 'riverchat:roundcube:compose-state') {
+        composeReady.current = message.action === 'compose';
+        if (message.action !== 'compose') {
+          filexUploadPending.current = false;
+          setFilexPickerOpen(false);
+        }
+        return;
+      }
+      if (message.type === 'riverchat:roundcube:filex-picker') {
+        if (message.task !== undefined || !composeReady.current) return;
+        setFilexPickerOpen(true);
+        setFilexPickerError(undefined);
         return;
       }
       if (message.type !== 'riverchat:roundcube:ready') return;
@@ -297,6 +331,8 @@ export default function EmailWorkspace() {
     return () => {
       active = false;
       signInSubmitted.current = false;
+      composeReady.current = false;
+      filexUploadPending.current = false;
       window.clearTimeout(timeout);
       window.removeEventListener('message', handleMessage);
     };
@@ -317,6 +353,10 @@ export default function EmailWorkspace() {
     if (!roundcubeUrl) return;
     roundcubeFrame.current?.contentWindow?.postMessage(
       { type: 'riverchat:roundcube:probe' },
+      roundcubeUrl.origin,
+    );
+    roundcubeFrame.current?.contentWindow?.postMessage(
+      { type: 'riverchat:roundcube:compose-state-request' },
       roundcubeUrl.origin,
     );
   };
@@ -459,6 +499,67 @@ export default function EmailWorkspace() {
         </h1>
       </header>
       {content}
+      {filexPickerError && (
+        <p className="text-text-destructive px-4 py-2 text-sm" role="alert">
+          {localize(filexPickerError)}
+        </p>
+      )}
+      {filexPickerOpen && userId && (
+        <FilexAttachmentDialog
+          userId={userId}
+          maxBytes={MAX_EMAIL_FILE_BYTES}
+          titleKey="com_ui_email_filex_picker_title"
+          descriptionKey="com_ui_email_filex_picker_description"
+          select={(file) => {
+            const frame = roundcubeFrame.current;
+            if (
+              !frame?.contentWindow ||
+              !roundcubeUrl ||
+              frameState.status !== 'ready' ||
+              !composeReady.current
+            ) {
+              setFilexPickerError('com_ui_email_filex_attach_failed');
+              setFilexPickerOpen(false);
+              return;
+            }
+            filexUploadPending.current = true;
+            void file
+              .arrayBuffer()
+              .then((buffer) => {
+                if (
+                  !frame.contentWindow ||
+                  !roundcubeUrl ||
+                  frameState.status !== 'ready' ||
+                  !composeReady.current
+                ) {
+                  filexUploadPending.current = false;
+                  setFilexPickerOpen(false);
+                  setFilexPickerError('com_ui_email_filex_attach_failed');
+                  return;
+                }
+                frame.contentWindow.postMessage(
+                  { type: 'riverchat:roundcube:probe' },
+                  roundcubeUrl.origin,
+                );
+                frame.contentWindow.postMessage(
+                  {
+                    type: 'riverchat:roundcube:attach-bytes',
+                    name: file.name,
+                    mimeType: file.type || 'application/octet-stream',
+                    bytes: buffer,
+                  },
+                  roundcubeUrl.origin,
+                );
+              })
+              .catch(() => {
+                filexUploadPending.current = false;
+                setFilexPickerOpen(false);
+                setFilexPickerError('com_ui_email_filex_attach_failed');
+              });
+          }}
+          close={() => setFilexPickerOpen(false)}
+        />
+      )}
       {settingsOpen && (
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} initialTab="email" />
       )}

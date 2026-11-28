@@ -282,6 +282,61 @@ it('shows Roundcube only after its exact-origin handshake confirms the owner mai
   expect(screen.queryByText('owner@example.test')).not.toBeInTheDocument();
 });
 
+it('opens the same FileX picker on a verified compose session and posts the selected bytes back to Roundcube', async () => {
+  renderConnectedMailbox();
+  const frame = getFrame();
+  const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
+  await announceRoundcube({
+    type: 'riverchat:roundcube:ready',
+    task: 'mail',
+    username: 'owner@example.test',
+  });
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: roundcubeOrigin,
+        source: frame.contentWindow,
+        data: { type: 'riverchat:roundcube:compose-state', action: 'compose' },
+      }),
+    );
+  });
+  await announceRoundcube({ type: 'riverchat:roundcube:filex-picker' });
+  expect(screen.getByRole('heading', { name: 'com_ui_whatsapp_filex_title' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Choose report' }));
+  await waitFor(() =>
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'riverchat:roundcube:attach-bytes',
+        name: 'report.pdf',
+        mimeType: 'application/pdf',
+        bytes: expect.any(ArrayBuffer),
+      }),
+      roundcubeOrigin,
+    ),
+  );
+});
+
+it('does not open FileX from an unverified frame or outside a compose session', async () => {
+  renderConnectedMailbox();
+  const frame = getFrame();
+  await announceRoundcube({
+    type: 'riverchat:roundcube:ready',
+    task: 'mail',
+    username: 'owner@example.test',
+  });
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: roundcubeOrigin,
+        source: frame.contentWindow,
+        data: { type: 'riverchat:roundcube:compose-state', action: 'read' },
+      }),
+    );
+  });
+  await announceRoundcube({ type: 'riverchat:roundcube:filex-picker' });
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+
 it('posts the one-time ticket from a frame with its own origin policy, leaving the app document unchanged', async () => {
   const { submit } = renderConnectedMailbox();
   await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
