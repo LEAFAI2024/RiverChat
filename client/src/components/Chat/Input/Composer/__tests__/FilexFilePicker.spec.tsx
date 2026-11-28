@@ -2,6 +2,7 @@ import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ButtonHTMLAttributes } from 'react';
+import enTranslation from '~/locales/en/translation.json';
 import FilexFilePicker from '../FilexFilePicker';
 
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
@@ -85,6 +86,10 @@ function searchPage(path: string, entries: Parameters<typeof filePage>[1], trunc
 }
 
 afterEach(() => jest.restoreAllMocks());
+
+it('defines the FileX picker loading label in English', () => {
+  expect(enTranslation.com_ui_filex_picker_loading).toBe('Loading FileX files…');
+});
 
 it('shows a loading state while verifying the project FileX session', async () => {
   let resolveSession: ((session: ReturnType<typeof readySession>) => void) | undefined;

@@ -4499,6 +4499,7 @@
   "com_ui_filex_files": "FileX Files",
   "com_ui_filex_picker_breadcrumb": "FileX folder path",
   "com_ui_filex_picker_folders": "Folders",
+  "com_ui_filex_picker_loading": "Loading FileX files…",
   "com_ui_filex_picker_search_scope": "Searching this folder and its subfolders: {{folder}}",
   "com_ui_filex_picker_search_results": "Search results",
   "com_ui_filex_picker_search_truncated": "Showing the first 100 matches. Refine your search to see more specific results.",
