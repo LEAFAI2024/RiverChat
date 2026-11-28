@@ -160,6 +160,11 @@ export function BrowserViewerPanel({
   onReplyToAssistant: (message: string) => boolean;
 }) {
   const localize = useLocalize();
+  const queryClient = useQueryClient();
+  const runStatusQueryKey = useMemo(
+    () => [QueryKeys.browserRunStatus, userId, conversationId] as const,
+    [userId, conversationId],
+  );
   // A UI-owned browser outlives individual chat generations.
   const viewerCreatedAt = browserRunId ? null : createdAt;
   const frame = useRef<HTMLIFrameElement>(null);
@@ -199,11 +204,13 @@ export function BrowserViewerPanel({
       setStartInFlight(true);
       setStatus('loading');
       void Promise.resolve()
+        .then(() => queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true }))
         .then(() => startRef.current('https://duckduckgo.com/', options.replaceFailedRun))
         .then((ok) => {
           if (!ok) {
             setStatus('error');
           } else {
+            queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
             autoStarted.current = true;
             if (options.reconnectAfterStart) setRetry((value) => value + 1);
           }
@@ -216,7 +223,7 @@ export function BrowserViewerPanel({
           setStartInFlight(false);
         });
     },
-    [],
+    [queryClient, runStatusQueryKey],
   );
   const access = useRef<ViewerAccess>();
   const connectViewer = useRef<() => void>(() => undefined);
@@ -238,7 +245,6 @@ export function BrowserViewerPanel({
   const [bookmarks, setBookmarks] = useState<SavedBookmark[]>([]);
   const [passwordDraftRequest, setPasswordDraftRequest] = useState<PasswordDraftRequest>();
   const passwordDraftSequence = useRef(0);
-  const queryClient = useQueryClient();
   const [bookmarkStatus, setBookmarkStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>(
     'idle',
   );
@@ -319,10 +325,6 @@ export function BrowserViewerPanel({
       }));
     return [...manual, ...savedCredentials];
   }, [bookmarks, browserPasswordEntries]);
-  const runStatusQueryKey = useMemo(
-    () => [QueryKeys.browserRunStatus, userId, conversationId] as const,
-    [userId, conversationId],
-  );
   const exchange = useMutation({
     mutationKey: [MutationKeys.browserViewer],
     mutationFn: ({

@@ -285,6 +285,30 @@ describe('BrowserViewerPanel', () => {
     await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/', true));
   });
 
+  it('opens a new run after the previous run ended in the same conversation', async () => {
+    jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'ended' });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onStartBrowser = jest.fn(async () => true);
+    const onStatusChange = jest.fn();
+    const panel = (runId: string) => (
+      <QueryClientProvider client={queryClient}>
+        <BrowserViewerPanel conversationId="conversation-1" browserRunId={runId}
+          userId="test-user" createdAt={null} onClose={jest.fn()} onStartBrowser={onStartBrowser}
+          onReplyToAssistant={jest.fn()} onStatusChange={onStatusChange} />
+      </QueryClientProvider>
+    );
+    const view = render(panel('old-run'));
+    await screen.findByText('com_ui_browser_ended_title');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_open' }));
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://duckduckgo.com/', true));
+    view.rerender(panel('new-run'));
+    fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalled());
+    await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('session-open'));
+    expect(queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']))
+      .toEqual({ status: 'session-open' });
+  });
+
   it('does not let a late Viewer exchange resurrect a server-confirmed ended session', async () => {
     jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
     let finishExchange!: (value: Awaited<ReturnType<typeof dataService.exchangeBrowserViewer>>) => void;
