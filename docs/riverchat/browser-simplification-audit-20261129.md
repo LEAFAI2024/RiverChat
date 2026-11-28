@@ -61,7 +61,7 @@ Candidate changes and live behavior must not be conflated.
 - Standard D4 client typecheck is blocked by missing dependency type definitions.
   An additional source/dependency diagnostic has unrelated resolution errors;
   it does not constitute a clean workspace typecheck.
-- R4/R6/R7/R8/R9/C4/C5/C6 require owner review against the final candidates;
+- R4/R6/R7/R8/R9/C4/C5 require owner review against the final candidates;
   their presence in this table is not a claim they have all been removed.
 - Engine owner additionally reports real transport retry/backoff and in-memory
   ownership registries remain. Neither is evidence of a durable restart recovery
