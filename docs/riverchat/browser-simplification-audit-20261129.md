@@ -1,0 +1,74 @@
+# Browser simplification audit — 2026-11-29
+
+Scope: UI open/show/hide/close, API run/status/Viewer exchange, Hub authorization,
+Engine session/stream timers and their interaction. This is a source audit, not
+proof of this incident's original cause or a production query-count measurement.
+
+Reference runtime: API `4799134f678358920eee93fa2a5201a58d1069be`, Engine
+`b4b9ab2d4d17417d81ef70a0aced1e4e6098b075`. Browser API/Panel paths inspected
+from the D4 base match that live API; unrelated FileX changes are excluded.
+Engine candidate `07a2629a70c95170fd410beabf1f4c18eb011539` is not deployed.
+Candidate changes and live behavior must not be conflated.
+
+## Confirmed repetitions and timer-driven work
+
+| ID | Source and actual behavior | Simplification / acceptance |
+| --- | --- | --- |
+| R1 | Engine resource idle timer closes a session after inactivity; Viewer traffic does not count. `poc/browser-session-service/session-idle.mjs`, `live-session-server.mjs` in Engine. | Do not arm this timer for signed user `browser_ui` persistent sessions. |
+| R2 | API run timer and multiple API lookup/bind paths expire the run; Engine separately enforces its lease, manager/runtime deadlines. `browserUiRunRegistry.ts` and Engine server/manager/runtime. | Persistent lifetime must propagate through every layer; removing one timer is insufficient. |
+| R3 | API schedules background renewal, reauthorization, grant issue, Engine acknowledgement, local deadline commit and renewal retries. Viewer exchange can also request renewal. `browserUiRunRegistry.ts`, `browserLeaseCoordinator.ts`, `browserUiViewerHandler.ts`. | Remove the lifetime-renewal cycle for persistent sessions, including Viewer-triggered activation and bind-time renewal. |
+| R4 | One Viewer exchange checks Project permission under `browser_viewer` and again under `browser_viewer_exchange`; its scope resolution already calls `browserProjectDecision`. `browserUiViewerHandler.ts`, Leaf `login/runtime.ts`. | Resolve and validate the exact request scope once, reuse its decision within that operation. Do not turn request-scoped reuse into an indefinite permission cache. |
+| R5 | Renewal re-reads role, then owner authorization separately reads user/role/conversation, then checks Project again. `browserUiViewerHandler.ts`, `browserOwnerAuthorization.ts`. | Delete the renewal-only chain with R3. Reuse verified RiverChat context for remaining explicit operations. |
+| R6 | While enabled and mounted, Panel polls status every 3 seconds (up to 20 requests/minute). Each GET runs conversation, role and Project authorization paths. `Panel.tsx`, `browserUiRunHandler.ts`. | Avoid continuously replaying the full access pipeline for health display; use lifecycle events as primary state, with a bounded reconciliation fallback. Actual DB/cache/remote-call counts still require measurement. |
+| R7 | Status GET explicitly checks `getConversation`, then Leaf Project authorization invokes `captureConversation` and reconstructs context, including Master/Agent bindings. `browserUiRunHandler.ts`, Leaf `login/runtime.ts`. | Carry the verified conversation/Project scope forward; a Browser status read should not rebuild unrelated agent context. Verify loaded-data reuse before deleting an ownership check. |
+| R8 | Project callback checks Directory membership and the Project Browser switch. The callback is invoked on creation, Viewer access, renewal and individual Browser operations. `capabilityHubRuntime.ts`, `browserUiRunRegistry.ts`, Leaf `login/runtime.ts`. | Centralize RiverChat's decision at the operation boundary; eliminate repeated calls within that operation. Distinct later mutations and cross-service signature verification are not automatically redundant. |
+| R9 | Closing during pending open can perform up to 20 lookup attempts, separated by 250 ms waits, while also observing the same opening promise. `ChatView.tsx`. | Prefer the allocated run/opening result and one serialized close; retain a fallback only for genuinely uncertain allocation. Existing close-during-open and failure tests must remain. |
+| R10 | Viewer access expiry can terminate an established stream; Viewer requests credentials and reconnects. This is independent of idle pause and session expiry. Engine `live-session-server.mjs`, `viewer.js`; Panel credential-required handling. | Do not maintain an established authorized stream by periodically tearing it down. Reject expired credentials for new requests; verify the established subscription's explicit owner/revocation contract. |
+| R11 | Engine owner confirms candidate `07a2629` still limits MCP transport authentication to 300 seconds and terminates that control transport on expiry. Browser survival alone does not remove control-channel reconnects. `live-session-mcp.mjs`. | API and Engine must agree a persistent established-transport contract, retain fresh per-operation grants and genuine revocation/close handling. This remains open, not part of the reported 94/94 result. |
+| R12 | Engine `authorizeLifecycleScope` callbacks run on protected requests and an additional revocation subscription is installed for the stream. The callback is not itself proof of a DB or remote query. | Inspect the deployed adapter; reuse trusted scope and avoid repeated online policy work where the signed operation already carries authority. Preserve a working revocation signal. Deployment/adapter presence must be evidenced. |
+
+## Confirmed conflicting state and failure paths
+
+| ID | Conflict | Correction / evidence |
+| --- | --- | --- |
+| C1 | Engine intentional idle pause emits `stream-disconnected`; Panel starts a recovery timer and reports error after its grace period. | Separate `stream-paused` producer/consumer. Paused view keeps an open session, no recovery timeout or new exchange. Engine candidate and D4 Panel tests cover it. |
+| C2 | Server `ended` sets the black indicator, while local `error` still displays connection-error text and Retry. | Synchronize local terminal state and footer action. New regression fails on the reference Panel; D4 fix passes. |
+| C3 | An in-flight Viewer exchange can return after the server reports `ended` and overwrite the cache with `session-open`. | Reject the late recovery result. Regression reproduced the `ended` to `session-open` overwrite before the fix. |
+| C4 | `resolveBrowserUiRun` returns absence for expired/missing identity; Viewer maps absence to `BROWSER_SESSION_ENDED`. Absence alone cannot distinguish real cleanup from lost API in-memory state. | Persistent runs do not expire. Report unknown/unavailable separately from verified closed; do not fabricate a close receipt or silently create a replacement after restart. |
+| C5 | `initializeBrowserUiRun` retires the run as `revoked` for initialization exceptions other than one special unconfirmed-open code. An operational error is not necessarily a permission revocation. | Classify policy denial, uncertain startup, navigation failure and transport failure separately; retain/reconcile an existing session when its real termination is unverified. |
+| C6 | Frontend has separate branches for open failure, initial-navigation failure, Viewer error and terminal session, several ending in replacement/open paths. | Give each state one action: retry an uncertain connection, retry navigation on the existing session, or explicitly create after verified closure. Keep pending-operation serialization. |
+
+## Checks that cannot simply be deleted
+
+- Request authentication is owned by RiverChat. Browser receives verified context;
+  it must not ask the user to log in or grant permission again as a parallel flow.
+- A run/session identifier is not proof of ownership. Tenant, actor, Project and
+  session binding remain checked at the relevant server boundary.
+- Engine must authenticate requests coming from RiverChat/Hub and reject forged,
+  replayed or expired operation grants. This is not a second user login.
+- Close serialization and owner-bound verified cleanup receipts prevent duplicate
+  actions and false success. They are retained, while redundant lookups are reduced.
+- A real network disconnect or process crash still needs diagnosis/recovery. It
+  must not be confused with an intentional pause or a scheduled credential refresh.
+
+## Delivery tracking
+
+- Persistent lifetime/no renewal: API K and Engine owner; source candidates must
+  be paired before deployment. Engine candidate reported 94/94 focused tests.
+- D4 UI terminal/race fixes: `fc04acdbeb`, `31edd698df`; Panel tests 52/52 before
+  adding pause, 53/53 with pause. The receipt-contract fixture batch is `d2764088da`.
+- D4 UI intentional-pause consumer: `cc9ee0f5f1`; English localized copy included.
+- Standard D4 client typecheck is blocked by missing dependency type definitions.
+  An additional source/dependency diagnostic has unrelated resolution errors;
+  it does not constitute a clean workspace typecheck.
+- R4/R6/R7/R8/R9/C4/C5/C6 require owner review against the final candidates;
+  their presence in this table is not a claim they have all been removed.
+- Engine owner additionally reports real transport retry/backoff and in-memory
+  ownership registries remain. Neither is evidence of a durable restart recovery
+  mechanism. Real-fault retry limits still require joint Viewer/Panel review.
+- No open/close/reopen/Hide or real elapsed-time acceptance has yet been run on
+  the matched new API/Engine images. Record those separately after deployment.
+
+Apply the [lifecycle contract](browser-lifecycle-contract-v1.md). Reminder timing,
+unanswered-reminder handling and restart/profile retention remain explicit policy
+decisions; do not reintroduce an automatic close threshold under another name.

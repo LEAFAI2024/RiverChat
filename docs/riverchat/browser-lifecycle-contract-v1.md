@@ -2,6 +2,8 @@
 
 Product requirements confirmed by Lin on 2026-11-29 (Asia/Singapore).
 Implementation, deployment and visible acceptance remain separate milestones.
+The [simplification audit](browser-simplification-audit-20261129.md) inventories
+confirmed duplicate work, conflicting state transitions and remaining gaps.
 This document specifies the intended contract; its presence does not assert that
 the API or Engine already implements it or authorize a new deployment path.
 
