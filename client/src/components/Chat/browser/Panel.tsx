@@ -281,7 +281,8 @@ export function BrowserViewerPanel({
     queryKey: [QueryKeys.browserRunStatus, userId, conversationId],
     queryFn: ({ signal }) => dataService.getBrowserRunStatus(conversationId, signal),
     enabled: !!userId && conversationId !== Constants.NEW_CONVO && !ending,
-    refetchInterval: 3000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
     staleTime: 0,
   });

@@ -885,6 +885,32 @@ describe('BrowserViewerPanel', () => {
     expect(screen.getByTestId('browser-viewer-frame')).toBe(frame);
   });
 
+  it('does not repeatedly query run status while the Browser remains connected', async () => {
+    jest.useFakeTimers();
+    renderPanel(null, undefined, undefined, 'browser-run-1');
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    fireEvent.load(frame);
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(1));
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: frame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:connected',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          },
+        }),
+      ),
+    );
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10_000);
+    });
+    expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
+  });
+
   it('keeps an intentional stream pause open without a recovery error or another exchange', async () => {
     const onStatusChange = jest.fn();
     renderPanel(
