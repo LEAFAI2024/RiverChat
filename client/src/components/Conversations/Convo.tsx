@@ -413,21 +413,22 @@ function Conversation({
           }
         >
           {/* Status sits on the avatar so the row's trailing edge stays free for its badges
-              and menu. The ring is 2.125rem around the 1.25rem icon: offset by half the
-              difference. Both are rem so the ring follows the icon box at any UI scale. */}
-          <span className="relative flex size-5 shrink-0 items-center justify-center">
-            <span
-              data-testid="convo-running-avatar"
-              className={isGenerating ? 'convo-running-avatar' : undefined}
-            >
-              <ConversationEndpointIcon conversation={conversation} size={20} context="menu-item" />
-            </span>
+              and menu. Center the ring against the full avatar box to keep it aligned while
+              the working animation moves the icon. */}
+          <span
+            data-testid="convo-running-avatar"
+            className={cn(
+              'relative flex size-5 shrink-0 items-center justify-center',
+              isGenerating && 'convo-running-avatar',
+            )}
+          >
+            <ConversationEndpointIcon conversation={conversation} size={20} context="menu-item" />
             {isGenerating && (
               <Spinner
                 size={34}
                 strokeWidth={1.9}
                 bgOpacity={0.14}
-                className="pointer-events-none absolute -top-[0.4375rem] -left-[0.4375rem] size-[2.125rem]"
+                className="pointer-events-none absolute top-1/2 left-1/2 size-[2.125rem] -translate-x-1/2 -translate-y-1/2"
               />
             )}
             {isUnseen && !isGenerating && (

@@ -177,13 +177,14 @@ export default function FavoriteItem(props: FavoriteItemProps) {
   const renderIcon = () => {
     if (props.type === 'agent') {
       return (
-        <span className="relative mr-2 flex size-7 shrink-0 items-center justify-center md:size-9">
-          <span
-            data-testid="favorite-running-avatar"
-            className={isGenerating ? 'convo-running-avatar' : undefined}
-          >
-            <AgentAppearance agent={props.item} size="sidebar" />
-          </span>
+        <span
+          data-testid="favorite-running-avatar"
+          className={cn(
+            'relative mr-2 flex size-7 shrink-0 items-center justify-center md:size-9',
+            isGenerating && 'convo-running-avatar',
+          )}
+        >
+          <AgentAppearance agent={props.item} size="sidebar" />
           {isGenerating && (
             <Spinner
               size={44}

@@ -122,19 +122,22 @@ const PrimaryAssistant = forwardRef<{ open: () => void }, PrimaryAssistantProps>
             : 'text-text-primary focus-visible:ring-border-heavy flex min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none motion-reduce:transition-none',
         )}
       >
-        <span className="relative flex shrink-0 items-center justify-center">
-          <span
-            data-testid="primary-assistant-running-avatar"
-            className={isGenerating ? 'convo-running-avatar' : undefined}
-          >
-            {assistantAvatar(compact ? 'size-7' : 'size-7 shrink-0 md:size-9')}
+        <span
+          data-testid="primary-assistant-running-avatar"
+          className={cn(
+            'relative flex shrink-0 items-center justify-center',
+            isGenerating && 'convo-running-avatar',
+          )}
+        >
+          <span className={compact ? 'size-7' : 'size-7 shrink-0 md:size-9'}>
+            {assistantAvatar('size-full')}
           </span>
           {isGenerating && (
             <Spinner
               size={34}
               strokeWidth={1.9}
               bgOpacity={0.14}
-              className="pointer-events-none absolute -top-[0.4375rem] -left-[0.4375rem] size-[2.125rem]"
+              className="pointer-events-none absolute top-1/2 left-1/2 size-[2.125rem] -translate-x-1/2 -translate-y-1/2"
             />
           )}
         </span>
