@@ -186,6 +186,7 @@ export function BrowserViewerPanel({
     };
   }, [conversationId, browserRunId]);
   const starting = useRef(false);
+  const closeRequested = useRef(false);
   const [startInFlight, setStartInFlight] = useState(false);
   const [queuedUrl, setQueuedUrl] = useState<string>();
   const autoStarted = useRef(false);
@@ -197,6 +198,17 @@ export function BrowserViewerPanel({
   startOnOpenRef.current = startOnOpen;
   const startRef = useRef(onStartBrowser);
   startRef.current = onStartBrowser;
+  const requestStart = useCallback(
+    async (operation: () => boolean | Promise<boolean>) => {
+      await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
+      if (closeRequested.current) return false;
+      const opened = await operation();
+      if (!opened || closeRequested.current) return false;
+      queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
+      return true;
+    },
+    [queryClient, runStatusQueryKey],
+  );
   const startRequestedBrowser = useCallback(
     (options: { replaceFailedRun?: boolean; reconnectAfterStart?: boolean } = {}) => {
       if (starting.current || closeInFlight.current) return;
@@ -204,14 +216,14 @@ export function BrowserViewerPanel({
       setStartInFlight(true);
       setStatus('loading');
       void Promise.resolve()
-        .then(() => queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true }))
-        .then(() => startRef.current('https://duckduckgo.com/', options.replaceFailedRun))
+        .then(() =>
+          requestStart(() => startRef.current('https://duckduckgo.com/', options.replaceFailedRun)),
+        )
         .then((ok) => {
           if (closeRequested.current) return;
           if (!ok) {
             setStatus('error');
           } else {
-            queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
             autoStarted.current = true;
             if (options.reconnectAfterStart) setRetry((value) => value + 1);
           }
@@ -224,7 +236,7 @@ export function BrowserViewerPanel({
           setStartInFlight(false);
         });
     },
-    [queryClient, runStatusQueryKey],
+    [requestStart],
   );
   const access = useRef<ViewerAccess>();
   const connectViewer = useRef<() => void>(() => undefined);
@@ -241,7 +253,6 @@ export function BrowserViewerPanel({
   const [endError, setEndError] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [endedNoticeOpen, setEndedNoticeOpen] = useState(false);
-  const closeRequested = useRef(false);
   const [menuPage, setMenuPage] = useState<MenuPage | null>(null);
   const [bookmarks, setBookmarks] = useState<SavedBookmark[]>([]);
   const [passwordDraftRequest, setPasswordDraftRequest] = useState<PasswordDraftRequest>();
@@ -915,6 +926,7 @@ export function BrowserViewerPanel({
       startInFlight ||
       ending ||
       closeInFlight.current ||
+      closeRequested.current ||
       serverRunStatus.data?.status === 'ending' ||
       !browserRunId
     )
@@ -924,7 +936,7 @@ export function BrowserViewerPanel({
     starting.current = true;
     setStartInFlight(true);
     void Promise.resolve()
-      .then(() => startRef.current(target))
+      .then(() => requestStart(() => startRef.current(target)))
       .then((opened) => {
         if (opened) setUrl(target);
         else setFormError(localize('com_ui_browser_viewer_error'));
@@ -934,7 +946,15 @@ export function BrowserViewerPanel({
         starting.current = false;
         setStartInFlight(false);
       });
-  }, [queuedUrl, startInFlight, ending, browserRunId, localize, serverRunStatus.data?.status]);
+  }, [
+    queuedUrl,
+    startInFlight,
+    ending,
+    browserRunId,
+    localize,
+    requestStart,
+    serverRunStatus.data?.status,
+  ]);
 
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -975,17 +995,18 @@ export function BrowserViewerPanel({
     starting.current = true;
     setStartInFlight(true);
     try {
-      await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
-      const opened = await (status === 'ended' || replaceEndedRunOnRetry.current
-        ? onStartBrowser(target, true)
-        : onStartBrowser(target));
+      const opened = await requestStart(() =>
+        status === 'ended' || replaceEndedRunOnRetry.current
+          ? onStartBrowser(target, true)
+          : onStartBrowser(target),
+      );
+      if (closeRequested.current) return;
       if (!opened) {
         setFormError(localize('com_ui_browser_viewer_error'));
         return;
       }
       setEndError(false);
       setUrl(target);
-      queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
       if (!browserRunId && createdAt == null) setStatus('loading');
     } catch {
       setFormError(localize('com_ui_browser_viewer_error'));
@@ -1088,7 +1109,7 @@ export function BrowserViewerPanel({
       );
     } else {
       try {
-        if (!(await onStartBrowser(target))) {
+        if (!(await requestStart(() => onStartBrowser(target)))) {
           setBookmarkStatus('error');
           return;
         }
@@ -1308,7 +1329,10 @@ export function BrowserViewerPanel({
                 ) : (
                   <ul className="flex flex-col gap-1">
                     {displayBookmarks.map((item) => (
-                      <li key={item.url} className="hover:bg-surface-hover flex items-start gap-1 rounded p-1">
+                      <li
+                        key={item.url}
+                        className="hover:bg-surface-hover flex items-start gap-1 rounded p-1"
+                      >
                         <button
                           type="button"
                           onClick={() => void openBookmark(item.url)}
@@ -1328,9 +1352,7 @@ export function BrowserViewerPanel({
                             title={localize('com_ui_browser_password_manage_for_site', {
                               site: item.title,
                             })}
-                            onClick={() =>
-                              openPasswordDraft(item.url, item.credential?.id)
-                            }
+                            onClick={() => openPasswordDraft(item.url, item.credential?.id)}
                             className="text-text-secondary rounded p-2"
                           >
                             <KeyRound size={15} />
@@ -1407,56 +1429,56 @@ export function BrowserViewerPanel({
                   {indicatorStatus === 'ended'
                     ? indicatorCopy
                     : config.isError
-                    ? projectBrowserDisabled
-                      ? localize('com_ui_browser_project_disabled')
-                      : configAccessDenied
-                        ? localize('com_ui_browser_access_denied')
-                        : localize('com_ui_browser_viewer_config_error')
-                    : viewportCaptureError
-                      ? localize('com_ui_browser_viewer_capture_error')
-                      : streamPaused && status === 'connected'
-                        ? localize('com_ui_browser_viewer_stream_paused')
-                      : streamDisconnected && status === 'error'
-                        ? localize('com_ui_browser_viewer_connection_error')
-                        : statusCopy}
+                      ? projectBrowserDisabled
+                        ? localize('com_ui_browser_project_disabled')
+                        : configAccessDenied
+                          ? localize('com_ui_browser_access_denied')
+                          : localize('com_ui_browser_viewer_config_error')
+                      : viewportCaptureError
+                        ? localize('com_ui_browser_viewer_capture_error')
+                        : streamPaused && status === 'connected'
+                          ? localize('com_ui_browser_viewer_stream_paused')
+                          : streamDisconnected && status === 'error'
+                            ? localize('com_ui_browser_viewer_connection_error')
+                            : statusCopy}
                 </p>
                 {(status === 'error' || viewportCaptureError) &&
                   indicatorStatus !== 'ended' &&
                   !configAccessDenied &&
                   !projectBrowserDisabled && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={config.isFetching || startInFlight || ending}
-                    onClick={async () => {
-                      const context = retryContext.current;
-                      if (config.isError) {
-                        const refreshed = await config.refetch();
-                        if (refreshed.isError || !context.active) return;
-                      }
-                      if (replaceEndedRunOnRetry.current) {
-                        startRequestedBrowser({ replaceFailedRun: true });
-                        return;
-                      }
-                      if (!browserRunId && createdAt == null) {
-                        startRequestedBrowser();
-                        return;
-                      }
-                      if (browserRunId && openFailed) {
-                        startRequestedBrowser({ replaceFailedRun: true });
-                        return;
-                      }
-                      if (browserRunId && initialNavigationFailed) {
-                        startRequestedBrowser({ reconnectAfterStart: true });
-                        return;
-                      }
-                      setStatus('loading');
-                      setRetry((value) => value + 1);
-                    }}
-                  >
-                    {localize('com_ui_retry')}
-                  </Button>
-                )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={config.isFetching || startInFlight || ending}
+                      onClick={async () => {
+                        const context = retryContext.current;
+                        if (config.isError) {
+                          const refreshed = await config.refetch();
+                          if (refreshed.isError || !context.active) return;
+                        }
+                        if (replaceEndedRunOnRetry.current) {
+                          startRequestedBrowser({ replaceFailedRun: true });
+                          return;
+                        }
+                        if (!browserRunId && createdAt == null) {
+                          startRequestedBrowser();
+                          return;
+                        }
+                        if (browserRunId && openFailed) {
+                          startRequestedBrowser({ replaceFailedRun: true });
+                          return;
+                        }
+                        if (browserRunId && initialNavigationFailed) {
+                          startRequestedBrowser({ reconnectAfterStart: true });
+                          return;
+                        }
+                        setStatus('loading');
+                        setRetry((value) => value + 1);
+                      }}
+                    >
+                      {localize('com_ui_retry')}
+                    </Button>
+                  )}
               </div>
             )}
           </div>
@@ -1472,7 +1494,7 @@ export function BrowserViewerPanel({
             }
             onClick={requestControl}
             data-testid="browser-takeover-button"
-            className="relative h-9 min-h-9 justify-self-start before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] sm:h-auto sm:min-h-11 sm:justify-self-center sm:before:inset-y-0"
+            className="relative h-9 min-h-9 justify-self-start before:absolute before:-inset-y-1 before:inset-x-0 before:content-[''] sm:h-auto sm:min-h-11 sm:justify-self-center sm:before:inset-y-0"
           >
             {localize(
               controlStatus === 'human'
@@ -1487,7 +1509,7 @@ export function BrowserViewerPanel({
                 variant="outline"
                 size="compact"
                 disabled={ending}
-                className="relative h-9 min-h-9 before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] sm:h-auto sm:min-h-11 sm:before:inset-y-0"
+                className="relative h-9 min-h-9 before:absolute before:-inset-y-1 before:inset-x-0 before:content-[''] sm:h-auto sm:min-h-11 sm:before:inset-y-0"
                 onClick={() => setConfirmEnd(true)}
               >
                 {localize(
@@ -1502,7 +1524,7 @@ export function BrowserViewerPanel({
               variant="outline"
               size="compact"
               onClick={onClose}
-              className="relative h-9 min-h-9 justify-self-end before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] sm:h-auto sm:min-h-11 sm:before:inset-y-0"
+              className="relative h-9 min-h-9 justify-self-end before:absolute before:-inset-y-1 before:inset-x-0 before:content-[''] sm:h-auto sm:min-h-11 sm:before:inset-y-0"
             >
               {localize('com_ui_hide')}
             </Button>
@@ -1583,7 +1605,7 @@ export function BrowserViewerPanel({
         {endError && (
           <p
             role="alert"
-            className="text-status-error w-full text-left text-sm leading-5 font-medium"
+            className="text-status-error w-full text-left text-sm font-medium leading-5"
           >
             {localize('com_ui_browser_viewer_end_error')}
           </p>
