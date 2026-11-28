@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
@@ -17,6 +19,7 @@ import {
 import { createBrowserUiViewerService } from './browserUiViewerService';
 import { BrowserViewerExchangeError } from './browserUiViewerExchange';
 import { BROWSER_PROJECT_DISABLED } from '../browser/projectAccess';
+import { logBrowserLifecycle } from './browserLifecycleTelemetry';
 import { readBrowserRole } from '../browser/role';
 
 const requestSchema = z
@@ -137,6 +140,12 @@ export function createBrowserUiViewerHandler(
       return;
     }
     if (runtime.hasClosedBrowserSession()) {
+      logBrowserLifecycle({
+        correlationId: runtime.diagnosticId,
+        stage: 'session_end_observed',
+        cause: 'engine_session_closed_observed',
+        code: 'BROWSER_SESSION_ENDED',
+      });
       void retireBrowserUiRunFromViewer(scope).catch(() => {
         console.error('[Browser] Unable to retire ended viewer session');
       });
@@ -148,8 +157,24 @@ export function createBrowserUiViewerHandler(
       return;
     }
     const controller = new AbortController();
+    const exchangeCorrelationId = randomUUID();
+    const exchangeStartedAt = performance.now();
+    logBrowserLifecycle({
+      correlationId: runtime.diagnosticId,
+      transportCorrelationId: exchangeCorrelationId,
+      stage: 'viewer_exchange_started',
+    });
     const onClose = () => {
-      if (!res.writableEnded) controller.abort();
+      if (!res.writableEnded) {
+        controller.abort();
+        logBrowserLifecycle({
+          correlationId: runtime.diagnosticId,
+          transportCorrelationId: exchangeCorrelationId,
+          stage: 'viewer_request_closed',
+          cause: 'client_closed_before_response',
+          durationMs: performance.now() - exchangeStartedAt,
+        });
+      }
     };
     res.once('close', onClose);
     try {
@@ -204,6 +229,12 @@ export function createBrowserUiViewerHandler(
         user: { id: req.user.id, tenantId },
         signal: controller.signal,
       });
+      logBrowserLifecycle({
+        correlationId: runtime.diagnosticId,
+        transportCorrelationId: exchangeCorrelationId,
+        stage: 'viewer_exchange_succeeded',
+        durationMs: performance.now() - exchangeStartedAt,
+      });
       clearBrowserUiRunCloseError(scope);
       if (dependencies.reauthorizeOwner) activateBrowserUiRenewal(renewalOptions);
       if (!controller.signal.aborted) res.json(result);
@@ -213,12 +244,27 @@ export function createBrowserUiViewerHandler(
         error instanceof BrowserViewerExchangeError &&
         error.message === 'BROWSER_SESSION_ENDED'
       ) {
+        logBrowserLifecycle({
+          correlationId: runtime.diagnosticId,
+          transportCorrelationId: exchangeCorrelationId,
+          stage: 'viewer_exchange_failed',
+          cause: 'engine_session_closed_observed',
+          code: 'BROWSER_SESSION_ENDED',
+          durationMs: performance.now() - exchangeStartedAt,
+        });
         void retireBrowserUiRunFromViewer(scope).catch(() => {
           console.error('[Browser] Unable to retire ended viewer session');
         });
         res.status(410).json({ code: 'BROWSER_SESSION_ENDED' });
         return;
       }
+      logBrowserLifecycle({
+        correlationId: runtime.diagnosticId,
+        transportCorrelationId: exchangeCorrelationId,
+        stage: 'viewer_exchange_failed',
+        code: 'BROWSER_VIEWER_UNAVAILABLE',
+        durationMs: performance.now() - exchangeStartedAt,
+      });
       res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
     } finally {
       res.removeListener('close', onClose);

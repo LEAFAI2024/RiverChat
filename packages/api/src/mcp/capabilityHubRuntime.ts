@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type {
   CapabilityAuthorizationRequest,
   CapabilityBinding,
@@ -579,6 +580,7 @@ function isVerifiedCleanup(evidence: CapabilityCleanupEvidence | undefined): boo
 }
 
 export class CapabilityHubMCPRuntime {
+  private readonly diagnosticCorrelationId = randomUUID();
   private readonly port: CapabilityHubPort;
   private readonly context: CapabilityExecutionContext;
   private readonly control: CapabilityExecutionControl;
@@ -670,6 +672,11 @@ export class CapabilityHubMCPRuntime {
   /** Run identity is created by the server and must not come from tool metadata. */
   public get runId(): string {
     return this.context.runId;
+  }
+
+  /** Opaque server-generated ID for correlating safe lifecycle events without logging run IDs. */
+  public get diagnosticId(): string {
+    return this.diagnosticCorrelationId;
   }
 
   /** A scheduler receives the authenticated, server-owned run scope. */

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import type { IUser } from '@librechat/data-schemas';
 import type {
   BrowserTransportSchedulerDependencies,
@@ -10,6 +12,7 @@ import type { ParsedServerConfig } from './types';
 import type { MCPManager } from './MCPManager';
 import { BrowserRunTerminalCoordinator } from './browserRunTerminalCoordinator';
 import { BrowserRunTransportScheduler } from './browserTransportScheduler';
+import { logBrowserLifecycle } from './browserLifecycleTelemetry';
 import { quiesceMCPRequestContext } from './request';
 
 type Connection = ReturnType<CapabilityHubMCPRuntime['createBrowserConnection']>;
@@ -75,6 +78,7 @@ export function createCapabilityHubBrowserScheduler(input: {
 }): BrowserRunTransportScheduler<Connection> {
   const { runtime, serverName, serverConfig, binding } = input;
   const scope = runtime.browserRunScope;
+  const transportDiagnostics = new Map<string, string>();
   if (
     scope.actor.kind !== 'user' ||
     scope.actor.id !== input.user.id ||
@@ -86,15 +90,31 @@ export function createCapabilityHubBrowserScheduler(input: {
   return new BrowserRunTransportScheduler(
     { ...scope, sourceRef: binding.sourceRef, sourceRevision },
     {
-      issueTransport: () =>
-        runtime.issueBrowserTransport({
+      issueTransport: async () => {
+        const issued = await runtime.issueBrowserTransport({
           serverName,
           config: serverConfig,
           binding,
           runId: scope.runId,
           fresh: true,
-        }),
+        });
+        const transportCorrelationId = randomUUID();
+        transportDiagnostics.set(issued.jti, transportCorrelationId);
+        logBrowserLifecycle({
+          correlationId: runtime.diagnosticId,
+          transportCorrelationId,
+          stage: 'transport_grant_issued',
+        });
+        return issued;
+      },
       initialize: async (_scope, issued, control) => {
+        const transportCorrelationId = transportDiagnostics.get(issued.jti) ?? randomUUID();
+        const startedAt = performance.now();
+        logBrowserLifecycle({
+          correlationId: runtime.diagnosticId,
+          transportCorrelationId,
+          stage: 'transport_initialize_started',
+        });
         const connection = runtime.createBrowserConnection(issued);
         try {
           await input.manager.initializeBrowserTransport({
@@ -106,13 +126,36 @@ export function createCapabilityHubBrowserScheduler(input: {
             browserTransport: connection,
             signal: control.signal,
           });
+          logBrowserLifecycle({
+            correlationId: runtime.diagnosticId,
+            transportCorrelationId,
+            stage: 'transport_initialized',
+            durationMs: performance.now() - startedAt,
+          });
           return connection;
         } catch (error) {
-          await quiesceMCPRequestContext(connection.connections);
+          try {
+            await quiesceMCPRequestContext(connection.connections);
+          } finally {
+            logBrowserLifecycle({
+              correlationId: runtime.diagnosticId,
+              transportCorrelationId,
+              stage: 'transport_initialize_failed',
+              code: 'BROWSER_TRANSPORT_INITIALIZE_FAILED',
+              durationMs: performance.now() - startedAt,
+            });
+          }
           throw error;
         }
       },
       dispose: async (disposeScope, session, reason) => {
+        const transportCorrelationId = transportDiagnostics.get(session.jti) ?? randomUUID();
+        const startedAt = performance.now();
+        logBrowserLifecycle({
+          correlationId: runtime.diagnosticId,
+          transportCorrelationId,
+          stage: 'transport_dispose_started',
+        });
         try {
           await quiesceMCPRequestContext(session.connection.connections);
         } catch (error) {
@@ -127,9 +170,24 @@ export function createCapabilityHubBrowserScheduler(input: {
               runtime,
             })
           ) {
+            logBrowserLifecycle({
+              correlationId: runtime.diagnosticId,
+              transportCorrelationId,
+              stage: 'transport_dispose_failed',
+              code: 'BROWSER_TRANSPORT_DISPOSE_FAILED',
+              durationMs: performance.now() - startedAt,
+            });
             throw error;
           }
+        } finally {
+          transportDiagnostics.delete(session.jti);
         }
+        logBrowserLifecycle({
+          correlationId: runtime.diagnosticId,
+          transportCorrelationId,
+          stage: 'transport_disposed',
+          durationMs: performance.now() - startedAt,
+        });
       },
       retryActiveRenewal: runtime.browserRunSource === 'browser_ui',
       endRun: async () => {

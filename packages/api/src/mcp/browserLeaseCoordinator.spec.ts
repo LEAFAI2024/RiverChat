@@ -15,6 +15,7 @@ const original = {
 function setup() {
   let current = { ...original };
   const reauthorize = jest.fn().mockResolvedValue(true);
+  const observe = jest.fn();
   const requests: CapabilityHubBrowserRunRenewalRequest[] = [];
   const issue = jest.fn(async (request: CapabilityHubBrowserRunRenewalRequest) => {
     requests.push(request);
@@ -47,9 +48,10 @@ function setup() {
     issue,
     send,
     commit,
+    observe,
     now: () => Date.parse(oldExpiry) - 60_000,
   });
-  return { coordinator, reauthorize, requests, issue, send, commit };
+  return { coordinator, reauthorize, requests, issue, send, commit, observe };
 }
 
 describe('browser lease coordinator', () => {
@@ -58,6 +60,12 @@ describe('browser lease coordinator', () => {
     await expect(s.coordinator.renew(new AbortController().signal)).resolves.toBe(newExpiry);
     expect(s.reauthorize).toHaveBeenCalledTimes(1);
     expect(s.commit).toHaveBeenCalledWith(original, newExpiry, 'policy');
+    expect(s.observe.mock.calls.map(([stage]) => stage)).toEqual([
+      'lease_renewal_authorized',
+      'lease_renewal_grant_issued',
+      'lease_renewal_engine_acknowledged',
+      'lease_renewal_committed',
+    ]);
   });
 
   it('reauthorizes and retries an uncertain acknowledgement with the same renewal id', async () => {
@@ -67,6 +75,7 @@ describe('browser lease coordinator', () => {
       'connection lost',
     );
     expect(s.commit).not.toHaveBeenCalled();
+    expect(s.observe).toHaveBeenCalledWith('lease_renewal_engine_ack_missing', undefined);
     await expect(s.coordinator.renew(new AbortController().signal)).resolves.toBe(newExpiry);
     expect(s.requests[0].renewalId).toBe(s.requests[1].renewalId);
     expect(s.reauthorize).toHaveBeenCalledTimes(2);
@@ -94,5 +103,6 @@ describe('browser lease coordinator', () => {
       'BROWSER_RUN_FORBIDDEN',
     );
     expect(s.issue).not.toHaveBeenCalled();
+    expect(s.observe).toHaveBeenCalledWith('lease_renewal_denied', undefined);
   });
 });

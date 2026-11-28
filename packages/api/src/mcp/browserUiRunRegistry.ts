@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import type { CapabilityHubMCPComposition } from './capabilityHubRuntime';
 import type { CapabilityHubMCPRuntime } from './capabilityHubRuntime';
 import { browserCleanupDiagnosticCodes } from './browserCleanupDiagnostics';
 import { createBrowserLeaseCoordinator } from './browserLeaseCoordinator';
 import { createCapabilityHubMCPRuntime } from './capabilityHubRuntime';
 import { createBrowserLifecycleStop } from './browserLifecycleStop';
+import { logBrowserLifecycle } from './browserLifecycleTelemetry';
 import { registerBrowserViewerRuntime } from './viewerRegistry';
 import { createBrowserViewerClient } from './viewerClient';
 
@@ -77,8 +80,8 @@ function pruneClosedReceipts() {
     if (failure.expiresAt <= Date.now()) failedCleanups.delete(id);
   }
 }
-function rememberVerifiedClose(run: BrowserUiRun): void {
-  if (!run.runtime.hasClosedBrowserSession()) return;
+function rememberVerifiedClose(run: BrowserUiRun): boolean {
+  if (!run.runtime.hasClosedBrowserSession()) return false;
   pruneClosedReceipts();
   if (closedReceipts.size >= 10_000) closedReceipts.delete(closedReceipts.keys().next().value!);
   closedReceipts.set(run.runtime.runId, {
@@ -88,6 +91,7 @@ function rememberVerifiedClose(run: BrowserUiRun): void {
     projectId: run.projectId,
     expiresAt: Date.now() + CLOSED_RECEIPT_MS,
   });
+  return true;
 }
 const scopeKey = ({ tenantId, actorId, conversationId }: BrowserUiRunScope) =>
   JSON.stringify([tenantId, actorId, conversationId ?? null]);
@@ -158,6 +162,8 @@ function expireIn(
   run: BrowserUiRun,
   reason: 'revoked' | 'lease_expired',
   createCleanupSignal: CapabilityHubMCPComposition['createCleanupSignal'],
+  diagnosticCause: 'lease_expired' | 'owner_close_requested' | 'scope_revoked' | 'engine_session_closed_observed' | 'initialization_failed' | 'unknown' =
+    reason === 'lease_expired' ? 'lease_expired' : 'unknown',
 ): void {
   if (runs.get(run.runtime.runId) !== run) return;
   runs.delete(run.runtime.runId);
@@ -167,6 +173,13 @@ function expireIn(
   run.controller.abort();
   run.unregisterViewer();
   const cleanup = createCleanupSignal(reason);
+  const cleanupStartedAt = performance.now();
+  logBrowserLifecycle({
+    correlationId: run.runtime.diagnosticId,
+    stage: 'cleanup_started',
+    cause: diagnosticCause,
+    ownerBound: run.bound,
+  });
   const result = (async () => {
     let cancellationFailure: unknown;
     try {
@@ -181,7 +194,15 @@ function expireIn(
         ? new AggregateError([cancellationFailure, error], 'BROWSER_CLEANUP_FAILED')
         : error;
     }
-    rememberVerifiedClose(run);
+    const verifiedClose = rememberVerifiedClose(run);
+    logBrowserLifecycle({
+      correlationId: run.runtime.diagnosticId,
+      stage: verifiedClose ? 'cleanup_verified' : 'cleanup_unverified',
+      cause: diagnosticCause,
+      ...(!verifiedClose && { code: 'BROWSER_CLEANUP_NOT_VERIFIED' as const }),
+      durationMs: performance.now() - cleanupStartedAt,
+      ownerBound: run.bound,
+    });
   })();
   pendingCleanups.set(run.runtime.runId, {
     tenantId: run.tenantId,
@@ -203,6 +224,14 @@ function expireIn(
         runtime: run.runtime,
         reason,
         createCleanupSignal,
+      });
+      logBrowserLifecycle({
+        correlationId: run.runtime.diagnosticId,
+        stage: 'cleanup_failed',
+        cause: diagnosticCause,
+        code: 'BROWSER_CLEANUP_FAILED',
+        durationMs: performance.now() - cleanupStartedAt,
+        ownerBound: run.bound,
       });
       console.error(
         `[MCP Capability Hub] Browser run cleanup failed: ${browserCleanupDiagnosticCodes(error).join(',')}`,
@@ -300,7 +329,10 @@ export function beginBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
   let retiredRun = false;
   for (const run of currentRuns) {
     if (Date.parse(run.leaseExpiresAt) <= Date.now() || run.runtime.hasClosedBrowserSession()) {
-      expireIn(run, 'revoked', run.createCleanupSignal);
+      const cause = Date.parse(run.leaseExpiresAt) <= Date.now()
+        ? 'lease_expired'
+        : 'engine_session_closed_observed';
+      expireIn(run, cause === 'lease_expired' ? 'lease_expired' : 'revoked', run.createCleanupSignal, cause);
       retiredRun = true;
     }
   }
@@ -404,6 +436,11 @@ async function createBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
     } as BrowserUiRun;
     run.unregisterViewer = registerBrowserViewerRuntime(runtime, controller.signal);
     runs.set(runtime.runId, run);
+    logBrowserLifecycle({
+      correlationId: runtime.diagnosticId,
+      stage: 'run_created',
+      ownerBound: run.bound,
+    });
     untrackStart();
     if (run.bound) {
       const listeners = allocationListeners.get(scopeKey(run));
@@ -416,6 +453,11 @@ async function createBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
       const authorizeOwner = composition.reauthorizeBrowserOwner;
       runtime.observeBrowserSessionOpened(() => {
         if (runs.get(runtime.runId) !== run || run.controller.signal.aborted) return;
+        logBrowserLifecycle({
+          correlationId: runtime.diagnosticId,
+          stage: 'session_opened',
+          ownerBound: run.bound,
+        });
         const session = runtime.getActiveViewerSession();
         const policy = session && runtime.getBrowserRenewalPolicy(session.sourceRef);
         if (!session || !policy) return;
@@ -456,7 +498,7 @@ async function initializeBrowserUiRun(run: BrowserUiRun, initialize: BeginInput[
     };
   } catch (error) {
     if (!(error instanceof Error) || error.message !== 'BROWSER_OPEN_RESULT_UNCONFIRMED') {
-      expireIn(run, 'revoked', run.createCleanupSignal);
+      expireIn(run, 'revoked', run.createCleanupSignal, 'initialization_failed');
     }
     throw error;
   }
@@ -555,7 +597,13 @@ export function getBoundBrowserUiRunStatus(input: {
   if (!run) return 'idle';
   if (run.closeStatus === 'ending' && !run.runtime.hasClosedBrowserSession()) return 'ending';
   if (run.runtime.hasClosedBrowserSession()) {
-    expireIn(run, 'revoked', run.createCleanupSignal);
+    logBrowserLifecycle({
+      correlationId: run.runtime.diagnosticId,
+      stage: 'session_end_observed',
+      cause: 'engine_session_closed_observed',
+      ownerBound: run.bound,
+    });
+    expireIn(run, 'revoked', run.createCleanupSignal, 'engine_session_closed_observed');
     return 'ending';
   }
   if (run.closeStatus) return run.closeStatus;
@@ -581,7 +629,13 @@ export function getBrowserUiConversationStatus(input: {
       continue;
     if (run.closeStatus === 'ending' && !run.runtime.hasClosedBrowserSession()) return 'ending';
     if (run.runtime.hasClosedBrowserSession()) {
-      expireIn(run, 'revoked', run.createCleanupSignal);
+      logBrowserLifecycle({
+        correlationId: run.runtime.diagnosticId,
+        stage: 'session_end_observed',
+        cause: 'engine_session_closed_observed',
+        ownerBound: run.bound,
+      });
+      expireIn(run, 'revoked', run.createCleanupSignal, 'engine_session_closed_observed');
       return 'ending';
     }
     if (Date.parse(run.leaseExpiresAt) <= Date.now()) {
@@ -589,7 +643,7 @@ export function getBrowserUiConversationStatus(input: {
       return 'ending';
     }
     if (run.runtime.hasClosedBrowserSession()) {
-      expireIn(run, 'revoked', run.createCleanupSignal);
+      expireIn(run, 'revoked', run.createCleanupSignal, 'engine_session_closed_observed');
       return 'ending';
     }
     if (run.closeStatus) return run.closeStatus;
@@ -736,10 +790,12 @@ export async function renewBrowserUiRun(input: {
   reauthorize: (signal: AbortSignal, conversationId?: string) => Promise<boolean>;
   allowedDomains?: string[] | null;
   allowedAddresses?: string[] | null;
+  diagnosticAttemptId?: string;
 }): Promise<string> {
   const runtime = resolveBrowserUiRun(input);
   const run = runs.get(input.runId);
   if (!runtime || !run) throw new Error('BROWSER_RUN_UNAVAILABLE');
+  const attemptCorrelationId = input.diagnosticAttemptId ?? randomUUID();
   run.reauthorize = input.reauthorize;
   run.leaseClient = createBrowserViewerClient(input);
   run.leaseCoordinator ??= createBrowserLeaseCoordinator({
@@ -763,6 +819,13 @@ export async function renewBrowserUiRun(input: {
         throw new Error('BROWSER_RUN_UNAVAILABLE');
       return run.leaseClient.renewLease({ runtime: run.runtime, ...source }, grant, signal);
     },
+    observe: (stage, observedAttemptId) =>
+      logBrowserLifecycle({
+        correlationId: runtime.diagnosticId,
+        attemptCorrelationId: observedAttemptId,
+        stage,
+        ownerBound: run.bound,
+      }),
     commit: (oldLease, expiry, policyRevision) => {
       if (
         runs.get(input.runId) !== run ||
@@ -802,7 +865,36 @@ export async function renewBrowserUiRun(input: {
     run.controller.signal,
     AbortSignal.timeout(Math.max(1, Math.min(remaining, 15_000))),
   ]);
-  return withRunMutation(run, signal, () => run.leaseCoordinator!.renew(signal));
+  const attemptStartedAt = performance.now();
+  const logAttempt = (
+    stage: 'lease_renewal_started' | 'lease_renewal_succeeded' | 'lease_renewal_failed',
+    details: { cause?: 'engine_session_closed_observed' | 'scope_revoked' | 'unknown'; code?: 'BROWSER_LEASE_RENEWAL_FAILED' } = {},
+  ) =>
+    logBrowserLifecycle({
+      correlationId: runtime.diagnosticId,
+      attemptCorrelationId,
+      stage,
+      durationMs: stage === 'lease_renewal_started' ? undefined : performance.now() - attemptStartedAt,
+      ownerBound: run.bound,
+      ...details,
+    });
+  logAttempt('lease_renewal_started');
+  try {
+    const expiry = await withRunMutation(run, signal, () =>
+      run.leaseCoordinator!.renew(signal, attemptCorrelationId),
+    );
+    logAttempt('lease_renewal_succeeded');
+    return expiry;
+  } catch (error) {
+    const cause =
+      error instanceof Error && error.message === 'BROWSER_SESSION_ENDED'
+        ? 'engine_session_closed_observed'
+        : error instanceof Error && error.message === 'BROWSER_RUN_FORBIDDEN'
+          ? 'scope_revoked'
+          : 'unknown';
+    logAttempt('lease_renewal_failed', { cause, code: 'BROWSER_LEASE_RENEWAL_FAILED' });
+    throw error;
+  }
 }
 
 export function browserUiRunNeedsRenewal(input: {
@@ -824,10 +916,20 @@ function armBrowserUiRenewal(run: BrowserUiRun, retry = false): void {
   const delay = retry
     ? Math.max(100, Math.min(30_000, remaining / 3))
     : Math.max(1_000, remaining - Math.min(20 * 60_000, remaining / 3));
+  logBrowserLifecycle({
+    correlationId: run.runtime.diagnosticId,
+    stage: 'lease_renewal_armed',
+    durationMs: delay,
+    ownerBound: run.bound,
+  });
   run.renewalTimer = setTimeout(() => {
     run.renewalTimer = undefined;
     if (!run.renewalOptions || runs.get(run.runtime.runId) !== run) return;
-    void renewBrowserUiRun({ ...run.renewalOptions, signal: run.controller.signal })
+    void renewBrowserUiRun({
+      ...run.renewalOptions,
+      signal: run.controller.signal,
+      diagnosticAttemptId: randomUUID(),
+    })
       .then(() => armBrowserUiRenewal(run))
       .catch((error: unknown) => {
         if (runs.get(run.runtime.runId) !== run || run.controller.signal.aborted) return;
@@ -835,7 +937,7 @@ function armBrowserUiRenewal(run: BrowserUiRun, retry = false): void {
           error instanceof Error &&
           (error.message === 'BROWSER_RUN_FORBIDDEN' || error.message === 'BROWSER_SESSION_ENDED')
         ) {
-          expireIn(run, 'revoked', run.createCleanupSignal);
+          expireIn(run, 'revoked', run.createCleanupSignal, 'scope_revoked');
           return;
         }
         console.error('[MCP Capability Hub] Browser lease renewal failed; retrying');
@@ -879,7 +981,7 @@ export function closeBrowserUiRun(input: {
     return receipt?.tenantId === input.tenantId && receipt.actorId === input.actorId;
   }
   const run = runs.get(input.runId)!;
-  expireIn(run, 'revoked', run.createCleanupSignal);
+  expireIn(run, 'revoked', run.createCleanupSignal, 'owner_close_requested');
   return true;
 }
 

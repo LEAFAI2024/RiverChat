@@ -36,5 +36,17 @@ export const agentStartupResults = [
   'error',
 ] as const;
 
+export const agentStartupTerminalCauses = [
+  'unknown',
+  'request_closed_before_acceptance',
+  'generation_abort_signal',
+  'abort_error_unclassified',
+  'generation_replaced',
+  'manager_reconfigured',
+  'manager_shutdown',
+  'terminal_status_aborted',
+] as const;
+
 export type AgentStartupMilestone = (typeof agentStartupMilestones)[number];
 export type AgentStartupResult = (typeof agentStartupResults)[number];
+export type AgentStartupTerminalCause = (typeof agentStartupTerminalCauses)[number];
