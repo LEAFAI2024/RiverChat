@@ -33,6 +33,14 @@ Persistent lifetime never makes an expired grant usable.
 | Close failure or uncertain response | Preserve the true state and safe failure code; allow leaving the panel, with no automatic close resubmission. |
 | Host shutdown, crash or confirmed Engine closure | Report the real reason. Never claim the session survived or silently create a replacement. |
 
+An established authorized Viewer subscription must not be deliberately disconnected
+at each short credential expiry and rebuilt as a lifetime-renewal mechanism.
+Expired credentials still cannot initiate new requests. Persistent subscription
+authorization must explicitly cover the owner/run/session and support termination
+on actual authorization revocation, Hide or Close. The API/Engine adapter must
+demonstrate that revocation path before claiming this behavior implemented;
+removing an expiry timer without that authority is not sufficient verification.
+
 Current permission checks apply on each operation. Losing authorization must not
 be translated into a false `session ended` report or authorization-timeout cleanup.
 An explicit security or administrative termination remains a distinct operation,
