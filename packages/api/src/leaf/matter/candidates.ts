@@ -29,7 +29,7 @@ const candidate = item
           .strict(),
       )
       .min(1)
-      .max(2),
+      .max(100),
   })
   .strict();
 type Candidate = z.infer<typeof candidate>;
@@ -165,10 +165,22 @@ export function paginateMatterItems(
     (cursor && !id.safeParse(cursor).success)
   )
     throw new Error('MATTER_INPUT_INVALID');
-  const manualItems = z.array(item).max(500).parse(manual);
-  const items = [...manualItems, ...ai.map((entry) => entry.item)].sort((a, b) =>
-    a.id.localeCompare(b.id),
-  );
+  z.array(item).max(500).parse(manual);
+  const displaySequence = (value: Item) => {
+    const number = value.displayNumber?.match(/^M-([0-9]{6,})$/)?.[1];
+    return number ? Number(number) : null;
+  };
+  const items = ai
+    .map((entry) => entry.item)
+    .sort((a, b) => {
+      const aSequence = displaySequence(a);
+      const bSequence = displaySequence(b);
+      if (aSequence !== null && bSequence !== null && aSequence !== bSequence)
+        return bSequence - aSequence;
+      if (aSequence !== null && bSequence === null) return -1;
+      if (aSequence === null && bSequence !== null) return 1;
+      return a.id.localeCompare(b.id);
+    });
   if (new Set(items.map((entry) => entry.id)).size !== items.length)
     throw new Error('MATTER_CANDIDATE_INVALID');
   const total = items.length,

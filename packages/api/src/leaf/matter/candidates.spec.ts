@@ -92,16 +92,14 @@ test('all Center source locators must be authorized and unchanged', async () => 
     }),
   ).toEqual([]);
 });
-test('manual records remain available with authorized counts and stable paging', async () => {
+test('list contains only log-derived AI observations, not legacy/manual records', async () => {
   const visible = await projectMatterCandidates([candidate('2')], opts);
   const manual = { id: candidate('1').id, title: 'Manual', status: 'closed', version: 1 };
   const first = paginateMatterItems([manual], visible, undefined, 1);
-  expect(first.total).toBe(2);
+  expect(first.total).toBe(1);
   expect(first.open).toBe(1);
-  expect(first.items[0].title).toBe('Manual');
-  expect(paginateMatterItems([manual], visible, first.nextCursor!, 1).items[0].title).toBe(
-    'Title 2',
-  );
+  expect(first.items[0].title).toBe('Title 2');
+  expect(first.nextCursor).toBeNull();
 });
 test('invalid authority and cross instance fail closed', async () => {
   await expect(
@@ -153,4 +151,35 @@ test('preserves service-assigned numbers for an authorized AI item and its detai
   await expect(
     projectMatterCandidates([{ ...candidate('1'), displayNumber: 'M-1' }], opts),
   ).rejects.toThrow();
+});
+
+test('orders the Matter list by descending display number, with stable fallback for unnumbered items', () => {
+  const numbered = [
+    { ...candidate('1'), displayNumber: 'M-000009' },
+    { ...candidate('2'), displayNumber: 'M-000015' },
+    { ...candidate('3'), displayNumber: 'M-000010' },
+  ];
+  const visible = numbered.map((entry) => ({
+    item: {
+      id: entry.id,
+      displayNumber: entry.displayNumber,
+      title: entry.title,
+      status: entry.status,
+      version: entry.version,
+    },
+    intentSummary: entry.intentSummary,
+  }));
+
+  expect(paginateMatterItems([], visible).items.map((entry) => entry.displayNumber)).toEqual([
+    'M-000015',
+    'M-000010',
+    'M-000009',
+  ]);
+});
+
+test('all three observation sources are checked and a denied historical source hides the item', async () => {
+  const one = candidate('1');
+  const multi = { ...one, sources: [...one.sources, ...candidate('2').sources, ...candidate('3').sources] };
+  expect(await projectMatterCandidates([multi], opts)).toHaveLength(1);
+  expect(await projectMatterCandidates([multi], { ...opts, authorizeSource: async (id) => id === 'conversation2' ? 'denied' : 'allowed' })).toEqual([]);
 });
