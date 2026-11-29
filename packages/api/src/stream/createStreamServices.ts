@@ -3,6 +3,7 @@ import type { Redis, Cluster } from 'ioredis';
 import type { IJobStoreV2, IEventTransport } from './interfaces/IJobStore';
 import { InMemoryEventTransport } from './implementations/InMemoryEventTransport';
 import { RedisEventTransport } from './implementations/RedisEventTransport';
+import { resolveStreamServicesBackend } from '~/stream/streamServicePolicy';
 import { InMemoryJobStore } from './implementations/InMemoryJobStore';
 import { RedisJobStore } from './implementations/RedisJobStore';
 import { createIoRedisSubscriber } from '~/cache/redisUtils';
@@ -14,7 +15,7 @@ import { cacheConfig } from '~/cache/cacheConfig';
  */
 export interface StreamServicesConfig {
   /**
-   * Override Redis detection. If not provided, uses cacheConfig.USE_REDIS.
+   * Override Redis detection. If not provided, uses cacheConfig.USE_REDIS_STREAMS.
    */
   useRedis?: boolean;
 
@@ -52,8 +53,9 @@ export interface StreamServices {
  * Create stream services (job store + event transport).
  *
  * Automatically detects Redis from cacheConfig.USE_REDIS_STREAMS and uses
- * the existing ioredisClient. Falls back to in-memory if Redis
- * is not configured or not available.
+ * the existing ioredisClient. In-memory services are used only when Redis
+ * streams are disabled. If Redis streams are requested but cannot be created,
+ * initialization fails instead of silently creating process-local state.
  *
  * USE_REDIS_STREAMS defaults to USE_REDIS if not explicitly set,
  * allowing users to disable Redis for streams while keeping it for other caches.
@@ -61,7 +63,8 @@ export interface StreamServices {
  * @example Auto-detect (uses cacheConfig)
  * ```ts
  * const services = createStreamServices();
- * // Uses Redis if USE_REDIS_STREAMS=true (defaults to USE_REDIS), otherwise in-memory
+ * // Uses Redis if USE_REDIS_STREAMS=true (defaults to USE_REDIS), otherwise in-memory.
+ * // Requested Redis that is unavailable throws instead of falling back.
  * ```
  *
  * @example Force in-memory
@@ -72,46 +75,68 @@ export interface StreamServices {
 export function createStreamServices(config: StreamServicesConfig = {}): StreamServices {
   // Use provided config or fall back to cache config (USE_REDIS_STREAMS for stream-specific override)
   const useRedis = config.useRedis ?? cacheConfig.USE_REDIS_STREAMS;
-  const redisClient = config.redisClient ?? ioredisClient;
+  const redisClient = config.redisClient === undefined ? ioredisClient : config.redisClient;
   const { redisSubscriber, inMemoryOptions } = config;
+  const backend = resolveStreamServicesBackend({
+    useRedis,
+    redisClientAvailable: redisClient != null,
+    subscriberAvailable:
+      redisSubscriber === undefined
+        ? redisClient != null && 'duplicate' in redisClient
+        : redisSubscriber != null,
+  });
 
-  // Check if we should and can use Redis
-  if (useRedis && redisClient) {
+  if (backend === 'in-memory') {
+    return createInMemoryServices(inMemoryOptions);
+  }
+
+  if (!redisClient) {
+    throw new Error('STREAM_SERVICES_REDIS_CLIENT_UNAVAILABLE');
+  }
+
+  // For subscribing, we need a dedicated connection. If none was supplied,
+  // duplicate the main client when the driver supports it.
+  let subscriber = redisSubscriber ?? undefined;
+  let ownsSubscriber = false;
+
+  if (redisSubscriber === undefined && !subscriber && 'duplicate' in redisClient) {
     try {
-      // For subscribing, we need a dedicated connection
-      // If subscriber not provided, duplicate the main client
-      let subscriber = redisSubscriber;
-
-      if (!subscriber && 'duplicate' in redisClient) {
-        subscriber = createIoRedisSubscriber(redisClient, '[StreamServices] subscriber');
-        logger.info('[StreamServices] Duplicated Redis client for subscriber');
-      }
-
-      if (!subscriber) {
-        logger.warn('[StreamServices] No subscriber client available, falling back to in-memory');
-        return createInMemoryServices(inMemoryOptions);
-      }
-
-      const jobStore = new RedisJobStore(redisClient);
-      const eventTransport = new RedisEventTransport(redisClient, subscriber);
-
-      logger.info('[StreamServices] Created Redis-backed stream services');
-
-      return {
-        jobStore,
-        eventTransport,
-        isRedis: true,
-      };
-    } catch (err) {
-      logger.error(
-        '[StreamServices] Failed to create Redis services, falling back to in-memory:',
-        err,
-      );
-      return createInMemoryServices(inMemoryOptions);
+      subscriber = createIoRedisSubscriber(redisClient, '[StreamServices] subscriber');
+      ownsSubscriber = true;
+      logger.info('[StreamServices] Duplicated Redis client for subscriber');
+    } catch {
+      logger.error('[StreamServices] Redis subscriber initialization failed');
+      throw new Error('STREAM_SERVICES_REDIS_INITIALIZATION_FAILED');
     }
   }
 
-  return createInMemoryServices(inMemoryOptions);
+  if (!subscriber) {
+    throw new Error('STREAM_SERVICES_REDIS_SUBSCRIBER_UNAVAILABLE');
+  }
+
+  try {
+    const jobStore = new RedisJobStore(redisClient);
+    const eventTransport = new RedisEventTransport(redisClient, subscriber);
+
+    logger.info('[StreamServices] Created Redis-backed stream services');
+
+    return {
+      jobStore,
+      eventTransport,
+      isRedis: true,
+    };
+  } catch {
+    if (ownsSubscriber) {
+      try {
+        subscriber.disconnect();
+      } catch {
+        // Keep initialization diagnostics independent of driver error text.
+      }
+    }
+
+    logger.error('[StreamServices] Redis-backed stream initialization failed');
+    throw new Error('STREAM_SERVICES_REDIS_INITIALIZATION_FAILED');
+  }
 }
 
 /**
