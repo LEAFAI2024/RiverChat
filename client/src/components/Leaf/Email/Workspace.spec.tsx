@@ -211,6 +211,18 @@ async function announceRoundcube(message: Record<string, unknown>, origin = roun
   });
 }
 
+async function sendRoundcubeMessage(message: Record<string, unknown>, origin = roundcubeOrigin) {
+  await act(async () => {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin,
+        source: getFrame().contentWindow,
+        data: message,
+      }),
+    );
+  });
+}
+
 beforeEach(() => {
   jest.restoreAllMocks();
   mockSubmittedForms.length = 0;
@@ -289,6 +301,22 @@ it('shows Roundcube only after its exact-origin handshake confirms the owner mai
 });
 
 it('opens the same FileX picker on a verified compose session and posts the selected bytes back to Roundcube', async () => {
+  if (!File.prototype.arrayBuffer) {
+    Object.defineProperty(File.prototype, 'arrayBuffer', {
+      configurable: true,
+      value: function (this: File) {
+        return new Promise<ArrayBuffer>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (reader.result instanceof ArrayBuffer) resolve(reader.result);
+            else reject(new Error('FileReader returned a non-binary result'));
+          };
+          reader.onerror = () => reject(reader.error ?? new Error('FileReader failed'));
+          reader.readAsArrayBuffer(this);
+        });
+      },
+    });
+  }
   jest.spyOn(dataService, 'getFilexNativeSession').mockResolvedValue({
     status: 'ready',
     groupId: '764',
@@ -348,7 +376,7 @@ it('opens the same FileX picker on a verified compose session and posts the sele
       }),
     );
   });
-  await announceRoundcube({ type: 'riverchat:roundcube:filex-picker' });
+  await sendRoundcubeMessage({ type: 'riverchat:roundcube:filex-picker' });
   expect(
     screen.getByRole('heading', { name: 'com_ui_email_filex_picker_title' }),
   ).toBeInTheDocument();
