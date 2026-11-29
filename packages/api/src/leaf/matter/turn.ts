@@ -1,3 +1,4 @@
+import type { IUser } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { MatterPending } from './capture';
 import {
@@ -17,7 +18,7 @@ type MatterTurnAdmission = {
 };
 
 export async function admitMatterTurn(input: {
-  req: Request;
+  req: Request & { user?: IUser };
   res: Response;
   conversationId: string;
   sourceMessageId: string;
