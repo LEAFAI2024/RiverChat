@@ -2053,6 +2053,23 @@ describe('Browser-related turn usage attribution', () => {
     ).toEqual({ moduleCode: 'multi_tool', actionCode: 'mixed_task_round' });
   });
 
+  it('does not classify Capability Hub or tool search discovery as module execution', async () => {
+    const attribution = createModelUsageAttributionState();
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () => {
+        recordModelUsageToolResult('leaf_capability_hub', { capabilityId: 'list' }, true);
+        recordModelUsageToolResult('tool_search', { query: 'email' }, true);
+        recordModelUsageToolResult('leaf_private_email_search', {}, true);
+      },
+      attribution,
+    );
+
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
+    ).toEqual({ moduleCode: 'email', actionCode: 'email_related_turn' });
+  });
+
   it('does not assign an unrecognized tool name and records FileX only from its server check', async () => {
     const unrecognized = createModelUsageAttributionState();
     const filex = createModelUsageAttributionState();

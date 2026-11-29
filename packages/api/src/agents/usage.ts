@@ -993,6 +993,9 @@ export function recordModelUsageToolResult(
   isMcpExecution = false,
 ): void {
   if (typeof toolName !== 'string') return;
+  // Discovery calls identify or expose a capability; they do not execute module work.
+  // Let the later server-observed executor determine the turn's workload source.
+  if (toolName === 'leaf_capability_hub' || toolName === 'tool_search') return;
   const filexToolName: unknown = toolName;
   if (isFilexCapabilityToolName(filexToolName)) {
     recordModelUsageWorkload({

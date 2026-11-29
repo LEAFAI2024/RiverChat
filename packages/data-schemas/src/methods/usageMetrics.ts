@@ -184,6 +184,8 @@ export interface UsageMetricsModelCall {
   estimatedCostUsd: number | null;
   costBasis: 'configured_rate_estimate' | 'unpriced' | null;
   attributionConflict: boolean;
+  jobAttributionConflict?: boolean;
+  unpricedRows?: number;
 }
 
 export interface UsageMetricsSourceBreakdown {
@@ -490,6 +492,81 @@ function normalizeAmount(value: AggregateAmount): UsageMetricsAmount {
 
 function normalizeCostBasis(value: string | null | undefined): UsageMetricsModelCall['costBasis'] {
   return value === 'configured_rate_estimate' || value === 'unpriced' ? value : null;
+}
+
+function normalizeModelCallToolIds(values: unknown[] | undefined): {
+  ids: string[] | null;
+  status: 'unknown' | 'conflict';
+} {
+  if (!Array.isArray(values) || values.length === 0) {
+    return { ids: null, status: 'unknown' };
+  }
+  if (values.some((value) => value === null)) {
+    return values.length === 1
+      ? { ids: null, status: 'unknown' }
+      : { ids: null, status: 'conflict' };
+  }
+  const idSets: string[][] = [];
+  for (const value of values) {
+    if (
+      !Array.isArray(value) ||
+      value.some(
+        (id) =>
+          typeof id !== 'string' ||
+          id.length === 0 ||
+          id.length > 256 ||
+          id.trim() !== id ||
+          [...id].some((character) => {
+            const code = character.charCodeAt(0);
+            return code <= 0x1f || code === 0x7f;
+          }),
+      )
+    ) {
+      return { ids: null, status: 'conflict' };
+    }
+    const ids = value as string[];
+    if (new Set(ids).size !== ids.length) {
+      return { ids: null, status: 'conflict' };
+    }
+    idSets.push(ids);
+  }
+  const signatures = new Set(idSets.map((ids) => JSON.stringify([...ids].sort())));
+  if (signatures.size !== 1) {
+    return { ids: null, status: 'conflict' };
+  }
+  return { ids: [...(idSets[0] ?? [])].sort(), status: 'unknown' };
+}
+
+function normalizeModelCallMessageId(values: unknown[] | undefined): {
+  messageId: string | null;
+  conflict: boolean;
+} {
+  if (!Array.isArray(values) || values.length === 0) {
+    return { messageId: null, conflict: false };
+  }
+  if (values.some((value) => value === null)) {
+    return { messageId: null, conflict: values.length > 1 };
+  }
+  const ids = values.filter((value): value is string => typeof value === 'string' && value !== '');
+  return ids.length === values.length && new Set(ids).size === 1
+    ? { messageId: ids[0] ?? null, conflict: false }
+    : { messageId: null, conflict: true };
+}
+
+function modelCallToolJoinKey(scope: {
+  tenantId: string | null;
+  tenantIdMissing: boolean;
+  userId: string | null;
+  conversationId: string | null;
+  messageId: string;
+}): string {
+  return JSON.stringify([
+    scope.tenantIdMissing,
+    scope.tenantId,
+    scope.userId,
+    scope.conversationId,
+    scope.messageId,
+  ]);
 }
 
 /**
@@ -800,6 +877,8 @@ export function createUsageMetricsMethods(
         { $isNumber: '$modelCallSeq' },
       ],
     };
+    // Provider run/sequence pairs can repeat across server requests; clientRequestId is part of
+    // every aggregation key so those calls keep their own source and cost records.
     const pipeline: PipelineStage[] = [
       { $match: match },
       {
@@ -875,6 +954,7 @@ export function createUsageMetricsMethods(
             tenantIdMissing: { $eq: [{ $type: '$tenantId' }, 'missing'] },
             user: { $ifNull: ['$user', null] },
             hasCallId: hasModelCallIdentityExpr,
+            clientRequestId: { $ifNull: ['$clientRequestId', null] },
             runId: {
               $cond: [hasModelCallIdentityExpr, '$modelCallRunId', '$_id'],
             },
@@ -1010,6 +1090,31 @@ export function createUsageMetricsMethods(
               1,
               0,
             ],
+          },
+        },
+      },
+      {
+        $setWindowFields: {
+          partitionBy: {
+            tenantId: { $ifNull: ['$tenantId', null] },
+            tenantIdMissing: { $eq: [{ $type: '$tenantId' }, 'missing'] },
+            user: { $ifNull: ['$user', null] },
+            hasCallId: hasModelCallIdentityExpr,
+            runId: { $cond: [hasModelCallIdentityExpr, '$modelCallRunId', '$_id'] },
+            seq: { $cond: [hasModelCallIdentityExpr, '$modelCallSeq', null] },
+          },
+          output: {
+            __requestIdsForModelCall: {
+              $addToSet: { $ifNull: ['$clientRequestId', null] },
+              window: { documents: ['unbounded', 'unbounded'] },
+            },
+          },
+        },
+      },
+      {
+        $set: {
+          __callHasRequestCollision: {
+            $cond: [{ $gt: [{ $size: '$__requestIdsForModelCall' }, 1] }, 1, 0],
           },
         },
       },
@@ -1705,6 +1810,20 @@ export function createUsageMetricsMethods(
                       { $ne: ['$capabilityHubRunId', ''] },
                     ],
                   },
+                  clientRequestId: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
+                          { $ne: ['$modelCallRunId', ''] },
+                          { $isNumber: '$modelCallSeq' },
+                        ],
+                      },
+                      { $ifNull: ['$clientRequestId', null] },
+                      null,
+                    ],
+                  },
+                  hasRequestCollision: '$__callHasRequestCollision',
                   runId: {
                     $cond: [
                       {
@@ -1838,7 +1957,18 @@ export function createUsageMetricsMethods(
                   operation: {
                     $cond: [
                       '$_id.hasOperation',
-                      '$_id.capabilityHubRunId',
+                      {
+                        $cond: [
+                          { $eq: ['$_id.hasRequestCollision', 1] },
+                          {
+                            capabilityHubRunId: '$_id.capabilityHubRunId',
+                            clientRequestId: '$_id.clientRequestId',
+                            runId: '$_id.runId',
+                            seq: '$_id.seq',
+                          },
+                          '$_id.capabilityHubRunId',
+                        ],
+                      },
                       {
                         runId: '$_id.runId',
                         seq: '$_id.seq',
@@ -2021,6 +2151,7 @@ export function createUsageMetricsMethods(
                   tenantId: { $ifNull: ['$tenantId', null] },
                   tenantIdMissing: { $eq: [{ $type: '$tenantId' }, 'missing'] },
                   user: { $ifNull: ['$user', null] },
+                  clientRequestId: { $ifNull: ['$clientRequestId', null] },
                   runId: '$modelCallRunId',
                   seq: '$modelCallSeq',
                 },
@@ -2261,6 +2392,7 @@ export function createUsageMetricsMethods(
                   tenantId: { $ifNull: ['$tenantId', null] },
                   tenantIdMissing: { $eq: [{ $type: '$tenantId' }, 'missing'] },
                   user: { $ifNull: ['$user', null] },
+                  clientRequestId: { $ifNull: ['$clientRequestId', null] },
                   runId: '$modelCallRunId',
                   seq: '$modelCallSeq',
                 },
@@ -2462,6 +2594,7 @@ export function createUsageMetricsMethods(
                   tenantId: { $ifNull: ['$tenantId', null] },
                   tenantIdMissing: { $eq: [{ $type: '$tenantId' }, 'missing'] },
                   user: { $ifNull: ['$user', null] },
+                  clientRequestId: { $ifNull: ['$clientRequestId', null] },
                   runId: '$modelCallRunId',
                   seq: '$modelCallSeq',
                 },
@@ -2888,30 +3021,106 @@ export function createUsageMetricsMethods(
     const toolCallsHasMore =
       (facets?.toolCallMessageRefs ?? []).length > MAX_TOOL_CALL_MESSAGE_REFS ||
       aggregateToolCalls.length > MAX_TOOL_CALL_DETAILS;
-    const modelCalls = (facets?.modelCalls ?? []).slice(0, modelCallPageSize).map((call) => ({
-      tenantId: call.tenantId,
-      tenantIdMissing: call.tenantIdMissing,
-      userId: call.userId,
-      clientRequestId: call.clientRequestId,
-      capabilityHubRunId: call.capabilityHubRunId,
-      modelCallRunId: call.modelCallRunId,
-      modelCallSeq: amount(call.modelCallSeq),
-      provider: call.provider,
-      usageType: call.usageType,
-      moduleCode: call.moduleCode,
-      actionCode: call.actionCode,
-      model: call.model,
-      conversationId: call.conversationId,
-      createdAt: call.createdAt.toISOString(),
-      inputTokens: amount(call.inputTokens),
-      outputTokens: amount(call.outputTokens),
-      estimatedCostUsd:
-        call.costBasis === 'configured_rate_estimate' && call.unpricedRows === 0
-          ? amount(call.estimatedCostUsd)
-          : null,
-      costBasis: call.attributionConflict > 0 ? 'unpriced' : normalizeCostBasis(call.costBasis),
-      attributionConflict: call.attributionConflict > 0,
-    }));
+    const toolCallLookupEnabled = query.view === 'model_calls' && Boolean(query.capabilityHubRunId);
+    const toolCallCountsByMessage = new Map<string, Map<string, number>>();
+    for (const call of aggregateToolCalls) {
+      if (
+        typeof call.messageId !== 'string' ||
+        typeof call.toolCallId !== 'string' ||
+        typeof call.tenantIdMissing !== 'boolean' ||
+        typeof call.user !== 'string' ||
+        typeof call.conversationId !== 'string'
+      ) {
+        continue;
+      }
+      const tenantId = typeof call.tenantId === 'string' ? call.tenantId : null;
+      const messageKey = modelCallToolJoinKey({
+        tenantId,
+        tenantIdMissing: call.tenantIdMissing,
+        userId: call.user,
+        conversationId: call.conversationId,
+        messageId: call.messageId,
+      });
+      const counts = toolCallCountsByMessage.get(messageKey) ?? new Map<string, number>();
+      counts.set(call.toolCallId, (counts.get(call.toolCallId) ?? 0) + 1);
+      toolCallCountsByMessage.set(messageKey, counts);
+    }
+    const modelCalls = (facets?.modelCalls ?? []).slice(0, modelCallPageSize).map((call) => {
+      const { ids: modelCallToolCallIds, status: idStatus } = normalizeModelCallToolIds(
+        call.modelCallToolCallIdSets,
+      );
+      const { messageId, conflict: messageIdConflict } = normalizeModelCallMessageId(
+        call.messageIds,
+      );
+      let toolCallAttributionStatus: UsageMetricsModelCall['toolCallAttributionStatus'];
+      let matchedToolCallIds: string[] = [];
+      if (idStatus === 'conflict' || messageIdConflict) {
+        toolCallAttributionStatus = 'conflict';
+      } else if (modelCallToolCallIds == null) {
+        toolCallAttributionStatus = 'unknown';
+      } else if (modelCallToolCallIds.length === 0) {
+        toolCallAttributionStatus = 'no_tool_calls';
+      } else if (
+        !toolCallLookupEnabled ||
+        messageId == null ||
+        call.userId == null ||
+        call.conversationId == null ||
+        call.tenantIdMissing == null
+      ) {
+        toolCallAttributionStatus = 'unknown';
+      } else {
+        const messageKey = modelCallToolJoinKey({
+          tenantId: call.tenantId,
+          tenantIdMissing: call.tenantIdMissing,
+          userId: call.userId,
+          conversationId: call.conversationId,
+          messageId,
+        });
+        const counts = toolCallCountsByMessage.get(messageKey);
+        matchedToolCallIds = modelCallToolCallIds.filter((id) => counts?.has(id));
+        if (modelCallToolCallIds.some((id) => (counts?.get(id) ?? 0) > 1)) {
+          toolCallAttributionStatus = 'conflict';
+          matchedToolCallIds = [];
+        } else if (toolCallsHasMore) {
+          toolCallAttributionStatus = 'unknown';
+        } else if (matchedToolCallIds.length === modelCallToolCallIds.length) {
+          toolCallAttributionStatus = 'matched';
+        } else if (matchedToolCallIds.length > 0) {
+          toolCallAttributionStatus = 'partially_matched';
+        } else {
+          toolCallAttributionStatus = 'unmatched';
+        }
+      }
+      return {
+        tenantId: call.tenantId,
+        tenantIdMissing: call.tenantIdMissing,
+        userId: call.userId,
+        clientRequestId: call.clientRequestId,
+        capabilityHubRunId: call.capabilityHubRunId,
+        modelCallRunId: call.modelCallRunId,
+        modelCallSeq: amount(call.modelCallSeq),
+        modelCallToolCallIds,
+        matchedToolCallIds,
+        toolCallAttributionStatus,
+        provider: call.provider,
+        usageType: call.usageType,
+        moduleCode: call.moduleCode,
+        actionCode: call.actionCode,
+        model: call.model,
+        conversationId: call.conversationId,
+        createdAt: call.createdAt.toISOString(),
+        inputTokens: amount(call.inputTokens),
+        outputTokens: amount(call.outputTokens),
+        estimatedCostUsd:
+          call.costBasis === 'configured_rate_estimate' && call.unpricedRows === 0
+            ? amount(call.estimatedCostUsd)
+            : null,
+        costBasis: call.attributionConflict > 0 ? 'unpriced' : normalizeCostBasis(call.costBasis),
+        attributionConflict: call.attributionConflict > 0,
+        jobAttributionConflict: call.jobAttributionConflict > 0,
+        unpricedRows: amount(call.unpricedRows),
+      };
+    });
     const modelCallsHasMore = (facets?.modelCalls ?? []).length > modelCallPageSize;
     const modelCallJobs = (facets?.modelCallJobs ?? []).slice(0, modelCallPageSize).map((job) => ({
       tenantId: job.tenantId,

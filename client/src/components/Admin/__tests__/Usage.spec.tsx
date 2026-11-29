@@ -14,20 +14,22 @@ import AdminUsage from '../Usage';
 
 const mockUseAdminUsage = jest.fn();
 const mockUseAdminUsageProjects = jest.fn();
+const mockUseUsageFxRates = jest.fn();
 const mockUseAdminBrowserPayloadUsage = jest.fn();
 
 jest.mock('~/data-provider/Admin', () => ({
   useAdminUsage: (...args: unknown[]) => mockUseAdminUsage(...args),
   useAdminUsageProjects: (...args: unknown[]) => mockUseAdminUsageProjects(...args),
+  useUsageFxRates: (...args: unknown[]) => mockUseUsageFxRates(...args),
   useAdminBrowserPayloadUsage: (...args: unknown[]) => mockUseAdminBrowserPayloadUsage(...args),
 }));
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string, variables?: Record<string, string | number>) =>
-    variables?.rounds != null
-      ? `${key}:${variables.rounds}`
-      : variables?.[0] == null
-        ? key
-        : `${key}:${variables[0]}`,
+  useLocalize: () => (key: string, variables?: Record<string, string | number>) => {
+    if (variables?.rounds != null) return `${key}:${variables.rounds}`;
+    if (variables?.currency != null) return `${key}:${variables.currency}`;
+    if (variables?.[0] == null) return key;
+    return `${key}:${variables[0]}`;
+  },
 }));
 jest.mock('~/utils/date', () => ({
   formatDisplayDateTime: (date: Date) => date.toISOString(),
@@ -56,6 +58,16 @@ jest.mock(
 afterEach(() => {
   cleanup();
   jest.clearAllMocks();
+  window.localStorage.clear();
+});
+
+beforeEach(() => {
+  window.localStorage.setItem('admin-usage-currency', 'USD');
+  mockUseUsageFxRates.mockReturnValue({
+    data: { base: 'USD', date: '2026-11-29', rates: { MYR: 4.1184, SGD: 1.29, TWD: 32.974 } },
+    isLoading: false,
+    error: null,
+  });
 });
 
 function createSnapshot(): AdminUsageSnapshot {
@@ -310,6 +322,37 @@ function createBrowserPayloadSnapshot(): AdminBrowserPayloadUsageSnapshot {
 }
 
 describe('AdminUsage', () => {
+  it('converts displayed costs when the customer selects another currency', () => {
+    mockResult({ data: createSnapshot() });
+
+    render(<AdminUsage />);
+
+    fireEvent.change(screen.getByLabelText('com_ui_usage_display_currency'), {
+      target: { value: 'MYR' },
+    });
+
+    expect(screen.getByLabelText('com_ui_usage_display_currency')).toHaveValue('MYR');
+    expect(screen.getAllByText(/MYR/).length).toBeGreaterThan(0);
+    expect(screen.getByText('com_ui_usage_fx_note:MYR')).toBeInTheDocument();
+  });
+
+  it('shows USD with a clear notice when reference rates are unavailable', () => {
+    window.localStorage.setItem('admin-usage-currency', 'MYR');
+    mockUseUsageFxRates.mockReturnValue({
+      data: { base: 'USD', date: '2026-11-28', rates: { MYR: 4.1, SGD: 1.28, TWD: 32.9 } },
+      isLoading: false,
+      isError: true,
+      error: new Error(),
+    });
+    mockResult({ data: createSnapshot() });
+
+    render(<AdminUsage />);
+
+    expect(screen.getByLabelText('com_ui_usage_display_currency')).toHaveValue('MYR');
+    expect(screen.getByText('com_ui_usage_fx_unavailable')).toBeInTheDocument();
+    expect(screen.getAllByText(/US\$/).length).toBeGreaterThan(0);
+  });
+
   it('shows loading state', () => {
     mockResult({ isLoading: true });
 
@@ -543,7 +586,7 @@ describe('AdminUsage', () => {
     const table = screen.getByRole('region', {
       name: 'com_ui_usage_workloads_table',
     });
-    expect(within(table).getAllByRole('row')).toHaveLength(13);
+    expect(within(table).getAllByRole('row')).toHaveLength(14);
     const conversationRow = within(table).getByRole('row', {
       name: /com_ui_usage_workload_conversation/,
     });
@@ -579,8 +622,13 @@ describe('AdminUsage', () => {
     expect(tasksRow).toHaveTextContent('US$0.025');
     expect(tasksRow).toHaveTextContent('1');
     expect(tasksRow).toHaveTextContent('100 / 20');
+    const unclassifiedRow = within(table).getByRole('row', {
+      name: /com_ui_usage_workload_unclassified/,
+    });
+    expect(unclassifiedRow).toHaveTextContent('US$0.010');
+    expect(unclassifiedRow).toHaveTextContent('1');
     expect(screen.getByText('com_ui_usage_workloads_pending_note')).toBeInTheDocument();
-    expect(screen.getByText(/com_ui_usage_workload_unclassified/)).toBeInTheDocument();
+    expect(screen.getAllByText(/com_ui_usage_workload_unclassified/).length).toBeGreaterThan(0);
   });
 
   it('shows daily total cost bars and offers zero-usage projects in the filter', () => {
@@ -661,6 +709,10 @@ describe('AdminUsage', () => {
       expect(
         screen.getByRole('button', { name: `com_ui_usage_quick_range_${dayCount}` }),
       ).toHaveAttribute('aria-pressed', 'true');
+      const chart = screen.getByRole('img', { name: 'com_ui_usage_daily_cost_chart' });
+      expect(chart).toHaveAttribute('viewBox', '0 0 900 220');
+      expect(chart).toHaveClass('w-full');
+      expect(chart).not.toHaveClass('min-w-[640px]');
     }
   });
 
@@ -678,7 +730,7 @@ describe('AdminUsage', () => {
     expect(screen.queryByText('private directory details')).not.toBeInTheDocument();
   });
 
-  it('shows unknown totals with the known partial amount when rows are unpriced', () => {
+  it('shows the priced portion and missing-row count when usage is incomplete', () => {
     const snapshot = createSnapshot();
     snapshot.estimatedCostUsd = null;
     snapshot.unpricedRows = 1;
@@ -689,9 +741,8 @@ describe('AdminUsage', () => {
 
     render(<AdminUsage />);
 
-    expect(
-      screen.getAllByText(/com_ui_usage_unknown \(com_ui_usage_partial:/).length,
-    ).toBeGreaterThan(0);
+    expect(screen.getAllByText(/com_ui_usage_partial:/).length).toBeGreaterThan(0);
+    expect(screen.getByText('com_ui_usage_cost_incomplete_detail')).toBeInTheDocument();
     expect(validateAdminUsageSnapshot(snapshot)).toMatchObject({
       estimatedCostUsd: null,
       partialEstimatedCostUsd: 0.025,

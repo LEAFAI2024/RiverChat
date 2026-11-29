@@ -27,6 +27,56 @@ export interface AdminUsageQuery {
   modelCallPageSize?: number;
 }
 
+export type UsageDisplayCurrency = 'USD' | 'MYR' | 'SGD' | 'TWD';
+
+export interface UsageFxRates {
+  base: 'USD';
+  date: string;
+  rates: Record<Exclude<UsageDisplayCurrency, 'USD'>, number>;
+}
+
+export async function fetchUsageFxRates(signal?: AbortSignal): Promise<UsageFxRates> {
+  const response = await fetch(
+    'https://api.frankfurter.dev/v2/rates?base=USD&quotes=MYR%2CSGD%2CTWD',
+    { signal, headers: { Accept: 'application/json' } },
+  );
+  if (!response.ok) {
+    throw new Error(`FX rates request failed (${response.status})`);
+  }
+  const data: unknown = await response.json();
+  if (!Array.isArray(data)) {
+    throw new Error('FX rates response was invalid');
+  }
+
+  const rates: Partial<UsageFxRates['rates']> = {};
+  let date: string | undefined;
+  for (const row of data) {
+    if (row == null || typeof row !== 'object' || Array.isArray(row)) {
+      throw new Error('FX rates response was invalid');
+    }
+    const record = row as Record<string, unknown>;
+    if (
+      record.base !== 'USD' ||
+      typeof record.quote !== 'string' ||
+      typeof record.rate !== 'number' ||
+      !Number.isFinite(record.rate) ||
+      record.rate <= 0 ||
+      typeof record.date !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(record.date)
+    ) {
+      throw new Error('FX rates response was invalid');
+    }
+    if (record.quote === 'MYR' || record.quote === 'SGD' || record.quote === 'TWD') {
+      rates[record.quote] = record.rate;
+      date = record.date;
+    }
+  }
+  if (rates.MYR == null || rates.SGD == null || rates.TWD == null || date == null) {
+    throw new Error('FX rates response omitted a requested currency');
+  }
+  return { base: 'USD', date, rates: rates as UsageFxRates['rates'] };
+}
+
 export interface AdminBrowserPayloadUsageQuery {
   from: string;
   to: string;
@@ -73,6 +123,8 @@ export interface AdminUsageModelCall {
   estimatedCostUsd: number | null;
   costBasis: 'configured_rate_estimate' | 'unpriced' | null;
   attributionConflict: boolean;
+  jobAttributionConflict?: boolean;
+  unpricedRows?: number;
 }
 
 export interface AdminUsageSourceBreakdown extends AdminUsageAmount {

@@ -1,10 +1,17 @@
 import { z } from 'zod';
 import { useQuery } from '@tanstack/react-query';
-import { adminUsage, adminUsageProjects, QueryKeys, request } from 'librechat-data-provider';
+import {
+  adminUsage,
+  adminUsageProjects,
+  fetchUsageFxRates,
+  QueryKeys,
+  request,
+} from 'librechat-data-provider';
 import type {
   AdminUsageProjectDirectory,
   AdminUsageQuery,
   AdminUsageSnapshot,
+  UsageFxRates,
 } from 'librechat-data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 
@@ -18,6 +25,11 @@ const modelCallSchema = z.object({
   capabilityHubRunId: nullableText,
   modelCallRunId: z.string().min(1),
   modelCallSeq: z.number().int().nonnegative(),
+  modelCallToolCallIds: z.array(z.string()).nullable().default(null),
+  matchedToolCallIds: z.array(z.string()).default([]),
+  toolCallAttributionStatus: z
+    .enum(['unknown', 'no_tool_calls', 'matched', 'partially_matched', 'unmatched', 'conflict'])
+    .default('unknown'),
   provider: nullableText,
   usageType: z.string().nullable(),
   moduleCode: z.string().min(1),
@@ -30,6 +42,8 @@ const modelCallSchema = z.object({
   estimatedCostUsd: amountSchema.nullable(),
   costBasis: z.enum(['configured_rate_estimate', 'unpriced']).nullable(),
   attributionConflict: z.boolean(),
+  jobAttributionConflict: z.boolean().optional(),
+  unpricedRows: z.number().int().nonnegative().optional(),
 });
 const jobSchema = z.object({
   tenantId: nullableText,
@@ -204,5 +218,13 @@ export function useAdminUsageProjects() {
     [QueryKeys.adminUsageProjects, user?.id],
     async () => projectsSchema.parse(await request.get(adminUsageProjects())),
     { enabled: user?.id != null, retry: false },
+  );
+}
+
+export function useUsageFxRates() {
+  return useQuery<UsageFxRates, Error>(
+    [QueryKeys.adminUsageFxRates, 'USD', 'MYR', 'SGD', 'TWD'],
+    ({ signal }) => fetchUsageFxRates(signal),
+    { staleTime: 12 * 60 * 60 * 1000, cacheTime: 7 * 24 * 60 * 60 * 1000, retry: 1 },
   );
 }

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { Button, Input, Label } from '@librechat/client';
 import { classifyUsageWorkload, USAGE_WORKLOAD_CATEGORIES } from 'librechat-data-provider';
@@ -13,13 +13,40 @@ import type {
   AdminUsageToolCall,
   UsageWorkloadAttribution,
 } from 'librechat-data-provider';
+import type { UsageDisplayCurrency } from 'librechat-data-provider';
 import type { FormEvent, KeyboardEvent } from 'react';
-import { useAdminUsage, useAdminUsageProjects } from '~/data-provider/Admin';
+import { useAdminUsage, useAdminUsageProjects, useUsageFxRates } from '~/data-provider/Admin';
 import BrowserPayloadUsage from './BrowserPayloadUsage';
 import { formatDisplayDateTime } from '~/utils/date';
 import { useLocalize } from '~/hooks';
 
 const PAGE_SIZE = 25;
+const USAGE_CURRENCIES: UsageDisplayCurrency[] = ['USD', 'MYR', 'SGD', 'TWD'];
+const WORKLOAD_TABLE_CATEGORIES: UsageWorkloadAttribution[] = [
+  ...USAGE_WORKLOAD_CATEGORIES,
+  'unclassified',
+];
+
+function preferredUsageCurrency(): UsageDisplayCurrency {
+  if (typeof window === 'undefined') return 'USD';
+  try {
+    const saved = window.localStorage.getItem('admin-usage-currency');
+    if (USAGE_CURRENCIES.includes(saved as UsageDisplayCurrency)) {
+      return saved as UsageDisplayCurrency;
+    }
+  } catch {
+    // Fall through to locale detection when browser storage is unavailable.
+  }
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (timeZone === 'Asia/Kuala_Lumpur') return 'MYR';
+  if (timeZone === 'Asia/Singapore') return 'SGD';
+  if (timeZone === 'Asia/Taipei') return 'TWD';
+  const region = navigator.language.split('-').pop()?.toUpperCase();
+  if (region === 'MY') return 'MYR';
+  if (region === 'SG') return 'SGD';
+  if (region === 'TW') return 'TWD';
+  return 'USD';
+}
 
 interface WorkloadCost {
   estimatedCostUsd: number | null;
@@ -114,29 +141,49 @@ function matchesRange(
   return left.from === right.from && left.to === right.to;
 }
 
-function formatUsd(value: number | null, unknownLabel: string) {
+function formatUsd(
+  value: number | null,
+  unknownLabel: string,
+  currency: UsageDisplayCurrency,
+  rate: number,
+) {
   if (value == null) return unknownLabel;
   return new Intl.NumberFormat(undefined, {
     style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 3,
-    maximumFractionDigits: 3,
-  }).format(value);
+    currency,
+    minimumFractionDigits: currency === 'USD' ? 3 : 2,
+    maximumFractionDigits: currency === 'USD' ? 3 : 2,
+  }).format(value * rate);
 }
 
 function formatAggregateUsd(
   value: number | null,
   partialValue: number,
   localize: ReturnType<typeof useLocalize>,
+  formatCost: (value: number | null, unknownLabel: string) => string,
 ) {
   const unknown = localize('com_ui_usage_unknown');
-  if (value !== null) return formatUsd(value, unknown);
+  if (value !== null) return formatCost(value, unknown);
   if (partialValue > 0) {
-    return `${unknown} (${localize('com_ui_usage_partial', {
-      0: formatUsd(partialValue, unknown),
-    })})`;
+    return localize('com_ui_usage_partial', { 0: formatCost(partialValue, unknown) });
   }
   return unknown;
+}
+
+function modelCallUnpricedReason(
+  call: AdminUsageModelCall,
+  localize: ReturnType<typeof useLocalize>,
+) {
+  if (call.attributionConflict) {
+    return localize('com_ui_usage_cost_reason_attribution_conflict');
+  }
+  if (call.jobAttributionConflict) {
+    return localize('com_ui_usage_cost_reason_task_link_conflict');
+  }
+  if ((call.unpricedRows ?? 0) > 0) {
+    return localize('com_ui_usage_cost_reason_unpriced_rows');
+  }
+  return localize('com_ui_usage_cost_reason_unpriced');
 }
 
 function errorMessage(error: Error, localize: ReturnType<typeof useLocalize>) {
@@ -149,11 +196,20 @@ function errorMessage(error: Error, localize: ReturnType<typeof useLocalize>) {
   return localize('com_ui_usage_unavailable');
 }
 
-function SummaryCard({ label, value }: { label: string; value: string | number }) {
+function SummaryCard({
+  label,
+  value,
+  detail,
+}: {
+  label: string;
+  value: string | number;
+  detail?: string;
+}) {
   return (
     <div className="border-border-light rounded-lg border p-4">
       <p className="text-text-secondary text-sm">{label}</p>
       <p className="mt-1 text-xl font-semibold">{value}</p>
+      {detail && <p className="text-text-secondary mt-1 text-xs">{detail}</p>}
     </div>
   );
 }
@@ -161,6 +217,7 @@ function SummaryCard({ label, value }: { label: string; value: string | number }
 function SourceCostChart({
   rows,
   localize,
+  formatCost,
 }: {
   rows: Array<{
     moduleCode: string;
@@ -172,6 +229,7 @@ function SourceCostChart({
     unpricedRows: number;
   }>;
   localize: ReturnType<typeof useLocalize>;
+  formatCost: (value: number | null, unknownLabel: string) => string;
 }) {
   const chartRows = rows
     .map((row) => ({
@@ -217,11 +275,11 @@ function SourceCostChart({
               </div>
               <span className="text-sm tabular-nums sm:text-right">
                 {row.estimatedCostUsd == null
-                  ? `${localize('com_ui_usage_known_partial')}: ${formatUsd(
+                  ? `${localize('com_ui_usage_known_partial')}: ${formatCost(
                       row.knownCost,
                       localize('com_ui_usage_unknown'),
                     )}`
-                  : formatUsd(row.estimatedCostUsd, localize('com_ui_usage_unknown'))}
+                  : formatCost(row.estimatedCostUsd, localize('com_ui_usage_unknown'))}
                 <span className="text-text-secondary ml-2 text-xs">
                   {localize('com_ui_usage_model_calls')}: {row.modelCalls}
                   {row.unpricedRows > 0 &&
@@ -241,11 +299,13 @@ function DailyCostChart({
   from,
   to,
   localize,
+  formatCost,
 }: {
   days: AdminUsageDay[];
   from: string;
   to: string;
   localize: ReturnType<typeof useLocalize>;
+  formatCost: (value: number | null, unknownLabel: string) => string;
 }) {
   const valuesByDate = new Map(days.map((day) => [day.date, day]));
   const dates: string[] = [];
@@ -256,7 +316,7 @@ function DailyCostChart({
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
 
-  const width = Math.max(640, dates.length * 24);
+  const width = 900;
   const height = 220;
   const padding = { top: 18, right: 18, bottom: 34, left: 72 };
   const plotWidth = width - padding.left - padding.right;
@@ -270,7 +330,7 @@ function DailyCostChart({
   const scaleMax = max || 1;
   const y = (value: number) => padding.top + (1 - value / scaleMax) * plotHeight;
   const slotWidth = plotWidth / Math.max(1, dates.length);
-  const barWidth = Math.max(2, slotWidth - 4);
+  const barWidth = Math.min(48, Math.max(2, slotWidth - 4));
   const bars = dates.map((date, index) => {
     const day = valuesByDate.get(date);
     const value = day?.estimatedCostUsd ?? (day?.partialEstimatedCostUsd || 0);
@@ -285,20 +345,26 @@ function DailyCostChart({
     };
   });
   const gridValues = [0, scaleMax / 2, scaleMax];
-  const labelIndexes = [...new Set([0, Math.floor((dates.length - 1) / 2), dates.length - 1])];
+  const labelCount = Math.min(dates.length, Math.max(1, Math.floor(plotWidth / 100)));
+  const labelIndexes =
+    labelCount <= 1
+      ? [0]
+      : Array.from({ length: labelCount }, (_, index) =>
+          Math.round((index * (dates.length - 1)) / (labelCount - 1)),
+        );
 
   return (
     <div
       role="region"
       tabIndex={0}
       aria-label={localize('com_ui_usage_daily_cost_chart')}
-      className="border-border-light overflow-x-auto rounded-md border"
+      className="border-border-light min-w-0 rounded-md border"
     >
       <svg
         role="img"
         aria-label={localize('com_ui_usage_daily_cost_chart')}
         viewBox={`0 0 ${width} ${height}`}
-        className="block h-56 min-w-[640px]"
+        className="block h-56 w-full"
       >
         {gridValues.map((value, index) => {
           const lineY = y(value);
@@ -319,7 +385,7 @@ function DailyCostChart({
                 fontSize="11"
                 fill="currentColor"
               >
-                {formatUsd(value, localize('com_ui_usage_unknown'))}
+                {formatCost(value, localize('com_ui_usage_unknown'))}
               </text>
             </g>
           );
@@ -336,10 +402,10 @@ function DailyCostChart({
               fillOpacity={bar.partial ? 0.45 : 0.8}
             >
               <title>
-                {bar.date}: {formatUsd(bar.value, localize('com_ui_usage_unknown'))}
+                {bar.date}: {formatCost(bar.value, localize('com_ui_usage_unknown'))}
                 {bar.partial
                   ? ` · ${localize('com_ui_usage_partial', {
-                      0: formatUsd(bar.value, localize('com_ui_usage_unknown')),
+                      0: formatCost(bar.value, localize('com_ui_usage_unknown')),
                     })}`
                   : ''}
               </title>
@@ -352,7 +418,8 @@ function DailyCostChart({
                 fontSize="10"
                 fill="currentColor"
               >
-                {formatUsd(bar.value, localize('com_ui_usage_unknown'))}
+                {formatCost(bar.value, localize('com_ui_usage_unknown'))}
+                {bar.partial ? '*' : ''}
               </text>
             )}
           </g>
@@ -391,11 +458,13 @@ function JobRow({
   job,
   selected,
   localize,
+  formatCost,
   onSelect,
 }: {
   job: AdminUsageModelCallJob;
   selected: boolean;
   localize: ReturnType<typeof useLocalize>;
+  formatCost: (value: number | null, unknownLabel: string) => string;
   onSelect: () => void;
 }) {
   return (
@@ -414,11 +483,11 @@ function JobRow({
       </td>
       <td className="px-3 py-2 text-right">{job.modelCallCount}</td>
       <td className="px-3 py-2 text-right">
-        {formatUsd(job.estimatedCostUsd, localize('com_ui_usage_unknown'))}
+        {formatCost(job.estimatedCostUsd, localize('com_ui_usage_unknown'))}
         {job.unpricedCalls > 0 && (
           <span className="text-text-secondary block text-xs">
             {localize('com_ui_usage_partial', {
-              0: formatUsd(job.partialEstimatedCostUsd, localize('com_ui_usage_unknown')),
+              0: formatCost(job.partialEstimatedCostUsd, localize('com_ui_usage_unknown')),
             })}
           </span>
         )}
@@ -444,9 +513,11 @@ function JobRow({
 function CallRows({
   calls,
   localize,
+  formatCost,
 }: {
   calls: AdminUsageModelCall[];
   localize: ReturnType<typeof useLocalize>;
+  formatCost: (value: number | null, unknownLabel: string) => string;
 }) {
   if (calls.length === 0) {
     return (
@@ -513,10 +584,17 @@ function CallRows({
                 {call.inputTokens.toLocaleString()} / {call.outputTokens.toLocaleString()}
               </td>
               <td className="px-3 py-2 text-right whitespace-nowrap">
-                {formatUsd(call.estimatedCostUsd, localize('com_ui_usage_unknown'))}
+                {formatCost(call.estimatedCostUsd, localize('com_ui_usage_unknown'))}
                 {call.costBasis === 'configured_rate_estimate' && (
                   <span className="text-text-secondary block text-xs">
                     {localize('com_ui_usage_configured_rate')}
+                  </span>
+                )}
+                {call.estimatedCostUsd == null && (
+                  <span className="text-text-secondary block text-xs">
+                    {modelCallUnpricedReason(call, localize)}
+                    {(call.unpricedRows ?? 0) > 0 &&
+                      ` · ${localize('com_ui_usage_unpriced_rows')}: ${call.unpricedRows}`}
                   </span>
                 )}
               </td>
@@ -595,6 +673,27 @@ function ToolCallRows({
 
 export default function AdminUsage() {
   const localize = useLocalize();
+  const [selectedCurrency, setSelectedCurrency] = useState(preferredUsageCurrency);
+  const fxRates = useUsageFxRates();
+  const displayCurrency: UsageDisplayCurrency =
+    selectedCurrency === 'USD' || fxRates.data == null || fxRates.isError
+      ? 'USD'
+      : selectedCurrency;
+  const conversionRate =
+    selectedCurrency === 'USD' ? 1 : (fxRates.data?.rates[selectedCurrency] ?? 1);
+  const formatCost = (value: number | null, unknownLabel: string) =>
+    formatUsd(value, unknownLabel, displayCurrency, conversionRate);
+  let fxStatus = localize('com_ui_usage_fx_usd');
+  if (selectedCurrency !== displayCurrency) {
+    fxStatus = fxRates.isLoading
+      ? localize('com_ui_usage_fx_loading')
+      : localize('com_ui_usage_fx_unavailable');
+  } else if (displayCurrency !== 'USD') {
+    fxStatus = localize('com_ui_usage_fx_note', {
+      currency: displayCurrency,
+      date: fxRates.data?.date ?? '—',
+    });
+  }
   const [range, setRange] = useState(initialRange);
   const [filter, setFilter] = useState(range);
   const [draftFilters, setDraftFilters] = useState<Required<AdminUsageFilters>>({
@@ -661,6 +760,14 @@ export default function AdminUsage() {
   const jobPageDetail = useAdminUsage(jobPageQuery);
   const projectDirectory = useAdminUsageProjects();
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('admin-usage-currency', selectedCurrency);
+    } catch {
+      // Keep the in-memory selection when browser storage is unavailable.
+    }
+  }, [selectedCurrency]);
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSelectedJob(undefined);
@@ -695,12 +802,15 @@ export default function AdminUsage() {
     event.preventDefault();
     const tabs = ['overview', 'workloads', 'browser'] as const;
     const currentIndex = tabs.indexOf(activeTab);
-    const nextIndex =
-      event.key === 'Home'
-        ? 0
-        : event.key === 'End'
-          ? tabs.length - 1
-          : (currentIndex + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+    let nextIndex: number;
+    if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = tabs.length - 1;
+    } else {
+      const direction = event.key === 'ArrowRight' ? 1 : tabs.length - 1;
+      nextIndex = (currentIndex + direction) % tabs.length;
+    }
     const nextTab = tabs[nextIndex];
     setActiveTab(nextTab);
     const tabRefs = {
@@ -717,11 +827,16 @@ export default function AdminUsage() {
     usage?.breakdowns.workloadRounds ?? [],
   );
   const unclassifiedCosts = workloadTotals.get('unclassified');
-  const hasPendingWorkloadCosts = (unclassifiedCosts?.transactionRows ?? 0) > 0;
+  const hasPendingWorkloadCosts =
+    (unclassifiedCosts?.transactionRows ?? 0) > 0 || (unclassifiedCosts?.taskRounds ?? 0) > 0;
   const allWorkloadTotals = [...workloadTotals.values()];
   const totalWorkloadInputTokens = allWorkloadTotals.reduce((sum, row) => sum + row.inputTokens, 0);
   const totalWorkloadOutputTokens = allWorkloadTotals.reduce(
     (sum, row) => sum + row.outputTokens,
+    0,
+  );
+  const unpricedModelCallCount = (usage?.breakdowns.sourceBreakdowns ?? []).reduce(
+    (sum, row) => sum + row.unpricedModelCalls,
     0,
   );
   const totalWorkloadTokens = totalWorkloadInputTokens + totalWorkloadOutputTokens;
@@ -817,6 +932,21 @@ export default function AdminUsage() {
           />
         </div>
         <div className="flex flex-col gap-1">
+          <Label htmlFor="usage-currency">{localize('com_ui_usage_display_currency')}</Label>
+          <select
+            id="usage-currency"
+            className="border-border-light bg-surface-primary h-10 rounded-md border px-3"
+            value={selectedCurrency}
+            onChange={(event) => setSelectedCurrency(event.target.value as UsageDisplayCurrency)}
+          >
+            {USAGE_CURRENCIES.map((currency) => (
+              <option key={currency} value={currency}>
+                {currency}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex flex-col gap-1">
           <Label htmlFor="usage-user">{localize('com_ui_usage_user_filter')}</Label>
           <select
             id="usage-user"
@@ -891,6 +1021,9 @@ export default function AdminUsage() {
         </div>
         <Button type="submit">{localize('com_ui_usage_apply')}</Button>
       </form>
+      <p aria-live="polite" className="text-text-secondary text-xs">
+        {fxStatus}
+      </p>
 
       <div
         role="tablist"
@@ -992,6 +1125,7 @@ export default function AdminUsage() {
                   usage.estimatedCostUsd,
                   usage.partialEstimatedCostUsd,
                   localize,
+                  formatCost,
                 )}
               />
               <div className="border-border-light rounded-lg border p-4">
@@ -1030,7 +1164,7 @@ export default function AdminUsage() {
                   {localize('com_ui_usage_daily_cost_title')}
                 </h3>
                 <span className="text-text-secondary text-xs">
-                  {localize('com_ui_usage_usd_utc')}
+                  {localize('com_ui_usage_usd_utc', { currency: displayCurrency })}
                 </span>
               </div>
               <p className="text-text-secondary text-xs">
@@ -1041,6 +1175,7 @@ export default function AdminUsage() {
                 from={filter.from}
                 to={filter.to}
                 localize={localize}
+                formatCost={formatCost}
               />
             </section>
             <div
@@ -1074,7 +1209,7 @@ export default function AdminUsage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {USAGE_WORKLOAD_CATEGORIES.map((category) => {
+                  {WORKLOAD_TABLE_CATEGORIES.map((category) => {
                     const totals = workloadTotals.get(category);
                     if (!totals) return null;
                     const hasRows =
@@ -1091,6 +1226,27 @@ export default function AdminUsage() {
                       totals.taskRounds > 0
                         ? Math.round(totals.taskRoundOutputTokens / totals.taskRounds)
                         : null;
+                    let averageCostLabel = '—';
+                    if (averageCostUsd != null) {
+                      averageCostLabel = formatCost(
+                        averageCostUsd,
+                        localize('com_ui_usage_unknown'),
+                      );
+                    } else if (hasRows) {
+                      averageCostLabel = localize('com_ui_usage_unknown');
+                    }
+                    let taskRoundCountLabel = '—';
+                    if (totals.taskRounds > 0) {
+                      taskRoundCountLabel = totals.taskRounds.toLocaleString();
+                    } else if (hasRows) {
+                      taskRoundCountLabel = localize('com_ui_usage_unknown');
+                    }
+                    let averageTokensLabel = '—';
+                    if (averageInputTokens != null && averageOutputTokens != null) {
+                      averageTokensLabel = `${averageInputTokens.toLocaleString()} / ${averageOutputTokens.toLocaleString()}`;
+                    } else if (hasRows) {
+                      averageTokensLabel = localize('com_ui_usage_unknown');
+                    }
                     return (
                       <tr key={category} className="border-border-light border-b last:border-0">
                         <th scope="row" className="px-3 py-2 font-medium">
@@ -1102,34 +1258,33 @@ export default function AdminUsage() {
                                 totals.estimatedCostUsd,
                                 totals.partialEstimatedCostUsd,
                                 localize,
+                                formatCost,
                               )
                             : localize('com_ui_usage_no_recorded_usage')}
+                          {hasRows &&
+                            (totals.taskRoundUnpricedCalls > 0 || totals.unpricedRows > 0) && (
+                              <p className="text-text-secondary mt-1 text-xs">
+                                {totals.taskRoundUnpricedCalls > 0 &&
+                                  `${localize('com_ui_usage_unpriced_calls')}: ${totals.taskRoundUnpricedCalls.toLocaleString()}`}
+                                {totals.taskRoundUnpricedCalls > 0 && totals.unpricedRows > 0
+                                  ? ' · '
+                                  : ''}
+                                {totals.unpricedRows > 0 &&
+                                  `${localize('com_ui_usage_unpriced_rows')}: ${totals.unpricedRows.toLocaleString()}`}
+                              </p>
+                            )}
                         </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {averageCostUsd != null
-                            ? formatUsd(averageCostUsd, localize('com_ui_usage_unknown'))
-                            : hasRows
-                              ? localize('com_ui_usage_unknown')
-                              : '—'}
+                          {averageCostLabel}
                         </td>
-                        <td className="px-3 py-2 text-right">
-                          {totals.taskRounds > 0
-                            ? totals.taskRounds.toLocaleString()
-                            : hasRows
-                              ? localize('com_ui_usage_unknown')
-                              : '—'}
-                        </td>
+                        <td className="px-3 py-2 text-right">{taskRoundCountLabel}</td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
                           {totals.taskRounds > 0
                             ? `${totals.taskRoundInputTokens.toLocaleString()} / ${totals.taskRoundOutputTokens.toLocaleString()}`
                             : '—'}
                         </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
-                          {averageInputTokens != null && averageOutputTokens != null
-                            ? `${averageInputTokens.toLocaleString()} / ${averageOutputTokens.toLocaleString()}`
-                            : hasRows
-                              ? localize('com_ui_usage_unknown')
-                              : '—'}
+                          {averageTokensLabel}
                         </td>
                       </tr>
                     );
@@ -1145,11 +1300,12 @@ export default function AdminUsage() {
                         usage.estimatedCostUsd,
                         usage.partialEstimatedCostUsd,
                         localize,
+                        formatCost,
                       )}
                     </td>
                     <td className="px-3 py-2 text-right whitespace-nowrap">
                       {totalWorkloadRounds > 0 && totalTaskRoundUnpricedCalls === 0
-                        ? formatUsd(
+                        ? formatCost(
                             totalTaskRoundCost / totalWorkloadRounds,
                             localize('com_ui_usage_unknown'),
                           )
@@ -1171,21 +1327,16 @@ export default function AdminUsage() {
             {hasPendingWorkloadCosts ? (
               <aside className="border-border-light bg-surface-secondary rounded-lg border p-3 text-sm">
                 <p>{localize('com_ui_usage_workloads_pending_note')}</p>
-                {unclassifiedCosts && unclassifiedCosts.transactionRows > 0 && (
-                  <p className="mt-2">
-                    {localize('com_ui_usage_workload_unclassified')}:{' '}
-                    {formatAggregateUsd(
-                      unclassifiedCosts.estimatedCostUsd,
-                      unclassifiedCosts.partialEstimatedCostUsd,
-                      localize,
-                    )}{' '}
-                    ·{' '}
-                    {localize('com_ui_usage_workload_unclassified_counts', {
-                      rounds: unclassifiedCosts.taskRounds.toLocaleString(),
-                      records: unclassifiedCosts.transactionRowsWithoutOperationId.toLocaleString(),
-                    })}
-                  </p>
-                )}
+                {unclassifiedCosts &&
+                  (unclassifiedCosts.transactionRows > 0 || unclassifiedCosts.taskRounds > 0) && (
+                    <p className="mt-2">
+                      {localize('com_ui_usage_workload_unclassified_counts', {
+                        rounds: unclassifiedCosts.taskRounds.toLocaleString(),
+                        records:
+                          unclassifiedCosts.transactionRowsWithoutOperationId.toLocaleString(),
+                      })}
+                    </p>
+                  )}
               </aside>
             ) : null}
           </section>
@@ -1228,7 +1379,16 @@ export default function AdminUsage() {
                         usage.estimatedCostUsd,
                         usage.partialEstimatedCostUsd,
                         localize,
+                        formatCost,
                       )
+                }
+                detail={
+                  usage?.estimatedCostUsd == null && usage?.transactionRows !== 0
+                    ? localize('com_ui_usage_cost_incomplete_detail', {
+                        calls: unpricedModelCallCount.toLocaleString(),
+                        rows: usage?.unpricedRows.toLocaleString() ?? '0',
+                      })
+                    : undefined
                 }
               />
               <SummaryCard label={localize('com_ui_usage_model_jobs')} value={visibleJobs.length} />
@@ -1246,6 +1406,7 @@ export default function AdminUsage() {
                   usage.breakdowns.multiGroupScope.estimatedCostUsd,
                   usage.breakdowns.multiGroupScope.partialEstimatedCostUsd,
                   localize,
+                  formatCost,
                 )}
               />
               <SummaryCard
@@ -1254,6 +1415,7 @@ export default function AdminUsage() {
                   usage.breakdowns.unattributed.estimatedCostUsd,
                   usage.breakdowns.unattributed.partialEstimatedCostUsd,
                   localize,
+                  formatCost,
                 )}
               />
             </section>
@@ -1313,10 +1475,11 @@ export default function AdminUsage() {
                               module.estimatedCostUsd,
                               module.partialEstimatedCostUsd,
                               localize,
+                              formatCost,
                             )}
                           </td>
                           <td className="px-3 py-2 text-right whitespace-nowrap">
-                            {formatUsd(
+                            {formatCost(
                               module.averageCostPerOperationUsd,
                               localize('com_ui_usage_unknown'),
                             )}
@@ -1409,6 +1572,7 @@ export default function AdminUsage() {
                               action.estimatedCostUsd,
                               action.partialEstimatedCostUsd,
                               localize,
+                              formatCost,
                             )}
                           </td>
                           <td className="px-3 py-2 text-right">{action.unpricedRows}</td>
@@ -1496,11 +1660,12 @@ export default function AdminUsage() {
                               source.estimatedCostUsd,
                               source.partialEstimatedCostUsd,
                               localize,
+                              formatCost,
                             )}
                           </td>
                           <td className="px-3 py-2 text-right">{source.modelCalls}</td>
                           <td className="px-3 py-2 text-right whitespace-nowrap">
-                            {formatUsd(
+                            {formatCost(
                               source.estimatedCostUsd != null &&
                                 source.modelCalls > 0 &&
                                 source.transactionRowsWithoutCallId === 0
@@ -1525,7 +1690,11 @@ export default function AdminUsage() {
               )}
             </section>
 
-            <SourceCostChart rows={usage.breakdowns.sourceBreakdowns} localize={localize} />
+            <SourceCostChart
+              rows={usage.breakdowns.sourceBreakdowns}
+              localize={localize}
+              formatCost={formatCost}
+            />
 
             <section aria-labelledby="usage-projects-heading" className="space-y-3">
               <h2 id="usage-projects-heading" className="font-medium">
@@ -1574,6 +1743,7 @@ export default function AdminUsage() {
                               group.estimatedCostUsd,
                               group.partialEstimatedCostUsd,
                               localize,
+                              formatCost,
                             )}
                           </td>
                           <td className="px-3 py-2 text-right">{group.unpricedRows}</td>
@@ -1604,6 +1774,7 @@ export default function AdminUsage() {
                       usage.breakdowns.unassignedToJob.estimatedCostUsd,
                       usage.breakdowns.unassignedToJob.partialEstimatedCostUsd,
                       localize,
+                      formatCost,
                     ),
                     2: usage.breakdowns.unassignedToJob.unpricedRows,
                   })}
@@ -1659,6 +1830,7 @@ export default function AdminUsage() {
                         <JobRow
                           key={`${job.tenantId ?? 'legacy'}-${job.tenantIdMissing}-${job.userId ?? 'unknown'}-${job.jobAttributionConflict ? 'unattributed' : job.capabilityHubRunId}`}
                           job={job}
+                          formatCost={formatCost}
                           selected={
                             selectedJob != null &&
                             job.tenantId === selectedJob.tenantId &&
@@ -1720,7 +1892,11 @@ export default function AdminUsage() {
                 {detail.error && <p role="alert">{errorMessage(detail.error, localize)}</p>}
                 {detailData && (
                   <>
-                    <CallRows calls={detailData.breakdowns.modelCalls} localize={localize} />
+                    <CallRows
+                      calls={detailData.breakdowns.modelCalls}
+                      localize={localize}
+                      formatCost={formatCost}
+                    />
                     <section aria-labelledby="usage-tool-actions-heading" className="space-y-3">
                       <div>
                         <h3 id="usage-tool-actions-heading" className="font-medium">

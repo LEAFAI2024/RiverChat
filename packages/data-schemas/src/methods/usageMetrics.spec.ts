@@ -426,6 +426,93 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
   expect(nextPage.breakdowns.modelCallsHasMore).toBe(false);
 });
 
+it('separates reused model-call run and sequence IDs by authenticated request', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  const requests = [
+    {
+      clientRequestId: 'request-conversation',
+      moduleCode: 'conversation',
+      actionCode: 'conversation_turn',
+      cost: 0.01,
+    },
+    {
+      clientRequestId: 'request-browser',
+      moduleCode: 'browser',
+      actionCode: 'browser_related_turn',
+      cost: 0.02,
+    },
+  ];
+  const rows = requests.flatMap((request) => {
+    const { cost, ...source } = request;
+    const common = {
+      tenantId: TENANT_A,
+      user: userId,
+      conversationId: 'reused-model-call-identity',
+      capabilityHubRunId: 'reused-model-call-job',
+      modelCallRunId: 'reused-model-call-run',
+      modelCallSeq: 0,
+      provider: 'openai',
+      model: 'gpt-6.1-luna',
+      usage_type: 'message',
+      costBasis: 'configured_rate_estimate',
+      createdAt: new Date('2026-10-04T10:00:00.000Z'),
+      ...source,
+    };
+    return [
+      {
+        ...common,
+        tokenType: 'prompt',
+        rawAmount: -100,
+        tokenValue: -200_000,
+        estimatedCallCostUsd: cost,
+      },
+      {
+        ...common,
+        tokenType: 'completion',
+        rawAmount: -20,
+        tokenValue: -50_000,
+      },
+    ];
+  });
+  await runAsSystem(async () => Transaction.collection.insertMany(rows));
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+
+  expect(result).toMatchObject({ estimatedCostUsd: 0.03, unpricedRows: 0 });
+  expect(result.breakdowns.sourceBreakdowns).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        moduleCode: 'conversation',
+        estimatedCostUsd: 0.01,
+        unpricedModelCalls: 0,
+      }),
+      expect.objectContaining({
+        moduleCode: 'browser',
+        estimatedCostUsd: 0.02,
+        unpricedModelCalls: 0,
+      }),
+    ]),
+  );
+  expect(result.breakdowns.modelCalls).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ clientRequestId: 'request-conversation', estimatedCostUsd: 0.01 }),
+      expect.objectContaining({ clientRequestId: 'request-browser', estimatedCostUsd: 0.02 }),
+    ]),
+  );
+  expect(result.breakdowns.modelCallJobs).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        capabilityHubRunId: 'reused-model-call-job',
+        modelCallCount: 2,
+        partialEstimatedCostUsd: 0.03,
+        unpricedCalls: 0,
+      }),
+    ]),
+  );
+});
+
 it('counts one task round per tenant, user, and generation job rather than per model call', async () => {
   const userA = new mongoose.Types.ObjectId();
   const userB = new mongoose.Types.ObjectId();
