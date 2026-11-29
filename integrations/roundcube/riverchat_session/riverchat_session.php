@@ -11,6 +11,7 @@ class riverchat_session extends rcube_plugin
     public function init()
     {
         $this->load_config();
+        $this->add_texts('localization/', true);
 
         $rcmail = rcmail::get_instance();
         if (!$rcmail->config->get('skin_logo')) {

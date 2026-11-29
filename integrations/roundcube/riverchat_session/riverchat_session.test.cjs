@@ -15,6 +15,13 @@ test('FileX toolbar entry is registered for new messages, replies, and forwards'
   assert.match(source, /in_array\(\$rcmail->action, \['compose', 'reply', 'forward'\], true\)/);
   assert.match(source, /'command'\s*=>\s*'riverchat-filex-attachment'/);
   assert.match(source, /'class'\s*=>\s*'filex-attachment'/);
+  assert.match(source, /add_texts\('localization\/', true\)/);
+  const english = await readFile(join(__dirname, 'localization/en_US.inc'), 'utf8');
+  const simplifiedChinese = await readFile(join(__dirname, 'localization/zh_CN.inc'), 'utf8');
+  const traditionalChinese = await readFile(join(__dirname, 'localization/zh_TW.inc'), 'utf8');
+  assert.match(english, /attachfromfilex.*FileX/i);
+  assert.match(simplifiedChinese, /attachfromfilex.*FileX/i);
+  assert.match(traditionalChinese, /attachfromfilex.*FileX/i);
 });
 
 async function createPage(task, storedPending = null, { username = null, unsaved = false } = {}) {
