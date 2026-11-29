@@ -70,6 +70,45 @@ it('reauthorizes and rereads the saved user source before accepting exactly one 
   expect(fixture.complete).toHaveBeenCalledTimes(1);
 });
 
+it('captures multiple observations from one response and retries a partial batch idempotently', async () => {
+  const secondObservation = {
+    ...record.observation,
+    title: 'Resolve a billing complaint',
+    intentSummary: 'Resolve a disputed duplicate charge',
+  };
+  const fixture = setup();
+  fixture.call
+    .mockResolvedValueOnce({
+      status: 200,
+      body: { matterIds: ['00000000-0000-4000-8000-000000000012'] },
+    })
+    .mockResolvedValueOnce({ status: 503, body: {} });
+  const batch = {
+    ...record,
+    observations: [record.observation, secondObservation],
+    observation: undefined,
+  };
+
+  await expect(fixture.run({} as never, batch)).rejects.toThrow('MATTER_CAPTURE_FAILED');
+  expect(fixture.complete).not.toHaveBeenCalled();
+  const firstAttemptKeys = fixture.call.mock.calls.map(
+    ([args]) => args.body.observation.observationKey,
+  );
+  expect(new Set(firstAttemptKeys).size).toBe(2);
+
+  fixture.call.mockReset().mockResolvedValue({
+    status: 200,
+    body: { matterIds: ['00000000-0000-4000-8000-000000000012'] },
+  });
+  await fixture.run({} as never, batch);
+
+  expect(fixture.call).toHaveBeenCalledTimes(2);
+  expect(fixture.call.mock.calls.map(([args]) => args.body.observation.observationKey)).toEqual(
+    firstAttemptKeys,
+  );
+  expect(fixture.complete).toHaveBeenCalledTimes(1);
+});
+
 it('does not deliver a changed source or complete a failed service call', async () => {
   const fixture = setup();
   fixture.readRows

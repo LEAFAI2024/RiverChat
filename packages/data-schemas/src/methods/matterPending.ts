@@ -25,7 +25,7 @@ export type MatterPendingInput = {
   sourceProjectId: string;
   target: 'personal' | 'project';
   policy: { minimumScore: number; segmentIdleTimeoutHours: number };
-  observation: {
+  observation?: {
     kind: 'intent';
     title: string;
     intentSummary: string;
@@ -33,7 +33,9 @@ export type MatterPendingInput = {
     importanceScore: number;
     boundary: 'continue' | 'topic_change' | 'complete';
   };
+  observations?: MatterPendingObservation[];
 };
+type MatterPendingObservation = NonNullable<MatterPendingInput['observation']>;
 type MatterPendingIdentityInput = { tenantId: string; actorId: string; pendingId: string };
 type MatterPendingFailureInput = MatterPendingIdentityInput & {
   failureCode?: 'OBSERVATION_INVALID' | 'OBSERVATION_UNAVAILABLE';
@@ -54,6 +56,26 @@ type MatterPendingMessagesInput = Pick<
   'tenantId' | 'actorId' | 'conversationId' | 'sourceMessageId' | 'responseMessageId'
 >;
 
+const observationSchema = z
+  .object({
+    kind: z.literal('intent'),
+    title: z
+      .string()
+      .trim()
+      .min(1)
+      .max(255)
+      .regex(/^[\x20-\x7e]+$/u),
+    intentSummary: z
+      .string()
+      .trim()
+      .min(1)
+      .max(160)
+      .refine((value) => /^[\x20-\x7e]+$/u.test(value) && value.split(/\s+/u).length <= 20),
+    metaScore: z.number().int().min(1).max(5),
+    importanceScore: z.number().int().min(1).max(5),
+    boundary: z.enum(['continue', 'topic_change', 'complete']),
+  })
+  .strict();
 const admission: z.ZodType<MatterPendingInput> = z
   .object({
     tenantId: id,
@@ -70,29 +92,16 @@ const admission: z.ZodType<MatterPendingInput> = z
         segmentIdleTimeoutHours: z.number().int().min(1).max(720),
       })
       .strict(),
-    observation: z
-      .object({
-        kind: z.literal('intent'),
-        title: z
-          .string()
-          .trim()
-          .min(1)
-          .max(255)
-          .regex(/^[\x20-\x7e]+$/u),
-        intentSummary: z
-          .string()
-          .trim()
-          .min(1)
-          .max(160)
-          .refine((value) => /^[\x20-\x7e]+$/u.test(value) && value.split(/\s+/u).length <= 20),
-        metaScore: z.number().int().min(1).max(5),
-        importanceScore: z.number().int().min(1).max(5),
-        boundary: z.enum(['continue', 'topic_change', 'complete']),
-      })
-      .strict(),
+    observation: observationSchema.optional(),
+    observations: z.array(observationSchema).min(1).max(10).optional(),
   })
   .strict()
-  .refine((v) => v.sourceMessageId !== v.responseMessageId);
+  .refine(
+    (v) =>
+      v.sourceMessageId !== v.responseMessageId &&
+      (((v.observations?.length ?? 0) > 0 && v.observation === undefined) ||
+        (v.observations === undefined && v.observation !== undefined)),
+  );
 const identity: z.ZodObject<
   { tenantId: typeof id; actorId: typeof id; pendingId: z.ZodString },
   'strict'
@@ -126,7 +135,8 @@ const messagesInput: z.ZodType<MatterPendingMessagesInput> = z
   .refine((v) => v.sourceMessageId !== v.responseMessageId);
 export interface MatterPendingRecord extends Omit<MatterPendingInput, 'observation' | 'policy'> {
   policy?: { minimumScore: number; segmentIdleTimeoutHours?: number };
-  observation?: MatterPendingInput['observation'];
+  observation?: MatterPendingObservation;
+  observations?: MatterPendingObservation[];
   /** True only when a completed pre-observation record carries its former proof. */
   legacyCompletionProofValid?: boolean;
   signalDigest?: string;
@@ -211,6 +221,27 @@ const schema = new Schema(
       score: { type: Number, min: 1, max: 5, validate: Number.isInteger },
       boundary: { type: String, required: true, enum: ['continue', 'topic_change', 'complete'] },
     },
+    observations: [
+      {
+        kind: { type: String, required: true, enum: ['intent'] },
+        title: { type: String, required: true, maxlength: 255, match: /^[\x20-\x7e]+$/ },
+        intentSummary: {
+          type: String,
+          required: true,
+          maxlength: 160,
+          match: /^[\x20-\x7e]+$/,
+        },
+        metaScore: { type: Number, required: true, min: 1, max: 5, validate: Number.isInteger },
+        importanceScore: {
+          type: Number,
+          required: true,
+          min: 1,
+          max: 5,
+          validate: Number.isInteger,
+        },
+        boundary: { type: String, required: true, enum: ['continue', 'topic_change', 'complete'] },
+      },
+    ],
     state: { type: String, required: true, enum: ['awaiting', 'ready', 'completed', 'failed'] },
     failureCode: { type: String, enum: ['OBSERVATION_INVALID', 'OBSERVATION_UNAVAILABLE'] },
     sourceRevision: { type: String, match: /^[a-f0-9]{64}$/ },
@@ -234,6 +265,32 @@ function tenant(tenantId: string): void {
   const scope = currentTenantScope();
   if (scope.kind === 'scoped' && scope.tenantId !== tenantId)
     throw new Error('MATTER_PENDING_TENANT_MISMATCH');
+}
+function observationsFor(row: Pick<MatterPendingRecord, 'observation' | 'observations'>) {
+  if (row.observations?.length) return row.observations;
+  return row.observation ? [row.observation] : [];
+}
+function comparableObservations(observations: MatterPendingObservation[]) {
+  return JSON.stringify(
+    observations.map(({ kind, title, intentSummary, metaScore, importanceScore, boundary }) => ({
+      kind,
+      title,
+      intentSummary,
+      metaScore,
+      importanceScore,
+      boundary,
+    })),
+  );
+}
+function publicObservation(observation: MatterPendingObservation) {
+  return {
+    kind: observation.kind,
+    title: observation.title,
+    intentSummary: observation.intentSummary,
+    metaScore: observation.metaScore,
+    importanceScore: observation.importanceScore,
+    boundary: observation.boundary,
+  };
 }
 function view(row: MatterPendingRecord): MatterPendingRecord {
   const legacyProof = row as MatterPendingRecord & {
@@ -266,7 +323,16 @@ function view(row: MatterPendingRecord): MatterPendingRecord {
     ...(row.observation &&
     Number.isInteger(row.observation.metaScore) &&
     Number.isInteger(row.observation.importanceScore)
-      ? { observation: { ...row.observation } }
+      ? { observation: publicObservation(row.observation) }
+      : {}),
+    ...(row.observations?.length
+      ? {
+          observations: row.observations
+            .filter(
+              (item) => Number.isInteger(item.metaScore) && Number.isInteger(item.importanceScore),
+            )
+            .map(publicObservation),
+        }
       : {}),
     ...(legacyCompletionProofValid ? { legacyCompletionProofValid: true } : {}),
     state: row.state,
@@ -410,7 +476,8 @@ export function createMatterPendingMethods(
         row.sourceProjectId !== input.sourceProjectId ||
         row.target !== input.target ||
         (row.state !== 'completed' &&
-          JSON.stringify(row.observation) !== JSON.stringify(input.observation))
+          comparableObservations(observationsFor(row)) !==
+            comparableObservations(input.observations ?? [input.observation!]))
       )
         throw new MatterPendingConflictError();
       return view(row);
@@ -452,8 +519,16 @@ export function createMatterPendingMethods(
           tenantId: input.tenantId,
           actorId: input.actorId,
           state: input.state,
-          'observation.metaScore': { $exists: true },
-          'observation.importanceScore': { $exists: true },
+          $or: [
+            {
+              'observation.metaScore': { $exists: true },
+              'observation.importanceScore': { $exists: true },
+            },
+            {
+              'observations.0.metaScore': { $exists: true },
+              'observations.0.importanceScore': { $exists: true },
+            },
+          ],
           policy: { $exists: true },
         })
         .sort({ updatedAt: 1, pendingId: 1 })
@@ -501,7 +576,7 @@ export function createMatterPendingMethods(
       const Model = model();
       const row = await Model.findOneAndUpdate(
         { ...byId(input), state: 'ready', sourceRevision: input.sourceRevision },
-        { $set: { state: 'completed' }, $unset: { observation: 1 } },
+        { $set: { state: 'completed' }, $unset: { observation: 1, observations: 1 } },
         // Completion is guarded by the ready-state and source-revision CAS above;
         // update validators would incorrectly require the intentionally scrubbed observation.
         { new: true },

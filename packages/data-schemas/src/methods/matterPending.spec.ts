@@ -88,7 +88,7 @@ test('status lookup is scoped to tenant and actor and returns absence', async ()
     }),
   ).toBeNull();
 });
-test('admitted turn persists one observation after the assistant response is stored', async () => {
+test('admitted turn persists and captures multiple observations after the assistant response is stored', async () => {
   const owner = {
     tenantId: input.tenantId,
     riverUserId: input.actorId,
@@ -117,15 +117,23 @@ test('admitted turn persists one observation after the assistant response is sto
       expectedProject: 'other',
     }),
   ).rejects.toThrow('MATTER_ADMISSION_PROJECT_CONTEXT_CHANGED');
+  const secondObservation = {
+    ...input.observation,
+    title: 'Resolve a billing complaint',
+    intentSummary: 'Resolve a disputed duplicate charge',
+  };
   const pending = await host.admit(req, {
     conversationId: input.conversationId,
     sourceMessageId: input.sourceMessageId,
     responseMessageId: input.responseMessageId,
     target: input.target,
     policy: input.policy,
-    observation: input.observation,
+    observations: [input.observation, secondObservation],
   });
-  expect(pending.observation).toMatchObject({ metaScore: 4, importanceScore: 5 });
+  expect(pending.observations).toMatchObject([
+    { metaScore: 4, importanceScore: 5 },
+    { title: 'Resolve a billing complaint' },
+  ]);
   await mongoose.models.Message.create([
     {
       tenantId: input.tenantId,
@@ -148,7 +156,11 @@ test('admitted turn persists one observation after the assistant response is sto
     },
   ]);
   await host.finish(req, pending);
-  expect(call).toHaveBeenCalledTimes(1);
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(call.mock.calls.map(([request]) => request.body.observation.title)).toEqual([
+    'Partnership search',
+    'Resolve a billing complaint',
+  ]);
   expect(
     await methods.listRecoverableMatterPending({
       tenantId: input.tenantId,

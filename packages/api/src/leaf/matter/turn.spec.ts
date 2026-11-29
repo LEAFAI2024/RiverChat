@@ -55,12 +55,46 @@ it('admits one eligible observation from the assistant completion without a Matt
   expect(fixture.admit).toHaveBeenCalledTimes(1);
   expect(fixture.admit).toHaveBeenCalledWith(
     fixture.req,
-    expect.objectContaining({ target: 'personal', observation }),
+    expect.objectContaining({ target: 'personal', observations: [observation] }),
   );
   expect(fixture.finish).toHaveBeenCalledWith(fixture.req, { pendingId: 'p' });
   await turn.recover();
   expect(fixture.recover).toHaveBeenCalledWith(fixture.req, 'c', 'p');
   expect(turn.status()).toBe('complete');
+});
+
+it('admits multiple distinct observations from one user response in a single pending batch', async () => {
+  const fixture = setup();
+  const turn = await admitMatterTurn({
+    ...base,
+    req: fixture.req as never,
+    res: fixture.res as never,
+    report: jest.fn(),
+  });
+  const sink = fixture.res.locals.leafMatterObservationSink as (value: unknown) => void;
+  sink(observation);
+  sink({
+    ...observation,
+    title: 'Resolve a billing complaint',
+    intentSummary: 'Resolve a disputed duplicate charge',
+    metaScore: 4,
+  });
+  await turn.start(true, { messageId: 'r' });
+
+  expect(fixture.admit).toHaveBeenCalledTimes(1);
+  expect(fixture.admit).toHaveBeenCalledWith(
+    fixture.req,
+    expect.objectContaining({
+      observations: [
+        observation,
+        expect.objectContaining({
+          title: 'Resolve a billing complaint',
+          intentSummary: 'Resolve a disputed duplicate charge',
+        }),
+      ],
+    }),
+  );
+  expect(fixture.finish).toHaveBeenCalledTimes(1);
 });
 
 it('does not admit greetings, weak observations, or disallowed agent-source turns', async () => {

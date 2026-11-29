@@ -52,7 +52,36 @@ it('keeps annotations private across chunks and flushes only visible text', () =
     importanceScore: 3,
     boundary: 'continue',
   });
+  expect(sink).toHaveBeenCalledTimes(1);
   expect(stream.finish('step-1')).toBeUndefined();
+});
+
+it('delivers each distinct annotation from a single assistant response to the sink', () => {
+  const sink = jest.fn();
+  const stream = adapter(sink);
+  const metadata = { run_id: 'run-multiple', primary: true };
+  stream.begin(
+    {
+      id: 'step-multiple',
+      stepDetails: { type: 'message_creation', message_creation: { phase: 'final' } },
+    },
+    metadata,
+  );
+  const second = annotation
+    .replace('Find a business partner', 'Resolve a billing complaint')
+    .replace('Seek partnership opportunities', 'Resolve a disputed duplicate charge');
+  const result = stream.transform(
+    {
+      id: 'step-multiple',
+      delta: { content: `Answer. ${annotation} Also ${second} Done.` },
+    },
+    metadata,
+  );
+
+  expect(result.delta?.content).toBe('Answer.  Also  Done.');
+  expect(JSON.stringify(result)).not.toContain('LEAF_MATTER_OBSERVATION');
+  expect(sink).toHaveBeenCalledTimes(2);
+  expect(stream.finish('step-multiple', 'run-multiple')).toBeUndefined();
 });
 
 it('does not filter commentary or non-primary steps', () => {

@@ -49,7 +49,8 @@ type MatterHost = {
       responseMessageId: string;
       target: 'personal' | 'project';
       policy: { minimumScore: number; segmentIdleTimeoutHours: number };
-      observation: Extract<MatterObservation, { kind: 'intent' }>;
+      observations?: Extract<MatterObservation, { kind: 'intent' }>[];
+      observation?: Extract<MatterObservation, { kind: 'intent' }>;
       expectedProject?: unknown;
     },
   ): Promise<MatterPending>;
@@ -130,7 +131,8 @@ export function createMatterHost(deps: {
         responseMessageId: string;
         target: 'personal' | 'project';
         policy: { minimumScore: number; segmentIdleTimeoutHours: number };
-        observation: Extract<MatterObservation, { kind: 'intent' }>;
+        observations?: Extract<MatterObservation, { kind: 'intent' }>[];
+        observation?: Extract<MatterObservation, { kind: 'intent' }>;
         expectedProject?: unknown;
       },
     ) {
@@ -166,7 +168,7 @@ export function createMatterHost(deps: {
     async finish(req: Request, pending: MatterPending) {
       // Existing pending records predate private observations. Keep them visible
       // as pending; they cannot be safely captured from legacy tool-call content.
-      if (!pending.observation || !pending.policy) return;
+      if (!(pending.observations?.length || pending.observation) || !pending.policy) return;
       await run(req, pending);
     },
     async recover(req: Request, conversationId: string, excludePendingId?: string) {
@@ -177,11 +179,11 @@ export function createMatterHost(deps: {
           tenantId: owner.tenantId,
           actorId: owner.riverUserId,
           state,
-          limit: 2,
+          limit: 20,
         });
         for (const record of records) {
           if (record.pendingId === excludePendingId) continue;
-          if (!record.observation || !record.policy) continue;
+          if (!(record.observations?.length || record.observation) || !record.policy) continue;
           try {
             await run(req, record);
           } catch {

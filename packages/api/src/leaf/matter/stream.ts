@@ -86,11 +86,13 @@ export function createMatterObservationStreamAdapter(options: {
           typeof part.text === 'string'
         ) {
           const result = filter.push(part.text);
-          if (result.observation && captureObservation) options.sink?.(result.observation);
+          if (captureObservation)
+            result.observations.forEach((observation) => options.sink?.(observation));
           if (result.text) filtered.push({ ...part, text: result.text });
         } else if (typeof part === 'string') {
           const result = filter.push(part);
-          if (result.observation && captureObservation) options.sink?.(result.observation);
+          if (captureObservation)
+            result.observations.forEach((observation) => options.sink?.(observation));
           if (result.text) filtered.push(result.text);
         } else if (part != null) {
           filtered.push(part);
@@ -103,12 +105,8 @@ export function createMatterObservationStreamAdapter(options: {
     },
     finish(stepId, runIdValue) {
       const stepKey = typeof stepId === 'string' ? stepId : undefined;
-      const runId =
-        typeof runIdValue === 'string' && runIdValue.length > 0
-          ? runIdValue
-          : stepKey
-            ? stepRunIds.get(stepKey)
-            : undefined;
+      let runId = typeof runIdValue === 'string' && runIdValue.length > 0 ? runIdValue : undefined;
+      if (!runId && stepKey) runId = stepRunIds.get(stepKey);
       const filter = stepKey
         ? (filters.get(stepKey) ?? (runId ? filters.get(runId) : undefined))
         : undefined;

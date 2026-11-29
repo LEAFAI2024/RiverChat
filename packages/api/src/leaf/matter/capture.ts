@@ -16,6 +16,7 @@ export type MatterPending = {
   sourceProjectId: string;
   target: 'personal' | 'project';
   policy?: { minimumScore: number; segmentIdleTimeoutHours?: number };
+  observations?: Extract<MatterObservation, { kind: 'intent' }>[];
   observation?: Extract<MatterObservation, { kind: 'intent' }>;
   state: 'awaiting' | 'ready' | 'completed' | 'failed';
   sourceRevision?: string;
@@ -48,9 +49,11 @@ export function createMatterCaptureRuntime(deps: {
   return async (req: Request, record: MatterPending): Promise<void> => {
     if (record.state === 'completed') return;
     if (record.state === 'failed') throw new Error('MATTER_OBSERVATION_INVALID');
-    const observation = record.observation;
+    const observations = record.observations?.length ? record.observations : [];
+    if (observations.length === 0 && record.observation) observations.push(record.observation);
     const storedPolicy = record.policy;
-    if (!observation || !storedPolicy) throw new Error('MATTER_OBSERVATION_UNAVAILABLE');
+    if (observations.length === 0 || !storedPolicy)
+      throw new Error('MATTER_OBSERVATION_UNAVAILABLE');
     const policy = {
       minimumScore: storedPolicy.minimumScore,
       segmentIdleTimeoutHours: storedPolicy.segmentIdleTimeoutHours ?? 24,
@@ -71,54 +74,64 @@ export function createMatterCaptureRuntime(deps: {
     const input = {
       ...record,
       policy,
-      observation,
       targetProjectId: record.target === 'project' ? record.sourceProjectId : undefined,
       ...rows,
     };
-    const body = prepareMatterCapture(input);
-    const captureDigest = createHash('sha256').update(JSON.stringify(body)).digest('hex');
+    const bodies = observations.map((observation) =>
+      prepareMatterCapture({ ...input, observation }),
+    );
+    const captureDigest = createHash('sha256').update(JSON.stringify(bodies)).digest('hex');
     if (
       record.state === 'ready' &&
-      (record.sourceRevision !== body.source.revision || record.captureDigest !== captureDigest)
+      (record.sourceRevision !== bodies[0].source.revision ||
+        record.captureDigest !== captureDigest)
     )
       throw new Error('MATTER_SOURCE_CHANGED');
     await deps.markReady({
       tenantId: record.tenantId,
       actorId: record.actorId,
       pendingId: record.pendingId,
-      sourceRevision: body.source.revision,
+      sourceRevision: bodies[0].source.revision,
       captureDigest,
     });
     const again = await deps.authorize(req, record);
     if (JSON.stringify(again) !== JSON.stringify(context))
       throw new Error('MATTER_CONTEXT_CHANGED');
-    const current = prepareMatterCapture({
-      ...input,
-      observation,
-      ...(await deps.readRows(record)),
-    });
-    if (JSON.stringify(current) !== JSON.stringify(body)) throw new Error('MATTER_SOURCE_CHANGED');
-    const result = await deps.call({ method: 'CAPTURE', context: again, body });
-    const response = result.body;
-    if (
-      result.status !== 200 ||
-      !response ||
-      typeof response !== 'object' ||
-      !('matterIds' in response) ||
-      !Array.isArray(response.matterIds) ||
-      response.matterIds.length !== 1 ||
-      response.matterIds.some(
-        (id) =>
-          typeof id !== 'string' ||
-          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(id),
+    const currentRows = await deps.readRows(record);
+    const currentBodies = observations.map((observation) =>
+      prepareMatterCapture({ ...input, observation, ...currentRows }),
+    );
+    if (JSON.stringify(currentBodies) !== JSON.stringify(bodies))
+      throw new Error('MATTER_SOURCE_CHANGED');
+    for (const [index, body] of bodies.entries()) {
+      let activeContext = again;
+      if (index > 0) {
+        activeContext = await deps.authorize(req, record);
+        if (JSON.stringify(activeContext) !== JSON.stringify(context))
+          throw new Error('MATTER_CONTEXT_CHANGED');
+      }
+      const result = await deps.call({ method: 'CAPTURE', context: activeContext, body });
+      const response = result.body;
+      if (
+        result.status !== 200 ||
+        !response ||
+        typeof response !== 'object' ||
+        !('matterIds' in response) ||
+        !Array.isArray(response.matterIds) ||
+        response.matterIds.length !== 1 ||
+        response.matterIds.some(
+          (id) =>
+            typeof id !== 'string' ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(id),
+        )
       )
-    )
-      throw new Error('MATTER_CAPTURE_FAILED');
+        throw new Error('MATTER_CAPTURE_FAILED');
+    }
     await deps.complete({
       tenantId: record.tenantId,
       actorId: record.actorId,
       pendingId: record.pendingId,
-      sourceRevision: body.source.revision,
+      sourceRevision: bodies[0].source.revision,
     });
   };
 }

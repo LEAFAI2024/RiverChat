@@ -1,6 +1,10 @@
 import type { Request, Response } from 'express';
 import type { MatterPending } from './capture';
-import { parseMatterObservation, type MatterObservation } from './observation';
+import {
+  MAX_MATTER_OBSERVATIONS_PER_TURN,
+  parseMatterObservation,
+  type MatterObservation,
+} from './observation';
 import { MatterAdmissionError, type createMatterHost } from './host';
 
 type MatterHost = ReturnType<typeof createMatterHost>;
@@ -28,7 +32,7 @@ export async function admitMatterTurn(input: {
 }): Promise<MatterTurnAdmission> {
   let status: MatterTurnStatus | undefined;
   let pending: MatterPending | undefined;
-  let observation: MatterObservation | undefined;
+  let observations: MatterObservation[] = [];
   let admissionStarted = false;
   let deliveryPromise: Promise<void> | undefined;
   const host = input.res.locals.leafMatterCaptureHost as MatterHost | undefined;
@@ -63,8 +67,13 @@ export async function admitMatterTurn(input: {
 
   if (eligible) {
     input.res.locals.leafMatterObservationSink = (value: unknown) => {
-      if (observation) return;
-      observation = parseMatterObservation(value) ?? undefined;
+      if (observations.length >= MAX_MATTER_OBSERVATIONS_PER_TURN) return;
+      const observation = parseMatterObservation(value);
+      if (
+        observation &&
+        !observations.some((existing) => JSON.stringify(existing) === JSON.stringify(observation))
+      )
+        observations = [...observations, observation];
     };
   }
   if (configuredPolicy && !savedScoreValid) input.report('MATTER_CAPTURE_POLICY_INVALID');
@@ -73,8 +82,20 @@ export async function admitMatterTurn(input: {
     status: () => status,
     captureId: () => pending?.pendingId,
     start: async (finished: boolean, response: unknown) => {
-      if (!eligible || !host || !policy || !finished || !observation || admissionStarted) return;
-      if (observation.kind === 'no_intent' || observation.metaScore < policy.minimumScore) return;
+      if (
+        !eligible ||
+        !host ||
+        !policy ||
+        !finished ||
+        observations.length === 0 ||
+        admissionStarted
+      )
+        return;
+      const eligibleObservations = observations.filter(
+        (observation): observation is Extract<MatterObservation, { kind: 'intent' }> =>
+          observation.kind === 'intent' && observation.metaScore >= policy.minimumScore,
+      );
+      if (eligibleObservations.length === 0) return;
       if (
         !response ||
         typeof response !== 'object' ||
@@ -93,7 +114,7 @@ export async function admitMatterTurn(input: {
           responseMessageId: input.responseMessageId,
           target: target as 'personal' | 'project',
           policy,
-          observation,
+          observations: eligibleObservations,
           expectedProject: input.req.body?.matterExpectedProject,
         });
       } catch (error) {
