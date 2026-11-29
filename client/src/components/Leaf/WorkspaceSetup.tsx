@@ -9,6 +9,7 @@ import {
   useOptionalLeafLifecycle,
 } from '~/data-provider/Leaf';
 import { useAvailableRiverChatProjects } from '~/data-provider/Leaf/availableProjects';
+import { markLeafWorkspaceSetupComplete } from '~/data-provider/Leaf/onboarding';
 import { currentContext } from '~/data-provider/Leaf/context';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize, { type TranslationKeys } from '~/hooks/useLocalize';
@@ -50,7 +51,6 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
   const [skippedWhatsApp, setSkippedWhatsApp] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const initialContextHandled = useRef(false);
 
   const room = context.data ? currentContext(context.data).room : null;
   const availableProjects = useMemo(
@@ -85,10 +85,16 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
   }, []);
 
   useEffect(() => {
-    if (!context.data || initialContextHandled.current) return;
-    initialContextHandled.current = true;
-    if (room?.state === 'READY') navigate('/assistant', { replace: true });
-  }, [context.data, navigate, room?.state]);
+    if (
+      selectedId ||
+      room?.state !== 'READY' ||
+      room.type !== 'single' ||
+      room.groupIds.length !== 1
+    ) {
+      return;
+    }
+    setSelectedId(room.groupIds[0]);
+  }, [room, selectedId]);
 
   const submitWorkspace = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -134,7 +140,7 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
   return (
     <main className="bg-surface-secondary text-text-primary min-h-dvh">
       <div className="mx-auto grid min-h-dvh max-w-7xl lg:grid-cols-[0.8fr_1.2fr]">
-        <section className="border-status-info-border bg-status-info-subtle flex flex-col border-b px-5 py-4 sm:px-8 lg:justify-between lg:border-b-0 lg:border-r lg:px-12 lg:py-10">
+        <section className="border-status-info-border bg-status-info-subtle flex flex-col border-b px-5 py-4 sm:px-8 lg:justify-between lg:border-r lg:border-b-0 lg:px-12 lg:py-10">
           <div className="flex items-center gap-3 text-lg font-semibold tracking-tight">
             <img src="/assets/leaf-logo.png" alt="" className="h-8 w-auto" />
             <span>{localize('com_ui_rc_setup_brand')}</span>
@@ -143,7 +149,7 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
             <p className="text-status-info mb-3 hidden text-sm font-medium lg:block">
               {localize('com_ui_rc_setup_eyebrow')}
             </p>
-            <h1 className="mt-4 hidden text-4xl font-semibold leading-tight tracking-tight lg:block lg:text-5xl">
+            <h1 className="mt-4 hidden text-4xl leading-tight font-semibold tracking-tight lg:block lg:text-5xl">
               {localize('com_ui_rc_setup_title')}
             </h1>
             <p className="text-text-secondary mt-4 hidden max-w-sm text-base leading-7 lg:block">
@@ -171,7 +177,7 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
               })}
             </ol>
           </div>
-          <p className="text-text-secondary mt-3 hidden break-all text-sm lg:block">
+          <p className="text-text-secondary mt-3 hidden text-sm break-all lg:block">
             {user?.email}
           </p>
         </section>
@@ -247,7 +253,7 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                             value={search}
                             onChange={(event) => setSearch(event.target.value)}
                             placeholder={localize('com_ui_rc_setup_search_workspace')}
-                            className="border-border-medium bg-surface-primary focus-visible:ring-text-primary w-full rounded-lg border px-4 py-3 text-base focus-visible:outline-none focus-visible:ring-2"
+                            className="border-border-medium bg-surface-primary focus-visible:ring-text-primary w-full rounded-lg border px-4 py-3 text-base focus-visible:ring-2 focus-visible:outline-none"
                           />
                           <div className="border-border-medium bg-surface-primary max-h-[min(46dvh,25rem)] overflow-y-auto rounded-lg border p-2">
                             {filteredGroups.length > 0 ? (
@@ -487,7 +493,10 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                         </Button>
                         <Button
                           type="button"
-                          onClick={() => navigate('/assistant', { replace: true })}
+                          onClick={() => {
+                            markLeafWorkspaceSetupComplete(accountId);
+                            navigate('/assistant', { replace: true });
+                          }}
                         >
                           {localize('com_ui_rc_setup_enter')}
                         </Button>

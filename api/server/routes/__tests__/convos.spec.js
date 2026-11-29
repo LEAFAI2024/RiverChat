@@ -778,6 +778,13 @@ describe('Convos Routes', () => {
     expect(configMiddleware).toHaveBeenCalledTimes(1);
   });
 
+  it('loads app configuration before Master conversation bootstrap', async () => {
+    const response = await request(app).post('/api/convos/master-bootstrap').send({});
+
+    expect(response.status).toBe(501);
+    expect(configMiddleware).toHaveBeenCalledTimes(1);
+  });
+
   describe('DELETE /all', () => {
     it('prunes the deleted conversations’ owned generation checkpoint scopes', async () => {
       // Generation-scoped checkpoints are removed eagerly after their ownership is proven.

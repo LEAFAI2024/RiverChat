@@ -15,12 +15,7 @@ integration('conversation-bound Group scope in real PostgreSQL', () => {
     accessClient: { getUserAccess: async (user, group) => accessFixture(user, group) },
   });
   const store = new LeafConversationStore(pool, foundation);
-  const owner: AuthContext = {
-    tenantId: `convo-test-${randomUUID()}`,
-    riverUserId: 'native-a',
-    leafUserId: '51',
-    sessionId: randomUUID(),
-  };
+  let owner: AuthContext;
   const identity: MembershipVerifiedIdentity = {
     leafUserId: '51',
     email: 'convo@example.org',
@@ -34,6 +29,14 @@ integration('conversation-bound Group scope in real PostgreSQL', () => {
   beforeAll(async () => {
     await foundation.bootstrap();
     await store.bootstrap();
+  });
+  beforeEach(async () => {
+    owner = {
+      tenantId: `convo-test-${randomUUID()}`,
+      riverUserId: 'native-a',
+      leafUserId: '51',
+      sessionId: randomUUID(),
+    };
     await foundation.bindSession(owner, identity, expires);
     await foundation.refresh(owner, 'login', { requestId: randomUUID() });
   });
@@ -92,6 +95,22 @@ integration('conversation-bound Group scope in real PostgreSQL', () => {
     expect(claims[0]).toBe(claims[1]);
     expect([first, second]).toContain(claims[0]);
     expect(await store.masterConversation(owner, scope)).toBe(claims[0]);
+  });
+  it('removes only the exact missing Master pointer and its owner-scoped binding', async () => {
+    const first = randomUUID();
+    const second = randomUUID();
+    const scope = { type: 'single' as const, groupIds: ['1'] };
+    await store.capture(owner, first, true, scope);
+    await store.capture(owner, second, true, scope);
+    await store.claimMasterConversation(owner, first, scope);
+
+    await expect(store.removeMissingMasterConversation(owner, scope, second)).resolves.toBe(false);
+    expect(await store.masterConversation(owner, scope)).toBe(first);
+
+    await expect(store.removeMissingMasterConversation(owner, scope, first)).resolves.toBe(true);
+    expect(await store.masterConversation(owner, scope)).toBeNull();
+    expect(await store.get(owner, first)).toBeNull();
+    expect(await store.get(owner, second)).not.toBeNull();
   });
   it('filters history by selected Group without changing the underlying conversation binding', async () => {
     const one = randomUUID();

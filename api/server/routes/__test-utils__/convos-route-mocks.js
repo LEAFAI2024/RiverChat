@@ -81,6 +81,7 @@ module.exports = {
   agents: () => ({ sleep: jest.fn() }),
 
   api: (overrides = {}) => ({
+    createMasterConversationBootstrapHandler: jest.fn(() => (_req, res) => res.status(501).end()),
     createVoiceBootstrapHandler: jest.fn(() => (_req, res) => res.status(501).end()),
     withToolCallPreviews: (_req, result) => result,
     createGeneratedTitleHandler: jest.fn(() => jest.fn()),

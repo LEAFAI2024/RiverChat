@@ -2,25 +2,37 @@ import { z } from 'zod';
 import { apiBaseUrl, QueryKeys, request } from 'librechat-data-provider';
 import type { LeafRoomRequest, TConversation } from 'librechat-data-provider';
 
-const response = z.object({
-  conversationId: z.string().uuid(),
-  endpoint: z.literal('openAI'),
-  model: z.string().min(1),
-});
+const response = z
+  .object({
+    conversationId: z.string().uuid(),
+    endpoint: z.enum(['openAI', 'agents']),
+    model: z.string().min(1),
+    agent_id: z.string().min(1).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.endpoint === 'agents' && !value.agent_id) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['agent_id'],
+        message: 'Required for Agent chats',
+      });
+    }
+    if (value.endpoint === 'openAI' && value.agent_id !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['agent_id'],
+        message: 'Unexpected for model chats',
+      });
+    }
+  });
 
-/** Save an empty Group-bound conversation before the first Master message can be sent. */
-export async function bootstrapMasterConversation(
-  room: LeafRoomRequest,
-  model: string,
-): Promise<TConversation> {
+/** The server resolves the enforced model and Master identity; the client supplies only scope. */
+export async function bootstrapMasterConversation(room: LeafRoomRequest): Promise<TConversation> {
   const raw = await request.post(`${apiBaseUrl()}/api/convos/master-bootstrap`, {
-    endpoint: 'openAI',
-    model,
     leafRoom: room,
   });
   const parsed = response.safeParse(raw);
-  if (!parsed.success || parsed.data.model !== model)
-    throw new Error('MASTER_BOOTSTRAP_RESPONSE_INVALID');
+  if (!parsed.success) throw new Error('MASTER_BOOTSTRAP_RESPONSE_INVALID');
   return raw as TConversation;
 }
 

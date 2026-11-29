@@ -129,6 +129,50 @@ export class LeafConversationStore {
     return claimed;
   }
 
+  /** Remove only the exact owner- and scope-bound Master pointer already proven stale by the
+   * caller. Preserve a binding still referenced by another Master scope or Agent. */
+  async removeMissingMasterConversation(
+    context: AuthContext,
+    requestedRoom: unknown,
+    conversationId: string,
+  ): Promise<boolean> {
+    const scope = this.masterScope(requestedRoom);
+    const connection = await this.pool.connect();
+    try {
+      await connection.query('BEGIN');
+      const released = await connection.query(
+        `DELETE FROM leaf_foundation.personal_master_chats
+         WHERE tenant_id=$1 AND river_user_id=$2 AND scope_key=$3 AND conversation_id=$4
+         RETURNING conversation_id`,
+        [context.tenantId, context.riverUserId, scope.key, conversationId],
+      );
+      if (released.rowCount !== 1) {
+        await connection.query('COMMIT');
+        return false;
+      }
+      await connection.query(
+        `DELETE FROM leaf_foundation.conversations AS binding
+         WHERE binding.tenant_id=$1 AND binding.river_user_id=$2 AND binding.conversation_id=$3
+           AND NOT EXISTS (
+             SELECT 1 FROM leaf_foundation.personal_master_chats
+             WHERE tenant_id=$1 AND river_user_id=$2 AND conversation_id=$3
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM leaf_foundation.personal_agent_chats
+             WHERE tenant_id=$1 AND river_user_id=$2 AND conversation_id=$3
+           )`,
+        [context.tenantId, context.riverUserId, conversationId],
+      );
+      await connection.query('COMMIT');
+      return true;
+    } catch (error) {
+      await connection.query('ROLLBACK');
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
   /** Callers must authorize the agent before reading or claiming its conversation. */
   async agentConversation(
     context: AuthContext,

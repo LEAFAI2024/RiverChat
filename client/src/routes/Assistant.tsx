@@ -4,7 +4,6 @@ import { Navigate, useLocation } from 'react-router-dom';
 import useMasterConversation from '~/data-provider/Leaf/useMasterConversation';
 import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import { getDefaultChatDestination } from '~/utils/redirect';
-import { useGetStartupConfig } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
 const noop = () => {};
@@ -13,8 +12,7 @@ export default function Assistant() {
   const lifecycle = useOptionalLeafLifecycle();
   const location = useLocation();
   const localize = useLocalize();
-  const startup = useGetStartupConfig();
-  const { open, opening, openError } = useMasterConversation(
+  const { open, opening, openError, openErrorCode } = useMasterConversation(
     noop,
     undefined,
     { replace: true },
@@ -27,7 +25,19 @@ export default function Assistant() {
 
   const room = lifecycle?.context.data?.room;
   const scope = room?.state === 'READY' ? JSON.stringify([room.type, room.groupIds]) : undefined;
-  const ready = !!scope && !!startup.data;
+  let openErrorMessage:
+    | 'com_ui_leaf_master_not_configured'
+    | 'com_ui_leaf_master_identity_unverified'
+    | 'com_ui_leaf_master_open_failed' = 'com_ui_leaf_master_open_failed';
+  if (openErrorCode === 'MASTER_AGENT_CONFIGURATION_UNAVAILABLE') {
+    openErrorMessage = 'com_ui_leaf_master_not_configured';
+  } else if (
+    openErrorCode === 'MASTER_AGENT_CONFIGURATION_MISMATCH' ||
+    openErrorCode === 'MASTER_AGENT_DENIED'
+  ) {
+    openErrorMessage = 'com_ui_leaf_master_identity_unverified';
+  }
+  const ready = !!scope;
   useEffect(() => {
     if (!ready) return;
     // Delay until the mount settles so Strict Mode cannot start and cancel the first request.
@@ -42,15 +52,11 @@ export default function Assistant() {
 
   if (!lifecycle) return <Navigate to={getDefaultChatDestination()} replace />;
 
-  if (startup.isError || openError) {
+  if (openError) {
     return (
       <div role="alert" className="text-text-primary space-y-2 p-4">
-        <p>{localize('com_ui_leaf_master_open_failed')}</p>
-        <Button
-          variant="outline"
-          disabled={opening || startup.isFetching}
-          onClick={() => void (startup.isError ? startup.refetch() : open())}
-        >
+        <p>{localize(openErrorMessage)}</p>
+        <Button variant="outline" disabled={opening} onClick={() => void open()}>
           {localize('com_ui_leaf_retry')}
         </Button>
       </div>

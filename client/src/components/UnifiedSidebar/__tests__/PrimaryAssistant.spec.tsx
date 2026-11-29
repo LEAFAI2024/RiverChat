@@ -9,7 +9,11 @@ import PrimaryAssistant from '../PrimaryAssistant';
 const mockHandleNewChatClick = jest.fn();
 const mockStartNewChat = jest.fn();
 const mockAuthUser = { id: 'account-1', provider: 'local' };
-const mockRoom = { type: 'single', groupIds: ['1'] };
+const mockRoom = {
+  type: 'single',
+  groupIds: ['1'],
+  rcSelection: { id: 'assignment-1', version: 3 },
+};
 const mockBootstrap = jest.fn();
 const mockUnread = jest.fn();
 const mockActiveJobIds: string[] = [];
@@ -296,9 +300,10 @@ describe('PrimaryAssistant', () => {
     );
   });
 
-  it('saves and claims a first Master chat before opening it', async () => {
+  it('opens the server-resolved and claimed first Master chat', async () => {
     mockAuthUser.provider = 'leaf';
-    jest
+    const claim = jest.spyOn(dataService, 'claimLeafMasterConversation');
+    const resolve = jest
       .spyOn(dataService, 'resolveLeafMasterConversation')
       .mockResolvedValueOnce({ conversationId: null });
     mockBootstrap.mockResolvedValueOnce({
@@ -306,9 +311,6 @@ describe('PrimaryAssistant', () => {
       endpoint: 'openAI',
       model: 'model',
     });
-    jest
-      .spyOn(dataService, 'claimLeafMasterConversation')
-      .mockResolvedValueOnce({ conversationId: 'first-id' });
     renderAssistant();
     fireEvent.click(screen.getByRole('link', { name: 'com_ui_leaf_assistant' }));
     await waitFor(() =>
@@ -318,24 +320,26 @@ describe('PrimaryAssistant', () => {
         model: 'model',
       }),
     );
-    expect(mockBootstrap).toHaveBeenCalledWith(mockRoom, 'model');
+    expect(resolve).toHaveBeenCalledWith({ type: 'single', groupIds: ['1'] });
+    expect(mockBootstrap).toHaveBeenCalledWith(mockRoom);
+    expect(claim).not.toHaveBeenCalled();
     expect(mockStartNewChat).not.toHaveBeenCalled();
   });
 
-  it('does not expose the first chat until its Master binding succeeds', async () => {
+  it('does not expose the first chat until server-side binding succeeds', async () => {
     mockAuthUser.provider = 'leaf';
     jest
       .spyOn(dataService, 'resolveLeafMasterConversation')
       .mockResolvedValueOnce({ conversationId: null });
-    mockBootstrap.mockResolvedValueOnce({
-      conversationId: 'first-id',
-      endpoint: 'openAI',
-      model: 'model',
-    });
-    let finish: (value: { conversationId: string }) => void = () => {
+    let finish: (value: {
+      conversationId: string;
+      endpoint: 'agents';
+      agent_id: string;
+      model: string;
+    }) => void = () => {
       throw new Error('not initialized');
     };
-    jest.spyOn(dataService, 'claimLeafMasterConversation').mockImplementationOnce(
+    mockBootstrap.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           finish = resolve;
@@ -343,29 +347,29 @@ describe('PrimaryAssistant', () => {
     );
     renderAssistant();
     fireEvent.click(screen.getByRole('link', { name: 'com_ui_leaf_assistant' }));
-    await waitFor(() => expect(dataService.claimLeafMasterConversation).toHaveBeenCalled());
+    await waitFor(() => expect(mockBootstrap).toHaveBeenCalled());
     expect(mockNavigateToConvo).not.toHaveBeenCalled();
-    finish({ conversationId: 'first-id' });
+    finish({
+      conversationId: 'first-id',
+      endpoint: 'agents',
+      agent_id: 'master-agent',
+      model: 'model',
+    });
     await waitFor(() => expect(mockNavigateToConvo).toHaveBeenCalled());
   });
 
-  it('does not open an unbound Master chat when binding fails', async () => {
+  it('does not open a Master chat when server-side binding fails', async () => {
     mockAuthUser.provider = 'leaf';
+    const claim = jest.spyOn(dataService, 'claimLeafMasterConversation');
     jest
       .spyOn(dataService, 'resolveLeafMasterConversation')
       .mockResolvedValueOnce({ conversationId: null });
-    mockBootstrap.mockResolvedValueOnce({
-      conversationId: 'first-id',
-      endpoint: 'openAI',
-      model: 'model',
-    });
-    jest
-      .spyOn(dataService, 'claimLeafMasterConversation')
-      .mockRejectedValueOnce(new Error('failure'));
+    mockBootstrap.mockRejectedValueOnce(new Error('failure'));
     renderAssistant();
     fireEvent.click(screen.getByRole('link', { name: 'com_ui_leaf_assistant' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_leaf_master_open_failed');
     expect(mockNavigateToConvo).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
   });
 
   it('shows an error rather than opening a new chat if lookup fails', async () => {

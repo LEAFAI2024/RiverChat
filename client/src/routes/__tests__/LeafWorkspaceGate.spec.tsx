@@ -1,6 +1,7 @@
 import React from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { render, screen } from '@testing-library/react';
+import { markLeafWorkspaceSetupComplete } from '~/data-provider/Leaf/onboarding';
 import LeafWorkspaceGate from '~/routes/LeafWorkspaceGate';
 
 const mockAuth = jest.fn();
@@ -35,20 +36,32 @@ function renderGate(path = '/assistant') {
 
 describe('LeafWorkspaceGate', () => {
   beforeEach(() => {
-    mockAuth.mockReturnValue({ user: { provider: 'leaf' } });
-    mockLifecycle.mockReturnValue({ context: { data: { room: { state: 'PENDING' } } } });
+    window.localStorage.clear();
+    mockAuth.mockReturnValue({
+      user: { id: 'first-time-gate-user', provider: 'leaf' },
+    });
+    mockLifecycle.mockReturnValue({
+      context: { data: { room: { state: 'PENDING' } } },
+    });
     mockCurrentContext.mockImplementation((value) => value);
   });
 
-  it('sends a LEAF user without a ready workspace to the setup flow', async () => {
+  it('sends a first-time LEAF user to setup even when a workspace is already ready', async () => {
+    mockLifecycle.mockReturnValue({
+      context: { data: { room: { state: 'READY' } } },
+    });
+
     renderGate();
 
     expect(await screen.findByTestId('setup')).toBeInTheDocument();
     expect(screen.queryByTestId('assistant')).not.toBeInTheDocument();
   });
 
-  it('lets a LEAF user with a ready workspace enter the application', () => {
-    mockLifecycle.mockReturnValue({ context: { data: { room: { state: 'READY' } } } });
+  it('lets a LEAF user enter only after explicit setup completion and a ready workspace', () => {
+    markLeafWorkspaceSetupComplete('first-time-gate-user');
+    mockLifecycle.mockReturnValue({
+      context: { data: { room: { state: 'READY' } } },
+    });
 
     renderGate();
 
@@ -56,14 +69,18 @@ describe('LeafWorkspaceGate', () => {
     expect(screen.queryByTestId('setup')).not.toBeInTheDocument();
   });
 
-  it('does not gate native users or while context is still loading', () => {
+  it('keeps a completed LEAF user in setup when the workspace is no longer ready', async () => {
+    markLeafWorkspaceSetupComplete('first-time-gate-user');
+
+    renderGate();
+
+    expect(await screen.findByTestId('setup')).toBeInTheDocument();
+    expect(screen.queryByTestId('assistant')).not.toBeInTheDocument();
+  });
+
+  it('does not gate native users', () => {
     mockAuth.mockReturnValue({ user: { provider: 'local' } });
     renderGate();
     expect(screen.getByTestId('assistant')).toBeInTheDocument();
-
-    mockAuth.mockReturnValue({ user: { provider: 'leaf' } });
-    mockLifecycle.mockReturnValue({ context: { data: null } });
-    renderGate();
-    expect(screen.getAllByTestId('assistant')).toHaveLength(2);
   });
 });

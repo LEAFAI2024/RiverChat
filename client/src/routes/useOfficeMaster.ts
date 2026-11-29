@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { dataService, resolveModelSpecEndpoint } from 'librechat-data-provider';
+import { dataService } from 'librechat-data-provider';
 import type { LeafSessionLifetime } from '~/data-provider/Leaf/session';
 import {
   captureLeafSession,
@@ -7,11 +7,9 @@ import {
   subscribeLeafSession,
 } from '~/data-provider/Leaf/session';
 import { bootstrapMasterConversation } from '~/data-provider/Leaf/masterBootstrap';
-import { useGetStartupConfig } from '~/data-provider';
 
 /** Resolve or create the source Group's Master before enabling the document assistant. */
 export function useOfficeMaster(groupId: string, accountId: string, enabled: boolean) {
-  const { data: startupConfig } = useGetStartupConfig();
   const activation = useRef({ enabled, generation: 0 });
   if (activation.current.enabled !== enabled) {
     activation.current = { enabled, generation: activation.current.generation + 1 };
@@ -37,8 +35,7 @@ export function useOfficeMaster(groupId: string, accountId: string, enabled: boo
       inFlight = true;
       const current = ++generation;
       const session = captureLeafSession(accountId);
-      const isCurrent = () =>
-        !cancelled && current === generation && isLeafSessionCurrent(session);
+      const isCurrent = () => !cancelled && current === generation && isLeafSessionCurrent(session);
       setResult(null);
       try {
         if (!isCurrent()) return;
@@ -47,24 +44,9 @@ export function useOfficeMaster(groupId: string, accountId: string, enabled: boo
         if (!isCurrent()) return;
         let conversationId = response?.conversationId;
         if (!conversationId) {
-          const specs = startupConfig?.modelSpecs;
-          const spec = specs?.enforce && specs.list?.length === 1 ? specs.list[0] : undefined;
-          const model = spec?.preset.model;
-          if (
-            !spec ||
-            resolveModelSpecEndpoint(spec) !== 'openAI' ||
-            typeof model !== 'string' ||
-            !model
-          )
-            return;
-          const created = await bootstrapMasterConversation(room, model);
+          const created = await bootstrapMasterConversation(room);
           if (!isCurrent()) return;
-          const claimed = await dataService.claimLeafMasterConversation(
-            room,
-            created.conversationId!,
-          );
-          if (!isCurrent()) return;
-          conversationId = claimed.conversationId;
+          conversationId = created.conversationId;
         }
         if (
           typeof conversationId === 'string' &&
@@ -90,7 +72,7 @@ export function useOfficeMaster(groupId: string, accountId: string, enabled: boo
       generation++;
       unsubscribe();
     };
-  }, [accountId, enabled, groupId, key, startupConfig]);
+  }, [accountId, enabled, groupId, key]);
 
   return enabled && result?.key === key && isLeafSessionCurrent(result.session)
     ? result.conversationId

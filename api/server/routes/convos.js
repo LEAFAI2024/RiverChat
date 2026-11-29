@@ -2,6 +2,7 @@ const multer = require('multer');
 const express = require('express');
 const { sleep } = require('@librechat/agents');
 const {
+  createMasterConversationBootstrapHandler,
   createVoiceBootstrapHandler,
   resolveNativeRequestTenantId,
   reportLocatorTraversalFailure,
@@ -293,7 +294,7 @@ function requireLeafSingleConversationBinding(req, res, next) {
 }
 
 /** Create a real owner- and Group-bound chat before a new-chat voice call starts. */
-const voiceBootstrapOptions = {
+const leafConversationBootstrapOptions = {
   isLeafUser: (req) => req.user?.provider === 'leaf',
   getModelSpecs: (req) => req.config?.modelSpecs,
   canUseOpenAIModel: leaf.canUseOpenAIModel,
@@ -328,12 +329,30 @@ const voiceBootstrapOptions = {
 router.post(
   '/voice-bootstrap',
   configMiddleware,
-  createVoiceBootstrapHandler(voiceBootstrapOptions),
+  createVoiceBootstrapHandler(leafConversationBootstrapOptions),
 );
 router.post(
   '/master-bootstrap',
   configMiddleware,
-  createVoiceBootstrapHandler({ ...voiceBootstrapOptions, master: true }),
+  createMasterConversationBootstrapHandler({
+    ...leafConversationBootstrapOptions,
+    getMasterAgentId: () => leaf.readMasterAgentSetting(),
+    claimMasterConversation: (req, conversationId, room) =>
+      leaf.claimMasterConversation(req, conversationId, room),
+    resolveMasterConversation: (req, room) => leaf.resolveMasterConversation(req, room),
+    getOwnedConversation: (req, conversationId) => db.getConvo(req.user.id, conversationId),
+    rollbackConversation: async (req, conversationId) => {
+      if (await db.getConvo(req.user.id, conversationId))
+        await db.deleteConvos(req.user.id, { conversationId });
+      await leaf.releaseNewConversation(req, conversationId);
+    },
+    saveConversation: (req, convo) =>
+      db.saveConvo(
+        { userId: req.user.id, isTemporary: false, interfaceConfig: req.config?.interfaceConfig },
+        convo,
+        { context: `POST /api/convos/master-bootstrap ${convo.conversationId}` },
+      ),
+  }),
 );
 
 const isValidProjectFilter = (projectId) =>

@@ -584,6 +584,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     conversationId: string,
   ) => Promise<BrowserProjectScope | null>;
   releaseNewConversation: (req: Request, conversationId: string) => Promise<void>;
+  claimMasterConversation: (req: Request, conversationId: string, room: unknown) => Promise<string>;
+  resolveMasterConversation: (req: Request, room: unknown) => Promise<string | null>;
   addConversationWorkContext: (
     req: Request,
     res: Response,
@@ -686,6 +688,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         allowLeafGeneration(req, res, protocol, options.env),
       authorizeBrowserProject: async () => null,
       releaseNewConversation: async () => {},
+      claimMasterConversation: async () => {
+        throw new FoundationError('CONVERSATION_STORE_UNAVAILABLE');
+      },
+      resolveMasterConversation: async () => {
+        throw new FoundationError('CONVERSATION_STORE_UNAVAILABLE');
+      },
       addConversationWorkContext: async () => true,
       admitPrivateEmailFirstTurn: async () => null,
       history: {
@@ -4247,6 +4255,20 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         )
           throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
       }
+    },
+    claimMasterConversation: async (req, conversationId, room) => {
+      await ready;
+      const sessionId = getLeafRequestSessionId(req);
+      if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+      const owner = await bridge.context(options.getNativeUserId(req), sessionId);
+      return conversations.claimMasterConversation(owner, conversationId, room);
+    },
+    resolveMasterConversation: async (req, room) => {
+      await ready;
+      const sessionId = getLeafRequestSessionId(req);
+      if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+      const owner = await bridge.context(options.getNativeUserId(req), sessionId);
+      return conversations.masterConversation(owner, room);
     },
     addConversationWorkContext,
     admitPrivateEmailFirstTurn: async (request, input) =>

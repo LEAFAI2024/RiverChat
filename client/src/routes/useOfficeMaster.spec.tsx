@@ -5,10 +5,6 @@ import { useOfficeMaster } from './useOfficeMaster';
 let mockSessionCurrent = true;
 let mockSessionListener: (() => void) | undefined;
 const mockBootstrap = jest.fn();
-let mockStartupConfig: Record<string, unknown>;
-jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: mockStartupConfig }),
-}));
 jest.mock('~/data-provider/Leaf/masterBootstrap', () => ({
   bootstrapMasterConversation: (...args: unknown[]) => mockBootstrap(...args),
 }));
@@ -27,12 +23,6 @@ beforeEach(() => {
   mockSessionCurrent = true;
   mockSessionListener = undefined;
   mockBootstrap.mockReset();
-  mockStartupConfig = {
-    modelSpecs: {
-      enforce: true,
-      list: [{ name: 'master', preset: { endpoint: 'openAI', model: 'gpt-6-luna' } }],
-    },
-  };
   jest.restoreAllMocks();
 });
 
@@ -60,13 +50,14 @@ it('resolves the existing Master for the FileX source Group', async () => {
   expect(resolve).toHaveBeenCalledWith({ type: 'single', groupIds: ['764'] });
 });
 
-it('creates and claims the source Group Master when none exists', async () => {
+it('uses the server-resolved and claimed source Group Master when none exists', async () => {
   const resolve = jest
     .spyOn(dataService, 'resolveLeafMasterConversation')
     .mockResolvedValue({ conversationId: null });
   mockBootstrap.mockResolvedValue({
     conversationId: 'new-master-764',
-    endpoint: 'openAI',
+    endpoint: 'agents',
+    agent_id: 'master-agent',
     model: 'gpt-6-luna',
   });
   const claim = jest
@@ -76,26 +67,8 @@ it('creates and claims the source Group Master when none exists', async () => {
 
   await waitFor(() => expect(result.current).toBe('new-master-764'));
   expect(resolve).toHaveBeenCalledWith({ type: 'single', groupIds: ['764'] });
-  expect(mockBootstrap).toHaveBeenCalledWith(
-    { type: 'single', groupIds: ['764'] },
-    'gpt-6-luna',
-  );
-  expect(claim).toHaveBeenCalledWith(
-    { type: 'single', groupIds: ['764'] },
-    'new-master-764',
-  );
-});
-
-it('does not create a Master without one enforced platform model', async () => {
-  mockStartupConfig = { modelSpecs: { enforce: true, list: [] } };
-  jest.spyOn(dataService, 'resolveLeafMasterConversation').mockResolvedValue({
-    conversationId: null,
-  });
-  const { result } = renderHook(() => useOfficeMaster('764', 'user-1', true));
-
-  await waitFor(() => expect(dataService.resolveLeafMasterConversation).toHaveBeenCalled());
-  expect(mockBootstrap).not.toHaveBeenCalled();
-  expect(result.current).toBeNull();
+  expect(mockBootstrap).toHaveBeenCalledWith({ type: 'single', groupIds: ['764'] });
+  expect(claim).not.toHaveBeenCalled();
 });
 
 it('leaves the assistant unavailable when the server rejects the lookup', async () => {

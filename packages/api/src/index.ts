@@ -277,6 +277,7 @@ export type {
   NotebookDailySchedulerDependencies,
 } from './notebook/scheduler';
 export { createVoiceBootstrapHandler } from './voice/bootstrap';
+export { createMasterConversationBootstrapHandler } from './leaf/login/masterConversationBootstrap';
 export { createVoiceInputProtection } from './voice/protection';
 export { createBrowserPasswordVaultHandlers } from './browser/passwordVault';
 export { createVoiceInputRepository } from './voice/persistence';

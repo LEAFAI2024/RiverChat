@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSetAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
-import { dataService, resolveModelSpecEndpoint } from 'librechat-data-provider';
+import { dataService } from 'librechat-data-provider';
 import {
   activeSpecialAgentAtom,
   cancelSpecialAgentOpening,
@@ -11,9 +11,27 @@ import { bootstrapMasterConversation, masterConversationKey } from './masterBoot
 import useNavigateToConvo from '~/hooks/Conversations/useNavigateToConvo';
 import { captureLeafSession, isLeafSessionCurrent } from './session';
 import { getNewConversationDraftToken } from '~/utils';
-import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { getLeafRequestRoom } from './requestRoom';
+
+const knownMasterOpenErrors = new Set([
+  'MASTER_AGENT_CONFIGURATION_UNAVAILABLE',
+  'MASTER_AGENT_CONFIGURATION_MISMATCH',
+  'MASTER_AGENT_DENIED',
+  'MASTER_MODEL_DENIED',
+  'MASTER_BOOTSTRAP_UNAVAILABLE',
+  'MASTER_BOOTSTRAP_COMPENSATION_FAILED',
+  'MASTER_BOOTSTRAP_RECONCILIATION_REQUIRED',
+  'LEAF_MODEL_POLICY_REQUIRED',
+]);
+
+function getMasterOpenErrorCode(error: unknown): string {
+  if (error instanceof Error && knownMasterOpenErrors.has(error.message)) return error.message;
+  if (!error || typeof error !== 'object') return 'MASTER_OPEN_FAILED';
+  const response = (error as { response?: { data?: { error_code?: unknown } } }).response;
+  const code = response?.data?.error_code;
+  return typeof code === 'string' && knownMasterOpenErrors.has(code) ? code : 'MASTER_OPEN_FAILED';
+}
 
 /** Every Master entry uses the same server-bound identity and guarded opening path. */
 export default function useMasterConversation(
@@ -24,11 +42,14 @@ export default function useMasterConversation(
 ) {
   const { user } = useAuthContext();
   const queryClient = useQueryClient();
-  const { data: startupConfig } = useGetStartupConfig();
   const { navigateToConvo } = useNavigateToConvo();
   const setSpecial = useSetAtom(activeSpecialAgentAtom);
-  const [openError, setOpenError] = useState(false);
+  const [openErrorCode, setOpenErrorCode] = useState<string>();
   const [opening, setOpening] = useState(false);
+  const setOpenError = useCallback(
+    (failed: boolean) => setOpenErrorCode(failed ? 'MASTER_OPEN_FAILED' : undefined),
+    [],
+  );
   const openGeneration = useRef(0);
   useEffect(
     () => () => {
@@ -51,12 +72,12 @@ export default function useMasterConversation(
     const session = captureLeafSession(user.id);
     const selected = getLeafRequestRoom(queryClient, user);
     if (!selected) {
-      setOpenError(true);
+      setOpenErrorCode('MASTER_SCOPE_UNAVAILABLE');
       onError?.();
       return;
     }
     const room = { type: selected.type, groupIds: selected.groupIds };
-    setOpenError(false);
+    setOpenErrorCode(undefined);
     setOpening(true);
     try {
       const result = await dataService.resolveLeafMasterConversation(room);
@@ -86,29 +107,12 @@ export default function useMasterConversation(
         onNavigate();
       } else {
         if (options?.allowBootstrap === false) throw new Error('MASTER_CONVERSATION_UNAVAILABLE');
-        const specs = startupConfig?.modelSpecs;
-        const spec = specs?.enforce && specs.list?.length === 1 ? specs.list[0] : undefined;
-        const model = spec?.preset.model;
-        if (
-          !spec ||
-          resolveModelSpecEndpoint(spec) !== 'openAI' ||
-          typeof model !== 'string' ||
-          !model
-        )
-          throw new Error('MASTER_MODEL_UNAVAILABLE');
-        const created = await bootstrapMasterConversation(room, model);
+        const created = await bootstrapMasterConversation(selected);
         if (!stillWanted() || !isLeafSessionCurrent(session)) return;
-        const claimed = await dataService.claimLeafMasterConversation(
-          room,
-          created.conversationId!,
-        );
-        if (!stillWanted() || !isLeafSessionCurrent(session)) return;
-        queryClient.setQueryData(masterConversationKey(user.id, room), claimed);
-        const target =
-          claimed.conversationId === created.conversationId
-            ? created
-            : await dataService.getConversationById(claimed.conversationId);
-        if (!stillWanted() || !isLeafSessionCurrent(session)) return;
+        queryClient.setQueryData(masterConversationKey(user.id, room), {
+          conversationId: created.conversationId,
+        });
+        const target = created;
         const latest = getLeafRequestRoom(queryClient, user);
         if (
           !latest ||
@@ -121,7 +125,7 @@ export default function useMasterConversation(
         else navigateToConvo(target);
         onNavigate();
       }
-    } catch {
+    } catch (error) {
       const latest = getLeafRequestRoom(queryClient, user);
       if (
         stillWanted() &&
@@ -131,7 +135,7 @@ export default function useMasterConversation(
         latest.groupIds.length === room.groupIds.length &&
         room.groupIds.every((id) => latest.groupIds.includes(id))
       ) {
-        setOpenError(true);
+        setOpenErrorCode(getMasterOpenErrorCode(error));
         onError?.();
       }
     } finally {
@@ -139,5 +143,5 @@ export default function useMasterConversation(
     }
   };
 
-  return { open, opening, openError, setOpenError };
+  return { open, opening, openError: !!openErrorCode, openErrorCode, setOpenError };
 }

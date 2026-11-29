@@ -12,6 +12,7 @@ const conversationId = 'a0000000-0000-4000-8000-000000000001';
 const room = { type: 'single', groupIds: ['1'] };
 const resolveMaster = jest.fn();
 const claimMaster = jest.fn();
+const removeMissingMaster = jest.fn();
 const getOwnedConversation = jest.fn();
 const getMasterAgentId = jest.fn();
 
@@ -23,6 +24,7 @@ function app() {
       conversations: {
         masterConversation: resolveMaster,
         claimMasterConversation: claimMaster,
+        removeMissingMasterConversation: removeMissingMaster,
       } as unknown as LeafConversationStore,
       bridge: {
         context: jest.fn().mockResolvedValue(owner),
@@ -55,6 +57,7 @@ function app() {
 beforeEach(() => {
   jest.resetAllMocks();
   getOwnedConversation.mockResolvedValue(true);
+  removeMissingMaster.mockResolvedValue(true);
   getMasterAgentId.mockResolvedValue('configured-master');
 });
 
@@ -79,7 +82,7 @@ it('does not publish context when the configured Master lookup fails', async () 
   expect(JSON.stringify(response.body)).not.toContain('sensitive-provider-detail');
 });
 
-it('resolves a previously bound Master only when native ownership is still valid', async () => {
+it('resolves a previously bound Master and repairs only a missing native conversation', async () => {
   resolveMaster.mockResolvedValue(conversationId);
   const response = await request(app())
     .post('/master/conversation/resolve')
@@ -89,12 +92,27 @@ it('resolves a previously bound Master only when native ownership is still valid
   expect(response.body.conversationId).toBe(conversationId);
   expect(resolveMaster).toHaveBeenCalledWith(owner, room);
   getOwnedConversation.mockResolvedValue(false);
-  const denied = await request(app())
+  resolveMaster.mockResolvedValueOnce(conversationId).mockResolvedValueOnce(null);
+  const repaired = await request(app())
     .post('/master/conversation/resolve')
     .set('Origin', 'http://localhost')
     .send({ room });
-  expect(denied.status).not.toBe(200);
-  expect(denied.body.conversationId).toBeUndefined();
+  expect(repaired.status).toBe(200);
+  expect(repaired.body).toEqual({ conversationId: null });
+  expect(removeMissingMaster).toHaveBeenCalledWith(owner, room, conversationId);
+});
+
+it('does not hide a missing native conversation when the stale binding remains', async () => {
+  resolveMaster.mockResolvedValue(conversationId);
+  getOwnedConversation.mockResolvedValue(false);
+  removeMissingMaster.mockResolvedValue(false);
+  const response = await request(app())
+    .post('/master/conversation/resolve')
+    .set('Origin', 'http://localhost')
+    .send({ room });
+  expect(response.status).not.toBe(200);
+  expect(response.body.conversationId).toBeUndefined();
+  expect(removeMissingMaster).toHaveBeenCalledWith(owner, room, conversationId);
 });
 
 it('does not let another user claim a conversation', async () => {
