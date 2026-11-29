@@ -236,6 +236,7 @@ import { createContactsRouter } from '../contacts/http';
 import { parseFilexDocument } from '../filex/document';
 import { LeafFoundation } from '../foundation/service';
 import { executeAuthorizedWorkSql } from '../work/sql';
+import { matterCapturePolicy } from '../matter/policy';
 import { createMatterClient } from '../matter/client';
 import { createRcRuntimeRouter } from '../rc/runtime';
 import { createActiveRcResolver } from '../rc/active';
@@ -2345,8 +2346,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       bindLeafGroupIds(res.locals.leafScope.groupIds);
       if (matterHost) {
         try {
-          res.locals.leafMatterCapturePolicy = configSchema.shape.leafMatter.parse(
-            (req as ServerRequest).config?.config?.leafMatter,
+          res.locals.leafMatterCapturePolicy = matterCapturePolicy(
+            configSchema.shape.leafMatter.parse((req as ServerRequest).config?.config?.leafMatter),
           );
           res.locals.leafMatterCaptureHost = matterHost;
         } catch {

@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
 import type { MatterPending } from './capture';
-import type { createMatterHost } from './host';
 import { parseMatterObservation, type MatterObservation } from './observation';
+import { MatterAdmissionError, type createMatterHost } from './host';
 
 type MatterHost = ReturnType<typeof createMatterHost>;
 type MatterTurnStatus = 'pending' | 'complete' | 'unavailable';
@@ -82,9 +82,13 @@ export async function admitMatterTurn(input: {
           observation,
           expectedProject: input.req.body?.matterExpectedProject,
         });
-      } catch {
+      } catch (error) {
         status = 'unavailable';
-        input.report('MATTER_CAPTURE_ADMISSION_UNAVAILABLE');
+        input.report(
+          error instanceof MatterAdmissionError
+            ? `MATTER_CAPTURE_ADMISSION_${error.failure}`
+            : 'MATTER_CAPTURE_ADMISSION_UNAVAILABLE',
+        );
         return;
       }
       deliveryPromise = host.finish(input.req, pending).then(

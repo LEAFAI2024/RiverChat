@@ -1,3 +1,4 @@
+import { MatterAdmissionError } from './host';
 import { admitMatterTurn } from './turn';
 
 const base = {
@@ -110,6 +111,32 @@ it('records explicit no_intent without creating a pending Matter or calling the 
   expect(turn.status()).toBeUndefined();
 });
 
+it.each([
+  [2, 3, false],
+  [3, 3, true],
+  [3, 4, false],
+  [4, 4, true],
+  [5, 5, true],
+])(
+  'applies the configured score threshold: score %i, minimum %i, admitted %s',
+  async (score, minimumScore, admitted) => {
+    const fixture = setup({ locals: { leafMatterCapturePolicy: { minimumScore } } });
+    const turn = await admitMatterTurn({
+      ...base,
+      req: fixture.req as never,
+      res: fixture.res as never,
+      report: jest.fn(),
+    });
+    (fixture.res.locals.leafMatterObservationSink as (value: unknown) => void)({
+      ...observation,
+      score,
+    });
+    await turn.start(true, { messageId: 'r' });
+    expect(fixture.admit).toHaveBeenCalledTimes(admitted ? 1 : 0);
+    expect(fixture.finish).toHaveBeenCalledTimes(admitted ? 1 : 0);
+  },
+);
+
 it('does not admit regenerated or mismatched response turns', async () => {
   const fixture = setup();
   const turn = await admitMatterTurn({
@@ -134,4 +161,20 @@ it('does not admit regenerated or mismatched response turns', async () => {
   await eligible.start(true, { messageId: 'other' });
   expect(second.admit).not.toHaveBeenCalled();
   expect(report).toHaveBeenCalledWith('MATTER_CAPTURE_SOURCE_MISMATCH');
+});
+
+it('reports a safe admission reason while keeping the user-facing status unavailable', async () => {
+  const fixture = setup();
+  fixture.admit.mockRejectedValue(new MatterAdmissionError('PROJECT_CONTEXT_CHANGED'));
+  const report = jest.fn();
+  const turn = await admitMatterTurn({
+    ...base,
+    req: fixture.req as never,
+    res: fixture.res as never,
+    report,
+  });
+  (fixture.res.locals.leafMatterObservationSink as (value: unknown) => void)(observation);
+  await turn.start(true, { messageId: 'r' });
+  expect(turn.status()).toBe('unavailable');
+  expect(report).toHaveBeenCalledWith('MATTER_CAPTURE_ADMISSION_PROJECT_CONTEXT_CHANGED');
 });

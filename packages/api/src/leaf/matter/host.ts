@@ -60,6 +60,19 @@ type MatterHost = {
   ): Promise<{ pending: boolean }>;
 };
 
+export type MatterAdmissionFailure =
+  | 'SOURCE_AUTH_UNAVAILABLE'
+  | 'PROJECT_CONTEXT_CHANGED'
+  | 'PENDING_CONFLICT'
+  | 'PENDING_STORE_UNAVAILABLE';
+
+export class MatterAdmissionError extends Error {
+  constructor(readonly failure: MatterAdmissionFailure) {
+    super(`MATTER_ADMISSION_${failure}`);
+    this.name = 'MatterAdmissionError';
+  }
+}
+
 export function createMatterHost(deps: {
   sourceInstance: string;
   sourceAccess(
@@ -120,20 +133,34 @@ export function createMatterHost(deps: {
         expectedProject?: unknown;
       },
     ) {
-      const { owner, projectId } = await deps.sourceAccess(req, input.conversationId);
+      let owner: AuthContext;
+      let projectId: string;
+      try {
+        ({ owner, projectId } = await deps.sourceAccess(req, input.conversationId));
+      } catch {
+        throw new MatterAdmissionError('SOURCE_AUTH_UNAVAILABLE');
+      }
       if (
         (input.target === 'project' && input.expectedProject !== projectId) ||
         (input.target === 'personal' && input.expectedProject !== undefined)
       )
-        throw new Error('MATTER_PROJECT_CONTEXT_CHANGED');
+        throw new MatterAdmissionError('PROJECT_CONTEXT_CHANGED');
       const { expectedProject: _expectedProject, ...pendingInput } = input;
-      return deps.pending.enqueueMatterPending({
-        tenantId: owner.tenantId,
-        actorId: owner.riverUserId,
-        sourceInstance: deps.sourceInstance,
-        sourceProjectId: projectId,
-        ...pendingInput,
-      });
+      try {
+        return await deps.pending.enqueueMatterPending({
+          tenantId: owner.tenantId,
+          actorId: owner.riverUserId,
+          sourceInstance: deps.sourceInstance,
+          sourceProjectId: projectId,
+          ...pendingInput,
+        });
+      } catch (error) {
+        throw new MatterAdmissionError(
+          error instanceof Error && error.name === 'MatterPendingConflictError'
+            ? 'PENDING_CONFLICT'
+            : 'PENDING_STORE_UNAVAILABLE',
+        );
+      }
     },
     async finish(req: Request, pending: MatterPending) {
       // Existing pending records predate private observations. Keep them visible
