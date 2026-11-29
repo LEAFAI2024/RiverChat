@@ -62,8 +62,9 @@ export function logBrowserLifecycle(input: {
   ) {
     return;
   }
-  logger.info(
-    `[browser-lifecycle] ${JSON.stringify({
+  logger.info({
+    message: {
+      event: 'browser_lifecycle',
       schema_version: 1,
       correlation_id: input.correlationId,
       ...(input.requestRef && { request_ref: input.requestRef }),
@@ -80,6 +81,6 @@ export function logBrowserLifecycle(input: {
       ...(Number.isFinite(input.durationMs) && {
         duration_ms: Math.max(0, Math.round(input.durationMs!)),
       }),
-    })}`,
-  );
+    },
+  });
 }

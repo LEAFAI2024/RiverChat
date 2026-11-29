@@ -126,6 +126,13 @@ with its diagnostic correlation ID, and Engine records the same value as
 not establish a cross-service join. Test this parity before claiming support can
 follow an operation across services.
 
+API lifecycle events use a structured Winston message with
+`event: "browser_lifecycle"`, not a JSON string subject to the generic
+150-character debug-message limit. Both file and console formatters retain the
+complete already-redacted event, including stage, request reference and cleanup
+result. Ordinary string-message limits and secret redaction remain in force.
+Verify the rendered log output as well as the producer's logger call.
+
 ## Reminders and resumption
 
 Display the actual elapsed open duration and offer Continue or Close in a reminder.

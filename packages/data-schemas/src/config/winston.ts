@@ -85,6 +85,25 @@ if (useFileLogging) {
 const consoleFormat = winston.format.combine(
   redactFormat(),
   requestContextFormat(),
+  winston.format((info) => {
+    // Flat diagnostic records stay JSON; other messages retain colorize's inspect behavior.
+    const message = info.message;
+    if (
+      message != null &&
+      typeof message === 'object' &&
+      Object.getPrototypeOf(message) === Object.prototype &&
+      Object.values(message).every(
+        (value) =>
+          value === null ||
+          typeof value === 'string' ||
+          typeof value === 'boolean' ||
+          (typeof value === 'number' && Number.isFinite(value)),
+      )
+    ) {
+      info.message = JSON.stringify(message);
+    }
+    return info;
+  })(),
   winston.format.colorize({ all: true }),
   winston.format.timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
   winston.format.printf((info) => {

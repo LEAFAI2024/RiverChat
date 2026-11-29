@@ -15,7 +15,10 @@ it('logs only opaque IDs and fixed lifecycle metadata', () => {
   });
 
   expect(info).toHaveBeenCalledTimes(1);
-  const message = String(info.mock.calls[0][0]);
+  expect(info.mock.calls[0][0]).toEqual({
+    message: expect.objectContaining({ event: 'browser_lifecycle', stage: 'transport_disposed' }),
+  });
+  const message = JSON.stringify(info.mock.calls[0][0]);
   expect(message).toContain('"request_ref":"a3bd74cc-40a5-4ddf-b397-30c7f1758b42"');
   expect(message).toContain('"stage":"transport_disposed"');
   expect(message).toContain('"duration_ms":13');
