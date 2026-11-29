@@ -510,6 +510,7 @@ export default function EmailWorkspace() {
           maxBytes={MAX_EMAIL_FILE_BYTES}
           titleKey="com_ui_email_filex_picker_title"
           descriptionKey="com_ui_email_filex_picker_description"
+          searchKey="com_ui_email_filex_search"
           select={(file) => {
             const frame = roundcubeFrame.current;
             if (

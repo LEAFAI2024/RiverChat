@@ -21,9 +21,9 @@ import {
 import type { FilexFileEntry, FilexNativeSession } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { useLeafContext } from '~/data-provider/Leaf/hooks';
-import useLocalize from '~/hooks/useLocalize';
+import useLocalize, { type TranslationKeys } from '~/hooks/useLocalize';
 
-const MAX_WHATSAPP_FILE_BYTES = 100 * 1024 * 1024;
+const DEFAULT_MAX_FILE_BYTES = 100 * 1024 * 1024;
 
 function isSafeRelativePath(path: string): boolean {
   return (
@@ -41,10 +41,18 @@ export default function FilexAttachmentDialog({
   userId,
   select,
   close,
+  maxBytes = DEFAULT_MAX_FILE_BYTES,
+  titleKey = 'com_ui_whatsapp_filex_title',
+  descriptionKey = 'com_ui_whatsapp_filex_description',
+  searchKey = 'com_ui_whatsapp_filex_search',
 }: {
   userId: string;
   select: (file: File) => void;
   close: () => void;
+  maxBytes?: number;
+  titleKey?: TranslationKeys;
+  descriptionKey?: TranslationKeys;
+  searchKey?: TranslationKeys;
 }) {
   const localize = useLocalize();
   const context = useLeafContext(userId);
@@ -222,7 +230,7 @@ export default function FilexAttachmentDialog({
       entry.unsupported ||
       !isSafeRelativePath(entry.path) ||
       entry.path.split('/').at(-1) !== entry.name ||
-      (entry.size !== null && entry.size > MAX_WHATSAPP_FILE_BYTES)
+      (entry.size !== null && entry.size > maxBytes)
     ) {
       setError(localize('com_ui_whatsapp_filex_file_unavailable'));
       return;
@@ -240,7 +248,7 @@ export default function FilexAttachmentDialog({
         activeController.signal,
       );
       if (activeController.signal.aborted) return;
-      if (!(response.data instanceof Blob) || response.data.size > MAX_WHATSAPP_FILE_BYTES) {
+      if (!(response.data instanceof Blob) || response.data.size > maxBytes) {
         throw new Error('FILEX_FILE_SIZE_INVALID');
       }
       const contentType = entry.contentType || response.data.type || 'application/octet-stream';
@@ -319,8 +327,8 @@ export default function FilexAttachmentDialog({
     <Dialog open onOpenChange={(open) => !open && !downloading && close()}>
       <DialogContent showCloseButton={false} className="max-h-[85vh] max-w-4xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{localize('com_ui_whatsapp_filex_title')}</DialogTitle>
-          <DialogDescription>{localize('com_ui_whatsapp_filex_description')}</DialogDescription>
+          <DialogTitle>{localize(titleKey)}</DialogTitle>
+          <DialogDescription>{localize(descriptionKey)}</DialogDescription>
         </DialogHeader>
         <div className="space-y-3 px-6 pb-4">
           {context.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
@@ -393,8 +401,8 @@ export default function FilexAttachmentDialog({
                 type="search"
                 value={search}
                 maxLength={256}
-                aria-label={localize('com_ui_whatsapp_filex_search')}
-                placeholder={localize('com_ui_whatsapp_filex_search')}
+                aria-label={localize(searchKey)}
+                placeholder={localize(searchKey)}
                 disabled={loading || downloading}
                 className="pl-9"
                 onChange={(event) => {
@@ -494,7 +502,7 @@ export default function FilexAttachmentDialog({
                     ? searchResults
                     : entries.filter((entry) => !entry.directory)
                   ).map((entry) => {
-                    const tooLarge = entry.size !== null && entry.size > MAX_WHATSAPP_FILE_BYTES;
+                    const tooLarge = entry.size !== null && entry.size > maxBytes;
                     const validPath = isSafeRelativePath(entry.path);
                     const resultPath = entry.path.includes('/')
                       ? entry.path.slice(0, entry.path.lastIndexOf('/'))

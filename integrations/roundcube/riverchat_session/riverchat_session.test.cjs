@@ -10,6 +10,13 @@ const parentOrigin = 'https://riverchat.example.com';
 const nonce = 'session-switch-12345678';
 const storageKey = 'riverchat.roundcube.logout.pending';
 
+test('FileX toolbar entry is registered for new messages, replies, and forwards', async () => {
+  const source = await readFile(join(__dirname, 'riverchat_session.php'), 'utf8');
+  assert.match(source, /in_array\(\$rcmail->action, \['compose', 'reply', 'forward'\], true\)/);
+  assert.match(source, /'command'\s*=>\s*'riverchat-filex-attachment'/);
+  assert.match(source, /'class'\s*=>\s*'filex-attachment'/);
+});
+
 async function createPage(task, storedPending = null, { username = null, unsaved = false } = {}) {
   const messages = [];
   const handlers = new Map();

@@ -192,6 +192,10 @@ test('Roundcube image packages the attachment plugin and its browser bridge', as
   const plugin = await readFile(join(__dirname, 'riverchat_session.php'), 'utf8');
   assert.match(plugin, /register_action\(/);
   assert.match(plugin, /riverchat_filex_attachment/);
+  const bootCheck = await readFile(join(__dirname, '..', 'riverchat_identity', 'boot-check.php'), 'utf8');
+  assert.match(bootCheck, /'riverchat_filex_attachment'/);
+  assert.match(bootCheck, /riverchat_filex_attachment\.js/);
+  assert.match(bootCheck, /riverchat_filex_attachment\.php/);
   const template = await readFile(
     join(__dirname, '..', '..', '..', '..', 'skins', 'elastic', 'templates', 'compose.html'),
     'utf8',

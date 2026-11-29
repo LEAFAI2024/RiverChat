@@ -41,7 +41,7 @@ $composeOverride = Join-Path $RepositoryRoot 'integrations/roundcube/compose.ema
 $expectedDockerfile = 'Dockerfile'
 $expectedBuildContext = Normalize-Path (Join-Path $RepositoryRoot 'integrations/roundcube')
 $dockerfilePath = Join-Path $expectedBuildContext $expectedDockerfile
-$expectedPlugins = 'archive,zipdownload,riverchat_session,riverchat_signin,riverchat_identity,riverchat_draft,riverchat_send'
+$expectedPlugins = 'archive,zipdownload,riverchat_session,riverchat_filex_attachment,riverchat_signin,riverchat_identity,riverchat_draft,riverchat_send'
 
 Assert-Contract (Test-Path -LiteralPath $BaseComposePath -PathType Leaf) 'ROUNDCUBE_COMPOSE_BASE_MISSING'
 Assert-Contract (Test-Path -LiteralPath $composeOverride -PathType Leaf) 'ROUNDCUBE_COMPOSE_OVERRIDE_MISSING'
@@ -94,6 +94,7 @@ $copySources = @(
 Assert-Contract ($copySources.Count -gt 0) 'ROUNDCUBE_DOCKERFILE_COPY_MISSING'
 Assert-Contract ($copySources -contains 'riverchat_draft/riverchat_draft.php') 'ROUNDCUBE_DRAFT_PLUGIN_SOURCE_MISSING'
 Assert-Contract ($copySources -contains 'riverchat_send/riverchat_send.php') 'ROUNDCUBE_SEND_PLUGIN_SOURCE_MISSING'
+Assert-Contract ($copySources -contains 'riverchat_session') 'ROUNDCUBE_FILEX_ATTACHMENT_PLUGIN_SOURCE_MISSING'
 foreach ($copySourceRelative in $copySources) {
   Assert-Contract (Test-Path -LiteralPath (Join-Path $service.build.context $copySourceRelative)) `
     ('ROUNDCUBE_BUILD_SOURCE_MISSING:' + $copySourceRelative)

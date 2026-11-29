@@ -40,7 +40,7 @@ class riverchat_session extends rcube_plugin
         if ($rcmail->task === 'mail') {
             require_once __DIR__ . '/riverchat_filex_attachment.php';
             $this->include_script('riverchat_filex_attachment.js');
-            if ($rcmail->action === 'compose') {
+            if (in_array($rcmail->action, ['compose', 'reply', 'forward'], true)) {
                 $this->add_button([
                     'command' => 'riverchat-filex-attachment',
                     'type' => 'link',

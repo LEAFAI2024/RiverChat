@@ -16,13 +16,18 @@ function riverchatRoundcubeEmailContractError(
     if (!is_array($configuredPlugins)) {
         return 'ROUNDCUBE_EMAIL_PLUGIN_CONFIG_INVALID';
     }
-    foreach (['riverchat_session', 'riverchat_signin', 'riverchat_identity'] as $plugin) {
+    foreach (['riverchat_session', 'riverchat_filex_attachment', 'riverchat_signin', 'riverchat_identity'] as $plugin) {
         if (!in_array($plugin, $configuredPlugins, true)) {
             return 'ROUNDCUBE_EMAIL_PLUGIN_CONFIG_INVALID';
         }
         if (!is_file($roundcubeRoot . '/plugins/' . $plugin . '/' . $plugin . '.php')) {
             return 'ROUNDCUBE_EMAIL_PLUGIN_FILES_MISSING';
         }
+    }
+
+    if (!is_file($roundcubeRoot . '/plugins/riverchat_session/riverchat_filex_attachment.js')
+        || !is_file($roundcubeRoot . '/plugins/riverchat_session/riverchat_filex_attachment.php')) {
+        return 'ROUNDCUBE_EMAIL_FILEX_ATTACHMENT_FILES_MISSING';
     }
 
     if ($signInBridgeKey === false

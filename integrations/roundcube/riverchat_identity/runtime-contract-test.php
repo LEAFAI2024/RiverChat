@@ -13,7 +13,7 @@ function expectEmailRuntimeError(?string $actual, ?string $expected, string $cas
 }
 
 $root = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'roundcube-runtime-' . bin2hex(random_bytes(8));
-$plugins = ['riverchat_session', 'riverchat_signin', 'riverchat_identity'];
+$plugins = ['riverchat_session', 'riverchat_filex_attachment', 'riverchat_signin', 'riverchat_identity'];
 $configDirectory = $root . '/config';
 $configFile = $configDirectory . '/config.inc.php';
 $dockerConfigFile = $configDirectory . '/config.docker.inc.php';
@@ -28,17 +28,29 @@ try {
         }
         file_put_contents($directory . '/' . $plugin . '.php', "<?php\n");
     }
+    file_put_contents($root . '/plugins/riverchat_session/riverchat_filex_attachment.js', "// test\n");
+    file_put_contents($root . '/plugins/riverchat_session/riverchat_filex_attachment.php', "<?php\n");
 
     $config = [
-        'plugins' => ['archive', 'zipdownload', 'riverchat_session', 'riverchat_signin', 'riverchat_identity'],
+        'plugins' => ['archive', 'zipdownload', 'riverchat_session', 'riverchat_filex_attachment', 'riverchat_signin', 'riverchat_identity'],
         'session_lifetime' => ROUNDCUBE_EMAIL_SESSION_DEFAULT_MINUTES,
     ];
     $bridgeKey = rtrim(strtr(base64_encode(str_repeat('x', 32)), '+/', '-_'), '=');
     expectEmailRuntimeError(
         riverchatRoundcubeEmailContractError($config, false, $root, $bridgeKey),
         null,
-        'three-year default and both plugins',
+        'three-year default and required plugins',
     );
+
+    unlink($root . '/plugins/riverchat_session/riverchat_filex_attachment.js');
+    unlink($root . '/plugins/riverchat_session/riverchat_filex_attachment.php');
+    expectEmailRuntimeError(
+        riverchatRoundcubeEmailContractError($config, false, $root, $bridgeKey),
+        'ROUNDCUBE_EMAIL_FILEX_ATTACHMENT_FILES_MISSING',
+        'FileX attachment bridge file missing',
+    );
+    file_put_contents($root . '/plugins/riverchat_session/riverchat_filex_attachment.js', "// test\n");
+    file_put_contents($root . '/plugins/riverchat_session/riverchat_filex_attachment.php', "<?php\n");
 
     $missingIdentity = $config;
     $missingIdentity['plugins'] = ['archive', 'zipdownload', 'riverchat_session'];
@@ -94,6 +106,14 @@ try {
         $file = $root . '/plugins/' . $plugin . '/' . $plugin . '.php';
         if (is_file($file)) {
             unlink($file);
+        }
+        if ($plugin === 'riverchat_session') {
+            foreach (['riverchat_filex_attachment.js', 'riverchat_filex_attachment.php'] as $bridgeFile) {
+                $path = $root . '/plugins/riverchat_session/' . $bridgeFile;
+                if (is_file($path)) {
+                    unlink($path);
+                }
+            }
         }
         $directory = $root . '/plugins/' . $plugin;
         if (is_dir($directory)) {

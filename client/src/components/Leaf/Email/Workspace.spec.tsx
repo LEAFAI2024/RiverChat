@@ -1,6 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { privateEmailSentPreviewUrl, privateEmailSourcePreviewUrl } from 'librechat-data-provider';
+import {
+  dataService,
+  privateEmailSentPreviewUrl,
+  privateEmailSourcePreviewUrl,
+} from 'librechat-data-provider';
 import EmailWorkspace from './Workspace';
 
 let mockIsAuthenticated = true;
@@ -35,6 +39,18 @@ jest.mock('@librechat/client', () => {
   return {
     Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
       React.createElement('button', props, children),
+    Input: (props: React.InputHTMLAttributes<HTMLInputElement>) =>
+      React.createElement('input', props),
+    Dialog: ({ children }: { children: React.ReactNode }) =>
+      React.createElement('div', null, children),
+    DialogContent: ({ children }: { children: React.ReactNode }) =>
+      React.createElement('div', { role: 'dialog' }, children),
+    DialogDescription: ({ children }: { children: React.ReactNode }) =>
+      React.createElement('p', null, children),
+    DialogHeader: ({ children }: { children: React.ReactNode }) =>
+      React.createElement('div', null, children),
+    DialogTitle: ({ children }: { children: React.ReactNode }) =>
+      React.createElement('h2', null, children),
   };
 });
 jest.mock('librechat-data-provider', () => ({
@@ -89,6 +105,29 @@ jest.mock('~/components/Chat/Input/Composer/EmailPreview', () => ({
 jest.mock('./ShareWithAgentDialog', () => ({
   __esModule: true,
   default: () => null,
+}));
+
+jest.mock('~/data-provider/Leaf/hooks', () => ({
+  useLeafContext: () => ({
+    data: {
+      groups: [
+        {
+          groupId: '764',
+          name: 'Hillcrest',
+          state: 'FRESH',
+          snapshot: { version: '1', payloadHash: 'a'.repeat(64), capturedAt: '', payload: '' },
+        },
+      ],
+    },
+    isLoading: false,
+    isError: false,
+    locked: false,
+  }),
+}));
+
+jest.mock('~/hooks/useLocalize', () => ({
+  __esModule: true,
+  default: () => (key: string) => key,
 }));
 
 jest.mock('~/data-provider', () => ({
@@ -283,6 +322,48 @@ it('shows Roundcube only after its exact-origin handshake confirms the owner mai
 });
 
 it('opens the same FileX picker on a verified compose session and posts the selected bytes back to Roundcube', async () => {
+  jest.spyOn(dataService, 'getFilexNativeSession').mockResolvedValue({
+    status: 'ready',
+    groupId: '764',
+    resourceId: 'resource:1',
+    rootPath: 'Documents',
+    displayName: 'Hillcrest documents',
+  });
+  jest.spyOn(dataService, 'listFilexFiles').mockResolvedValue({
+    resource: { id: 'resource:1', projectId: '764', displayName: 'Hillcrest' },
+    path: '',
+    entries: [
+      {
+        name: 'Reports',
+        path: 'Reports',
+        directory: true,
+        modified: null,
+        size: null,
+        contentType: null,
+        unsupported: false,
+      },
+    ],
+  });
+  jest.spyOn(dataService, 'searchFilexFiles').mockResolvedValue({
+    resource: { id: 'resource:1', projectId: '764', displayName: 'Hillcrest' },
+    path: '',
+    entries: [
+      {
+        name: 'report.pdf',
+        path: 'Reports/report.pdf',
+        directory: false,
+        modified: null,
+        size: 4,
+        contentType: 'application/pdf',
+        unsupported: false,
+      },
+    ],
+    total: 1,
+    truncated: false,
+  });
+  jest.spyOn(dataService, 'getFilexFileContent').mockResolvedValue({
+    data: new Blob(['test'], { type: 'application/pdf' }),
+  } as Awaited<ReturnType<typeof dataService.getFilexFileContent>>);
   renderConnectedMailbox();
   const frame = getFrame();
   const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
@@ -301,8 +382,20 @@ it('opens the same FileX picker on a verified compose session and posts the sele
     );
   });
   await announceRoundcube({ type: 'riverchat:roundcube:filex-picker' });
-  expect(screen.getByRole('heading', { name: 'com_ui_whatsapp_filex_title' })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Choose report' }));
+  expect(
+    screen.getByRole('heading', { name: 'com_ui_email_filex_picker_title' }),
+  ).toBeInTheDocument();
+  await waitFor(() =>
+    expect(dataService.listFilexFiles).toHaveBeenCalledWith('764', '', 'resource:1'),
+  );
+  expect(screen.getByRole('region', { name: 'com_ui_whatsapp_filex_folders' })).toBeInTheDocument();
+  fireEvent.change(screen.getByRole('searchbox', { name: 'com_ui_email_filex_search' }), {
+    target: { value: 'report' },
+  });
+  await waitFor(() =>
+    expect(dataService.searchFilexFiles).toHaveBeenCalledWith('764', 'report', '', 'resource:1'),
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /report\.pdf/ }));
   await waitFor(() =>
     expect(postMessage).toHaveBeenCalledWith(
       expect.objectContaining({

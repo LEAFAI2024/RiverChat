@@ -28,6 +28,8 @@ jest.mock('@librechat/client', () => {
     DialogHeader: passthrough,
     DialogTitle: ({ children }: { children: React.ReactNode }) =>
       React.createElement('h2', null, children),
+    Input: (props: React.InputHTMLAttributes<HTMLInputElement>) =>
+      React.createElement('input', props),
   };
 });
 
