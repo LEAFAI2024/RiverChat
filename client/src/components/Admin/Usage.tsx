@@ -22,10 +22,7 @@ import { useLocalize } from '~/hooks';
 
 const PAGE_SIZE = 25;
 const USAGE_CURRENCIES: UsageDisplayCurrency[] = ['USD', 'MYR', 'SGD', 'TWD'];
-const WORKLOAD_TABLE_CATEGORIES: UsageWorkloadAttribution[] = [
-  ...USAGE_WORKLOAD_CATEGORIES,
-  'unclassified',
-];
+const WORKLOAD_TABLE_CATEGORIES: UsageWorkloadAttribution[] = [...USAGE_WORKLOAD_CATEGORIES];
 
 function preferredUsageCurrency(): UsageDisplayCurrency {
   if (typeof window === 'undefined') return 'MYR';
@@ -62,7 +59,7 @@ function aggregateWorkloadCosts(
   rows: AdminUsageSourceBreakdown[],
   rounds: AdminUsageSnapshot['breakdowns']['workloadRounds'],
 ) {
-  const categories: UsageWorkloadAttribution[] = [...USAGE_WORKLOAD_CATEGORIES, 'unclassified'];
+  const categories: UsageWorkloadAttribution[] = [...USAGE_WORKLOAD_CATEGORIES];
   const totals = new Map<UsageWorkloadAttribution, WorkloadCost>();
   for (const category of categories) {
     totals.set(category, {
@@ -446,6 +443,19 @@ function compactFilters(filters: AdminUsageFilters): AdminUsageFilters {
   ) as AdminUsageFilters;
 }
 
+function usageSourceDisplay(
+  value: string | null | undefined,
+  localize: ReturnType<typeof useLocalize>,
+): string {
+  return value == null ||
+    value === '' ||
+    value === 'unclassified' ||
+    value === 'legacy_usage' ||
+    value === 'source_not_persisted'
+    ? localize('com_ui_usage_workload_source_not_recorded')
+    : value;
+}
+
 function JobRow({
   job,
   selected,
@@ -463,9 +473,9 @@ function JobRow({
     <tr className="border-border-light border-b last:border-0">
       <td className="px-3 py-2 font-mono text-xs">
         <span>
-          {job.jobAttributionConflict || job.capabilityHubRunId == null
-            ? localize('com_ui_usage_unclassified')
-            : job.capabilityHubRunId}
+          {job.jobAttributionConflict
+            ? localize('com_ui_usage_job_id_conflict')
+            : (job.capabilityHubRunId ?? localize('com_ui_usage_task_run_not_linked'))}
         </span>
         {job.conversationId && (
           <span className="text-text-secondary block font-sans">
@@ -506,22 +516,28 @@ function CallRows({
   calls,
   localize,
   formatCost,
+  sourceFiltered = false,
 }: {
   calls: AdminUsageModelCall[];
   localize: ReturnType<typeof useLocalize>;
   formatCost: (value: number | null, unknownLabel: string) => string;
+  sourceFiltered?: boolean;
 }) {
   if (calls.length === 0) {
     return (
       <p role="status" className="border-border-light border-t py-4">
-        {localize('com_ui_usage_no_calls')}
+        {localize(sourceFiltered ? 'com_ui_usage_source_no_calls' : 'com_ui_usage_no_calls')}
       </p>
     );
   }
   return (
     <div className="border-border-light overflow-x-auto border-y">
       <table className="w-full border-collapse text-left text-sm">
-        <caption className="sr-only">{localize('com_ui_usage_calls_title')}</caption>
+        <caption className="sr-only">
+          {localize(
+            sourceFiltered ? 'com_ui_usage_source_calls_title' : 'com_ui_usage_calls_title',
+          )}
+        </caption>
         <thead>
           <tr className="border-border-light text-text-secondary border-b">
             <th scope="col" className="px-3 py-2 font-medium">
@@ -563,14 +579,10 @@ function CallRows({
               <td className="px-3 py-2">{call.provider ?? '—'}</td>
               <td className="px-3 py-2">{call.usageType ?? '—'}</td>
               <td className="px-3 py-2 font-mono text-xs">
-                {call.moduleCode === 'unclassified'
-                  ? localize('com_ui_usage_unclassified')
-                  : call.moduleCode}
+                {usageSourceDisplay(call.moduleCode, localize)}
               </td>
               <td className="px-3 py-2 font-mono text-xs">
-                {call.actionCode === 'unclassified'
-                  ? localize('com_ui_usage_unclassified')
-                  : call.actionCode}
+                {usageSourceDisplay(call.actionCode, localize)}
               </td>
               <td className="px-3 py-2 text-right whitespace-nowrap">
                 {call.inputTokens.toLocaleString()} / {call.outputTokens.toLocaleString()}
@@ -606,21 +618,31 @@ function formatToolDuration(durationMs: number | null, unknownLabel: string) {
 function ToolCallRows({
   calls,
   localize,
+  sourceFiltered = false,
 }: {
   calls: AdminUsageToolCall[];
   localize: ReturnType<typeof useLocalize>;
+  sourceFiltered?: boolean;
 }) {
   if (calls.length === 0) {
     return (
       <p role="status" className="border-border-light border-t py-4">
-        {localize('com_ui_usage_no_tool_actions')}
+        {localize(
+          sourceFiltered ? 'com_ui_usage_source_no_tool_actions' : 'com_ui_usage_no_tool_actions',
+        )}
       </p>
     );
   }
   return (
     <div className="border-border-light overflow-x-auto border-y">
       <table className="w-full border-collapse text-left text-sm">
-        <caption className="sr-only">{localize('com_ui_usage_tool_actions_title')}</caption>
+        <caption className="sr-only">
+          {localize(
+            sourceFiltered
+              ? 'com_ui_usage_source_tool_actions_title'
+              : 'com_ui_usage_tool_actions_title',
+          )}
+        </caption>
         <thead>
           <tr className="border-border-light text-text-secondary border-b">
             <th scope="col" className="px-3 py-2 font-medium">
@@ -696,6 +718,8 @@ export default function AdminUsage() {
   });
   const [appliedFilters, setAppliedFilters] = useState<AdminUsageFilters>({});
   const [selectedJob, setSelectedJob] = useState<AdminUsageModelCallJob>();
+  const [selectedSource, setSelectedSource] =
+    useState<Pick<AdminUsageSourceBreakdown, 'moduleCode' | 'actionCode'>>();
   const [activeTab, setActiveTab] = useState<'overview' | 'workloads' | 'browser'>('workloads');
   const overviewTabRef = useRef<HTMLButtonElement>(null);
   const workloadsTabRef = useRef<HTMLButtonElement>(null);
@@ -710,30 +734,40 @@ export default function AdminUsage() {
     }),
     [appliedFilters, filter],
   );
-  const detailQuery = useMemo<AdminUsageQuery | undefined>(
-    () =>
-      selectedJob
-        ? {
-            ...filter,
-            ...compactFilters(appliedFilters),
-            usageTenantId: selectedJob.tenantId ?? undefined,
-            usageTenantUnscoped: selectedJob.tenantIdMissing,
-            usageTenantExplicitNull: selectedJob.tenantId == null && !selectedJob.tenantIdMissing,
-            usageUserId: selectedJob.userId ?? undefined,
-            usageUserUnassigned: selectedJob.userId == null,
-            ...(selectedJob.jobAttributionConflict
-              ? {}
-              : {
-                  capabilityHubRunId: selectedJob.capabilityHubRunId ?? undefined,
-                }),
-            unattributedJob: selectedJob.jobAttributionConflict,
-            view: 'model_calls',
-            modelCallPage,
-            modelCallPageSize: PAGE_SIZE,
-          }
-        : undefined,
-    [appliedFilters, filter, modelCallPage, selectedJob],
-  );
+  const detailQuery = useMemo<AdminUsageQuery | undefined>(() => {
+    if (selectedJob) {
+      return {
+        ...filter,
+        ...compactFilters(appliedFilters),
+        usageTenantId: selectedJob.tenantId ?? undefined,
+        usageTenantUnscoped: selectedJob.tenantIdMissing,
+        usageTenantExplicitNull: selectedJob.tenantId == null && !selectedJob.tenantIdMissing,
+        usageUserId: selectedJob.userId ?? undefined,
+        usageUserUnassigned: selectedJob.userId == null,
+        ...(selectedJob.jobAttributionConflict
+          ? {}
+          : {
+              capabilityHubRunId: selectedJob.capabilityHubRunId ?? undefined,
+            }),
+        unattributedJob: selectedJob.jobAttributionConflict,
+        view: 'model_calls',
+        modelCallPage,
+        modelCallPageSize: PAGE_SIZE,
+      };
+    }
+    if (selectedSource) {
+      return {
+        ...filter,
+        ...compactFilters(appliedFilters),
+        sourceModuleCode: selectedSource.moduleCode,
+        sourceActionCode: selectedSource.actionCode,
+        view: 'model_calls',
+        modelCallPage,
+        modelCallPageSize: PAGE_SIZE,
+      };
+    }
+    return undefined;
+  }, [appliedFilters, filter, modelCallPage, selectedJob, selectedSource]);
   const jobPageQuery = useMemo<AdminUsageQuery | undefined>(
     () =>
       jobPage > 0
@@ -763,6 +797,7 @@ export default function AdminUsage() {
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSelectedJob(undefined);
+    setSelectedSource(undefined);
     setModelCallPage(0);
     setJobPage(0);
     setFilter(range);
@@ -774,12 +809,20 @@ export default function AdminUsage() {
     setRange(nextRange);
     setFilter(nextRange);
     setSelectedJob(undefined);
+    setSelectedSource(undefined);
     setModelCallPage(0);
     setJobPage(0);
   }
 
   function selectJob(job: AdminUsageModelCallJob) {
     setSelectedJob(job);
+    setSelectedSource(undefined);
+    setModelCallPage(0);
+  }
+
+  function selectSource(source: AdminUsageSourceBreakdown) {
+    setSelectedJob(undefined);
+    setSelectedSource({ moduleCode: source.moduleCode, actionCode: source.actionCode });
     setModelCallPage(0);
   }
 
@@ -818,9 +861,6 @@ export default function AdminUsage() {
     usage?.breakdowns.sourceBreakdowns ?? [],
     usage?.breakdowns.workloadRounds ?? [],
   );
-  const unclassifiedCosts = workloadTotals.get('unclassified');
-  const hasPendingWorkloadCosts =
-    (unclassifiedCosts?.transactionRows ?? 0) > 0 || (unclassifiedCosts?.taskRounds ?? 0) > 0;
   const allWorkloadTotals = [...workloadTotals.values()];
   const totalWorkloadInputTokens = allWorkloadTotals.reduce((sum, row) => sum + row.inputTokens, 0);
   const totalWorkloadOutputTokens = allWorkloadTotals.reduce(
@@ -850,7 +890,17 @@ export default function AdminUsage() {
     { dayCount: 30, label: localize('com_ui_usage_quick_range_30') },
     { dayCount: 90, label: localize('com_ui_usage_quick_range_90') },
   ];
-  const detailData = selectedJob ? detail.data : undefined;
+  const detailData = selectedJob || selectedSource ? detail.data : undefined;
+  let detailContextLabel = '';
+  if (selectedJob) {
+    if (selectedJob.jobAttributionConflict || selectedJob.capabilityHubRunId == null) {
+      detailContextLabel = localize('com_ui_usage_context_not_recorded');
+    } else {
+      detailContextLabel = selectedJob.capabilityHubRunId;
+    }
+  } else if (selectedSource) {
+    detailContextLabel = `${selectedSource.moduleCode} · ${selectedSource.actionCode}`;
+  }
   const jobPageUsage = jobPage === 0 ? usage : jobPageDetail.data;
   const visibleJobs = jobPageUsage?.breakdowns.modelCallJobs ?? [];
   const coverage = usage?.recordingCoverage?.status;
@@ -1004,9 +1054,7 @@ export default function AdminUsage() {
             <option value="">{localize('com_ui_usage_all_filter')}</option>
             {(overview.data?.breakdowns.capabilities ?? []).map((capability) => (
               <option key={capability.capabilityId} value={capability.capabilityId}>
-                {capability.capabilityId === 'unclassified'
-                  ? localize('com_ui_usage_unclassified')
-                  : capability.capabilityId}
+                {usageSourceDisplay(capability.capabilityId, localize)}
               </option>
             ))}
           </select>
@@ -1316,21 +1364,6 @@ export default function AdminUsage() {
                 </tfoot>
               </table>
             </div>
-            {hasPendingWorkloadCosts ? (
-              <aside className="border-border-light bg-surface-secondary rounded-lg border p-3 text-sm">
-                <p>{localize('com_ui_usage_workloads_pending_note')}</p>
-                {unclassifiedCosts &&
-                  (unclassifiedCosts.transactionRows > 0 || unclassifiedCosts.taskRounds > 0) && (
-                    <p className="mt-2">
-                      {localize('com_ui_usage_workload_unclassified_counts', {
-                        rounds: unclassifiedCosts.taskRounds.toLocaleString(),
-                        records:
-                          unclassifiedCosts.transactionRowsWithoutOperationId.toLocaleString(),
-                      })}
-                    </p>
-                  )}
-              </aside>
-            ) : null}
           </section>
         )}
       </section>
@@ -1458,9 +1491,7 @@ export default function AdminUsage() {
                           className="border-border-light border-b last:border-0"
                         >
                           <th scope="row" className="px-3 py-2 font-mono text-xs font-medium">
-                            {module.capabilityId === 'unclassified'
-                              ? localize('com_ui_usage_unclassified')
-                              : module.capabilityId}
+                            {usageSourceDisplay(module.capabilityId, localize)}
                           </th>
                           <td className="px-3 py-2 text-right whitespace-nowrap">
                             {formatAggregateUsd(
@@ -1545,19 +1576,13 @@ export default function AdminUsage() {
                           className="border-border-light border-b last:border-0"
                         >
                           <th scope="row" className="px-3 py-2 font-mono text-xs font-medium">
-                            {action.capabilityId === 'unclassified'
-                              ? localize('com_ui_usage_unclassified')
-                              : action.capabilityId}
+                            {usageSourceDisplay(action.capabilityId, localize)}
                           </th>
                           <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">
-                            {action.capabilityExecutionId === 'unclassified'
-                              ? localize('com_ui_usage_unclassified')
-                              : action.capabilityExecutionId}
+                            {usageSourceDisplay(action.capabilityExecutionId, localize)}
                           </td>
                           <td className="px-3 py-2 font-mono text-xs whitespace-nowrap">
-                            {action.operationId === 'unclassified'
-                              ? localize('com_ui_usage_unclassified')
-                              : action.operationId}
+                            {usageSourceDisplay(action.operationId, localize)}
                           </td>
                           <td className="px-3 py-2 text-right whitespace-nowrap">
                             {formatAggregateUsd(
@@ -1629,6 +1654,9 @@ export default function AdminUsage() {
                         <th scope="col" className="px-3 py-2 text-right font-medium">
                           {localize('com_ui_usage_token_io')}
                         </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          {localize('com_ui_usage_view_calls')}
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1638,14 +1666,10 @@ export default function AdminUsage() {
                           className="border-border-light border-b last:border-0"
                         >
                           <th scope="row" className="px-3 py-2 font-mono text-xs font-medium">
-                            {source.moduleCode === 'unclassified'
-                              ? localize('com_ui_usage_unclassified')
-                              : source.moduleCode}
+                            {usageSourceDisplay(source.moduleCode, localize)}
                           </th>
                           <td className="px-3 py-2 font-mono text-xs">
-                            {source.actionCode === 'unclassified'
-                              ? localize('com_ui_usage_unclassified')
-                              : source.actionCode}
+                            {usageSourceDisplay(source.actionCode, localize)}
                           </td>
                           <td className="px-3 py-2 text-right whitespace-nowrap">
                             {formatAggregateUsd(
@@ -1673,6 +1697,16 @@ export default function AdminUsage() {
                           <td className="px-3 py-2 text-right whitespace-nowrap">
                             {source.inputTokens.toLocaleString()} /{' '}
                             {source.outputTokens.toLocaleString()}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => selectSource(source)}
+                            >
+                              {localize('com_ui_usage_view_calls')}
+                            </Button>
                           </td>
                         </tr>
                       ))}
@@ -1863,21 +1897,30 @@ export default function AdminUsage() {
               )}
             </section>
 
-            {selectedJob && (
+            {(selectedJob || selectedSource) && (
               <section aria-labelledby="usage-calls-heading" className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 id="usage-calls-heading" className="font-medium">
-                      {localize('com_ui_usage_calls_title')}
+                      {localize(
+                        selectedSource
+                          ? 'com_ui_usage_source_calls_title'
+                          : 'com_ui_usage_calls_title',
+                      )}
                     </h2>
-                    <p className="text-text-secondary font-mono text-xs">
-                      {selectedJob.jobAttributionConflict || selectedJob.capabilityHubRunId == null
-                        ? localize('com_ui_usage_unclassified')
-                        : selectedJob.capabilityHubRunId}
-                    </p>
+                    <p className="text-text-secondary font-mono text-xs">{detailContextLabel}</p>
                   </div>
-                  <Button type="button" variant="outline" onClick={() => setSelectedJob(undefined)}>
-                    {localize('com_ui_usage_back_to_jobs')}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setSelectedJob(undefined);
+                      setSelectedSource(undefined);
+                    }}
+                  >
+                    {localize(
+                      selectedSource ? 'com_ui_usage_back_to_sources' : 'com_ui_usage_back_to_jobs',
+                    )}
                   </Button>
                 </div>
                 {detail.isLoading && <p role="status">{localize('com_ui_usage_loading')}</p>}
@@ -1888,18 +1931,28 @@ export default function AdminUsage() {
                       calls={detailData.breakdowns.modelCalls}
                       localize={localize}
                       formatCost={formatCost}
+                      sourceFiltered={selectedSource != null}
                     />
                     <section aria-labelledby="usage-tool-actions-heading" className="space-y-3">
                       <div>
                         <h3 id="usage-tool-actions-heading" className="font-medium">
-                          {localize('com_ui_usage_tool_actions_title')}
+                          {localize(
+                            selectedSource
+                              ? 'com_ui_usage_source_tool_actions_title'
+                              : 'com_ui_usage_tool_actions_title',
+                          )}
                         </h3>
                         <p className="text-text-secondary text-sm">
-                          {localize('com_ui_usage_tool_actions_note')}
+                          {localize(
+                            selectedSource
+                              ? 'com_ui_usage_source_tool_actions_note'
+                              : 'com_ui_usage_tool_actions_note',
+                          )}
                         </p>
                       </div>
-                      {selectedJob.jobAttributionConflict ||
-                      selectedJob.capabilityHubRunId == null ? (
+                      {selectedJob &&
+                      (selectedJob.jobAttributionConflict ||
+                        selectedJob.capabilityHubRunId == null) ? (
                         <p role="status" className="text-text-secondary text-sm">
                           {localize('com_ui_usage_tool_actions_unavailable')}
                         </p>
@@ -1908,6 +1961,7 @@ export default function AdminUsage() {
                           <ToolCallRows
                             calls={detailData.breakdowns.toolCalls}
                             localize={localize}
+                            sourceFiltered={selectedSource != null}
                           />
                           {detailData.breakdowns.toolCallsHasMore && (
                             <p role="status" className="text-text-secondary text-sm">

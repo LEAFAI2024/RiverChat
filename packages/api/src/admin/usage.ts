@@ -41,6 +41,8 @@ type QueryParams = {
   subjectType?: unknown;
   subjectId?: unknown;
   capabilityHubRunId?: unknown;
+  sourceModuleCode?: unknown;
+  sourceActionCode?: unknown;
   clientRequestId?: unknown;
   modelCallRunId?: unknown;
   modelCallSeq?: unknown;
@@ -216,6 +218,21 @@ function parseUsageQuery(query: QueryParams, now: Date): ParsedUsageQuery {
   if (!providerResult.ok) return { ok: false, error: providerResult.error };
   const usageTypeResult = parseOptionalId(query.usageType, 'usageType');
   if (!usageTypeResult.ok) return { ok: false, error: usageTypeResult.error };
+  const sourceCodePattern = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
+  const parseSourceCode = (
+    value: unknown,
+    field: string,
+  ): { ok: true; value: string | undefined } | { ok: false; error: string } => {
+    if (value == null) return { ok: true, value: undefined };
+    if (typeof value !== 'string' || !sourceCodePattern.test(value)) {
+      return { ok: false, error: `${field} must be a valid source code.` };
+    }
+    return { ok: true, value };
+  };
+  const sourceModuleCodeResult = parseSourceCode(query.sourceModuleCode, 'sourceModuleCode');
+  if (!sourceModuleCodeResult.ok) return { ok: false, error: sourceModuleCodeResult.error };
+  const sourceActionCodeResult = parseSourceCode(query.sourceActionCode, 'sourceActionCode');
+  if (!sourceActionCodeResult.ok) return { ok: false, error: sourceActionCodeResult.error };
 
   const view = query.view == null ? 'overview' : query.view;
   if (view !== 'overview' && view !== 'model_calls' && view !== 'model_call_jobs') {
@@ -224,13 +241,27 @@ function parseUsageQuery(query: QueryParams, now: Date): ParsedUsageQuery {
       error: 'view must be overview, model_calls, or model_call_jobs.',
     };
   }
+  const hasSourceFilter =
+    sourceModuleCodeResult.value != null && sourceActionCodeResult.value != null;
   if (
-    view === 'model_calls' &&
-    Boolean(capabilityHubRunIdResult.value) === unattributedJobResult.value
+    (sourceModuleCodeResult.value == null) !== (sourceActionCodeResult.value == null) ||
+    ((sourceModuleCodeResult.value != null || sourceActionCodeResult.value != null) &&
+      (view !== 'model_calls' || capabilityHubRunIdResult.value || unattributedJobResult.value))
   ) {
     return {
       ok: false,
-      error: 'view=model_calls requires a job ID or unattributedJob filter, but not both.',
+      error: 'Source filters require both module and action codes in the model_calls view.',
+    };
+  }
+  if (
+    view === 'model_calls' &&
+    [Boolean(capabilityHubRunIdResult.value), unattributedJobResult.value, hasSourceFilter].filter(
+      Boolean,
+    ).length !== 1
+  ) {
+    return {
+      ok: false,
+      error: 'view=model_calls requires exactly one job, source, or unattributed-job filter.',
     };
   }
   if (unattributedJobResult.value && capabilityHubRunIdResult.value) {
@@ -311,6 +342,8 @@ function parseUsageQuery(query: QueryParams, now: Date): ParsedUsageQuery {
       subjectType: subjectTypeResult.value,
       subjectId: subjectIdResult.value,
       capabilityHubRunId: capabilityHubRunIdResult.value,
+      sourceModuleCode: sourceModuleCodeResult.value,
+      sourceActionCode: sourceActionCodeResult.value,
       clientRequestId: clientRequestIdResult.value,
       modelCallRunId: modelCallRunIdResult.value,
       modelCallSeq,

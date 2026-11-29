@@ -25,6 +25,8 @@ import {
   computeSummaryUsedTokens,
   priorRunOutputTokens,
   resolveTurnModelUsageSource,
+  resolveUsageSourceForWrite,
+  resolveLeafModuleUsageSource,
   resolveRetainedToolTokens,
 } from './usage';
 import { runWithDetachedSubagentUsage } from './subagentTaskContext';
@@ -270,8 +272,8 @@ describe('recordCollectedUsage', () => {
           conversationId: 'convo-123',
           model: 'gpt-4',
           context: 'message',
-          moduleCode: 'agent',
-          actionCode: 'general',
+          moduleCode: 'conversation',
+          actionCode: 'conversation_turn',
         }),
         { promptTokens: 100, completionTokens: 50 },
       );
@@ -290,7 +292,7 @@ describe('recordCollectedUsage', () => {
       expect(providerRequest).not.toHaveBeenCalled();
     });
 
-    it('preserves completed billable usage and cost when source attribution is invalid', async () => {
+    it('preserves completed billable usage without inventing a source when attribution is invalid', async () => {
       const collectedUsage: UsageMetadata[] = [
         { input_tokens: 100, output_tokens: 25, model: 'gpt-4', cost: 0.0125 },
       ];
@@ -309,8 +311,8 @@ describe('recordCollectedUsage', () => {
       expect(mockSpendTokens).toHaveBeenNthCalledWith(
         1,
         expect.objectContaining({
-          moduleCode: 'unclassified',
-          actionCode: 'general',
+          moduleCode: 'source_not_recorded',
+          actionCode: 'source_not_recorded',
           estimatedCallCostUsd: 0.0125,
           costBasis: 'configured_rate_estimate',
         }),
@@ -319,8 +321,8 @@ describe('recordCollectedUsage', () => {
       expect(mockSpendTokens).toHaveBeenNthCalledWith(
         2,
         expect.objectContaining({
-          moduleCode: 'agent',
-          actionCode: 'unclassified',
+          moduleCode: 'source_not_recorded',
+          actionCode: 'source_not_recorded',
           estimatedCallCostUsd: 0.0125,
           costBasis: 'configured_rate_estimate',
         }),
@@ -1074,8 +1076,8 @@ describe('recordCollectedUsage', () => {
           conversationId: 'convo-123',
           model: 'gpt-4',
           context: 'message',
-          moduleCode: 'agent',
-          actionCode: 'general',
+          moduleCode: 'conversation',
+          actionCode: 'conversation_turn',
           messageId: 'msg-123',
           usage_type: 'message',
           costBasis: 'unpriced',
@@ -2016,7 +2018,7 @@ describe('Browser-related turn usage attribution', () => {
     ['leaf_private_email_search', 'email', 'email_related_turn'],
     ['leaf_company_whatsapp_messages', 'whatsapp', 'whatsapp_related_turn'],
     ['leaf_calendar_update_appointment', 'calendar', 'calendar_related_turn'],
-    ['get_work_orders', 'tasks', 'task_related_turn'],
+    ['leaf_pms_get_work_orders', 'tasks', 'task_related_turn'],
     ['web_search', 'web_search', 'web_search_related_turn'],
     ['image_gen_oai', 'image_vision', 'image_related_turn'],
     ['file_search', 'filex', 'file_related_turn'],
@@ -2070,7 +2072,7 @@ describe('Browser-related turn usage attribution', () => {
     ).toEqual({ moduleCode: 'email', actionCode: 'email_related_turn' });
   });
 
-  it('does not assign an unrecognized tool name and records FileX only from its server check', async () => {
+  it('records an unregistered executed tool separately and records FileX from its server check', async () => {
     const unrecognized = createModelUsageAttributionState();
     const filex = createModelUsageAttributionState();
     await invokeWithModelUsageSource(
@@ -2090,10 +2092,40 @@ describe('Browser-related turn usage attribution', () => {
 
     expect(
       resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, unrecognized),
-    ).toEqual({ moduleCode: 'conversation', actionCode: 'conversation_turn' });
+    ).toMatchObject({
+      moduleCode: 'other_integration',
+      actionCode: expect.stringMatching(/^tool_user_supplied_[0-9a-f]{8}$/),
+    });
     expect(
       resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, filex),
     ).toEqual({ moduleCode: 'filex', actionCode: 'filex_related_turn' });
+  });
+
+  it('uses the shared capability registry before a generic or invalid source fallback', () => {
+    expect(
+      resolveUsageSourceForWrite(
+        { moduleCode: 'unclassified', actionCode: 'agent.respond' },
+        undefined,
+        'browser.search',
+      ),
+    ).toEqual({ moduleCode: 'browser', actionCode: 'browser_related_turn' });
+    expect(
+      resolveUsageSourceForWrite(
+        { moduleCode: 'invalid source', actionCode: 'agent.respond' },
+        undefined,
+        'leaf_private_email_search',
+      ),
+    ).toEqual({ moduleCode: 'email', actionCode: 'email_related_turn' });
+    expect(
+      resolveUsageSourceForWrite(
+        { moduleCode: 'other_integration', actionCode: 'source_not_persisted' },
+        undefined,
+        'rc.wiki.company-data.query',
+      ),
+    ).toEqual({ moduleCode: 'company_data', actionCode: 'company_data_related_turn' });
+    expect(
+      resolveUsageSourceForWrite({ moduleCode: 'unclassified', actionCode: 'agent.respond' }),
+    ).toEqual({ moduleCode: 'source_not_recorded', actionCode: 'source_not_recorded' });
   });
 
   it('keeps an unknown MCP target out of Conversation', async () => {
@@ -2106,7 +2138,114 @@ describe('Browser-related turn usage attribution', () => {
 
     expect(
       resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
-    ).toEqual({ moduleCode: 'unclassified', actionCode: 'unclassified' });
+    ).toMatchObject({
+      moduleCode: expect.stringMatching(/^mcp_unknown_[0-9a-f]{8}$/),
+      actionCode: expect.stringMatching(/^tool_vendor_specifi_[0-9a-f]{8}$/),
+    });
+  });
+
+  it.each([
+    ['leaf_pms_get_work_orders', 'tasks', 'task_related_turn'],
+    ['leaf_pms_assign_work_order_assignees', 'tasks', 'task_related_turn'],
+    ['leaf_sop_read_file', 'wiki', 'wiki_related_turn'],
+    ['leaf_sop_smartio_list_library_artifacts', 'wiki', 'wiki_related_turn'],
+    ['leaf_get_houses', 'visitor', 'visitor_related_turn'],
+    ['leaf_get_group_users', 'community', 'community_related_turn'],
+    ['leaf_get_facility_bookings', 'amenities', 'amenities_related_turn'],
+    ['leaf_todo_create_reminder', 'tasks', 'task_related_turn'],
+    ['leaf_search_work_categories', 'work_categories', 'category_search'],
+    ['leaf_generate_report', 'report_generation', 'report_generate'],
+  ])('attributes exact registered LEAF tool %s', async (toolName, moduleCode, actionCode) => {
+    const attribution = createModelUsageAttributionState();
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () => recordModelUsageToolResult(toolName),
+      attribution,
+    );
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
+    ).toEqual({ moduleCode, actionCode });
+  });
+
+  it('uses request-bound Hub module metadata for a dynamically named LEAF executor', async () => {
+    const attribution = createModelUsageAttributionState();
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () =>
+        recordModelUsageToolResult('leaf_dynamic_resident_lookup', {}, false, {
+          moduleCode: 'visitor',
+          actionCode: 'resident_lookup',
+        }),
+      attribution,
+    );
+
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
+    ).toEqual({ moduleCode: 'visitor', actionCode: 'resident_lookup' });
+  });
+
+  it('preserves server-owned source metadata and marks mixed modules as mixed', async () => {
+    const attribution = createModelUsageAttributionState();
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () => {
+        recordModelUsageToolResult('leaf_dynamic_visitor_lookup', {}, false, {
+          moduleCode: 'visitor',
+          actionCode: 'visitor_related_turn',
+        });
+        recordModelUsageToolResult('leaf_dynamic_amenity_lookup', {}, false, {
+          moduleCode: 'amenities',
+          actionCode: 'amenities_related_turn',
+        });
+      },
+      attribution,
+    );
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
+    ).toEqual({ moduleCode: 'multi_tool', actionCode: 'mixed_task_round' });
+  });
+
+  it('classifies company-data-only SQL separately and mixed SQL as unallocated', async () => {
+    const companyData = createModelUsageAttributionState();
+    const mixed = createModelUsageAttributionState();
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () =>
+        recordModelUsageToolResult('leaf_query_local_work_sql', { sources: ['company_data'] }),
+      companyData,
+    );
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () =>
+        recordModelUsageToolResult('leaf_query_local_work_sql', {
+          sources: ['tasks', 'company_data'],
+        }),
+      mixed,
+    );
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, companyData),
+    ).toEqual({ moduleCode: 'company_data', actionCode: 'company_data_query' });
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, mixed),
+    ).toEqual({
+      moduleCode: 'multi_tool',
+      actionCode: 'mixed_task_round',
+    });
+  });
+
+  it('distinguishes unknown MCP mappings from plain conversation', async () => {
+    const attribution = createModelUsageAttributionState();
+    await invokeWithModelUsageSource(
+      { moduleCode: 'agent', actionCode: 'general' },
+      async () => recordModelUsageToolResult('vendor_specific_operation', {}, true),
+      attribution,
+    );
+    expect(
+      resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
+    ).toMatchObject({
+      moduleCode: expect.stringMatching(/^mcp_unknown_[0-9a-f]{8}$/),
+      actionCode: expect.stringMatching(/^tool_vendor_specifi_[0-9a-f]{8}$/),
+    });
   });
 
   it('does not mark Browser when its transport fails before returning a result', async () => {
@@ -2220,6 +2359,21 @@ describe('Browser-related turn usage attribution', () => {
     expect(
       resolveTurnModelUsageSource({ moduleCode: 'agent', actionCode: 'general' }, attribution),
     ).toEqual({ moduleCode: 'conversation', actionCode: 'conversation_turn' });
+  });
+});
+
+describe('resolveLeafModuleUsageSource', () => {
+  it('preserves server-owned module identity for a newly added Hub module', () => {
+    const source = resolveLeafModuleUsageSource('MODULE__CUSTOM_FACILITIES');
+    expect(source).toMatchObject({
+      moduleCode: expect.stringMatching(/^leaf_custom_facilit_[a-f0-9]{8}$/),
+      actionCode: 'leaf_related_turn',
+    });
+  });
+
+  it('rejects a missing or malformed Hub module identity', () => {
+    expect(resolveLeafModuleUsageSource('')).toBeUndefined();
+    expect(resolveLeafModuleUsageSource('CUSTOM_FACILITIES')).toBeUndefined();
   });
 });
 
@@ -2409,8 +2563,8 @@ describe('createSubagentUsageSink', () => {
       {
         user: 'user-123',
         conversationId: 'convo-123',
-        moduleCode: 'agent',
-        actionCode: 'general',
+        moduleCode: 'conversation',
+        actionCode: 'conversation_turn',
         model: 'gpt-4',
         collectedUsage,
       },

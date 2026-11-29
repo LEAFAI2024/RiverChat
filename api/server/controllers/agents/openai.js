@@ -940,6 +940,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           });
         },
         toolEndCallback,
+        leafUsageSources: req.leafUsageSources,
         ...getSkillToolDeps(),
       };
 

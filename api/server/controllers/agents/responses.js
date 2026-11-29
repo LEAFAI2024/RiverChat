@@ -1316,6 +1316,7 @@ const executeResponse = async (envelope, { req, res }) => {
             });
           },
           toolEndCallback,
+          leafUsageSources: req.leafUsageSources,
           ...getSkillToolDeps(),
         };
 
@@ -1579,6 +1580,7 @@ const executeResponse = async (envelope, { req, res }) => {
             });
           },
           toolEndCallback,
+          leafUsageSources: req.leafUsageSources,
           ...getSkillToolDeps(),
         };
 

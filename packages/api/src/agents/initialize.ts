@@ -143,6 +143,11 @@ import {
   tencentMemoryInstructions,
 } from '../memory/tencent/tools';
 import {
+  communityDefinitions,
+  communityUsageSource,
+  createLeafCommunityTools,
+} from '../leaf/work/community-tools';
+import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
 } from '../projects/context';
@@ -152,6 +157,10 @@ import {
   transferTimeIdentity,
   turnTimeContext,
 } from './time';
+import {
+  bindLeafExecutionTools,
+  createLeafExecutionUsageSources,
+} from '../leaf/work/execution-tools';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
 import { createWorkCatalogTool, createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
 import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
@@ -171,12 +180,11 @@ import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { hasConsumedActionApproval } from '../actionGovernance/approval';
 import { ASK_USER_QUESTION_TOOL_NAME } from './hitl/askUserQuestionTool';
-import { createPrivateEmailRiskAssessor } from '../leaf/email/sendRisk';
+import { createPrivateEmailRiskAssessor, recordPrivateEmailCrsUsage } from '../leaf/email/sendRisk';
 import { getLeafFeatureAuthorizer } from '../leaf/features/permissions';
-import { createLeafCommunityTools } from '../leaf/work/community-tools';
+import { remoteDefinitions, remoteWriteNames } from '../leaf/mcp/tools';
 import { privateEmailRiskModelOptions } from '../leaf/email/riskModel';
 import { browserOperationInstructions } from './instructions/browser';
-import { bindLeafExecutionTools } from '../leaf/work/execution-tools';
 import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
 import { registerMemoryTools, memoryToolUsageGuard } from './memory';
@@ -198,7 +206,7 @@ import { resolveAgentCodeExecution } from '~/code/agent';
 import { createNotebookTools } from '../notebook/tools';
 import { hasActiveFileFieldPolicy } from '~/protection';
 import { applyBackgroundToolCalls } from './background';
-import { remoteWriteNames } from '../leaf/mcp/tools';
+import { resolveLeafModuleUsageSource } from './usage';
 import { applyTurnDelivery } from './files/delivery';
 import { discoverLeafTools } from './leafDiscovery';
 import { generateArtifactsPrompt } from '~/prompts';
@@ -2876,7 +2884,69 @@ export async function initializeAgent(
       workTools.push(...res.locals.leafRemoteTools);
     }
     structuredTools.push(...workTools);
-    bindLeafExecutionTools(res, agent.id, workTools);
+    const toolUsageSources = createLeafExecutionUsageSources([
+      ...privateEmailExecutionTools.map(
+        (tool) => [tool.name, { moduleCode: 'email', actionCode: 'email_related_turn' }] as const,
+      ),
+      ...workTools
+        .filter((tool) => tool.name.startsWith('leaf_company_whatsapp_'))
+        .map(
+          (tool) =>
+            [tool.name, { moduleCode: 'whatsapp', actionCode: 'whatsapp_related_turn' }] as const,
+        ),
+      ...calendarExecutionTools.map(
+        (tool) =>
+          [tool.name, { moduleCode: 'calendar', actionCode: 'calendar_related_turn' }] as const,
+      ),
+      ...personalContactExecutionTools.map(
+        (tool) =>
+          [tool.name, { moduleCode: 'contacts', actionCode: 'contact_related_turn' }] as const,
+      ),
+      ...communityDefinitions.map(
+        (definition) => [definition.name, communityUsageSource(definition.moduleCode)] as const,
+      ),
+      ...remoteDefinitions.map((definition) => {
+        const source = definition.wiki
+          ? { moduleCode: 'wiki', actionCode: 'wiki_related_turn' }
+          : resolveLeafModuleUsageSource(definition.permission?.moduleCode ?? '');
+        if (source == null) {
+          throw new Error(
+            `Remote LEAF tool ${definition.name} has no valid server module for usage attribution`,
+          );
+        }
+        return [definition.name, source] as const;
+      }),
+      [
+        'leaf_query_local_work_sql',
+        { moduleCode: 'tasks', actionCode: 'task_related_turn' },
+      ] as const,
+      [
+        'leaf_prepare_work_update',
+        { moduleCode: 'tasks', actionCode: 'task_related_turn' },
+      ] as const,
+      [
+        'leaf_capability_hub',
+        { moduleCode: 'capability_hub', actionCode: 'capability_discovery' },
+      ] as const,
+      [
+        'leaf_search_work_categories',
+        { moduleCode: 'work_categories', actionCode: 'category_search' },
+      ] as const,
+      [
+        'leaf_generate_report',
+        { moduleCode: 'report_generation', actionCode: 'report_generate' },
+      ] as const,
+      [
+        'leaf_todo_create_reminder',
+        { moduleCode: 'tasks', actionCode: 'task_related_turn' },
+      ] as const,
+      ...workTools
+        .filter((tool) => tool.name.startsWith('leaf_filex_'))
+        .map(
+          (tool) => [tool.name, { moduleCode: 'filex', actionCode: 'filex_related_turn' }] as const,
+        ),
+    ]);
+    bindLeafExecutionTools(res, agent.id, workTools, toolUsageSources);
   }
 
   /**

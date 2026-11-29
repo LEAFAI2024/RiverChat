@@ -50,6 +50,7 @@ const {
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
   isFatalAgentInitializationError,
   resolveLeafExecutionTools,
+  resolveLeafExecutionUsageSources,
   resolveTencentMemoryTools,
   codeExecutionAuthHeaders,
   createLaneGitRecorder,
@@ -2424,12 +2425,25 @@ async function loadToolsForExecution({
   }
   const allLoadedTools = [];
   allLoadedTools.push(...resolveLeafExecutionTools(res, req.user?.provider, agent?.id, toolNames));
+  req.leafUsageSources = resolveLeafExecutionUsageSources(
+    res,
+    req.user?.provider,
+    agent?.id,
+    toolNames,
+  ).reduce((sources, source) => {
+    sources[source.toolName] = {
+      moduleCode: source.moduleCode,
+      actionCode: source.actionCode,
+    };
+    return sources;
+  }, {});
   allLoadedTools.push(...resolveTencentMemoryTools(res, agent?.id, toolNames, executionContext));
   const mcpRequestScopedConnections = requestScopedConnections ?? getMCPRequestContext(req, res);
   const configurable = {
     userMCPAuthMap,
     requestBody: runtimeRequestBody,
     requestScopedConnections: mcpRequestScopedConnections,
+    leafUsageSources: req.leafUsageSources,
   };
   const activeCallerCapabilities = resolveCallerCapabilityProjectionSnapshot(
     callerCapabilityProjection,

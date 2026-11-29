@@ -17,6 +17,8 @@ export interface AdminUsageQuery {
   subjectType?: string;
   subjectId?: string;
   capabilityHubRunId?: string;
+  sourceModuleCode?: string;
+  sourceActionCode?: string;
   clientRequestId?: string;
   modelCallRunId?: string;
   modelCallSeq?: number;

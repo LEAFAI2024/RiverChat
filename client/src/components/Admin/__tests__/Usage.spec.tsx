@@ -85,7 +85,7 @@ function createSnapshot(): AdminUsageSnapshot {
     unpricedOperationCount: 0,
     averageCostPerOperationUsd: 0.015,
   };
-  const unclassifiedModule: AdminUsageCapability = {
+  const missingSourceModule: AdminUsageCapability = {
     ...module,
     capabilityId: 'unclassified',
     estimatedCostUsd: 0.01,
@@ -103,7 +103,7 @@ function createSnapshot(): AdminUsageSnapshot {
     transactionRows: 2,
     unpricedRows: 0,
   };
-  const unclassifiedAction: AdminUsageCapabilityExecution = {
+  const missingSourceAction: AdminUsageCapabilityExecution = {
     ...action,
     capabilityId: 'unclassified',
     capabilityExecutionId: 'unclassified',
@@ -189,7 +189,7 @@ function createSnapshot(): AdminUsageSnapshot {
         },
       ],
       groupsTruncated: false,
-      capabilities: [module, unclassifiedModule],
+      capabilities: [module, missingSourceModule],
       capabilitiesTruncated: false,
       sourceBreakdowns: [
         {
@@ -210,7 +210,7 @@ function createSnapshot(): AdminUsageSnapshot {
         },
       ],
       workloadRounds: [],
-      executions: [action, unclassifiedAction],
+      executions: [action, missingSourceAction],
       executionsTruncated: false,
       days: [],
       modelCalls: [modelCall],
@@ -440,7 +440,7 @@ describe('AdminUsage', () => {
     expect(refetch).toHaveBeenCalledTimes(1);
   });
 
-  it('shows module and recorded action costs, including unclassified rows', () => {
+  it('shows module and recorded action costs without unclassified rows', () => {
     mockResult({ data: createSnapshot() });
 
     render(<AdminUsage />);
@@ -460,11 +460,20 @@ describe('AdminUsage', () => {
     expect(screen.getByText('agent.respond')).toBeInTheDocument();
     expect(screen.getAllByText('browser.search').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('search')).toBeInTheDocument();
-    expect(screen.getAllByText('com_ui_usage_unclassified').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('com_ui_usage_workload_source_not_recorded').length).toBeGreaterThan(
+      0,
+    );
     expect(screen.getByText('com_ui_usage_action_attribution_note')).toBeInTheDocument();
     expect(screen.getAllByText('project-group-1')).toHaveLength(2);
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_usage_view_calls' }));
-    expect(screen.getAllByText('com_ui_usage_calls_title').length).toBeGreaterThan(0);
+    fireEvent.click(
+      within(screen.getByRole('region', { name: 'com_ui_usage_source_costs_table' })).getByRole(
+        'button',
+        { name: 'com_ui_usage_view_calls' },
+      ),
+    );
+    expect(
+      screen.getByRole('heading', { name: 'com_ui_usage_source_calls_title' }),
+    ).toBeInTheDocument();
     expect(screen.getAllByText('agent.general')).toHaveLength(2);
     expect(screen.getAllByText('agent.respond')).toHaveLength(2);
     expect(mockUseAdminUsage.mock.calls.length).toBeGreaterThanOrEqual(3);
@@ -531,14 +540,14 @@ describe('AdminUsage', () => {
     expect(overview).toHaveFocus();
   });
 
-  it('shows the eleven agreed task types and per-round cost and token usage', () => {
+  it('shows named task categories and per-round cost and token usage', () => {
     const snapshot = createSnapshot();
     snapshot.breakdowns.sourceBreakdowns[0].moduleCode = 'conversation';
     snapshot.breakdowns.sourceBreakdowns[0].actionCode = 'conversation_turn';
     snapshot.breakdowns.sourceBreakdowns.push({
       ...snapshot.breakdowns.sourceBreakdowns[0],
-      moduleCode: 'unclassified',
-      actionCode: 'unclassified',
+      moduleCode: 'email',
+      actionCode: 'email.search',
       estimatedCostUsd: 0.01,
       partialEstimatedCostUsd: 0.01,
       inputTokens: 50,
@@ -559,7 +568,7 @@ describe('AdminUsage', () => {
         unpricedModelCalls: 0,
       },
       {
-        workType: 'unclassified',
+        workType: 'email',
         taskRounds: 1,
         browserInvolvedRounds: 1,
         estimatedCostUsd: 0.01,
@@ -600,7 +609,7 @@ describe('AdminUsage', () => {
     const table = screen.getByRole('region', {
       name: 'com_ui_usage_workloads_table',
     });
-    expect(within(table).getAllByRole('row')).toHaveLength(14);
+    expect(within(table).getAllByRole('row')).toHaveLength(30);
     const conversationRow = within(table).getByRole('row', {
       name: /com_ui_usage_workload_conversation/,
     });
@@ -633,16 +642,22 @@ describe('AdminUsage', () => {
       name: /com_ui_usage_workload_browser/,
     });
     expect(browserRow).toHaveTextContent('com_ui_usage_no_recorded_usage');
+    expect(
+      within(table).getByRole('row', { name: /com_ui_usage_workload_messaging/ }),
+    ).toHaveTextContent('com_ui_usage_no_recorded_usage');
+    expect(
+      within(table).getByRole('row', { name: /com_ui_usage_workload_source_not_recorded/ }),
+    ).toHaveTextContent('com_ui_usage_no_recorded_usage');
     expect(tasksRow).toHaveTextContent('US$0.025');
     expect(tasksRow).toHaveTextContent('1');
     expect(tasksRow).toHaveTextContent('100 / 20');
-    const unclassifiedRow = within(table).getByRole('row', {
-      name: /com_ui_usage_workload_unclassified/,
+    const emailRow = within(table).getByRole('row', {
+      name: /com_ui_usage_workload_email/,
     });
-    expect(unclassifiedRow).toHaveTextContent('US$0.010');
-    expect(unclassifiedRow).toHaveTextContent('1');
-    expect(screen.getByText('com_ui_usage_workloads_pending_note')).toBeInTheDocument();
-    expect(screen.getAllByText(/com_ui_usage_workload_unclassified/).length).toBeGreaterThan(0);
+    expect(emailRow).toHaveTextContent('US$0.010');
+    expect(emailRow).toHaveTextContent('1');
+    expect(within(table).queryByText(/unclassified|Not categorized yet/i)).not.toBeInTheDocument();
+    expect(within(table).queryByText(/legacy records/i)).not.toBeInTheDocument();
   });
 
   it('shows daily total cost bars and offers zero-usage projects in the filter', () => {

@@ -11,6 +11,7 @@ const TENANT_B = 'cost-readback-tenant-b';
 const TEST_NOW = new Date();
 const FROM = TEST_NOW.toISOString().slice(0, 10);
 const TO = FROM;
+const TO_EXCLUSIVE = new Date(new Date(`${TO}T00:00:00.000Z`).getTime() + 24 * 60 * 60 * 1000);
 
 function createReply() {
   const reply = {
@@ -180,8 +181,8 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
         subjects: [expect.objectContaining({ subjectId: 'job-a', estimatedCostUsd: 0.02 })],
         sourceBreakdowns: [
           expect.objectContaining({
-            moduleCode: 'unclassified',
-            actionCode: 'agent.respond',
+            moduleCode: 'browser',
+            actionCode: 'browser_related_turn',
             estimatedCostUsd: 0.02,
             modelCalls: 2,
             unpricedModelCalls: 0,
@@ -312,8 +313,8 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
       breakdowns: {
         sourceBreakdowns: [
           expect.objectContaining({
-            moduleCode: 'unclassified',
-            actionCode: 'agent.respond',
+            moduleCode: 'browser',
+            actionCode: 'browser_related_turn',
             estimatedCostUsd: null,
             partialEstimatedCostUsd: 0.02,
             modelCalls: 3,
@@ -389,7 +390,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
       methods.getUsageMetrics({
         scope: { kind: 'system' },
         from: new Date(`${FROM}T00:00:00.000Z`),
-        to: new Date('2026-11-22T00:00:00.000Z'),
+        to: TO_EXCLUSIVE,
       }),
     );
     expect(result.estimatedCostUsd).toBeCloseTo(18.02);
@@ -481,7 +482,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
         methods.getUsageMetrics({
           scope: { kind: 'system' },
           from: new Date(`${FROM}T00:00:00.000Z`),
-          to: new Date('2026-11-22T00:00:00.000Z'),
+          to: TO_EXCLUSIVE,
           ...identity,
           capabilityHubRunId: 'job-shared-identity',
           view: 'model_calls',
@@ -556,7 +557,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
       methods.getUsageMetrics({
         scope: { kind: 'legacy_unscoped' },
         from: new Date(`${FROM}T00:00:00.000Z`),
-        to: new Date('2026-11-22T00:00:00.000Z'),
+        to: TO_EXCLUSIVE,
         usageTenantUnscoped: true,
         capabilityHubRunId: 'job-legacy-scope',
         view: 'model_calls',
@@ -608,7 +609,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
         methods.getUsageMetrics({
           scope: { kind: 'system' },
           from: new Date(`${FROM}T00:00:00.000Z`),
-          to: new Date('2026-11-22T00:00:00.000Z'),
+          to: TO_EXCLUSIVE,
           ...identity,
           capabilityHubRunId: 'job-shared-tenant-identity',
           view: 'model_calls',
@@ -639,7 +640,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
       methods.getUsageMetrics({
         scope: { kind: 'system' },
         from: new Date(`${FROM}T00:00:00.000Z`),
-        to: new Date('2026-11-22T00:00:00.000Z'),
+        to: TO_EXCLUSIVE,
         view: 'model_call_jobs',
       }),
     );
@@ -651,7 +652,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
     );
   });
 
-  it('keeps conflicting source attribution unknown and out of source cost totals', async () => {
+  it('uses capability identity to classify dotted source codes without discarding call cost', async () => {
     const conflictCall = 'call-attribution-conflict';
     const knownCall = 'call-known-after-conflict';
     const makeRows = (
@@ -718,20 +719,20 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
       methods.getUsageMetrics({
         scope: { kind: 'tenant', tenantId: TENANT_A },
         from: new Date(`${FROM}T00:00:00.000Z`),
-        to: new Date('2026-11-22T00:00:00.000Z'),
+        to: TO_EXCLUSIVE,
       }),
     );
-    expect(result.estimatedCostUsd).toBeNull();
-    expect(result.partialEstimatedCostUsd).toBeCloseTo(0.01);
+    expect(result.estimatedCostUsd).toBeCloseTo(0.11);
+    expect(result.partialEstimatedCostUsd).toBeCloseTo(0.11);
     expect(result.breakdowns.sourceBreakdowns).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          moduleCode: 'unclassified',
-          actionCode: 'unclassified',
-          estimatedCostUsd: null,
-          partialEstimatedCostUsd: 0,
-          modelCalls: 1,
-          unpricedModelCalls: 1,
+          moduleCode: 'browser',
+          actionCode: 'browser_related_turn',
+          estimatedCostUsd: 0.1,
+          partialEstimatedCostUsd: 0.1,
+          modelCalls: 2,
+          unpricedModelCalls: 0,
         }),
         expect.objectContaining({
           moduleCode: 'known-module',
@@ -747,12 +748,10 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
       expect.arrayContaining([
         expect.objectContaining({
           modelCallRunId: conflictCall,
-          capabilityHubRunId: null,
-          moduleCode: 'unclassified',
-          actionCode: 'unclassified',
-          estimatedCostUsd: null,
-          costBasis: 'unpriced',
-          attributionConflict: true,
+          moduleCode: 'browser',
+          actionCode: 'browser_related_turn',
+          estimatedCostUsd: 0.05,
+          attributionConflict: false,
         }),
         expect.objectContaining({
           modelCallRunId: knownCall,
@@ -761,61 +760,57 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
         }),
       ]),
     );
-    expect(result.breakdowns.modelCallJobs).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          capabilityHubRunId: null,
-          jobAttributionConflict: true,
-          modelCallCount: 1,
-          partialEstimatedCostUsd: 0,
-          estimatedCostUsd: null,
-          unpricedCalls: 1,
-        }),
-        expect.objectContaining({
-          capabilityHubRunId: 'job-attribution-check',
-          modelCallCount: 1,
-          partialEstimatedCostUsd: 0.01,
-          estimatedCostUsd: 0.01,
-          unpricedCalls: 0,
-        }),
-      ]),
+    const attributedJob = result.breakdowns.modelCallJobs.find(
+      (job) => job.capabilityHubRunId === 'job-attribution-check',
     );
+    expect(attributedJob).toMatchObject({
+      jobAttributionConflict: false,
+      modelCallCount: 2,
+      unpricedCalls: 0,
+    });
+    expect(attributedJob?.estimatedCostUsd).toBeCloseTo(0.06);
+    expect(attributedJob?.partialEstimatedCostUsd).toBeCloseTo(0.06);
+    const otherJob = result.breakdowns.modelCallJobs.find(
+      (job) => job.capabilityHubRunId === 'job-other-attribution-check',
+    );
+    expect(otherJob).toMatchObject({ modelCallCount: 1, unpricedCalls: 0 });
+    expect(otherJob?.estimatedCostUsd).toBeCloseTo(0.05);
+    expect(otherJob?.partialEstimatedCostUsd).toBeCloseTo(0.05);
     const unattributedCalls = await tenantStorage.run({ tenantId: TENANT_A }, () =>
       methods.getUsageMetrics({
         scope: { kind: 'tenant', tenantId: TENANT_A },
         from: new Date(`${FROM}T00:00:00.000Z`),
-        to: new Date('2026-11-22T00:00:00.000Z'),
+        to: TO_EXCLUSIVE,
         unattributedJob: true,
         view: 'model_calls',
       }),
     );
-    expect(unattributedCalls.breakdowns.modelCalls).toEqual([
-      expect.objectContaining({
-        modelCallRunId: conflictCall,
-        estimatedCostUsd: null,
-        attributionConflict: true,
-      }),
-    ]);
+    expect(unattributedCalls.breakdowns.modelCalls).toEqual([]);
 
     const filteredConflict = await tenantStorage.run({ tenantId: TENANT_A }, () =>
       methods.getUsageMetrics({
         scope: { kind: 'tenant', tenantId: TENANT_A },
         from: new Date(`${FROM}T00:00:00.000Z`),
-        to: new Date('2026-11-22T00:00:00.000Z'),
+        to: TO_EXCLUSIVE,
         clientRequestId: 'request-filter-visible',
       }),
     );
-    expect(filteredConflict.estimatedCostUsd).toBeNull();
-    expect(filteredConflict.partialEstimatedCostUsd).toBe(0);
+    expect(filteredConflict.estimatedCostUsd).toBeCloseTo(0.05);
+    expect(filteredConflict.partialEstimatedCostUsd).toBeCloseTo(0.05);
     expect(filteredConflict.breakdowns.modelCalls).toEqual([
       expect.objectContaining({
         modelCallRunId: conflictCall,
-        estimatedCostUsd: null,
-        attributionConflict: true,
+        estimatedCostUsd: 0.05,
+        moduleCode: 'browser',
+        attributionConflict: false,
       }),
     ]);
     expect(filteredConflict.breakdowns.sourceBreakdowns).toEqual([
-      expect.objectContaining({ unpricedModelCalls: 1, estimatedCostUsd: null }),
+      expect.objectContaining({
+        moduleCode: 'browser',
+        unpricedModelCalls: 0,
+        estimatedCostUsd: 0.05,
+      }),
     ]);
   });
 
@@ -853,7 +848,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
       methods.getUsageMetrics({
         scope: { kind: 'tenant', tenantId: TENANT_A },
         from: new Date(`${FROM}T00:00:00.000Z`),
-        to: new Date('2026-11-22T00:00:00.000Z'),
+        to: TO_EXCLUSIVE,
         view: 'model_call_jobs',
       }),
     );
@@ -868,8 +863,9 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
         expect.objectContaining({
           capabilityHubRunId: null,
           jobAttributionConflict: true,
-          partialEstimatedCostUsd: 0,
-          estimatedCostUsd: null,
+          partialEstimatedCostUsd: 0.09,
+          estimatedCostUsd: 0.09,
+          unpricedCalls: 0,
         }),
       ]),
     );
@@ -879,7 +875,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
         methods.getUsageMetrics({
           scope: { kind: 'tenant', tenantId: TENANT_A },
           from: new Date(`${FROM}T00:00:00.000Z`),
-          to: new Date('2026-11-22T00:00:00.000Z'),
+          to: TO_EXCLUSIVE,
           ...query,
           view: 'model_calls',
         }),
@@ -896,8 +892,9 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
     expect(conflictingCalls.breakdowns.modelCalls).toEqual([
       expect.objectContaining({
         modelCallRunId: 'call-conflicting-job-id',
-        estimatedCostUsd: null,
-        attributionConflict: true,
+        estimatedCostUsd: 0.09,
+        attributionConflict: false,
+        jobAttributionConflict: true,
       }),
     ]);
   });
@@ -952,7 +949,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
       methods.getUsageMetrics({
         scope: { kind: 'tenant', tenantId: TENANT_A },
         from: new Date(`${FROM}T00:00:00.000Z`),
-        to: new Date('2026-11-22T00:00:00.000Z'),
+        to: TO_EXCLUSIVE,
       }),
     );
 

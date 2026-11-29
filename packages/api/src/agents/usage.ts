@@ -1,6 +1,11 @@
+import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { inputTokensIncludesCache, reconcileContextUsageFromEvent } from 'librechat-data-provider';
+import {
+  inputTokensIncludesCache,
+  reconcileContextUsageFromEvent,
+  resolveUsageModuleFromCapabilityId,
+} from 'librechat-data-provider';
 import type {
   TCustomConfig,
   TResponseUsage,
@@ -886,12 +891,17 @@ export function resolveAgentRunUsageSource(filexToolExecuted: boolean): ModelUsa
 export interface ModelUsageAttributionState {
   browserToolResultReceived: boolean;
   workloadSource: ModelUsageSource | null;
+  workloadSources: ModelUsageSource[];
 }
 
 const modelUsageAttributionStorage = new AsyncLocalStorage<ModelUsageAttributionState>();
 
 export function createModelUsageAttributionState(): ModelUsageAttributionState {
-  return { browserToolResultReceived: false, workloadSource: null };
+  return {
+    browserToolResultReceived: false,
+    workloadSource: null,
+    workloadSources: [],
+  };
 }
 
 function mapModelUsageTools(
@@ -903,9 +913,9 @@ function mapModelUsageTools(
 }
 
 const MODEL_USAGE_TOOL_SOURCES: ReadonlyMap<string, ModelUsageSource> = new Map([
+  ...mapModelUsageTools(['leaf_private_email_read'], 'email', 'email_related_turn'),
   ...mapModelUsageTools(
     [
-      'leaf_private_email_read',
       'leaf_private_email_search',
       'leaf_private_email_message_read',
       'leaf_private_email_draft',
@@ -936,11 +946,11 @@ const MODEL_USAGE_TOOL_SOURCES: ReadonlyMap<string, ModelUsageSource> = new Map(
   ),
   ...mapModelUsageTools(
     [
-      'get_work_orders',
-      'get_work_order_assignees',
-      'create_work_order',
-      'update_work_order',
-      'assign_work_order_assignees',
+      'leaf_pms_get_work_orders',
+      'leaf_pms_get_work_order_assignees',
+      'leaf_pms_create_work_order',
+      'leaf_pms_update_work_order',
+      'leaf_pms_assign_work_order_assignees',
       'leaf_pms_get_ai_task_details',
       'leaf_pms_update_ai_task',
       'leaf_pms_update_ai_subtask',
@@ -964,13 +974,102 @@ const MODEL_USAGE_TOOL_SOURCES: ReadonlyMap<string, ModelUsageSource> = new Map(
     'image_vision',
     'image_related_turn',
   ),
+  ...mapModelUsageTools(
+    ['leaf_get_houses', 'leaf_get_house_members', 'leaf_find_houses', 'leaf_find_house_members'],
+    'visitor',
+    'visitor_related_turn',
+  ),
+  ...mapModelUsageTools(
+    ['leaf_get_group_users', 'leaf_find_group_users_by_role'],
+    'community',
+    'community_related_turn',
+  ),
+  ...mapModelUsageTools(
+    ['leaf_get_facility_items', 'leaf_get_facility_bookings', 'leaf_get_facility_availability'],
+    'amenities',
+    'amenities_related_turn',
+  ),
+  ...mapModelUsageTools(['leaf_search_work_categories'], 'work_categories', 'category_search'),
+  ...mapModelUsageTools(['leaf_generate_report'], 'report_generation', 'report_generate'),
+  ...mapModelUsageTools(['leaf_prepare_work_update'], 'tasks', 'task_related_turn'),
+  ...mapModelUsageTools(['leaf_capability_hub'], 'capability_hub', 'capability_discovery'),
+  ...mapModelUsageTools(['tool_search'], 'tool_discovery', 'search'),
+  ...mapModelUsageTools(['leaf_report_matter_intents'], 'matter', 'intent_capture'),
+  ...mapModelUsageTools(
+    [
+      'leaf_sop_list_tree',
+      'leaf_sop_read_file',
+      'leaf_sop_write_file',
+      'leaf_sop_create_file',
+      'leaf_sop_create_folder',
+      'leaf_sop_delete_file',
+      'leaf_sop_list_masters',
+      'leaf_sop_create_master',
+      'leaf_sop_list_errors',
+      'leaf_sop_get_error',
+      'leaf_sop_get_manifest',
+      'leaf_sop_changes_since',
+      'leaf_sop_resolve_error',
+      'leaf_sop_smartio_crop_to_form',
+      'leaf_sop_smartio_list_forms',
+      'leaf_sop_smartio_get_form',
+      'leaf_sop_smartio_submit_form',
+      'leaf_sop_smartio_list_submissions',
+      'leaf_sop_smartio_get_submission',
+      'leaf_sop_smartio_list_tasks',
+      'leaf_sop_smartio_get_task',
+      'leaf_sop_smartio_update_form_layout',
+      'leaf_sop_smartio_complete_task',
+      'leaf_sop_smartio_list_library_artifacts',
+    ],
+    'wiki',
+    'wiki_related_turn',
+  ),
 ]);
+
+/** Give configured MCP servers stable, separate module codes without storing user arguments. */
+export function resolveMcpToolUsageSource(
+  serverName: unknown,
+  toolName: unknown,
+): ModelUsageSource {
+  if (typeof toolName === 'string') {
+    const registered = MODEL_USAGE_TOOL_SOURCES.get(toolName);
+    if (registered) return registered;
+  }
+  return {
+    moduleCode: createUsageSourceCode('mcp', serverName),
+    actionCode: createUsageSourceCode('tool', toolName),
+  };
+}
+
+function createUsageSourceCode(prefix: string, value: unknown): string {
+  const raw = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  const slug = raw
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 14)
+    .replace(/_+$/g, '');
+  const digest = createHash('sha256')
+    .update(raw || 'unknown')
+    .digest('hex')
+    .slice(0, 8);
+  return `${prefix}_${slug || 'unknown'}_${digest}`;
+}
 
 /** Records a server-observed target; mixed targets stay together without fake cost splits. */
 export function recordModelUsageWorkload(source: ModelUsageSource): void {
   const attribution = modelUsageAttributionStorage.getStore();
   if (attribution == null) return;
   const verifiedSource = assertModelUsageSource(source);
+  if (
+    !attribution.workloadSources.some(
+      (existing) =>
+        existing.moduleCode === verifiedSource.moduleCode &&
+        existing.actionCode === verifiedSource.actionCode,
+    )
+  ) {
+    attribution.workloadSources.push(verifiedSource);
+  }
   if (attribution.workloadSource == null) {
     attribution.workloadSource = verifiedSource;
     return;
@@ -986,11 +1085,30 @@ export function recordModelUsageWorkload(source: ModelUsageSource): void {
   }
 }
 
+/** Maps a server-owned LEAF module name into the stable usage taxonomy. */
+export function resolveLeafModuleUsageSource(moduleName: string): ModelUsageSource | undefined {
+  switch (moduleName) {
+    case 'MODULE__VISITOR':
+      return { moduleCode: 'visitor', actionCode: 'visitor_related_turn' };
+    case 'MODULE__AMENITIES':
+      return { moduleCode: 'amenities', actionCode: 'amenities_related_turn' };
+    case 'MODULE__PMS':
+      return { moduleCode: 'tasks', actionCode: 'task_related_turn' };
+    default:
+      if (!/^MODULE__[A-Z0-9_]+$/.test(moduleName)) return undefined;
+      return {
+        moduleCode: createUsageSourceCode('leaf', moduleName.slice('MODULE__'.length)),
+        actionCode: 'leaf_related_turn',
+      };
+  }
+}
+
 /** Records only exact tool names delivered by a server-side execution callback. */
 export function recordModelUsageToolResult(
   toolName: unknown,
   input?: unknown,
   isMcpExecution = false,
+  executionSource?: ModelUsageSource,
 ): void {
   if (typeof toolName !== 'string') return;
   // Discovery calls identify or expose a capability; they do not execute module work.
@@ -1004,32 +1122,58 @@ export function recordModelUsageToolResult(
     });
     return;
   }
-  const source = MODEL_USAGE_TOOL_SOURCES.get(toolName);
-  if (source != null) {
-    recordModelUsageWorkload(source);
+  const registeredSource = MODEL_USAGE_TOOL_SOURCES.get(toolName);
+  if (registeredSource != null) {
+    recordModelUsageWorkload(registeredSource);
     return;
   }
   if (toolName === 'leaf_query_local_work_sql') {
-    const sources =
-      input !== null &&
-      typeof input === 'object' &&
-      Array.isArray((input as { sources?: unknown }).sources)
-        ? (input as { sources: unknown[] }).sources
-        : [];
-    if (sources.some((item) => item === 'tasks' || item === 'work_orders')) {
+    const sourceValue =
+      input !== null && typeof input === 'object' && !Array.isArray(input)
+        ? (input as Record<string, unknown>).sources
+        : undefined;
+    const sources = Array.isArray(sourceValue) ? sourceValue : [];
+    if (sources.length > 0 && sources.every((item) => item === 'tasks' || item === 'work_orders')) {
       recordModelUsageWorkload({
         moduleCode: 'tasks',
         actionCode: 'task_related_turn',
       });
       return;
     }
+    if (sources.length === 1 && sources[0] === 'company_data') {
+      recordModelUsageWorkload({ moduleCode: 'company_data', actionCode: 'company_data_query' });
+      return;
+    }
+    if (
+      sources.includes('company_data') &&
+      sources.some((item) => item === 'tasks' || item === 'work_orders')
+    ) {
+      recordModelUsageWorkload({ moduleCode: 'multi_tool', actionCode: 'mixed_task_round' });
+      return;
+    }
   }
-  if (isMcpExecution || toolName.startsWith('leaf_')) {
+  if (executionSource != null) {
+    recordModelUsageWorkload(executionSource);
+    return;
+  }
+  if (isMcpExecution) {
+    recordModelUsageWorkload(resolveMcpToolUsageSource('unknown', toolName));
+    return;
+  }
+  if (toolName.startsWith('leaf_')) {
     recordModelUsageWorkload({
-      moduleCode: 'unclassified',
-      actionCode: 'unclassified',
+      moduleCode: 'other_leaf',
+      actionCode: createUsageSourceCode('tool', toolName),
     });
+    return;
   }
+  // This callback represents a server-observed tool execution. Preserve the
+  // operation identity when no module registry entry exists; never relabel it
+  // as an ordinary conversation because that would hide integration usage.
+  recordModelUsageWorkload({
+    moduleCode: 'other_integration',
+    actionCode: createUsageSourceCode('tool', toolName),
+  });
 }
 
 /** Called only by the server-side callback for an executed, authorized Browser result. */
@@ -1060,6 +1204,15 @@ export function resolveTurnModelUsageSource(
   attribution: ModelUsageAttributionState | undefined,
 ): ModelUsageSource {
   assertModelUsageSource(fallback);
+  const workloadSources = attribution?.workloadSources ?? [];
+  if (workloadSources.length > 1) {
+    const modules = new Set(workloadSources.map((source) => source.moduleCode));
+    const actionCode =
+      modules.has('browser') && modules.has('filex')
+        ? 'browser_filex_mixed_turn'
+        : 'mixed_task_round';
+    return { moduleCode: 'multi_tool', actionCode };
+  }
   if (attribution?.workloadSource != null) {
     if (
       fallback.moduleCode === 'filex' &&
@@ -1101,6 +1254,57 @@ export function assertModelUsageSource(source: ModelUsageSource): ModelUsageSour
   }
 
   return source;
+}
+
+/** Normalizes every persisted generation source through one server-owned rule. */
+export function resolveUsageSourceForWrite(
+  source: Partial<ModelUsageSource>,
+  attribution?: ModelUsageAttributionState,
+  capabilityId?: unknown,
+): ModelUsageSource {
+  const moduleCode =
+    typeof source.moduleCode === 'string' ? source.moduleCode.trim().toLowerCase() : '';
+  const actionCode =
+    typeof source.actionCode === 'string' ? source.actionCode.trim().toLowerCase() : '';
+  const moduleCodeIsValid = MODEL_USAGE_SOURCE_CODE_PATTERN.test(moduleCode);
+  const actionCodeIsValid = MODEL_USAGE_SOURCE_CODE_PATTERN.test(actionCode);
+
+  const capabilityModuleCode = resolveUsageModuleFromCapabilityId(capabilityId);
+  const isGenericConversationSource = moduleCode === 'agent' && actionCode === 'general';
+  const isInvalidLegacySource =
+    moduleCode === 'unclassified' ||
+    moduleCode === 'legacy_usage' ||
+    (moduleCode === 'other_integration' && actionCode === 'source_not_persisted') ||
+    (moduleCode === 'agent' && !['general', 'subagent'].includes(actionCode));
+  if (
+    moduleCodeIsValid &&
+    actionCodeIsValid &&
+    !isGenericConversationSource &&
+    !isInvalidLegacySource
+  ) {
+    return { moduleCode, actionCode };
+  }
+  if ((attribution?.workloadSources.length ?? 0) > 1) {
+    return { moduleCode: 'multi_tool', actionCode: 'mixed_task_round' };
+  }
+  if (capabilityModuleCode != null) {
+    return {
+      moduleCode: capabilityModuleCode,
+      actionCode:
+        capabilityModuleCode === 'conversation'
+          ? 'conversation_turn'
+          : `${capabilityModuleCode}_related_turn`,
+    };
+  }
+  if (attribution?.workloadSource != null)
+    return assertModelUsageSource(attribution.workloadSource);
+  if (isGenericConversationSource) {
+    return { moduleCode: 'conversation', actionCode: 'conversation_turn' };
+  }
+  if (moduleCodeIsValid && !isInvalidLegacySource && !isGenericConversationSource) {
+    return { moduleCode, actionCode: 'workload_related_turn' };
+  }
+  return { moduleCode: 'source_not_recorded', actionCode: 'source_not_recorded' };
 }
 
 /** Validates server-owned attribution before crossing a paid provider boundary. */
@@ -1178,11 +1382,9 @@ export async function recordCollectedUsage(
     typeof moduleCode === 'string' && MODEL_USAGE_SOURCE_CODE_PATTERN.test(moduleCode);
   const actionCodeIsValid =
     typeof actionCode === 'string' && MODEL_USAGE_SOURCE_CODE_PATTERN.test(actionCode);
+  const attribution = modelUsageAttributionStorage.getStore();
   const modelUsageSource = hasBillableUsage
-    ? {
-        moduleCode: moduleCodeIsValid ? moduleCode : 'unclassified',
-        actionCode: actionCodeIsValid ? actionCode : 'unclassified',
-      }
+    ? resolveUsageSourceForWrite({ moduleCode, actionCode }, attribution, capabilityId)
     : undefined;
   if (hasBillableUsage && (!moduleCodeIsValid || !actionCodeIsValid)) {
     logger.error(

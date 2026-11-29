@@ -360,23 +360,21 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
       expect.objectContaining({
         moduleCode: 'agent.general',
         actionCode: 'agent.respond',
-        estimatedCostUsd: 0.25,
+        estimatedCostUsd: null,
         partialEstimatedCostUsd: 0.25,
-        transactionRows: 2,
-        modelCalls: 1,
+        transactionRows: 4,
+        modelCalls: 2,
         operationCount: 1,
+        unpricedModelCalls: 1,
       }),
       expect.objectContaining({
-        moduleCode: 'unclassified',
-        actionCode: 'unclassified',
+        moduleCode: 'other_integration',
+        actionCode: 'source_not_persisted',
         estimatedCostUsd: null,
         partialEstimatedCostUsd: 0,
-        transactionRows: 3,
-        modelCalls: 2,
-        operationCount: 2,
-        unpricedModelCalls: 2,
-        transactionRowsWithoutCallId: 0,
-        transactionRowsWithoutOperationId: 0,
+        transactionRows: 1,
+        modelCalls: 1,
+        unpricedModelCalls: 1,
       }),
     ]),
   );
@@ -716,7 +714,7 @@ it('attributes mixed-target generation cost by model-call source while keeping i
   );
   expect(result.breakdowns.workloadRounds).toEqual([
     expect.objectContaining({
-      workType: 'unclassified',
+      workType: 'mixed_work',
       taskRounds: 1,
       browserInvolvedRounds: 1,
       estimatedCostUsd: 0.1,
@@ -724,6 +722,210 @@ it('attributes mixed-target generation cost by model-call source while keeping i
       outputTokens: 10,
     }),
   ]);
+});
+
+it('inherits a saved source across legacy rows in one model call without losing its cost', async () => {
+  const user = new mongoose.Types.ObjectId();
+  await runAsSystem(async () =>
+    Transaction.collection.insertMany([
+      {
+        tenantId: TENANT_A,
+        user,
+        conversationId: 'legacy-source-pair',
+        capabilityHubRunId: 'legacy-source-job',
+        modelCallRunId: 'legacy-source-call',
+        modelCallSeq: 0,
+        moduleCode: 'email',
+        actionCode: 'email.search',
+        costBasis: 'configured_rate_estimate',
+        estimatedCallCostUsd: 0.05,
+        context: 'message',
+        capabilityId: 'email.search',
+        tokenType: 'prompt',
+        rawAmount: -10,
+        tokenValue: -100,
+        createdAt: new Date('2026-10-04T13:00:00.000Z'),
+      },
+      {
+        tenantId: TENANT_A,
+        user,
+        conversationId: 'legacy-source-pair',
+        capabilityHubRunId: 'legacy-source-job',
+        modelCallRunId: 'legacy-source-call',
+        modelCallSeq: 0,
+        moduleCode: 'unclassified',
+        actionCode: 'unclassified',
+        costBasis: 'configured_rate_estimate',
+        estimatedCallCostUsd: 0.05,
+        context: 'incomplete',
+        tokenType: 'completion',
+        rawAmount: -5,
+        tokenValue: -50,
+        createdAt: new Date('2026-10-04T13:00:00.000Z'),
+      },
+    ]),
+  );
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+
+  expect(result.estimatedCostUsd).toBeCloseTo(0.05);
+  expect(result.breakdowns.sourceBreakdowns).toEqual([
+    expect.objectContaining({
+      moduleCode: 'email',
+      actionCode: 'email.search',
+      modelCalls: 1,
+      estimatedCostUsd: 0.05,
+      unpricedModelCalls: 0,
+    }),
+  ]);
+  expect(result.breakdowns.workloadRounds).toEqual([
+    expect.objectContaining({ workType: 'email', estimatedCostUsd: 0.05 }),
+  ]);
+});
+
+it('recovers module classification from the persisted capability ID when source fields are missing', async () => {
+  const user = new mongoose.Types.ObjectId();
+  await runAsSystem(async () =>
+    Transaction.collection.insertMany(
+      (['prompt', 'completion'] as const).map((tokenType) => ({
+        tenantId: TENANT_A,
+        user,
+        conversationId: 'capability-source-recovery',
+        capabilityHubRunId: 'capability-source-recovery-job',
+        modelCallRunId: 'capability-source-recovery-call',
+        modelCallSeq: 0,
+        moduleCode: 'other_integration',
+        actionCode: 'source_not_persisted',
+        costBasis: 'configured_rate_estimate',
+        estimatedCallCostUsd: 0.04,
+        context: 'message',
+        capabilityId: 'rc.browser.page.navigate',
+        tokenType,
+        rawAmount: -10,
+        tokenValue: -100,
+        createdAt: new Date('2026-10-04T13:00:00.000Z'),
+      })),
+    ),
+  );
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+
+  expect(result.estimatedCostUsd).toBeCloseTo(0.04);
+  expect(result.breakdowns.sourceBreakdowns).toEqual([
+    expect.objectContaining({
+      moduleCode: 'browser',
+      actionCode: 'browser_related_turn',
+      modelCalls: 1,
+      estimatedCostUsd: 0.04,
+      unpricedModelCalls: 0,
+    }),
+  ]);
+});
+
+it('assigns every priced call to a named source and includes calls without a Hub run in categories', async () => {
+  const user = new mongoose.Types.ObjectId();
+  const transactionPair = (options: {
+    runId: string;
+    jobId?: string;
+    moduleCode?: string;
+    actionCode?: string;
+    cost: number;
+  }) =>
+    (['prompt', 'completion'] as const).map((tokenType, index) => ({
+      tenantId: TENANT_A,
+      user,
+      conversationId: 'fully-categorized-rounds',
+      ...(options.jobId != null && { capabilityHubRunId: options.jobId }),
+      modelCallRunId: options.runId,
+      modelCallSeq: 0,
+      ...(options.moduleCode != null && { moduleCode: options.moduleCode }),
+      ...(options.actionCode != null && { actionCode: options.actionCode }),
+      costBasis: 'configured_rate_estimate',
+      estimatedCallCostUsd: options.cost,
+      tokenType,
+      rawAmount: index === 0 ? -10 : -5,
+      tokenValue: index === 0 ? -100 : -50,
+      createdAt: new Date('2026-10-04T14:00:00.000Z'),
+    }));
+
+  await runAsSystem(async () =>
+    Transaction.collection.insertMany([
+      ...transactionPair({
+        runId: 'source-known-call',
+        jobId: 'source-known-hub-run',
+        moduleCode: 'email',
+        actionCode: 'email.search',
+        cost: 0.02,
+      }),
+      ...transactionPair({
+        runId: 'source-inferred-call',
+        jobId: 'source-known-hub-run',
+        cost: 0.03,
+      }),
+      ...transactionPair({ runId: 'source-default-conversation-call', cost: 0.01 }),
+      ...transactionPair({
+        runId: 'source-dynamic-leaf-call',
+        moduleCode: 'leaf_custom_facilities_1234abcd',
+        actionCode: 'leaf_related_turn',
+        cost: 0.01,
+      }),
+      ...transactionPair({
+        runId: 'source-dynamic-mcp-call',
+        moduleCode: 'mcp_mail_server_1234abcd',
+        actionCode: 'tool_search_messages_1234abcd',
+        cost: 0.01,
+      }),
+    ]),
+  );
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+
+  expect(result.partialEstimatedCostUsd).toBeCloseTo(0.08);
+  expect(
+    result.breakdowns.sourceBreakdowns.reduce((sum, row) => sum + row.partialEstimatedCostUsd, 0),
+  ).toBeCloseTo(result.partialEstimatedCostUsd);
+  expect(
+    result.breakdowns.workloadRounds.reduce((sum, row) => sum + row.partialEstimatedCostUsd, 0),
+  ).toBeCloseTo(result.partialEstimatedCostUsd);
+  expect(result.breakdowns.sourceBreakdowns).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ moduleCode: 'email', partialEstimatedCostUsd: 0.05 }),
+      expect.objectContaining({ moduleCode: 'other_integration', partialEstimatedCostUsd: 0.01 }),
+      expect.objectContaining({
+        moduleCode: 'leaf_custom_facilities_1234abcd',
+        partialEstimatedCostUsd: 0.01,
+      }),
+      expect.objectContaining({
+        moduleCode: 'mcp_mail_server_1234abcd',
+        partialEstimatedCostUsd: 0.01,
+      }),
+    ]),
+  );
+  expect(result.breakdowns.sourceBreakdowns).not.toEqual(
+    expect.arrayContaining([expect.objectContaining({ moduleCode: 'legacy_usage' })]),
+  );
+  expect(result.breakdowns.workloadRounds).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ workType: 'email', taskRounds: 1, partialEstimatedCostUsd: 0.05 }),
+      expect.objectContaining({
+        workType: 'source_not_recorded',
+        taskRounds: 1,
+        partialEstimatedCostUsd: 0.01,
+      }),
+      expect.objectContaining({
+        workType: 'other_leaf',
+        taskRounds: 1,
+        partialEstimatedCostUsd: 0.01,
+      }),
+      expect.objectContaining({ workType: 'mcp', taskRounds: 1, partialEstimatedCostUsd: 0.01 }),
+    ]),
+  );
 });
 
 it('keeps known module cost classified when the Hub task-run link is missing', async () => {
@@ -1444,7 +1646,7 @@ it('reports per-operation averages as unavailable when any attributed operation 
   ]);
 });
 
-it('keeps missing module and action identifiers visible and reconciles their known costs', async () => {
+it('resolves missing module and action identifiers from capabilityId and reconciles costs', async () => {
   const userId = new mongoose.Types.ObjectId();
   await tenantStorage.run({ tenantId: TENANT_A }, async () => {
     await Transaction.create([
@@ -1504,7 +1706,7 @@ it('keeps missing module and action identifiers visible and reconciles their kno
         transactionRows: 2,
       }),
       expect.objectContaining({
-        capabilityId: 'unclassified',
+        capabilityId: 'module:other_integration.source_not_persisted',
         estimatedCostUsd: 0.25,
         transactionRows: 1,
       }),
@@ -1520,14 +1722,14 @@ it('keeps missing module and action identifiers visible and reconciles their kno
       }),
       expect.objectContaining({
         capabilityId: 'browser.search',
-        capabilityExecutionId: 'unclassified',
-        operationId: 'unclassified',
+        capabilityExecutionId: 'source:browser.browser_related_turn',
+        operationId: 'source:browser.browser_related_turn',
         estimatedCostUsd: 0.5,
       }),
       expect.objectContaining({
-        capabilityId: 'unclassified',
-        capabilityExecutionId: 'unclassified',
-        operationId: 'unclassified',
+        capabilityId: 'module:other_integration.source_not_persisted',
+        capabilityExecutionId: 'source:other_integration.source_not_persisted',
+        operationId: 'source:other_integration.source_not_persisted',
         estimatedCostUsd: 0.25,
       }),
     ]),

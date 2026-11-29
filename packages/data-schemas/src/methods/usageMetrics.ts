@@ -1,3 +1,4 @@
+import { CAPABILITY_USAGE_MODULE_RULES, USAGE_WORKLOAD_RULES } from 'librechat-data-provider';
 import type { Model, PipelineStage } from 'mongoose';
 import type { ITransaction } from '~/schema/transaction';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
@@ -23,38 +24,30 @@ function workloadTypeExpression(moduleExpression: string, actionExpression: stri
 
   return {
     $switch: {
-      branches: [
-        {
-          case: {
-            $and: [isOneOf(moduleCode, ['agent']), isOneOf(actionCode, ['subagent'])],
-          },
-          then: 'background_ai',
-        },
-        {
-          case: isOneOf(moduleCode, ['multi_tool', 'unclassified']),
-          then: 'unclassified',
-        },
-        {
-          case: isOneOf(moduleCode, ['conversation', 'chat']),
-          then: 'conversation',
-        },
-        { case: isOneOf(moduleCode, ['browser']), then: 'browser' },
-        { case: isOneOf(moduleCode, ['filex']), then: 'files' },
-        {
-          case: isOneOf(moduleCode, ['tasks', 'tasks_work', 'work_order']),
-          then: 'tasks',
-        },
-        { case: isOneOf(moduleCode, ['whatsapp']), then: 'whatsapp' },
-        { case: isOneOf(moduleCode, ['email']), then: 'email' },
-        { case: isOneOf(moduleCode, ['calendar']), then: 'calendar' },
-        { case: isOneOf(moduleCode, ['voice']), then: 'voice' },
-        {
-          case: isOneOf(moduleCode, ['image_vision', 'chat.vision']),
-          then: 'image_vision',
-        },
-        { case: isOneOf(moduleCode, ['web_search']), then: 'web_search' },
-      ],
-      default: 'unclassified',
+      branches: USAGE_WORKLOAD_RULES.map((rule) => {
+        const moduleConditions: object[] = [];
+        if (rule.moduleCodes != null) {
+          moduleConditions.push(isOneOf(moduleCode, [...rule.moduleCodes]));
+        }
+        if (rule.modulePrefixes != null) {
+          moduleConditions.push({
+            $or: rule.modulePrefixes.map((prefix) => ({
+              $regexMatch: { input: moduleCode, regex: `^${prefix}` },
+            })),
+          });
+        }
+        const conditions: object[] = [
+          moduleConditions.length === 1 ? moduleConditions[0] : { $or: moduleConditions },
+        ];
+        if (rule.actionCodes != null) {
+          conditions.push(isOneOf(actionCode, [...rule.actionCodes]));
+        }
+        return {
+          case: conditions.length === 1 ? conditions[0] : { $and: conditions },
+          then: rule.category,
+        };
+      }),
+      default: 'source_not_recorded',
     },
   };
 }
@@ -79,6 +72,8 @@ export interface UsageMetricsQuery {
   subjectType?: string;
   subjectId?: string;
   capabilityHubRunId?: string;
+  sourceModuleCode?: string;
+  sourceActionCode?: string;
   clientRequestId?: string;
   modelCallRunId?: string;
   modelCallSeq?: number;
@@ -644,12 +639,25 @@ export function createUsageMetricsMethods(
     if (query.unattributedJob && query.capabilityHubRunId) {
       throw new Error('USAGE_METRICS_JOB_FILTER_MISMATCH');
     }
+    if (Boolean(query.sourceModuleCode) !== Boolean(query.sourceActionCode)) {
+      throw new Error('USAGE_METRICS_SOURCE_FILTER_MISMATCH');
+    }
+    if (
+      (query.sourceModuleCode || query.sourceActionCode) &&
+      (query.view !== 'model_calls' || query.capabilityHubRunId || query.unattributedJob)
+    ) {
+      throw new Error('USAGE_METRICS_SOURCE_FILTER_MISMATCH');
+    }
     if (query.unattributedJob && query.view !== 'model_calls' && query.view !== 'model_call_jobs') {
       throw new Error('USAGE_METRICS_JOB_FILTER_MISMATCH');
     }
     if (
       query.view === 'model_calls' &&
-      Boolean(query.capabilityHubRunId) === Boolean(query.unattributedJob)
+      [
+        Boolean(query.capabilityHubRunId),
+        Boolean(query.unattributedJob),
+        Boolean(query.sourceModuleCode && query.sourceActionCode),
+      ].filter(Boolean).length !== 1
     ) {
       throw new Error('USAGE_METRICS_JOB_FILTER_REQUIRED');
     }
@@ -733,6 +741,43 @@ export function createUsageMetricsMethods(
     }
     if (query.provider) addExactReportFilter('provider', 'provider', query.provider);
     if (query.usageType) addExactReportFilter('usageType', 'usage_type', query.usageType);
+    if (query.sourceModuleCode && query.sourceActionCode) {
+      const normalizedSourceCode = (field: string, missingValue: string) => ({
+        $cond: [
+          {
+            $and: [
+              { $eq: [{ $type: `$${field}` }, 'string'] },
+              { $ne: [`$${field}`, ''] },
+              { $ne: [`$${field}`, 'unclassified'] },
+              { $ne: [`$${field}`, 'legacy_usage'] },
+              { $ne: [`$${field}`, 'source_not_persisted'] },
+            ],
+          },
+          { $toLower: `$${field}` },
+          missingValue,
+        ],
+      });
+      reportFilters.push(
+        {
+          key: 'sourceModuleCode',
+          expression: {
+            $eq: [
+              normalizedSourceCode('moduleCode', 'other_integration'),
+              query.sourceModuleCode.toLowerCase(),
+            ],
+          },
+        },
+        {
+          key: 'sourceActionCode',
+          expression: {
+            $eq: [
+              normalizedSourceCode('actionCode', 'source_not_persisted'),
+              query.sourceActionCode.toLowerCase(),
+            ],
+          },
+        },
+      );
+    }
     const modelCallPage = Math.min(
       MAX_MODEL_CALL_PAGE,
       Math.max(0, Math.floor(query.modelCallPage ?? 0)),
@@ -753,6 +798,13 @@ export function createUsageMetricsMethods(
       ) {
         throw new Error('USAGE_METRICS_GROUP_ID_INVALID');
       }
+    }
+    const sourceCodePattern = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
+    if (
+      (query.sourceModuleCode != null && !sourceCodePattern.test(query.sourceModuleCode)) ||
+      (query.sourceActionCode != null && !sourceCodePattern.test(query.sourceActionCode))
+    ) {
+      throw new Error('USAGE_METRICS_SOURCE_FILTER_INVALID');
     }
 
     // Filter a call only after its complete in-range transaction set has been checked. A
@@ -877,6 +929,98 @@ export function createUsageMetricsMethods(
         { $isNumber: '$modelCallSeq' },
       ],
     };
+    const capabilityIdExpr = {
+      $cond: [{ $eq: [{ $type: '$capabilityId' }, 'string'] }, { $toLower: '$capabilityId' }, ''],
+    };
+    const capabilitySourceModuleExpr = {
+      $switch: {
+        branches: CAPABILITY_USAGE_MODULE_RULES.map(({ prefix, moduleCode }) => ({
+          case: {
+            $regexMatch: {
+              input: capabilityIdExpr,
+              regex: `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`,
+            },
+          },
+          then: moduleCode,
+        })),
+        default: null,
+      },
+    };
+    const capabilitySourceSignatureExpr = {
+      $let: {
+        vars: { moduleCode: capabilitySourceModuleExpr },
+        in: {
+          $cond: [
+            { $ne: ['$$moduleCode', null] },
+            {
+              moduleCode: '$$moduleCode',
+              actionCode: { $concat: ['$$moduleCode', '_related_turn'] },
+            },
+            null,
+          ],
+        },
+      },
+    };
+    const sourceBackedCapabilityIdExpr = {
+      $cond: [
+        {
+          $and: [
+            { $eq: [{ $type: '$capabilityId' }, 'string'] },
+            { $ne: ['$capabilityId', ''] },
+            { $ne: ['$capabilityId', 'unclassified'] },
+          ],
+        },
+        '$capabilityId',
+        {
+          $concat: [
+            'module:',
+            { $ifNull: ['$__resolvedModuleCode', 'other_integration'] },
+            '.',
+            { $ifNull: ['$__resolvedActionCode', 'source_not_persisted'] },
+          ],
+        },
+      ],
+    };
+    const sourceBackedExecutionIdExpr = {
+      $cond: [
+        {
+          $and: [
+            { $eq: [{ $type: '$capabilityExecutionId' }, 'string'] },
+            { $ne: ['$capabilityExecutionId', ''] },
+            { $ne: ['$capabilityExecutionId', 'unclassified'] },
+          ],
+        },
+        '$capabilityExecutionId',
+        {
+          $concat: [
+            'source:',
+            { $ifNull: ['$__resolvedModuleCode', 'other_integration'] },
+            '.',
+            { $ifNull: ['$__resolvedActionCode', 'source_not_persisted'] },
+          ],
+        },
+      ],
+    };
+    const sourceBackedOperationIdExpr = {
+      $cond: [
+        {
+          $and: [
+            { $eq: [{ $type: '$operationId' }, 'string'] },
+            { $ne: ['$operationId', ''] },
+            { $ne: ['$operationId', 'unclassified'] },
+          ],
+        },
+        '$operationId',
+        {
+          $concat: [
+            'source:',
+            { $ifNull: ['$__resolvedModuleCode', 'other_integration'] },
+            '.',
+            { $ifNull: ['$__resolvedActionCode', 'source_not_persisted'] },
+          ],
+        },
+      ],
+    };
     // Provider run/sequence pairs can repeat across server requests; clientRequestId is part of
     // every aggregation key so those calls keep their own source and cost records.
     const pipeline: PipelineStage[] = [
@@ -996,50 +1140,51 @@ export function createUsageMetricsMethods(
             },
             __callSourceSignatures: {
               $addToSet: {
-                moduleCode: {
-                  $cond: [
-                    {
-                      $and: [
-                        { $eq: [{ $type: '$moduleCode' }, 'string'] },
-                        { $ne: ['$moduleCode', ''] },
-                      ],
-                    },
-                    '$moduleCode',
-                    'unclassified',
-                  ],
-                },
-                actionCode: {
-                  $cond: [
-                    {
-                      $and: [
-                        { $eq: [{ $type: '$actionCode' }, 'string'] },
-                        { $ne: ['$actionCode', ''] },
-                      ],
-                    },
-                    '$actionCode',
-                    'unclassified',
-                  ],
-                },
+                $cond: [
+                  {
+                    $and: [
+                      { $eq: [{ $type: '$moduleCode' }, 'string'] },
+                      { $ne: ['$moduleCode', ''] },
+                      { $ne: ['$moduleCode', 'unclassified'] },
+                      { $ne: ['$moduleCode', 'legacy_usage'] },
+                      {
+                        $not: [
+                          {
+                            $and: [
+                              { $eq: ['$moduleCode', 'other_integration'] },
+                              { $eq: ['$actionCode', 'source_not_persisted'] },
+                            ],
+                          },
+                        ],
+                      },
+                      { $eq: [{ $type: '$actionCode' }, 'string'] },
+                      { $ne: ['$actionCode', ''] },
+                      { $ne: ['$actionCode', 'unclassified'] },
+                      { $ne: ['$actionCode', 'source_not_persisted'] },
+                      {
+                        $not: [
+                          {
+                            $and: [
+                              { $eq: ['$moduleCode', '$actionCode'] },
+                              { $regexMatch: { input: '$moduleCode', regex: '\\.' } },
+                              { $ne: [capabilitySourceModuleExpr, null] },
+                            ],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                  { moduleCode: '$moduleCode', actionCode: '$actionCode' },
+                  capabilitySourceSignatureExpr,
+                ],
               },
               window: { documents: ['unbounded', 'unbounded'] },
             },
             __callAttributionSignatures: {
               $addToSet: {
-                moduleCode: { $ifNull: ['$moduleCode', null] },
-                actionCode: { $ifNull: ['$actionCode', null] },
-                groupId: { $ifNull: ['$groupId', null] },
-                groupScopeType: { $ifNull: ['$groupScopeType', null] },
-                conversationId: { $ifNull: ['$conversationId', null] },
-                capabilityHubRunId: { $ifNull: ['$capabilityHubRunId', null] },
-                clientRequestId: { $ifNull: ['$clientRequestId', null] },
-                capabilityId: { $ifNull: ['$capabilityId', null] },
-                capabilityExecutionId: {
-                  $ifNull: ['$capabilityExecutionId', null],
-                },
-                operationId: { $ifNull: ['$operationId', null] },
-                subjectType: { $ifNull: ['$subjectType', null] },
-                subjectId: { $ifNull: ['$subjectId', null] },
-                context: { $ifNull: ['$context', null] },
+                // Only disagreements that can change the selected rate make a
+                // call unpriced. Scope, module, operation and context metadata
+                // are joined separately and must not erase its known cost.
                 model: { $ifNull: ['$model', null] },
                 provider: { $ifNull: ['$provider', null] },
                 usageType: { $ifNull: ['$usage_type', null] },
@@ -1068,7 +1213,24 @@ export function createUsageMetricsMethods(
       {
         $set: {
           __callHasSourceConflict: {
-            $cond: [{ $gt: [{ $size: '$__callSourceSignatures' }, 1] }, 1, 0],
+            $cond: [
+              {
+                $gt: [
+                  {
+                    $size: {
+                      $filter: {
+                        input: '$__callSourceSignatures',
+                        as: 'source',
+                        cond: { $ne: ['$$source', null] },
+                      },
+                    },
+                  },
+                  1,
+                ],
+              },
+              1,
+              0,
+            ],
           },
           __callHasJobConflict: {
             $cond: [{ $gt: [{ $size: '$__callJobIds' }, 1] }, 1, 0],
@@ -1115,6 +1277,141 @@ export function createUsageMetricsMethods(
         $set: {
           __callHasRequestCollision: {
             $cond: [{ $gt: [{ $size: '$__requestIdsForModelCall' }, 1] }, 1, 0],
+          },
+        },
+      },
+      {
+        $set: {
+          __resolvedSourceSignatures: {
+            $filter: {
+              input: '$__callSourceSignatures',
+              as: 'source',
+              cond: { $ne: ['$$source', null] },
+            },
+          },
+        },
+      },
+      {
+        $set: {
+          __resolvedModuleCode: {
+            $cond: [
+              { $gt: [{ $size: '$__resolvedSourceSignatures' }, 1] },
+              'multi_tool',
+              {
+                $cond: [
+                  { $eq: [{ $size: '$__resolvedSourceSignatures' }, 1] },
+                  { $arrayElemAt: ['$__resolvedSourceSignatures.moduleCode', 0] },
+                  'legacy_usage',
+                ],
+              },
+            ],
+          },
+          __resolvedActionCode: {
+            $cond: [
+              { $gt: [{ $size: '$__resolvedSourceSignatures' }, 1] },
+              'mixed_task_round',
+              {
+                $cond: [
+                  { $eq: [{ $size: '$__resolvedSourceSignatures' }, 1] },
+                  { $arrayElemAt: ['$__resolvedSourceSignatures.actionCode', 0] },
+                  'source_not_persisted',
+                ],
+              },
+            ],
+          },
+        },
+      },
+      {
+        $setWindowFields: {
+          partitionBy: {
+            tenantId: { $ifNull: ['$tenantId', null] },
+            tenantIdMissing: { $eq: [{ $type: '$tenantId' }, 'missing'] },
+            user: { $ifNull: ['$user', null] },
+            hasHubRun: {
+              $and: [
+                { $eq: [{ $type: '$capabilityHubRunId' }, 'string'] },
+                { $ne: ['$capabilityHubRunId', ''] },
+              ],
+            },
+            capabilityHubRunId: { $ifNull: ['$capabilityHubRunId', null] },
+          },
+          output: {
+            __taskSourceSignatureSets: {
+              $addToSet: {
+                $cond: [
+                  {
+                    $and: [
+                      { $eq: [{ $type: '$capabilityHubRunId' }, 'string'] },
+                      { $ne: ['$capabilityHubRunId', ''] },
+                    ],
+                  },
+                  '$__resolvedSourceSignatures',
+                  [],
+                ],
+              },
+              window: { documents: ['unbounded', 'unbounded'] },
+            },
+          },
+        },
+      },
+      {
+        $set: {
+          __taskSourceSignatures: {
+            $reduce: {
+              input: '$__taskSourceSignatureSets',
+              initialValue: [],
+              in: { $setUnion: ['$$value', '$$this'] },
+            },
+          },
+        },
+      },
+      {
+        $set: {
+          __resolvedModuleCode: {
+            $cond: [
+              {
+                $not: [{ $in: ['$__resolvedModuleCode', ['legacy_usage', 'unclassified']] }],
+              },
+              '$__resolvedModuleCode',
+              {
+                $cond: [
+                  { $gt: [{ $size: '$__taskSourceSignatures' }, 1] },
+                  'multi_tool',
+                  {
+                    $cond: [
+                      { $eq: [{ $size: '$__taskSourceSignatures' }, 1] },
+                      { $arrayElemAt: ['$__taskSourceSignatures.moduleCode', 0] },
+                      'other_integration',
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          __resolvedActionCode: {
+            $cond: [
+              {
+                $not: [
+                  {
+                    $in: ['$__resolvedActionCode', ['source_not_persisted', 'unclassified']],
+                  },
+                ],
+              },
+              '$__resolvedActionCode',
+              {
+                $cond: [
+                  { $gt: [{ $size: '$__taskSourceSignatures' }, 1] },
+                  'mixed_task_round',
+                  {
+                    $cond: [
+                      { $eq: [{ $size: '$__taskSourceSignatures' }, 1] },
+                      { $arrayElemAt: ['$__taskSourceSignatures.actionCode', 0] },
+                      'source_not_persisted',
+                    ],
+                  },
+                ],
+              },
+            ],
           },
         },
       },
@@ -1506,13 +1803,7 @@ export function createUsageMetricsMethods(
             ...groupFilter,
             {
               $group: {
-                _id: {
-                  $cond: [
-                    { $eq: ['$capabilityId', ''] },
-                    'unclassified',
-                    { $ifNull: ['$capabilityId', 'unclassified'] },
-                  ],
-                },
+                _id: sourceBackedCapabilityIdExpr,
                 estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
                   $sum: {
@@ -1548,7 +1839,7 @@ export function createUsageMetricsMethods(
               $group: {
                 _id: {
                   date: '$__day',
-                  capabilityId: { $ifNull: ['$capabilityId', 'unclassified'] },
+                  capabilityId: sourceBackedCapabilityIdExpr,
                 },
                 estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
@@ -1587,7 +1878,7 @@ export function createUsageMetricsMethods(
                 _id: {
                   tenantId: { $ifNull: ['$tenantId', null] },
                   user: { $ifNull: ['$user', null] },
-                  capabilityId: { $ifNull: ['$capabilityId', 'unclassified'] },
+                  capabilityId: sourceBackedCapabilityIdExpr,
                   operationId: '$operationId',
                 },
                 estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
@@ -1616,7 +1907,7 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: {
-                  capabilityId: { $ifNull: ['$capabilityId', 'unclassified'] },
+                  capabilityId: sourceBackedCapabilityIdExpr,
                   subjectType: '$subjectType',
                   subjectId: '$subjectId',
                 },
@@ -1662,27 +1953,9 @@ export function createUsageMetricsMethods(
             {
               $group: {
                 _id: {
-                  capabilityId: {
-                    $cond: [
-                      { $eq: ['$capabilityId', ''] },
-                      'unclassified',
-                      { $ifNull: ['$capabilityId', 'unclassified'] },
-                    ],
-                  },
-                  capabilityExecutionId: {
-                    $cond: [
-                      { $eq: ['$capabilityExecutionId', ''] },
-                      'unclassified',
-                      { $ifNull: ['$capabilityExecutionId', 'unclassified'] },
-                    ],
-                  },
-                  operationId: {
-                    $cond: [
-                      { $eq: ['$operationId', ''] },
-                      'unclassified',
-                      { $ifNull: ['$operationId', 'unclassified'] },
-                    ],
-                  },
+                  capabilityId: sourceBackedCapabilityIdExpr,
+                  capabilityExecutionId: sourceBackedExecutionIdExpr,
+                  operationId: sourceBackedOperationIdExpr,
                 },
                 estimatedCostUsd: { $sum: '$__canonicalEstimatedCostUsd' },
                 inputTokens: {
@@ -1738,62 +2011,10 @@ export function createUsageMetricsMethods(
                     ],
                   },
                   moduleCode: {
-                    $cond: [
-                      {
-                        $and: [
-                          {
-                            $and: [
-                              { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
-                              { $ne: ['$modelCallRunId', ''] },
-                              { $isNumber: '$modelCallSeq' },
-                            ],
-                          },
-                          { $eq: ['$__callHasSourceConflict', 1] },
-                        ],
-                      },
-                      'unclassified',
-                      {
-                        $cond: [
-                          {
-                            $and: [
-                              { $eq: [{ $type: '$moduleCode' }, 'string'] },
-                              { $ne: ['$moduleCode', ''] },
-                            ],
-                          },
-                          '$moduleCode',
-                          'unclassified',
-                        ],
-                      },
-                    ],
+                    $ifNull: ['$__resolvedModuleCode', 'other_integration'],
                   },
                   actionCode: {
-                    $cond: [
-                      {
-                        $and: [
-                          {
-                            $and: [
-                              { $eq: [{ $type: '$modelCallRunId' }, 'string'] },
-                              { $ne: ['$modelCallRunId', ''] },
-                              { $isNumber: '$modelCallSeq' },
-                            ],
-                          },
-                          { $eq: ['$__callHasSourceConflict', 1] },
-                        ],
-                      },
-                      'unclassified',
-                      {
-                        $cond: [
-                          {
-                            $and: [
-                              { $eq: [{ $type: '$actionCode' }, 'string'] },
-                              { $ne: ['$actionCode', ''] },
-                            ],
-                          },
-                          '$actionCode',
-                          'unclassified',
-                        ],
-                      },
-                    ],
+                    $ifNull: ['$__resolvedActionCode', 'source_not_persisted'],
                   },
                   hasModelCall: {
                     $and: [
@@ -2041,7 +2262,7 @@ export function createUsageMetricsMethods(
             {
               $set: {
                 moduleCode: {
-                  $ifNull: ['$_id.sourceModuleCode', 'unclassified'],
+                  $ifNull: ['$_id.sourceModuleCode', 'other_integration'],
                 },
                 actionCode: {
                   $cond: [
@@ -2144,8 +2365,8 @@ export function createUsageMetricsMethods(
                 },
                 jobAttributionConflict: { $max: '$__callHasJobConflict' },
                 sourceAttributionConflict: { $max: '$__callHasSourceConflict' },
-                moduleCode: { $first: '$moduleCode' },
-                actionCode: { $first: '$actionCode' },
+                moduleCode: { $first: '$__resolvedModuleCode' },
+                actionCode: { $first: '$__resolvedActionCode' },
                 attributionConflict: { $max: '$__callHasAttributionConflict' },
                 configuredCallCostUsd: { $max: '$estimatedCallCostUsd' },
                 legacyEstimatedCostUsd: { $sum: '$__estimatedCostUsd' },
@@ -2165,11 +2386,23 @@ export function createUsageMetricsMethods(
             },
             {
               $set: {
-                capabilityHubRunId: { $arrayElemAt: ['$hubRunIds', 0] },
+                capabilityHubRunId: {
+                  $cond: [
+                    {
+                      $and: [
+                        { $eq: ['$jobAttributionConflict', 0] },
+                        { $eq: [{ $size: '$hubRunIds' }, 1] },
+                        { $eq: [{ $type: { $arrayElemAt: ['$hubRunIds', 0] } }, 'string'] },
+                      ],
+                    },
+                    { $arrayElemAt: ['$hubRunIds', 0] },
+                    null,
+                  ],
+                },
                 workloadCategory: {
                   $cond: [
                     { $gt: ['$sourceAttributionConflict', 0] },
-                    'unclassified',
+                    'mixed_work',
                     workloadTypeExpression('$moduleCode', '$actionCode'),
                   ],
                 },
@@ -2219,18 +2452,35 @@ export function createUsageMetricsMethods(
               },
             },
             {
-              $match: {
-                jobAttributionConflict: 0,
-                'hubRunIds.0': { $type: 'string', $ne: '' },
-                'hubRunIds.1': { $exists: false },
-              },
-            },
-            {
               $group: {
                 _id: {
                   tenantId: '$_id.tenantId',
                   tenantIdMissing: '$_id.tenantIdMissing',
                   user: '$_id.user',
+                  roundKind: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$capabilityHubRunId' }, 'string'] },
+                          { $ne: ['$capabilityHubRunId', ''] },
+                        ],
+                      },
+                      'hub_run',
+                      'model_run',
+                    ],
+                  },
+                  roundIdentity: {
+                    $cond: [
+                      {
+                        $and: [
+                          { $eq: [{ $type: '$capabilityHubRunId' }, 'string'] },
+                          { $ne: ['$capabilityHubRunId', ''] },
+                        ],
+                      },
+                      '$capabilityHubRunId',
+                      { runId: '$_id.runId', requestId: '$_id.clientRequestId' },
+                    ],
+                  },
                   capabilityHubRunId: '$capabilityHubRunId',
                 },
                 primaryCategories: {
@@ -2269,7 +2519,7 @@ export function createUsageMetricsMethods(
                           $cond: [
                             { $eq: [{ $size: '$$primaryCategories' }, 1] },
                             { $arrayElemAt: ['$$primaryCategories', 0] },
-                            'unclassified',
+                            'mixed_work',
                           ],
                         },
                       ],
@@ -2302,6 +2552,8 @@ export function createUsageMetricsMethods(
                     $match: {
                       $expr: {
                         $and: [
+                          { $eq: [{ $type: '$$capabilityHubRunId' }, 'string'] },
+                          { $ne: ['$$capabilityHubRunId', ''] },
                           { $eq: ['$capabilityHubRunId', '$$capabilityHubRunId'] },
                           { $eq: ['$userId', '$$userId'] },
                           { $eq: [{ $ifNull: ['$tenantId', null] }, '$$tenantId'] },
@@ -2377,44 +2629,10 @@ export function createUsageMetricsMethods(
                 provider: { $first: '$provider' },
                 usageType: { $first: '$usage_type' },
                 moduleCode: {
-                  $first: {
-                    $cond: [
-                      { $eq: ['$__callHasSourceConflict', 1] },
-                      'unclassified',
-                      {
-                        $cond: [
-                          {
-                            $and: [
-                              { $eq: [{ $type: '$moduleCode' }, 'string'] },
-                              { $ne: ['$moduleCode', ''] },
-                            ],
-                          },
-                          '$moduleCode',
-                          'unclassified',
-                        ],
-                      },
-                    ],
-                  },
+                  $first: '$__resolvedModuleCode',
                 },
                 actionCode: {
-                  $first: {
-                    $cond: [
-                      { $eq: ['$__callHasSourceConflict', 1] },
-                      'unclassified',
-                      {
-                        $cond: [
-                          {
-                            $and: [
-                              { $eq: [{ $type: '$actionCode' }, 'string'] },
-                              { $ne: ['$actionCode', ''] },
-                            ],
-                          },
-                          '$actionCode',
-                          'unclassified',
-                        ],
-                      },
-                    ],
-                  },
+                  $first: '$__resolvedActionCode',
                 },
                 model: { $first: '$model' },
                 conversationId: { $first: '$conversationId' },
@@ -2455,7 +2673,6 @@ export function createUsageMetricsMethods(
                     {
                       $or: [
                         { $gt: ['$attributionConflict', 0] },
-                        { $gt: ['$jobAttributionConflict', 0] },
                         {
                           $and: [
                             { $in: ['configured_rate_estimate', '$costBases'] },
@@ -2514,8 +2731,24 @@ export function createUsageMetricsMethods(
                 },
                 provider: { $ifNull: ['$provider', null] },
                 usageType: { $ifNull: ['$usageType', null] },
-                moduleCode: { $ifNull: ['$moduleCode', 'unclassified'] },
-                actionCode: { $ifNull: ['$actionCode', 'unclassified'] },
+                moduleCode: {
+                  $cond: [
+                    {
+                      $in: ['$moduleCode', ['unclassified', 'legacy_usage', null]],
+                    },
+                    'other_integration',
+                    '$moduleCode',
+                  ],
+                },
+                actionCode: {
+                  $cond: [
+                    {
+                      $in: ['$actionCode', ['unclassified', 'source_not_persisted', null]],
+                    },
+                    'source_not_persisted',
+                    '$actionCode',
+                  ],
+                },
                 model: { $ifNull: ['$model', null] },
                 conversationId: { $ifNull: ['$conversationId', null] },
                 createdAt: 1,
@@ -2615,7 +2848,6 @@ export function createUsageMetricsMethods(
                     {
                       $or: [
                         { $gt: ['$attributionConflict', 0] },
-                        { $gt: ['$jobAttributionConflict', 0] },
                         {
                           $and: [
                             { $in: ['configured_rate_estimate', '$costBases'] },
@@ -2655,7 +2887,6 @@ export function createUsageMetricsMethods(
                           { $gt: ['$unpricedRows', 0] },
                           { $in: ['unpriced', '$costBases'] },
                           { $gt: ['$attributionConflict', 0] },
-                          { $gt: ['$jobAttributionConflict', 0] },
                         ],
                       },
                       1,
@@ -2850,7 +3081,7 @@ export function createUsageMetricsMethods(
         [facetKey]: facetStage.$facet[facetKey],
       };
       let toolCallLookup: PipelineStage.Lookup | undefined;
-      if (query.view === 'model_calls' && query.capabilityHubRunId) {
+      if (query.view === 'model_calls' && (query.capabilityHubRunId || query.sourceModuleCode)) {
         const messageModel = mongoose.models.Message;
         if (!messageModel) {
           throw new Error('USAGE_METRICS_MESSAGE_MODEL_UNAVAILABLE');
@@ -2859,7 +3090,48 @@ export function createUsageMetricsMethods(
           ...groupFilter,
           {
             $match: {
-              capabilityHubRunId: query.capabilityHubRunId,
+              ...(query.capabilityHubRunId
+                ? { capabilityHubRunId: query.capabilityHubRunId }
+                : {
+                    $expr: {
+                      $and: [
+                        {
+                          $eq: [
+                            {
+                              $cond: [
+                                {
+                                  $and: [
+                                    { $eq: [{ $type: '$moduleCode' }, 'string'] },
+                                    { $ne: ['$moduleCode', ''] },
+                                  ],
+                                },
+                                { $toLower: '$moduleCode' },
+                                'unclassified',
+                              ],
+                            },
+                            query.sourceModuleCode?.toLowerCase(),
+                          ],
+                        },
+                        {
+                          $eq: [
+                            {
+                              $cond: [
+                                {
+                                  $and: [
+                                    { $eq: [{ $type: '$actionCode' }, 'string'] },
+                                    { $ne: ['$actionCode', ''] },
+                                  ],
+                                },
+                                { $toLower: '$actionCode' },
+                                'unclassified',
+                              ],
+                            },
+                            query.sourceActionCode?.toLowerCase(),
+                          ],
+                        },
+                      ],
+                    },
+                  }),
               messageId: { $type: 'string', $ne: '' },
               conversationId: { $type: 'string', $ne: '' },
               user: { $type: 'objectId' },
@@ -2994,7 +3266,8 @@ export function createUsageMetricsMethods(
     const toolCallsHasMore =
       (facets?.toolCallMessageRefs ?? []).length > MAX_TOOL_CALL_MESSAGE_REFS ||
       aggregateToolCalls.length > MAX_TOOL_CALL_DETAILS;
-    const toolCallLookupEnabled = query.view === 'model_calls' && Boolean(query.capabilityHubRunId);
+    const toolCallLookupEnabled =
+      query.view === 'model_calls' && Boolean(query.capabilityHubRunId || query.sourceModuleCode);
     const toolCallCountsByMessage = new Map<string, Map<string, number>>();
     for (const call of aggregateToolCalls) {
       if (

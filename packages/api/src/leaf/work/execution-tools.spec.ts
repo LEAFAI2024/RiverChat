@@ -1,4 +1,9 @@
-import { bindLeafExecutionTools, resolveLeafExecutionTools } from './execution-tools';
+import {
+  bindLeafExecutionTools,
+  createLeafExecutionUsageSources,
+  resolveLeafExecutionTools,
+  resolveLeafExecutionUsageSources,
+} from './execution-tools';
 import { createLeafWorkAssistantTools } from './assistant-tools';
 
 it('executes only requested tools owned by the authenticated primary agent and request', async () => {
@@ -22,4 +27,31 @@ it('executes only requested tools owned by the authenticated primary agent and r
   const request = { groupId: '764', sources: ['tasks'], sql: 'SELECT * FROM tasks' };
   await tools[0].invoke(request);
   expect(invoke).toHaveBeenCalledWith(request);
+});
+
+it('keeps usage sources request-owned and resolves them only for matching executed tools', () => {
+  const response = {};
+  const usageSources = createLeafExecutionUsageSources([
+    ['leaf_query_local_work_sql', { moduleCode: 'tasks', actionCode: 'task_related_turn' }],
+    ['leaf_sop_read_file', { moduleCode: 'wiki', actionCode: 'wiki_related_turn' }],
+  ]);
+  bindLeafExecutionTools(response, 'primary', [], usageSources);
+  expect(
+    resolveLeafExecutionUsageSources(response, 'leaf', 'primary', [
+      'leaf_query_local_work_sql',
+      'not_registered',
+    ]),
+  ).toEqual([
+    {
+      toolName: 'leaf_query_local_work_sql',
+      moduleCode: 'tasks',
+      actionCode: 'task_related_turn',
+    },
+  ]);
+  expect(
+    resolveLeafExecutionUsageSources(response, 'local', 'primary', ['leaf_query_local_work_sql']),
+  ).toEqual([]);
+  expect(
+    resolveLeafExecutionUsageSources(response, 'leaf', 'other', ['leaf_query_local_work_sql']),
+  ).toEqual([]);
 });

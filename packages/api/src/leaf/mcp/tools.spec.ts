@@ -239,6 +239,14 @@ describe('additional PMS and Wiki tool definitions', () => {
     expect(wikiCatalog).toHaveLength(23);
     expect(remoteDefinitions).toHaveLength(37);
     expect(new Set(remoteDefinitions.map(({ name }) => name)).size).toBe(37);
+    expect(
+      remoteDefinitions
+        .filter((definition) => definition.name.startsWith('leaf_pms_'))
+        .every((definition) => definition.name === `leaf_pms_${definition.remote}`),
+    ).toBe(true);
+    expect(
+      remoteDefinitions.filter((definition) => definition.name.startsWith('leaf_sop_')),
+    ).toHaveLength(20);
     expect(remoteDefinitions.filter(({ wiki }) => wiki)).toHaveLength(20);
     expect(remoteDefinitions.filter(({ wiki }) => !wiki)).toHaveLength(17);
     expect(new Set(remoteDefinitions.map(({ remote }) => remote))).toEqual(
@@ -467,11 +475,16 @@ describe('Wiki missing credential guards', () => {
       pmsEndpoint,
       wikiEndpoint,
       () => undefined,
-      (jest.fn(async () =>
-        new Response(
-          JSON.stringify({ ok: true, artifacts: [{ id: 1, name: 'Other group form', group_id: 765 }] }),
-          { status: 200 },
-        )) as unknown as jest.MockedFunction<typeof fetch>),
+      jest.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              ok: true,
+              artifacts: [{ id: 1, name: 'Other group form', group_id: 765 }],
+            }),
+            { status: 200 },
+          ),
+      ) as unknown as jest.MockedFunction<typeof fetch>,
       () => 'wiki-api-token',
     );
     await expect(

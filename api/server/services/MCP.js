@@ -67,6 +67,7 @@ const {
   runBrowserPayloadUsageCall,
   createBrowserToolResultRecorder,
   recordModelUsageToolResult,
+  resolveMcpToolUsageSource,
 } = require('@librechat/api');
 const {
   Time,
@@ -1497,7 +1498,12 @@ function createToolInstance({
             });
           } finally {
             if (!isBrowserMCPServer) {
-              recordModelUsageToolResult(callToolName, callArguments, true);
+              recordModelUsageToolResult(
+                callToolName,
+                callArguments,
+                true,
+                resolveMcpToolUsageSource(serverName, callToolName),
+              );
             }
           }
         };

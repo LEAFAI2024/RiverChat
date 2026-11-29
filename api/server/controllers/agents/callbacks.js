@@ -1021,7 +1021,14 @@ function writeAttachmentUpdate(res, streamId, attachment, expectedCreatedAt) {
  * @param {number} [params.jobCreatedAt] - The generation epoch that owns emitted attachments.
  * @returns {ToolEndCallback} The tool end callback.
  */
-function createToolEndCallback({ req, res, artifactPromises, streamId = null, jobCreatedAt }) {
+function createToolEndCallback({
+  req,
+  res,
+  artifactPromises,
+  streamId = null,
+  jobCreatedAt,
+  leafUsageSources,
+}) {
   /**
    * @type {ToolEndCallback}
    */
@@ -1032,7 +1039,8 @@ function createToolEndCallback({ req, res, artifactPromises, streamId = null, jo
     }
 
     // This callback receives server-side tool execution results, not proposed calls.
-    recordModelUsageToolResult(output.name, data?.input);
+    const leafUsageSource = leafUsageSources?.[output.name];
+    recordModelUsageToolResult(output.name, data?.input, false, leafUsageSource);
     if (isFilexCapabilityToolName(output.name)) {
       req._serverFilexToolExecuted = true;
       recordModelUsageWorkload({
@@ -1406,7 +1414,7 @@ function writeResponsesAttachment(res, tracker, attachment, metadata) {
  * @param {Promise<MongoFile | { filename: string; filepath: string; expires: number;} | null>[]} params.artifactPromises
  * @returns {ToolEndCallback} The tool end callback.
  */
-function createResponsesToolEndCallback({ req, res, tracker, artifactPromises }) {
+function createResponsesToolEndCallback({ req, res, tracker, artifactPromises, leafUsageSources }) {
   /**
    * @type {ToolEndCallback}
    */
@@ -1416,7 +1424,8 @@ function createResponsesToolEndCallback({ req, res, tracker, artifactPromises })
       return;
     }
 
-    recordModelUsageToolResult(output.name, data?.input);
+    const leafUsageSource = leafUsageSources?.[output.name];
+    recordModelUsageToolResult(output.name, data?.input, false, leafUsageSource);
     if (isFilexCapabilityToolName(output.name)) {
       req._serverFilexToolExecuted = true;
       recordModelUsageWorkload({

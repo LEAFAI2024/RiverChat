@@ -103,6 +103,19 @@ export const communityDefinitions = [
   },
 ] as const;
 
+export function communityUsageSource(moduleCode: string): {
+  moduleCode: string;
+  actionCode: string;
+} {
+  if (moduleCode === 'MODULE__VISITOR') {
+    return { moduleCode: 'visitor', actionCode: 'visitor_related_turn' };
+  }
+  if (moduleCode === 'MODULE__AMENITIES') {
+    return { moduleCode: 'amenities', actionCode: 'amenities_related_turn' };
+  }
+  return { moduleCode: 'community', actionCode: 'community_related_turn' };
+}
+
 export type CommunityInput = {
   groupId: string;
   limit?: number;

@@ -516,7 +516,8 @@ const initializeClientWithProvider = async ({
    * server-owned per-agent map. This covers both traditional TOOL_END events
    * and event-driven ON_TOOL_EXECUTE callbacks. */
   const toolEndCallback = async (data, metadata = {}) => {
-    recordModelUsageToolResult(data?.output?.name, data?.input);
+    const toolName = data?.output?.name;
+    recordModelUsageToolResult(toolName, data?.input, false, req.leafUsageSources?.[toolName]);
     if (isFilexCapabilityToolName(data?.output?.name)) {
       req._serverFilexToolExecuted = true;
       recordModelUsageWorkload({
