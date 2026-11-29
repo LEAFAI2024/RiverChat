@@ -28,24 +28,16 @@ const WORKLOAD_TABLE_CATEGORIES: UsageWorkloadAttribution[] = [
 ];
 
 function preferredUsageCurrency(): UsageDisplayCurrency {
-  if (typeof window === 'undefined') return 'USD';
+  if (typeof window === 'undefined') return 'MYR';
   try {
     const saved = window.localStorage.getItem('admin-usage-currency');
     if (USAGE_CURRENCIES.includes(saved as UsageDisplayCurrency)) {
       return saved as UsageDisplayCurrency;
     }
   } catch {
-    // Fall through to locale detection when browser storage is unavailable.
+    // Use the default currency when browser storage is unavailable.
   }
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  if (timeZone === 'Asia/Kuala_Lumpur') return 'MYR';
-  if (timeZone === 'Asia/Singapore') return 'SGD';
-  if (timeZone === 'Asia/Taipei') return 'TWD';
-  const region = navigator.language.split('-').pop()?.toUpperCase();
-  if (region === 'MY') return 'MYR';
-  if (region === 'SG') return 'SGD';
-  if (region === 'TW') return 'TWD';
-  return 'USD';
+  return 'MYR';
 }
 
 interface WorkloadCost {

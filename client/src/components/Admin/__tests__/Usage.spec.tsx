@@ -322,6 +322,20 @@ function createBrowserPayloadSnapshot(): AdminBrowserPayloadUsageSnapshot {
 }
 
 describe('AdminUsage', () => {
+  it('defaults to MYR when there is no saved currency preference', () => {
+    window.localStorage.removeItem('admin-usage-currency');
+    mockResult({ data: createSnapshot() });
+    render(<AdminUsage />);
+    expect(screen.getByLabelText('com_ui_usage_display_currency')).toHaveValue('MYR');
+  });
+
+  it('uses MYR when the saved currency preference is invalid', () => {
+    window.localStorage.setItem('admin-usage-currency', 'invalid');
+    mockResult({ data: createSnapshot() });
+    render(<AdminUsage />);
+    expect(screen.getByLabelText('com_ui_usage_display_currency')).toHaveValue('MYR');
+  });
+
   it('converts displayed costs when the customer selects another currency', () => {
     mockResult({ data: createSnapshot() });
 
