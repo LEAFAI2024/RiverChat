@@ -18,6 +18,7 @@ export interface WhatsAppConnectionConfig {
 
 export const defaultReceiverStaleThresholdMs = 90_000;
 const maximumReceiverStaleThresholdMs = 139_000;
+const whatsappDeviceLabel = 'AI server';
 
 /** Envelope matches wacli v0.20.0 internal/out/events.go (event, data?, ts). */
 const envelope = z
@@ -221,6 +222,7 @@ export function spawnWhatsAppReceiver(
   const env: NodeJS.ProcessEnv = {};
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP'])
     if (process.env[key] !== undefined) env[key] = process.env[key];
+  if (pair) env.WACLI_DEVICE_LABEL = whatsappDeviceLabel;
   const child = spawn(
     config.executablePath,
     connectionArguments(storePath, pair, config.receiverStaleThresholdMs),

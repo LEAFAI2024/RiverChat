@@ -682,6 +682,7 @@ describe('official event and process boundary', () => {
       process.env = {
         ...original,
         LEAF_CONNECTION_TEST_SECRET: 'synthetic-secret-not-real-credential',
+        WACLI_DEVICE_LABEL: 'a different environment override',
         WACLI_STORE: 'forbidden-inherited-store',
       };
       const store = join(tmpdir(), 'isolated-env-test');
@@ -706,6 +707,52 @@ describe('official event and process boundary', () => {
       expect(options?.env).not.toHaveProperty('LEAF_CONNECTION_TEST_SECRET');
       expect(options?.env).not.toHaveProperty('WACLI_STORE');
       expect(spawn.mock.calls[0][1]).toEqual(receiver.connectionArguments(store, false));
+    } finally {
+      process.env = original;
+      spawn.mockRestore();
+    }
+  });
+  test('uses the fixed AI server device label for pairing only, without widening the child environment', () => {
+    const original = process.env;
+    const spawn = jest.spyOn(childProcess, 'spawn').mockReturnValue(syntheticChild());
+    try {
+      process.env = {
+        ...original,
+        LEAF_CONNECTION_TEST_SECRET: 'synthetic-secret-not-real-credential',
+        WACLI_DEVICE_LABEL: 'a different environment override',
+      };
+      const store = join(tmpdir(), 'pairing-device-label-test');
+      receiver.spawnWhatsAppReceiver(
+        {
+          executablePath: join(tmpdir(), 'not-executed'),
+          executableSha256: '0'.repeat(64),
+          storeRoot: tmpdir(),
+          maxReceivers: 1,
+        },
+        store,
+        true,
+      );
+
+      const options = spawn.mock.calls[0][2];
+      expect(options?.env?.WACLI_DEVICE_LABEL).toBe('AI server');
+      expect(
+        Object.keys(options?.env ?? {}).every((key) =>
+          ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP', 'WACLI_DEVICE_LABEL'].includes(key),
+        ),
+      ).toBe(true);
+      expect(options?.env).not.toHaveProperty('LEAF_CONNECTION_TEST_SECRET');
+
+      receiver.spawnWhatsAppReceiver(
+        {
+          executablePath: join(tmpdir(), 'not-executed'),
+          executableSha256: '0'.repeat(64),
+          storeRoot: tmpdir(),
+          maxReceivers: 1,
+        },
+        store,
+        false,
+      );
+      expect(spawn.mock.calls[1][2]?.env).not.toHaveProperty('WACLI_DEVICE_LABEL');
     } finally {
       process.env = original;
       spawn.mockRestore();
