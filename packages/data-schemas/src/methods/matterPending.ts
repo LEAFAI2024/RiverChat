@@ -29,7 +29,8 @@ export type MatterPendingInput = {
     kind: 'intent';
     title: string;
     intentSummary: string;
-    score: number;
+    metaScore: number;
+    importanceScore: number;
     boundary: 'continue' | 'topic_change' | 'complete';
   };
 };
@@ -84,7 +85,8 @@ const admission: z.ZodType<MatterPendingInput> = z
           .min(1)
           .max(160)
           .refine((value) => /^[\x20-\x7e]+$/u.test(value) && value.split(/\s+/u).length <= 20),
-        score: z.number().int().min(1).max(5),
+        metaScore: z.number().int().min(1).max(5),
+        importanceScore: z.number().int().min(1).max(5),
         boundary: z.enum(['continue', 'topic_change', 'complete']),
       })
       .strict(),
@@ -204,7 +206,9 @@ const schema = new Schema(
       kind: { type: String, required: true, enum: ['intent'] },
       title: { type: String, required: true, maxlength: 255, match: /^[\x20-\x7e]+$/ },
       intentSummary: { type: String, required: true, maxlength: 160, match: /^[\x20-\x7e]+$/ },
-      score: { type: Number, required: true, min: 1, max: 5, validate: Number.isInteger },
+      metaScore: { type: Number, min: 1, max: 5, validate: Number.isInteger },
+      importanceScore: { type: Number, min: 1, max: 5, validate: Number.isInteger },
+      score: { type: Number, min: 1, max: 5, validate: Number.isInteger },
       boundary: { type: String, required: true, enum: ['continue', 'topic_change', 'complete'] },
     },
     state: { type: String, required: true, enum: ['awaiting', 'ready', 'completed', 'failed'] },
@@ -259,7 +263,11 @@ function view(row: MatterPendingRecord): MatterPendingRecord {
     sourceProjectId: row.sourceProjectId,
     target: row.target,
     ...(row.policy ? { policy: { ...row.policy } } : {}),
-    ...(row.observation ? { observation: { ...row.observation } } : {}),
+    ...(row.observation &&
+    Number.isInteger(row.observation.metaScore) &&
+    Number.isInteger(row.observation.importanceScore)
+      ? { observation: { ...row.observation } }
+      : {}),
     ...(legacyCompletionProofValid ? { legacyCompletionProofValid: true } : {}),
     state: row.state,
     ...(row.failureCode && { failureCode: row.failureCode }),
@@ -444,7 +452,8 @@ export function createMatterPendingMethods(
           tenantId: input.tenantId,
           actorId: input.actorId,
           state: input.state,
-          observation: { $exists: true },
+          'observation.metaScore': { $exists: true },
+          'observation.importanceScore': { $exists: true },
           policy: { $exists: true },
         })
         .sort({ updatedAt: 1, pendingId: 1 })

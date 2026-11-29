@@ -19,7 +19,8 @@ const input = {
     kind: 'intent' as const,
     title: 'Partnership search',
     intentSummary: 'Find potential business partners',
-    score: 4,
+    metaScore: 4,
+    importanceScore: 5,
     boundary: 'continue' as const,
   },
 };
@@ -124,6 +125,7 @@ test('admitted turn persists one observation after the assistant response is sto
     policy: input.policy,
     observation: input.observation,
   });
+  expect(pending.observation).toMatchObject({ metaScore: 4, importanceScore: 5 });
   await mongoose.models.Message.create([
     {
       tenantId: input.tenantId,
@@ -464,4 +466,36 @@ test('single source is tenant and owner scoped, excludes private sidecar and fai
   });
   await expect(methods.getMatterSource(request)).rejects.toThrow('database unavailable');
   spy.mockRestore();
+});
+
+test('older single-score observations remain stored but are not silently given an importance score', async () => {
+  await methods.enqueueMatterPending(input);
+  const Model = mongoose.models.MatterPending;
+  const id = '00000000-0000-4000-8000-000000000188';
+  await Model.collection.insertOne({
+    ...input,
+    pendingId: id,
+    sourceMessageId: 'old-source',
+    responseMessageId: 'old-response',
+    observation: {
+      kind: 'intent',
+      title: 'Older intent',
+      intentSummary: 'Prior recorded intent',
+      score: 4,
+      boundary: 'continue',
+    },
+    state: 'awaiting',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  const records = await methods.listRecoverableMatterPending({
+    tenantId: input.tenantId,
+    actorId: input.actorId,
+    state: 'awaiting',
+    limit: 10,
+  });
+  expect(records.map((record) => record.pendingId)).not.toContain(id);
+  const stored = await Model.collection.findOne({ pendingId: id });
+  expect(stored?.observation).toMatchObject({ score: 4 });
+  expect(stored?.observation).not.toHaveProperty('importanceScore');
 });
