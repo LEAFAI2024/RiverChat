@@ -430,6 +430,27 @@ it('does not open FileX from an unverified frame or outside a compose session', 
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
 
+it('opens the FileX picker for a verified reply compose session', async () => {
+  renderConnectedMailbox();
+  const frame = getFrame();
+  await announceRoundcube({
+    type: 'riverchat:roundcube:ready',
+    task: 'mail',
+    username: 'owner@example.test',
+  });
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: roundcubeOrigin,
+        source: frame.contentWindow,
+        data: { type: 'riverchat:roundcube:compose-state', action: 'reply' },
+      }),
+    );
+  });
+  await announceRoundcube({ type: 'riverchat:roundcube:filex-picker' });
+  expect(screen.getByRole('heading', { name: 'com_ui_email_filex_picker_title' })).toBeInTheDocument();
+});
+
 it('posts the one-time ticket from a frame with its own origin policy, leaving the app document unchanged', async () => {
   const { submit } = renderConnectedMailbox();
   await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));

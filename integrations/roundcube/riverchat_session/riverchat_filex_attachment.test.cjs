@@ -96,6 +96,59 @@ test('Roundcube compose bridge revalidates the origin and reports its current co
   ]);
 });
 
+test('Roundcube bridge opens the FileX picker for reply and forward actions', async () => {
+  const source = await readFile(join(__dirname, 'riverchat_filex_attachment.js'), 'utf8');
+  for (const action of ['reply', 'forward']) {
+    const windowHandlers = new Map();
+    const messages = [];
+    const parent = { postMessage: (message, origin) => messages.push({ message, origin }) };
+    const rcmail = {
+      env: {
+        task: 'mail',
+        action,
+        compose_id: `compose-${action}`,
+        riverchat_session_parent_origins: [parentOrigin],
+        riverchat_session_csrf_token: 'csrf-token-12345678',
+      },
+      addEventListener() {},
+      register_command() {},
+    };
+    const bridgeWindow = {
+      parent,
+      rcmail,
+      addEventListener: (name, callback) => windowHandlers.set(name, callback),
+    };
+    vm.runInNewContext(source, {
+      window: bridgeWindow,
+      parent,
+      document: { addEventListener() {} },
+      rcmail,
+      Set,
+      ArrayBuffer,
+      Uint8Array,
+      FormData,
+      btoa,
+      fetch() {
+        throw new Error('opening the picker must not upload');
+      },
+    });
+    windowHandlers.get('message')({
+      source: parent,
+      origin: parentOrigin,
+      data: { type: 'riverchat:roundcube:probe' },
+    });
+    windowHandlers.get('message')({
+      source: parent,
+      origin: parentOrigin,
+      data: { type: 'riverchat:roundcube:filex-picker' },
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(messages.map(({ message }) => message))), [
+      { type: 'riverchat:roundcube:compose-state', action },
+      { type: 'riverchat:roundcube:filex-picker' },
+    ]);
+  }
+});
+
 test('Roundcube compose bridge posts attachment bytes with CSRF and compose id then renders the receipt', async () => {
   const source = await readFile(join(__dirname, 'riverchat_filex_attachment.js'), 'utf8');
   const windowHandlers = new Map();

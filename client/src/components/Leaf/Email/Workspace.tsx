@@ -282,8 +282,10 @@ export default function EmailWorkspace() {
         return;
       }
       if (message.type === 'riverchat:roundcube:compose-state') {
-        composeReady.current = message.action === 'compose';
-        if (message.action !== 'compose') {
+        composeReady.current = ['compose', 'reply', 'forward', 'draft', 'edit'].includes(
+          message.action,
+        );
+        if (!composeReady.current) {
           filexUploadPending.current = false;
           setFilexPickerOpen(false);
         }

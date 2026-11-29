@@ -8,9 +8,14 @@
   var pickerOrigin = null;
   var parentOrigin = null;
   var maxBytes = 25 * 1024 * 1024;
+  var allowedComposeActions = new Set(['compose', 'reply', 'forward', 'draft', 'edit']);
+
+  function isComposeAction() {
+    return allowedComposeActions.has(rcmail.env.action || '');
+  }
 
   function openPicker() {
-    if (rcmail.env.task !== 'mail' || rcmail.env.action !== 'compose' || !parentOrigin) return;
+    if (rcmail.env.task !== 'mail' || !isComposeAction() || !parentOrigin) return;
     window.parent.postMessage({ type: 'riverchat:roundcube:filex-picker' }, parentOrigin);
   }
 
@@ -55,7 +60,7 @@
     var mimeType = event.data.mimeType;
     var buffer = event.data.bytes;
     if (
-      rcmail.env.action !== 'compose' ||
+      !isComposeAction() ||
       event.origin !== parentOrigin ||
       !csrfToken ||
       typeof name !== 'string' ||
