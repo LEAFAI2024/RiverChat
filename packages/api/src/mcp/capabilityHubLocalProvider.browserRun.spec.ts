@@ -478,7 +478,12 @@ describe('Capability Hub Browser UI runs', () => {
       const sessionId = 'b4f8d179-8ed2-4b14-9af9-dc5dd3cff321';
       const ticket = await provider.port.issueBrowserViewerTicketGrant(
         viewerContext,
-        { sourceRef, sourceRevision, sessionId },
+        {
+          sourceRef,
+          sourceRevision,
+          sessionId,
+          ...(source === 'browser_ui' && { viewerAccessRevision: 1 }),
+        },
         control,
       );
       if (ticket.decision !== 'allow' || !ticket.grant) throw Error('Expected a Viewer grant');
@@ -496,6 +501,7 @@ describe('Capability Hub Browser UI runs', () => {
         ...(source === 'browser_ui' && {
           session_lifetime: 'until_closed',
           run_source: 'browser_ui',
+          viewer_access_revision: 1,
         }),
       });
       await provider.port.recordOutcome(
@@ -516,7 +522,7 @@ describe('Capability Hub Browser UI runs', () => {
         await expect(
           provider.port.issueBrowserViewerTicketGrant(
             { ...viewerContext, source: 'browser_ui', sessionLifetime: 'until_closed' },
-            { sourceRef, sourceRevision, sessionId },
+            { sourceRef, sourceRevision, sessionId, viewerAccessRevision: 1 },
             control,
           ),
         ).resolves.toMatchObject({ decision: 'deny', code: 'CAPABILITY_DENIED' });

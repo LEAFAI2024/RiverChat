@@ -175,7 +175,7 @@ export function createBrowserUiRunHandler(
               // Close through the lifecycle bound to this run. A separate browser_close
               // operation re-resolves mutable MCP config and can fail before this cleanup.
               const retired = closeBrowserUiRun(owner);
-              // Expiry can retire this exact run while terminal cleanup is in flight.
+              // A concurrent explicit close may already have retired this run.
               const cleanup = waitForBrowserUiCleanup(owner);
               if (cleanup) {
                 await cleanup;

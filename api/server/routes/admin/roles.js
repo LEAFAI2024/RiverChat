@@ -1,5 +1,5 @@
 const express = require('express');
-const { createAdminRolesHandlers } = require('@librechat/api');
+const { createAdminRolesHandlers, createBrowserAccessMutationHandler } = require('@librechat/api');
 const { SystemCapabilities } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { requireJwtAuth } = require('~/server/middleware');
@@ -12,6 +12,7 @@ const requireReadRoles = requireCapability(SystemCapabilities.READ_ROLES);
 const requireManageRoles = requireCapability(SystemCapabilities.MANAGE_ROLES);
 
 const handlers = createAdminRolesHandlers({
+  onBrowserAccessMutation: createBrowserAccessMutationHandler(db),
   listRoles: db.listRoles,
   countRoles: db.countRoles,
   getRoleByName: db.getRoleByName,

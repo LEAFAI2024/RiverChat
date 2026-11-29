@@ -160,6 +160,7 @@ export type CapabilityAuthorizationRequest = {
   resourceRef?: string;
   runId: string;
   sessionId?: string;
+  viewerAccessRevision?: number;
 };
 
 /** Server-resolved Browser source/session for the Viewer ticket control-plane action. */
@@ -167,6 +168,7 @@ export type CapabilityHubBrowserViewerTicketRequest = {
   sourceRef: string;
   sourceRevision: string;
   sessionId: string;
+  viewerAccessRevision?: number;
 };
 
 export const BROWSER_VIEWER_TICKET_CAPABILITY = 'rc.browser.viewer.ticket.issue';
@@ -219,6 +221,12 @@ export type CapabilityOutcome = {
 };
 
 export interface CapabilityHubPort {
+  /** Server-only delivery of a committed RiverChat revocation; never a model capability. */
+  issueBrowserViewerRevocationGrant?(
+    context: CapabilityExecutionContext,
+    request: CapabilityHubBrowserViewerTicketRequest & { viewerAccessRevision: number },
+    control: CapabilityExecutionControl,
+  ): Promise<{ grant: string }>;
   beginRun(
     request: CapabilityHubBrowserRunBeginRequest,
     control: CapabilityExecutionControl,

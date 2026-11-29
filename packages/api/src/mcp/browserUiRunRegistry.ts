@@ -7,6 +7,7 @@ import { createCapabilityHubMCPRuntime } from './capabilityHubRuntime';
 import { createBrowserLifecycleStop } from './browserLifecycleStop';
 import { logBrowserLifecycle } from './browserLifecycleTelemetry';
 import { registerBrowserViewerRuntime } from './viewerRegistry';
+import { createBrowserViewerClient } from './viewerClient';
 
 type BrowserUiRun = {
   runtime: CapabilityHubMCPRuntime;
@@ -26,6 +27,7 @@ type BrowserUiRun = {
   unregisterViewer: () => void;
   mutation?: Promise<void>;
   viewerRetirementPending?: Promise<void>;
+  revokeViewerAccess: (revision: number) => Promise<void>;
 };
 
 type BrowserUiRunReceipt = {
@@ -41,6 +43,63 @@ type BrowserUiRunScope = Pick<
 >;
 
 const runs = new Map<string, BrowserUiRun>();
+
+/** Mutation delivery considers only server-owned active Browser scopes. */
+export function browserUiAccessTargets(
+  actorIds: readonly string[],
+): { tenantId: string; actorIds: string[] }[] {
+  const requested = new Set(actorIds);
+  const groups = new Map<string, Set<string>>();
+  for (const run of runs.values()) {
+    if (!requested.has(run.actorId)) continue;
+    const actors = groups.get(run.tenantId) ?? new Set<string>();
+    actors.add(run.actorId);
+    groups.set(run.tenantId, actors);
+  }
+  return [...groups].map(([tenantId, actors]) => ({ tenantId, actorIds: [...actors] }));
+}
+
+/** Capture before asynchronous request authorization, so a concurrent revoke wins. */
+export function captureBrowserUiViewerAuthorization(input: { runId: string; actorId: string }) {
+  const run = runs.get(input.runId);
+  return run?.actorId === input.actorId ? run.runtime.getViewerAccessState().revision : undefined;
+}
+
+/** Called only after an authoritative RiverChat auth mutation has committed. */
+export async function revokeBrowserUiAccess(input: {
+  actorIds: readonly string[];
+  tenantId?: string;
+}): Promise<{ matched: number; revoked: number; failed: number }> {
+  const actors = new Set(input.actorIds);
+  const selected = [...runs.values()].filter(
+    (run) =>
+      actors.has(run.actorId) && (input.tenantId === undefined || input.tenantId === run.tenantId),
+  );
+  // All local fences are set synchronously, before any remote request can settle.
+  const fenced = selected.map((run) => ({
+    run,
+    revision: run.runtime.revokeViewerAuthorization(),
+  }));
+  const results = await Promise.allSettled(
+    fenced.map(async ({ run, revision }) => {
+      if (!run.runtime.getActiveViewerSession()) return;
+      await run.revokeViewerAccess(revision);
+    }),
+  );
+  for (const [index, result] of results.entries()) {
+    const { run } = fenced[index];
+    logBrowserLifecycle({
+      correlationId: run.runtime.diagnosticId,
+      requestRef: run.runtime.requestId,
+      stage:
+        result.status === 'fulfilled' ? 'viewer_access_revoked' : 'viewer_access_revoke_failed',
+      cause: 'scope_revoked',
+      code: result.status === 'fulfilled' ? 'BROWSER_ACCESS_REVOKED' : 'BROWSER_VIEWER_UNAVAILABLE',
+    });
+  }
+  const revoked = results.filter((result) => result.status === 'fulfilled').length;
+  return { matched: selected.length, revoked, failed: selected.length - revoked };
+}
 const bindings = new Map<string, Promise<BrowserUiRunReceipt>>();
 const allocationListeners = new Map<string, Set<(runId: string) => void>>();
 const reservedConversationScopes = new Set<string>();
@@ -52,9 +111,8 @@ const closedReceipts = new Map<string, BrowserUiRunScope & { expiresAt: number }
 const failedCleanups = new Map<
   string,
   BrowserUiRunScope & {
-    expiresAt: number;
     runtime: CapabilityHubMCPRuntime;
-    reason: 'revoked';
+    reason: 'completed' | 'failed';
     createCleanupSignal: CapabilityHubMCPComposition['createCleanupSignal'];
   }
 >();
@@ -64,9 +122,6 @@ const CLOSED_RECEIPT_MS = 60 * 60_000;
 function pruneClosedReceipts() {
   for (const [id, receipt] of closedReceipts) {
     if (receipt.expiresAt <= Date.now()) closedReceipts.delete(id);
-  }
-  for (const [id, failure] of failedCleanups) {
-    if (failure.expiresAt <= Date.now()) failedCleanups.delete(id);
   }
 }
 function rememberVerifiedClose(run: BrowserUiRun): boolean {
@@ -116,8 +171,7 @@ export function findBoundBrowserUiRun(input: {
       run.bound &&
       scopeKey(run) === scopeKey(input) &&
       (input.projectId === undefined || run.projectId === input.projectId) &&
-      !run.controller.signal.aborted &&
-      !run.runtime.hasClosedBrowserSession(),
+      !run.controller.signal.aborted,
   );
   return matches.length === 1 ? matches[0].runtime.runId : undefined;
 }
@@ -147,16 +201,14 @@ function withRunMutation<T>(
   return result;
 }
 
-function expireIn(
+function retireRun(
   run: BrowserUiRun,
-  reason: 'revoked',
+  reason: 'completed' | 'failed',
   createCleanupSignal: CapabilityHubMCPComposition['createCleanupSignal'],
   diagnosticCause:
     | 'owner_close_requested'
-    | 'scope_revoked'
     | 'engine_session_closed_observed'
-    | 'initialization_failed'
-    | 'unknown' = 'unknown',
+    | 'initialization_failed',
 ): void {
   if (runs.get(run.runtime.runId) !== run) return;
   runs.delete(run.runtime.runId);
@@ -196,6 +248,7 @@ function expireIn(
       durationMs: performance.now() - cleanupStartedAt,
       ownerBound: run.bound,
     });
+    if (!verifiedClose) throw new Error('BROWSER_CLEANUP_UNVERIFIED');
   })();
   pendingCleanups.set(run.runtime.runId, {
     tenantId: run.tenantId,
@@ -207,13 +260,11 @@ function expireIn(
   void result
     .catch((error: unknown) => {
       pruneClosedReceipts();
-      if (failedCleanups.size >= 10_000) failedCleanups.delete(failedCleanups.keys().next().value!);
       failedCleanups.set(run.runtime.runId, {
         tenantId: run.tenantId,
         actorId: run.actorId,
         conversationId: run.conversationId,
         projectId: run.projectId,
-        expiresAt: Date.now() + CLOSED_RECEIPT_MS,
         runtime: run.runtime,
         reason,
         createCleanupSignal,
@@ -326,7 +377,7 @@ export function beginBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
   let retiredRun = false;
   for (const run of currentRuns) {
     if (run.runtime.hasClosedBrowserSession()) {
-      expireIn(run, 'revoked', run.createCleanupSignal, 'engine_session_closed_observed');
+      retireRun(run, 'completed', run.createCleanupSignal, 'engine_session_closed_observed');
       retiredRun = true;
     }
   }
@@ -433,6 +484,15 @@ async function createBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
       }),
       bound: Boolean(input.conversationId || input.bindToConversation),
       agentManaged: Boolean(input.bindToConversation && !input.initialize),
+      revokeViewerAccess: async (revision: number) => {
+        const signal = composition.createCleanupSignal('revoked');
+        const issued = await runtime.issueViewerRevocationGrant(revision, signal);
+        await createBrowserViewerClient(input).revokeAccess(
+          { runtime, ...issued.session },
+          issued.grant,
+          signal,
+        );
+      },
       openedAt: new Date().toISOString(),
       sessionLifetime: decision.sessionLifetime,
       policyRevision: decision.policyRevision,
@@ -506,7 +566,7 @@ async function initializeBrowserUiRun(
       !preserveExistingSession &&
       (!(error instanceof Error) || error.message !== 'BROWSER_OPEN_RESULT_UNCONFIRMED')
     ) {
-      expireIn(run, 'revoked', run.createCleanupSignal, 'initialization_failed');
+      retireRun(run, 'failed', run.createCleanupSignal, 'initialization_failed');
     }
     throw error;
   }
@@ -614,9 +674,9 @@ export function getBoundBrowserUiRunStatus(input: {
       cause: 'engine_session_closed_observed',
       ownerBound: run.bound,
     });
-    expireIn(run, 'revoked', run.createCleanupSignal, 'engine_session_closed_observed');
-    return 'ending';
+    return 'ended';
   }
+  if (run.runtime.getViewerAccessState().revoked) return 'error';
   if (run.closeStatus) return run.closeStatus;
   return run.runtime.getActiveViewerSession() ? 'session-open' : 'connecting';
 }
@@ -649,6 +709,7 @@ export function getBrowserUiConversationStatus(input: {
       });
       return 'ended';
     }
+    if (run.runtime.getViewerAccessState().revoked) return 'error';
     if (run.closeStatus) return run.closeStatus;
     return run.runtime.getActiveViewerSession() ? 'session-open' : 'connecting';
   }
@@ -808,7 +869,7 @@ export function closeBrowserUiRun(input: {
     return receipt?.tenantId === input.tenantId && receipt.actorId === input.actorId;
   }
   const run = runs.get(input.runId)!;
-  expireIn(run, 'revoked', run.createCleanupSignal, 'owner_close_requested');
+  retireRun(run, 'completed', run.createCleanupSignal, 'owner_close_requested');
   return true;
 }
 
@@ -821,13 +882,16 @@ export function retireBrowserUiRunFromViewer(input: {
   const run = runs.get(input.runId);
   if (!run || run.tenantId !== input.tenantId || run.actorId !== input.actorId)
     return Promise.resolve();
+  const retire = () => {
+    if (runs.get(input.runId) === run) {
+      retireRun(run, 'completed', run.createCleanupSignal, 'engine_session_closed_observed');
+    }
+  };
   if (!run.runtime.hasPendingBrowserClose) {
-    closeBrowserUiRun(input);
+    retire();
     return Promise.resolve();
   }
   if (run.viewerRetirementPending) return run.viewerRetirementPending;
-  run.viewerRetirementPending = run.runtime.waitForBrowserCloses().then(() => {
-    if (runs.get(input.runId) === run) closeBrowserUiRun(input);
-  });
+  run.viewerRetirementPending = run.runtime.waitForBrowserCloses().then(retire);
   return run.viewerRetirementPending;
 }

@@ -167,6 +167,14 @@ export function BrowserViewerPanel({
   );
   // A UI-owned browser outlives individual chat generations.
   const viewerCreatedAt = browserRunId ? null : createdAt;
+  const viewerScopeKey = useMemo(
+    () => JSON.stringify([userId, conversationId, browserRunId, viewerCreatedAt]),
+    [userId, conversationId, browserRunId, viewerCreatedAt],
+  );
+  const currentViewerScope = useRef(viewerScopeKey);
+  useLayoutEffect(() => {
+    currentViewerScope.current = viewerScopeKey;
+  }, [viewerScopeKey]);
   const frame = useRef<HTMLIFrameElement>(null);
   const [status, setStatus] = useState<PanelStatus>('loading');
   const [controlStatus, setControlStatus] = useState<ControlStatus>('waiting');
@@ -187,7 +195,8 @@ export function BrowserViewerPanel({
   }, [conversationId, browserRunId]);
   const starting = useRef(false);
   const closeRequested = useRef(false);
-  const endedRevision = useRef(0);
+  const lifecycleRevision = useRef(0);
+  const viewerAccessDeniedRef = useRef<string>();
   const [startInFlight, setStartInFlight] = useState(false);
   const [queuedUrl, setQueuedUrl] = useState<string>();
   const autoStarted = useRef(false);
@@ -201,15 +210,21 @@ export function BrowserViewerPanel({
   startRef.current = onStartBrowser;
   const requestStart = useCallback(
     async (operation: () => boolean | Promise<boolean>) => {
-      const revision = endedRevision.current;
+      const revision = lifecycleRevision.current;
       await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
-      if (closeRequested.current) return false;
+      if (closeRequested.current || viewerAccessDeniedRef.current === viewerScopeKey) return false;
       const initiallyEnded =
         queryClient.getQueryData<Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>>(
           runStatusQueryKey,
         )?.status === 'ended';
       const opened = await operation();
-      if (!opened || closeRequested.current || endedRevision.current !== revision) return false;
+      if (
+        !opened ||
+        closeRequested.current ||
+        viewerAccessDeniedRef.current === viewerScopeKey ||
+        lifecycleRevision.current !== revision
+      )
+        return false;
       if (
         !initiallyEnded &&
         queryClient.getQueryData<Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>>(
@@ -220,7 +235,7 @@ export function BrowserViewerPanel({
       queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
       return true;
     },
-    [queryClient, runStatusQueryKey],
+    [queryClient, runStatusQueryKey, viewerScopeKey],
   );
   const startRequestedBrowser = useCallback(
     (options: { replaceFailedRun?: boolean; reconnectAfterStart?: boolean } = {}) => {
@@ -258,6 +273,12 @@ export function BrowserViewerPanel({
   const [controlError, setControlError] = useState(false);
   const [streamDisconnected, setStreamDisconnected] = useState(false);
   const [streamPaused, setStreamPaused] = useState(false);
+  const [accessDenial, setAccessDenial] = useState<{
+    scopeKey: string;
+    reason: 'forbidden' | 'revoked';
+  }>();
+  const denialReason = accessDenial?.scopeKey === viewerScopeKey ? accessDenial.reason : undefined;
+  const viewerAccessDenied = denialReason != null;
   const [streamRecoveryExpired, setStreamRecoveryExpired] = useState(false);
   const [viewportCaptureError, setViewportCaptureError] = useState(false);
   const viewportCaptureErrorSessionId = useRef<string>();
@@ -307,7 +328,8 @@ export function BrowserViewerPanel({
   const configErrorCode = getResponseErrorCode(config.error);
   const configErrorStatus = getResponseStatus(config.error);
   const projectBrowserDisabled = configErrorCode === 'BROWSER_PROJECT_DISABLED';
-  const configAccessDenied = configErrorStatus === 403 && !projectBrowserDisabled;
+  const configAccessDenied =
+    viewerAccessDenied || (configErrorStatus === 403 && !projectBrowserDisabled);
   const serverRunStatus = useQuery({
     queryKey: [QueryKeys.browserRunStatus, userId, conversationId],
     queryFn: ({ signal }) => dataService.getBrowserRunStatus(conversationId, signal),
@@ -419,6 +441,10 @@ export function BrowserViewerPanel({
       setStatus('error');
       return;
     }
+    if (viewerAccessDenied) {
+      setStatus('error');
+      return;
+    }
     if (viewerCreatedAt == null && !browserRunId) {
       setStatus('idle');
       return;
@@ -451,7 +477,7 @@ export function BrowserViewerPanel({
       setStreamPaused(false);
       setStatus(nextStatus);
       if (nextStatus === 'ended' && !closeRequested.current) {
-        endedRevision.current += 1;
+        lifecycleRevision.current += 1;
         void queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
         queryClient.setQueryData(runStatusQueryKey, { status: 'ended' });
       }
@@ -462,6 +488,17 @@ export function BrowserViewerPanel({
         !replaceEndedRunAfterInitialOpen.current
       )
         setEndedNoticeOpen(true);
+    };
+    const denyAccess = (reason: 'forbidden' | 'revoked') => {
+      if (finished || controller.signal.aborted || currentViewerScope.current !== viewerScopeKey)
+        return;
+      viewerAccessDeniedRef.current = viewerScopeKey;
+      lifecycleRevision.current += 1;
+      setAccessDenial({ scopeKey: viewerScopeKey, reason });
+      setMenuPage(null);
+      void queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
+      queryClient.setQueryData(runStatusQueryKey, { status: 'error' });
+      fail();
     };
     const ensureConnectionTimeout = () => {
       if (connectionTimeout !== undefined) return;
@@ -513,6 +550,14 @@ export function BrowserViewerPanel({
             if (!finished) retryTimer = window.setTimeout(connect, 1000);
             return;
           }
+          if (response?.status === 403 && response.data?.code === 'BROWSER_VIEWER_FORBIDDEN') {
+            denyAccess('forbidden');
+            return;
+          }
+          if (response?.status === 403 && response.data?.code === 'BROWSER_ACCESS_REVOKED') {
+            denyAccess('revoked');
+            return;
+          }
           if (response?.status === 410 && response.data?.code === 'BROWSER_SESSION_ENDED') {
             fail('ended');
             return;
@@ -526,6 +571,13 @@ export function BrowserViewerPanel({
       if (event.origin !== viewer.origin || event.source !== frame.current?.contentWindow) return;
       if (event.data?.type === 'leaf-browser-viewer:ready') {
         connect();
+      } else if (
+        access.current &&
+        event.data?.sessionId === access.current.sessionId &&
+        event.data.type === 'leaf-browser-viewer:access-revoked' &&
+        event.data.code === 'BROWSER_ACCESS_REVOKED'
+      ) {
+        denyAccess('revoked');
       } else if (
         access.current &&
         event.data?.sessionId === access.current.sessionId &&
@@ -753,6 +805,8 @@ export function BrowserViewerPanel({
   }, [
     config.isLoading,
     config.isError,
+    viewerAccessDenied,
+    viewerScopeKey,
     browserRunId,
     conversationId,
     viewerCreatedAt,
@@ -810,6 +864,7 @@ export function BrowserViewerPanel({
     indicatorCopy = localize(statusCopyKeys[indicatorStatus]);
   }
   if (projectBrowserDisabled) indicatorCopy = localize('com_ui_browser_project_disabled');
+  else if (denialReason === 'revoked') indicatorCopy = localize('com_ui_browser_access_revoked');
   else if (configAccessDenied) indicatorCopy = localize('com_ui_browser_access_denied');
   else if (endError) indicatorCopy = localize('com_ui_browser_viewer_end_error');
   else if (viewportCaptureError && indicatorStatus === 'error')
@@ -843,7 +898,7 @@ export function BrowserViewerPanel({
   }, [browserRunId]);
 
   useEffect(() => {
-    if (config.isError) return;
+    if (config.isError || viewerAccessDenied) return;
     if (ending || closeInFlight.current || serverRunStatus.data?.status === 'ending') return;
     if (status === 'ended' && replaceEndedRunAfterInitialOpen.current) {
       if (startInFlight) return;
@@ -922,6 +977,7 @@ export function BrowserViewerPanel({
   }, [
     config.isError,
     status,
+    viewerAccessDenied,
     browserRunId,
     createdAt,
     startOnOpen,
@@ -941,6 +997,7 @@ export function BrowserViewerPanel({
       ending ||
       closeInFlight.current ||
       closeRequested.current ||
+      viewerAccessDenied ||
       serverRunStatus.data?.status === 'ending' ||
       !browserRunId
     )
@@ -967,11 +1024,13 @@ export function BrowserViewerPanel({
     browserRunId,
     localize,
     requestStart,
+    viewerAccessDenied,
     serverRunStatus.data?.status,
   ]);
 
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (viewerAccessDenied) return;
     if (ending || closeInFlight.current || serverRunStatus.data?.status === 'ending') return;
     setFormError('');
     let target: string;
@@ -1208,7 +1267,7 @@ export function BrowserViewerPanel({
             type="text"
             required
             value={url}
-            disabled={ending || serverLifecycle === 'ending' || startInFlight}
+            disabled={viewerAccessDenied || ending || serverLifecycle === 'ending' || startInFlight}
             onChange={(event) => {
               setUrl(event.target.value);
               setFormError('');
@@ -1243,6 +1302,7 @@ export function BrowserViewerPanel({
           className="text-text-primary shrink-0 rounded px-2 text-xl"
           aria-label={localize('com_ui_browser_viewer_menu')}
           aria-expanded={menuPage !== null}
+          disabled={viewerAccessDenied}
           onClick={() => setMenuPage((page) => (page === null ? 'menu' : null))}
         >
           {'⋯'}
@@ -1259,9 +1319,9 @@ export function BrowserViewerPanel({
         </p>
       )}
       <div className="bg-avatar-edge relative min-h-0 min-w-0 flex-1">
-        {viewer && (browserRunId != null || createdAt != null) && (
+        {!viewerAccessDenied && viewer && (browserRunId != null || createdAt != null) && (
           <iframe
-            key={browserRunId}
+            key={viewerScopeKey}
             ref={frame}
             title={localize('com_ui_browser_viewer_title')}
             src={viewer.href}
@@ -1274,7 +1334,7 @@ export function BrowserViewerPanel({
             }}
           />
         )}
-        {menuPage !== null && (
+        {!viewerAccessDenied && menuPage !== null && (
           <aside
             className="bg-surface-primary border-border-light text-text-primary absolute inset-y-0 right-0 z-20 flex w-[min(100%,320px)] flex-col border-l shadow-lg"
             aria-label={localize('com_ui_browser_viewer_menu')}
@@ -1442,19 +1502,23 @@ export function BrowserViewerPanel({
                 <p>
                   {indicatorStatus === 'ended'
                     ? indicatorCopy
-                    : config.isError
-                      ? projectBrowserDisabled
-                        ? localize('com_ui_browser_project_disabled')
-                        : configAccessDenied
-                          ? localize('com_ui_browser_access_denied')
-                          : localize('com_ui_browser_viewer_config_error')
-                      : viewportCaptureError
-                        ? localize('com_ui_browser_viewer_capture_error')
-                        : streamPaused && status === 'connected'
-                          ? localize('com_ui_browser_viewer_stream_paused')
-                          : streamDisconnected && status === 'error'
-                            ? localize('com_ui_browser_viewer_connection_error')
-                            : statusCopy}
+                    : denialReason === 'revoked'
+                      ? localize('com_ui_browser_access_revoked')
+                      : viewerAccessDenied
+                        ? localize('com_ui_browser_access_denied')
+                        : config.isError
+                          ? projectBrowserDisabled
+                            ? localize('com_ui_browser_project_disabled')
+                            : configAccessDenied
+                              ? localize('com_ui_browser_access_denied')
+                              : localize('com_ui_browser_viewer_config_error')
+                          : viewportCaptureError
+                            ? localize('com_ui_browser_viewer_capture_error')
+                            : streamPaused && status === 'connected'
+                              ? localize('com_ui_browser_viewer_stream_paused')
+                              : streamDisconnected && status === 'error'
+                                ? localize('com_ui_browser_viewer_connection_error')
+                                : statusCopy}
                 </p>
                 {(status === 'error' || viewportCaptureError) &&
                   indicatorStatus !== 'ended' &&

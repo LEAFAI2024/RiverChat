@@ -19,6 +19,8 @@ export const browserLifecycleStages = [
   'viewer_exchange_succeeded',
   'viewer_exchange_failed',
   'viewer_request_closed',
+  'viewer_access_revoked',
+  'viewer_access_revoke_failed',
 ] as const;
 
 export type BrowserLifecycleStage = (typeof browserLifecycleStages)[number];
@@ -35,7 +37,8 @@ export type BrowserLifecycleCode =
   | 'BROWSER_TRANSPORT_INITIALIZE_FAILED'
   | 'BROWSER_TRANSPORT_DISPOSE_FAILED'
   | 'BROWSER_SESSION_ENDED'
-  | 'BROWSER_VIEWER_UNAVAILABLE';
+  | 'BROWSER_VIEWER_UNAVAILABLE'
+  | 'BROWSER_ACCESS_REVOKED';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

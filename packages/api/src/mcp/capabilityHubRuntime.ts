@@ -577,6 +577,62 @@ export class CapabilityHubMCPRuntime {
   private readonly authorizeBrowserProject?: (operation: string) => Promise<boolean>;
   private availableBindings: CapabilityBinding[] | undefined;
   private readonly sessions = new Map<string, string>();
+  private viewerAccessRevision = 1;
+  private viewerAccessRevoked = false;
+
+  public getViewerAccessState(): { revision: number; revoked: boolean } {
+    return { revision: this.viewerAccessRevision, revoked: this.viewerAccessRevoked };
+  }
+
+  /** Called only after this HTTP request's RiverChat authorization succeeded. */
+  public acceptViewerAuthorization(expectedRevision: number): boolean {
+    if (expectedRevision !== this.viewerAccessRevision) return false;
+    this.viewerAccessRevoked = false;
+    return true;
+  }
+
+  public revokeViewerAuthorization(): number {
+    if (!Number.isSafeInteger(this.viewerAccessRevision + 1)) {
+      throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
+    }
+    const revision = this.viewerAccessRevision++;
+    this.viewerAccessRevoked = true;
+    return revision;
+  }
+
+  /** Fence in-flight exchanges before any network await; never ends the Browser run. */
+  public async issueViewerRevocationGrant(
+    revision: number,
+    signal: AbortSignal,
+  ): Promise<{
+    grant: string;
+    session: { sourceRef: string; sessionId: string };
+  }> {
+    const session = this.getActiveViewerSession();
+    const source = session && this.closeSessions.get(session.sourceRef);
+    if (
+      !session ||
+      !source ||
+      !this.port.issueBrowserViewerRevocationGrant ||
+      this.context.source !== 'browser_ui' ||
+      this.context.actor.kind !== 'user' ||
+      !Number.isSafeInteger(revision) ||
+      revision < 1 ||
+      revision >= this.viewerAccessRevision
+    ) {
+      throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
+    }
+    const result = await this.port.issueBrowserViewerRevocationGrant(
+      this.context,
+      {
+        ...session,
+        sourceRevision: this.getBrowserSourceRevision(source.serverName, source.serverConfig),
+        viewerAccessRevision: revision,
+      },
+      { signal },
+    );
+    return { ...result, session };
+  }
   private sessionOpenedObserver?: () => void;
   private readonly openingSources = new Map<string, Promise<void>>();
   private readonly openCompletionResolvers = new Map<string, () => void>();
@@ -951,6 +1007,13 @@ export class CapabilityHubMCPRuntime {
     /** The current chat turn may stop a call without ending the Browser-owned run. */
     signal?: AbortSignal;
   }): Promise<CapabilityHubMCPAuthorization> {
+    if (
+      this.context.source === 'browser_ui' &&
+      this.viewerAccessRevoked &&
+      operation !== 'browser_close'
+    ) {
+      throw new CapabilityHubError('CAPABILITY_RUN_REVOKED');
+    }
     const callControl = signal
       ? { signal, ...(this.control.deadlineAt != null && { deadlineAt: this.control.deadlineAt }) }
       : this.control;
@@ -1220,11 +1283,19 @@ export class CapabilityHubMCPRuntime {
   public async issueViewerGrant(
     requestId: string,
     signal: AbortSignal,
+    authorizedRevision?: number,
   ): Promise<{
     grant?: string;
     audit: string;
   }> {
     signal.throwIfAborted();
+    const viewerRevision = this.viewerAccessRevision;
+    if (
+      (authorizedRevision != null && authorizedRevision !== viewerRevision) ||
+      (this.viewerAccessRevoked && authorizedRevision !== viewerRevision)
+    ) {
+      throw new CapabilityHubError('CAPABILITY_RUN_REVOKED');
+    }
     const session = this.getActiveViewerSession();
     const source = session && this.closeSessions.get(session.sourceRef);
     if (!session || !source || !requestId || this.viewerAudits.has(requestId)) {
@@ -1243,10 +1314,14 @@ export class CapabilityHubMCPRuntime {
           sourceRef: session.sourceRef,
           sourceRevision: this.getBrowserSourceRevision(source.serverName, source.serverConfig),
           sessionId: session.sessionId,
+          ...(context.source === 'browser_ui' && { viewerAccessRevision: viewerRevision }),
         },
         { signal },
       ),
     );
+    if (this.viewerAccessRevision !== viewerRevision) {
+      throw new CapabilityHubError('CAPABILITY_RUN_REVOKED');
+    }
     if (decision.decision !== 'allow') {
       await this.port.recordOutcome(
         context,

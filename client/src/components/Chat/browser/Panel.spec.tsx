@@ -265,6 +265,165 @@ describe('BrowserViewerPanel', () => {
     expect(onEndSession).not.toHaveBeenCalled();
   });
 
+  it('removes revoked Viewer access without closing or replacing the Browser', async () => {
+    jest.useFakeTimers();
+    const onStartBrowser = jest.fn(() => true);
+    const onEndSession = jest.fn(async () => undefined);
+    const onStatusChange = jest.fn();
+    let view: ReturnType<typeof renderPanel> | undefined;
+    try {
+      view = renderPanel(
+        null,
+        onStartBrowser,
+        undefined,
+        'browser-run-1',
+        undefined,
+        onEndSession,
+        false,
+        undefined,
+        false,
+        false,
+        onStatusChange,
+      );
+      const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+      const postMessage = jest.spyOn(frame.contentWindow!, 'postMessage');
+      fireEvent.load(frame);
+      await waitFor(() =>
+        expect(postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'leaf-browser-viewer:connect' }),
+          new URL(viewerUrl).origin,
+        ),
+      );
+      const notify = (sessionId: string, code: string, origin = new URL(viewerUrl).origin) =>
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            origin,
+            source: frame.contentWindow,
+            data: { type: 'leaf-browser-viewer:access-revoked', sessionId, code },
+          }),
+        );
+      act(() => notify('other-session', 'BROWSER_ACCESS_REVOKED'));
+      act(() => notify('9be132f1-9543-4978-87b2-4a34ca6c3f75', 'UNTRUSTED_CODE'));
+      act(() =>
+        notify(
+          '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          'BROWSER_ACCESS_REVOKED',
+          'https://untrusted.test',
+        ),
+      );
+      expect(screen.getByTestId('browser-viewer-frame')).toBeInTheDocument();
+      act(() => notify('9be132f1-9543-4978-87b2-4a34ca6c3f75', 'BROWSER_ACCESS_REVOKED'));
+      await screen.findByText('com_ui_browser_access_revoked');
+      expect(screen.queryByTestId('browser-viewer-frame')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
+      expect(
+        view.queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
+      ).toEqual({ status: 'error' });
+      await act(async () => jest.advanceTimersByTime(61 * 60_000));
+      expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1);
+      expect(onStartBrowser).not.toHaveBeenCalled();
+      expect(onEndSession).not.toHaveBeenCalled();
+      expect(onStatusChange).not.toHaveBeenCalledWith('ended');
+    } finally {
+      view?.unmount();
+      jest.useRealTimers();
+    }
+  });
+
+  it.each(['revoked', 'late-forbidden'])(
+    'keeps %s Viewer access scoped to the original user and run',
+    async (reason) => {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const sessionA = '9be132f1-9543-4978-87b2-4a34ca6c3f75';
+      const sessionB = '8be132f1-9543-4978-87b2-4a34ca6c3f75';
+      const accessFor = (sessionId: string) => ({
+        viewerToken: 'a'.repeat(43),
+        sessionId,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        accessMode: 'read_only' as const,
+      });
+      let rejectOldExchange!: (error: Error) => void;
+      const exchange = jest.spyOn(dataService, 'exchangeBrowserViewer');
+      if (reason === 'revoked') exchange.mockResolvedValueOnce(accessFor(sessionA));
+      else
+        exchange.mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectOldExchange = reject;
+            }),
+        );
+      exchange.mockResolvedValueOnce(accessFor(sessionB));
+      const panel = (scope: string) => (
+        <QueryClientProvider client={queryClient}>
+          <BrowserViewerPanel
+            conversationId={`conversation-${scope}`}
+            browserRunId={`run-${scope}`}
+            userId={`owner-${scope}`}
+            createdAt={null}
+            onClose={jest.fn()}
+            onStartBrowser={jest.fn(() => true)}
+            onReplyToAssistant={jest.fn()}
+          />
+        </QueryClientProvider>
+      );
+      const view = render(panel('A'));
+      const oldFrame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+      const oldPost = jest.spyOn(oldFrame.contentWindow!, 'postMessage');
+      fireEvent.load(oldFrame);
+      await waitFor(() => expect(exchange).toHaveBeenCalledTimes(1));
+      if (reason === 'revoked') {
+        await waitFor(() =>
+          expect(oldPost).toHaveBeenCalledWith(
+            expect.objectContaining({ type: 'leaf-browser-viewer:connect', sessionId: sessionA }),
+            new URL(viewerUrl).origin,
+          ),
+        );
+        act(() =>
+          window.dispatchEvent(
+            new MessageEvent('message', {
+              origin: new URL(viewerUrl).origin,
+              source: oldFrame.contentWindow,
+              data: {
+                type: 'leaf-browser-viewer:access-revoked',
+                sessionId: sessionA,
+                code: 'BROWSER_ACCESS_REVOKED',
+              },
+            }),
+          ),
+        );
+        await screen.findByText('com_ui_browser_access_revoked');
+      }
+      view.rerender(panel('B'));
+      const newFrame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+      const newPost = jest.spyOn(newFrame.contentWindow!, 'postMessage');
+      fireEvent.load(newFrame);
+      await waitFor(() =>
+        expect(newPost).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'leaf-browser-viewer:connect', sessionId: sessionB }),
+          new URL(viewerUrl).origin,
+        ),
+      );
+      if (reason === 'late-forbidden') {
+        await act(async () =>
+          rejectOldExchange(
+            Object.assign(new Error('forbidden'), {
+              response: { status: 403, data: { code: 'BROWSER_VIEWER_FORBIDDEN' } },
+            }),
+          ),
+        );
+        expect(
+          queryClient.getQueryData([QueryKeys.browserRunStatus, 'owner-A', 'conversation-A']),
+        ).toEqual({ status: 'idle' });
+      }
+      expect(screen.getByTestId('browser-viewer-frame')).toBe(newFrame);
+      expect(screen.queryByText('com_ui_browser_access_revoked')).not.toBeInTheDocument();
+      expect(screen.queryByText('com_ui_browser_access_denied')).not.toBeInTheDocument();
+      expect(
+        queryClient.getQueryData([QueryKeys.browserRunStatus, 'owner-B', 'conversation-B']),
+      ).toEqual({ status: 'session-open' });
+    },
+  );
+
   it('does not offer Viewer retry when the server confirms an ended session after an exchange error', async () => {
     jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'ended' });
     jest.spyOn(dataService, 'exchangeBrowserViewer').mockRejectedValue(new Error('unavailable'));
@@ -386,8 +545,8 @@ describe('BrowserViewerPanel', () => {
     },
   );
 
-  it.each(['viewer', 'status'])(
-    'does not let a late navigation response overwrite a %s ended event',
+  it.each(['viewer', 'status', 'revocation'])(
+    'does not let a late navigation response overwrite a %s lifecycle event',
     async (source) => {
       jest.spyOn(dataService, 'getBrowserRunStatus').mockResolvedValue({ status: 'session-open' });
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -428,8 +587,12 @@ describe('BrowserViewerPanel', () => {
                 origin: new URL(viewerUrl).origin,
                 source: frame.contentWindow,
                 data: {
-                  type: 'leaf-browser-viewer:ended',
+                  type:
+                    source === 'revocation'
+                      ? 'leaf-browser-viewer:access-revoked'
+                      : 'leaf-browser-viewer:ended',
                   sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+                  ...(source === 'revocation' && { code: 'BROWSER_ACCESS_REVOKED' }),
                 },
               }),
             ),
@@ -437,7 +600,7 @@ describe('BrowserViewerPanel', () => {
       await act(async () => finishNavigation(true));
       expect(
         queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
-      ).toEqual({ status: 'ended' });
+      ).toEqual({ status: source === 'revocation' ? 'error' : 'ended' });
     },
   );
 

@@ -23,17 +23,17 @@ Persistent lifetime never makes an expired grant usable.
 
 ## Operations and state
 
-| User action or event | Required behavior |
-| --- | --- |
-| Open | Resolve the owner's existing session before creating; serialize duplicate opens within the same scope. Do not share across owners. |
-| Hide | Release the visible stream subscription; preserve session, page and controller. |
-| Show or reconnect | RiverChat supplies its verified request context and internal connection credential for the same live session. Do not introduce a second user authorization flow. A failed viewer handshake does not imply process termination. |
-| Operation authorization expires | Deny the operation, retain the session and allow fresh current authorization for that same identity. |
-| Elapsed idle or former lease limit | Do not close, retire, cancel or forget the persistent session/run. |
-| Background renewal | Do not schedule lifetime-renewal timers, requests or retry loops for persistent sessions, including Viewer exchange. |
-| Close | Confirm once, serialize with pending open/action, send one close request and verify cleanup before declaring success. |
-| Close failure or uncertain response | Preserve the true state and safe failure code; allow leaving the panel, with no automatic close resubmission. |
-| Host shutdown, crash or confirmed Engine closure | Report the real reason. Never claim the session survived or silently create a replacement. |
+| User action or event                             | Required behavior                                                                                                                                                                                                              |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Open                                             | Resolve the owner's existing session before creating; serialize duplicate opens within the same scope. Do not share across owners.                                                                                             |
+| Hide                                             | Release the visible stream subscription; preserve session, page and controller.                                                                                                                                                |
+| Show or reconnect                                | RiverChat supplies its verified request context and internal connection credential for the same live session. Do not introduce a second user authorization flow. A failed viewer handshake does not imply process termination. |
+| Operation authorization expires                  | Deny the operation, retain the session and allow fresh current authorization for that same identity.                                                                                                                           |
+| Elapsed idle or former lease limit               | Do not close, retire, cancel or forget the persistent session/run.                                                                                                                                                             |
+| Background renewal                               | Do not schedule lifetime-renewal timers, requests or retry loops for persistent sessions, including Viewer exchange.                                                                                                           |
+| Close                                            | Confirm once, serialize with pending open/action, send one close request and verify cleanup before declaring success.                                                                                                          |
+| Close failure or uncertain response              | Preserve the true state and safe failure code; allow leaving the panel, with no automatic close resubmission.                                                                                                                  |
+| Host shutdown, crash or confirmed Engine closure | Report the real reason. Never claim the session survived or silently create a replacement.                                                                                                                                     |
 
 An established authorized Viewer subscription must not be deliberately disconnected
 at each short credential expiry and rebuilt as a lifetime-renewal mechanism.
@@ -55,6 +55,50 @@ Current permission checks apply on each operation. Losing authorization must not
 be translated into a false `session ended` report or authorization-timeout cleanup.
 An explicit security or administrative termination remains a distinct operation,
 with its own authorization and recorded reason.
+
+### Actual account or permission revocation
+
+RiverChat owns the authoritative signal after a logout, account removal/disable,
+or Browser permission change has actually committed. A failed database request,
+policy-service outage, internal credential expiry or network timeout is not a
+revocation signal. Browser must not discover this by polling another permission
+service or introducing a parallel user login.
+
+The matched API/Engine implementation must deliver that trusted signal to the
+exact tenant/actor/run/session, invalidate its existing Viewer credentials and
+unredeemed tickets, and end the Viewer subscriptions. Preserve the Browser
+session and page. A stale ticket must not restore access after revocation;
+fresh authorization from RiverChat may restore viewing of that same session.
+Failure to deliver the signal is a recorded failure, not a successful revocation.
+
+The matched generation field is `viewer_access_revision`, a positive safe integer
+owned by the API runtime for the exact tenant/actor/run/session. A committed
+revocation fences in-flight exchanges synchronously, signs the revoked generation
+R and advances the current generation to R+1. A request captures its generation
+before asynchronous RiverChat authorization; an older request cannot restore
+access after the fence. New authorized issue grants use R+1. Engine revokes only
+access at or below R; a delayed R event cannot terminate R+1. Clear the API's
+revoked marker only after the authorized Viewer exchange succeeds.
+
+The revoke RPC is `POST /v1/sessions/{sessionId}/viewer/access/revoke` with `{}`
+and a signed, session-bound `browser_viewer_access_revoke_v1` lifecycle grant.
+It uses cleanup authority after the mutation, without requiring the affected
+user to retain Browser USE. The response must match run, session and fixed
+`BROWSER_ACCESS_REVOKED` code. The operation never calls Browser stop/close.
+
+Current run ownership and the access generation are process-local. API restart
+does not restore an old runtime from a client-supplied run/session ID: missing
+state remains unavailable, never ended. Durable same-session restoration across
+API/Engine restart is not implemented by this contract and must not be claimed.
+
+The Viewer notifies its parent with
+`{ type: "leaf-browser-viewer:access-revoked", sessionId, code: "BROWSER_ACCESS_REVOKED" }`.
+The Panel validates its existing frame origin/source and exact session binding,
+removes the view and access credential, shows a localized access message and
+does not automatically reconnect, close the session or start a replacement.
+Its shared state is unavailable/error, not ended. This event contract describes
+the intended matched implementation; fake callbacks alone do not prove that
+RiverChat's real auth lifecycle is connected.
 
 The frontend must reconcile local viewer errors with authoritative lifecycle
 state. Connecting, usable, view disconnected, closing and ended must agree across

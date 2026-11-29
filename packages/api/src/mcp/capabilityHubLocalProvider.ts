@@ -351,6 +351,11 @@ function validateAuthorizationRequest(
   if (
     required.some((value) => typeof value !== 'string' || !value.trim()) ||
     request.runId !== context.runId ||
+    (request.viewerAccessRevision != null &&
+      (!Number.isSafeInteger(request.viewerAccessRevision) || request.viewerAccessRevision < 1)) ||
+    (context.source === 'browser_ui' &&
+      isViewerTicketCapability(request.capabilityId) &&
+      request.viewerAccessRevision == null) ||
     (request.resourceRef != null &&
       (typeof request.resourceRef !== 'string' || !request.resourceRef.trim())) ||
     (request.sessionId != null &&
@@ -515,6 +520,12 @@ function cloneOutcomeRecord(
 }
 
 function createEphemeralSigner(issuer: string): {
+  signViewerRevocation(
+    context: CapabilityExecutionContext,
+    request: CapabilityHubBrowserViewerTicketRequest & { viewerAccessRevision: number },
+    policyRevision: string,
+    now: number,
+  ): string;
   jwk: CapabilityHubRSAJWK;
   signCleanupLifecycle(
     context: CapabilityExecutionContext,
@@ -580,6 +591,34 @@ function createEphemeralSigner(issuer: string): {
 
   return {
     jwk,
+    signViewerRevocation(context, request, policyRevision, now) {
+      const issuedAt = Math.floor(now / 1000);
+      return sign({
+        iss: issuer,
+        aud: 'riverchat-browser-session-lifecycle',
+        token_use: 'browser_viewer_access_revoke_v1',
+        sub: context.runId,
+        tid: context.tenantId,
+        actor: context.actor,
+        run_id: context.runId,
+        session_id: request.sessionId,
+        run_source: 'browser_ui',
+        session_lifetime: 'until_closed',
+        viewer_access_revision: request.viewerAccessRevision,
+        source_ref: request.sourceRef,
+        source_revision: request.sourceRevision,
+        capability_id: 'rc.browser.viewer.access.revoke',
+        capability_revision: '1',
+        action: 'revoke',
+        scope: 'rc.browser.viewer.access.revoke',
+        request_id: context.requestId,
+        policy_revision: policyRevision,
+        jti: randomUUID(),
+        iat: issuedAt,
+        nbf: issuedAt,
+        exp: issuedAt + CAPABILITY_GRANT_LIFETIME_SECONDS,
+      });
+    },
     signRunCancelLifecycle(context, request, policyRevision, now) {
       const issuedAt = Math.floor(now / 1000);
       return sign({
@@ -668,6 +707,9 @@ function createEphemeralSigner(issuer: string): {
           request_id: context.requestId,
           run_id: request.runId,
           session_id: request.sessionId,
+          ...(request.viewerAccessRevision != null && {
+            viewer_access_revision: request.viewerAccessRevision,
+          }),
           ...(context.sessionLifetime === 'until_closed' && {
             session_lifetime: 'until_closed',
             run_source: 'browser_ui',
@@ -1126,6 +1168,27 @@ function createCapabilityHubProvider(
         throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
       }
     },
+    async issueBrowserViewerRevocationGrant(context, request, control) {
+      validateContext(context, control, now);
+      control.signal.throwIfAborted();
+      const state = browserRuns.get(runSourceKey(context, request.sourceRef));
+      if (
+        context.source !== 'browser_ui' ||
+        context.actor.kind !== 'user' ||
+        context.sessionLifetime !== 'until_closed' ||
+        !state ||
+        state.closed ||
+        state.sessionId !== request.sessionId ||
+        state.registration.sourceRevision !== request.sourceRevision ||
+        !Number.isSafeInteger(request.viewerAccessRevision) ||
+        request.viewerAccessRevision < 1
+      ) {
+        throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
+      }
+      return {
+        grant: signer.signViewerRevocation(context, request, authority.policyRevision, now()),
+      };
+    },
     issueBrowserViewerTicketGrant(
       context,
       request: CapabilityHubBrowserViewerTicketRequest,
@@ -1141,6 +1204,7 @@ function createCapabilityHubProvider(
           action: 'issue',
           runId: context.runId,
           sessionId: request.sessionId,
+          viewerAccessRevision: request.viewerAccessRevision,
         },
         control,
       );

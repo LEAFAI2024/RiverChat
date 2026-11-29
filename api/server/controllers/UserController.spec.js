@@ -31,6 +31,7 @@ const mockRestoreUserSchedules = jest.fn().mockResolvedValue(undefined);
 const mockGetWebSearchInstallEntries = jest.fn();
 const mockInvalidateCodeEnvironmentConfigCache = jest.fn().mockResolvedValue(undefined);
 const mockRevokeUserCodeEnvironmentWorkers = jest.fn().mockResolvedValue(0);
+const mockRevokeDeletedAccountBrowserAccess = jest.fn().mockResolvedValue({ verified: true });
 const mockEmailChangeService = {
   requestEmailChange: jest.fn(),
   confirmEmailChange: jest.fn(),
@@ -80,6 +81,7 @@ jest.mock('~/models', () => {
     deleteUserSkills: jest.fn().mockResolvedValue(undefined),
     deleteUserCodeEnvironments: jest.fn().mockResolvedValue(undefined),
     deleteMessages: jest.fn().mockResolvedValue(undefined),
+    deleteAllAgentMessageFencesForUser: jest.fn().mockResolvedValue(undefined),
     deleteBalances: jest.fn().mockResolvedValue(undefined),
     deleteActions: jest.fn().mockResolvedValue(undefined),
     deletePresets: jest.fn().mockResolvedValue(undefined),
@@ -127,6 +129,11 @@ jest.mock('@librechat/api', () => ({
   getNewS3URL: jest.fn(),
   getWebSearchInstallEntries: (...args) => mockGetWebSearchInstallEntries(...args),
   revokeUserCodeEnvironmentWorkers: (...args) => mockRevokeUserCodeEnvironmentWorkers(...args),
+  revokeDeletedAccountBrowserAccess: (...args) => mockRevokeDeletedAccountBrowserAccess(...args),
+  sendDeletedAccountBrowserResult: (res, receipt) =>
+    receipt.verified
+      ? res.status(200).send({ message: 'User deleted' })
+      : res.status(503).json({ code: 'USER_DELETION_POST_COMMIT_CLEANUP_UNCERTAIN' }),
   GenerationJobManager: {
     getAccountCleanupJobIdsForUser: (...args) => mockGetActiveJobIdsForUser(...args),
     getCleanupJob: (...args) => mockGetAgentJob(...args),
@@ -1167,6 +1174,22 @@ describe('deleteUserController', () => {
     expect(mockRestoreUserSchedules.mock.invocationCallOrder[0]).toBeLessThan(
       cancelAgentTriggerUserDeletion.mock.invocationCallOrder[0],
     );
+  });
+
+  it('continues independent deletion cleanup when Browser revocation delivery is unconfirmed', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const req = { user: { id: userId.toString(), _id: userId } };
+    mockRevokeDeletedAccountBrowserAccess.mockResolvedValueOnce({ verified: false });
+    await deleteUserController(req, mockRes);
+    expect(deleteUserById).toHaveBeenCalled();
+    expect(mockRevokeDeletedAccountBrowserAccess).toHaveBeenCalledWith(req, userId.toString());
+    expect(deleteUserById.mock.invocationCallOrder[0]).toBeLessThan(
+      mockRevokeDeletedAccountBrowserAccess.mock.invocationCallOrder[0],
+    );
+    expect(mockRevokeUserCodeEnvironmentWorkers).toHaveBeenCalled();
+    expect(mockPurgeAgentTriggerDeliveriesForUser).toHaveBeenCalled();
+    expect(mockRes.status).toHaveBeenCalledWith(503);
+    expect(mockRes.status).not.toHaveBeenCalledWith(200);
   });
 
   it('should remove the user from all groups via $pullAll', async () => {

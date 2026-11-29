@@ -12,9 +12,9 @@ import {
   retireBrowserUiRunFromViewer,
   getBrowserUiRunProjectScopeForActor,
   resolveBrowserUiRun,
+  captureBrowserUiViewerAuthorization,
 } from './browserUiRunRegistry';
 import { createBrowserUiViewerService } from './browserUiViewerService';
-import { BrowserViewerExchangeError } from './browserUiViewerExchange';
 import { BROWSER_PROJECT_DISABLED } from '../browser/projectAccess';
 import { logBrowserLifecycle } from './browserLifecycleTelemetry';
 import { readBrowserRole } from '../browser/role';
@@ -36,6 +36,14 @@ export function createBrowserUiViewerHandler(
   },
 ) {
   return async (req: ServerRequest, res: Response): Promise<void> => {
+    const initialRequest = req.method === 'GET' ? undefined : requestSchema.safeParse(req.body);
+    const authorizationRevision =
+      initialRequest?.success && req.user?.id
+        ? captureBrowserUiViewerAuthorization({
+            runId: initialRequest.data.browserRunId,
+            actorId: req.user.id,
+          })
+        : undefined;
     const local = req.config?.config.capabilityHub?.localPoc;
     if (
       !local?.enabled ||
@@ -152,6 +160,13 @@ export function createBrowserUiViewerHandler(
       res.status(409).json({ code: 'BROWSER_SESSION_PENDING' });
       return;
     }
+    if (
+      authorizationRevision === undefined ||
+      runtime.getViewerAccessState().revision !== authorizationRevision
+    ) {
+      res.status(403).json({ code: 'BROWSER_ACCESS_REVOKED' });
+      return;
+    }
     const controller = new AbortController();
     const exchangeCorrelationId = randomUUID();
     const exchangeStartedAt = performance.now();
@@ -177,6 +192,7 @@ export function createBrowserUiViewerHandler(
     res.once('close', onClose);
     try {
       const exchange = createBrowserUiViewerService({
+        viewerAccessRevision: authorizationRevision,
         allowedDomains: req.config?.mcpSettings?.allowedDomains,
         allowedAddresses: req.config?.mcpSettings?.allowedAddresses,
         cleanupSignal: () => AbortSignal.timeout(cleanupTimeoutMs),
@@ -187,6 +203,10 @@ export function createBrowserUiViewerHandler(
         signal: controller.signal,
         requestId: exchangeCorrelationId,
       });
+      if (!runtime.acceptViewerAuthorization(authorizationRevision)) {
+        res.status(403).json({ code: 'BROWSER_ACCESS_REVOKED' });
+        return;
+      }
       logBrowserLifecycle({
         correlationId: runtime.diagnosticId,
         requestRef: exchangeCorrelationId,
@@ -196,25 +216,10 @@ export function createBrowserUiViewerHandler(
       });
       clearBrowserUiRunCloseError(scope);
       if (!controller.signal.aborted) res.json(result);
-    } catch (error) {
+    } catch {
       if (controller.signal.aborted) return;
-      if (
-        error instanceof BrowserViewerExchangeError &&
-        error.message === 'BROWSER_SESSION_ENDED'
-      ) {
-        logBrowserLifecycle({
-          correlationId: runtime.diagnosticId,
-          requestRef: exchangeCorrelationId,
-          transportCorrelationId: exchangeCorrelationId,
-          stage: 'viewer_exchange_failed',
-          cause: 'engine_session_closed_observed',
-          code: 'BROWSER_SESSION_ENDED',
-          durationMs: performance.now() - exchangeStartedAt,
-        });
-        void retireBrowserUiRunFromViewer(scope).catch(() => {
-          console.error('[Browser] Unable to retire ended viewer session');
-        });
-        res.status(410).json({ code: 'BROWSER_SESSION_ENDED' });
+      if (runtime.getViewerAccessState().revision !== authorizationRevision) {
+        res.status(403).json({ code: 'BROWSER_ACCESS_REVOKED' });
         return;
       }
       logBrowserLifecycle({

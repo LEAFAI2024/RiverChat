@@ -1113,6 +1113,7 @@ describe('createAdminUsersHandlers', () => {
           codeEnvironments: 'uncertain',
           passkeys: 'uncertain',
           codeEnvironmentConfigCache: 'uncertain',
+          browserViewerAccess: 'completed',
         },
         reconciliation: {
           principalType: PrincipalType.USER,

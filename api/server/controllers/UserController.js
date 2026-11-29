@@ -10,6 +10,8 @@ const {
   createEmailChangeDeps,
   resolveEmailChangeSettings,
   GenerationJobManager,
+  revokeDeletedAccountBrowserAccess,
+  sendDeletedAccountBrowserResult,
   getAppConfigOptionsFromUser,
   normalizeHttpError,
   getWebSearchInstallEntries,
@@ -469,6 +471,7 @@ const deleteUserController = async (req, res) => {
       throw new Error('User disappeared before account deletion could commit');
     }
     userDeleted = true;
+    const browserAccessReceipt = await revokeDeletedAccountBrowserAccess(req, user.id);
     let codeEnvironmentCleanupSafe = true;
     try {
       await revokeUserCodeEnvironmentWorkers({
@@ -492,7 +495,7 @@ const deleteUserController = async (req, res) => {
     });
     await purgeAgentTriggerDeliveriesForUser(user.id);
     logger.info(`User deleted account. ID: ${user.id} Tenant: ${tenantId ?? 'none'}`);
-    res.status(200).send({ message: 'User deleted' });
+    return sendDeletedAccountBrowserResult(res, browserAccessReceipt);
   } catch (err) {
     if (err?.code === 'ADMIN_USER_DELETE_BLOCKED' && !destructiveCleanupStarted) {
       // The role-aware Mongo fence rejected the request before any personal-data cleanup.

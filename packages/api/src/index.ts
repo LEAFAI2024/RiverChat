@@ -322,3 +322,10 @@ export { createWorkspaceHandlers } from './workspace/handlers';
 export { SocialSendStageError, withSocialSendStage } from './social/sendStage';
 export { createUserAgentMiddleware } from './middleware/userAgent';
 export { createOpenIMRecoveryHost } from './social/openIMRecoveryHost';
+export {
+  createBrowserAccessMutationHandler,
+  revokeCommittedBrowserAccess,
+  revokeBrowserAccessAfterLogout,
+  revokeDeletedAccountBrowserAccess,
+  sendDeletedAccountBrowserResult,
+} from './browser/access';
