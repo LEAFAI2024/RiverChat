@@ -2176,6 +2176,9 @@ export function createUsageMetricsMethods(
             },
             {
               $lookup: {
+                // The date range selects the model-call task round above. Browser activity is
+                // attached to that round by its exact run/user/tenant identity, even when its
+                // event is recorded across a UTC boundary.
                 from: 'browser_payload_usage',
                 let: {
                   tenantId: '$_id.tenantId',
@@ -2204,8 +2207,6 @@ export function createUsageMetricsMethods(
                               '$$tenantIdMissing',
                             ],
                           },
-                          { $gte: ['$recordedAt', query.from] },
-                          { $lt: ['$recordedAt', query.to] },
                         ],
                       },
                     },

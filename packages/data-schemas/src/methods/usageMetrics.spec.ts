@@ -616,6 +616,73 @@ it('keeps mixed-target generation jobs together in the separate not-categorized 
   ]);
 });
 
+it('counts Browser activity for an in-range task when its event is recorded after the UTC cutoff', async () => {
+  const user = new mongoose.Types.ObjectId();
+  const capabilityHubRunId = 'utc-boundary-browser-run';
+  const taskCreatedAt = new Date('2026-10-04T23:59:59.900Z');
+  const eventRecordedAt = new Date('2026-10-05T00:00:00.100Z');
+
+  await runAsSystem(async () =>
+    Transaction.collection.insertMany(
+      (['prompt', 'completion'] as const).map((tokenType, index) => ({
+        tenantId: TENANT_A,
+        user,
+        conversationId: 'utc-boundary-task-round',
+        capabilityHubRunId,
+        modelCallRunId: 'utc-boundary-model-call',
+        modelCallSeq: 0,
+        moduleCode: 'browser',
+        actionCode: 'browser_related_turn',
+        costBasis: 'configured_rate_estimate',
+        estimatedCallCostUsd: 0.02,
+        tokenType,
+        rawAmount: index === 0 ? -10 : -5,
+        tokenValue: index === 0 ? -100 : -20,
+        createdAt: taskCreatedAt,
+      })),
+    ),
+  );
+
+  await runAsSystem(async () =>
+    mongoose.connection.db
+      ?.collection<BrowserPayloadUsageRecord & { _id: string }>('browser_payload_usage')
+      .insertOne({
+        _id: 'utc-boundary-browser-event',
+        eventId: 'utc-boundary-browser-event',
+        tenantId: TENANT_A,
+        userId: user.toString(),
+        capabilityHubRunId,
+        serverName: 'leaf-browser',
+        toolName: 'Leaf_Browser_Session',
+        metadataStatus: 'present',
+        outcome: 'success',
+        recordedAt: eventRecordedAt,
+      }),
+  );
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({
+      scope: tenantAScope,
+      from: new Date('2026-10-04T00:00:00.000Z'),
+      to: new Date('2026-10-05T00:00:00.000Z'),
+    }),
+  );
+
+  expect(taskCreatedAt.getTime()).toBeLessThan(new Date('2026-10-05T00:00:00.000Z').getTime());
+  expect(eventRecordedAt.getTime()).toBeGreaterThanOrEqual(
+    new Date('2026-10-05T00:00:00.000Z').getTime(),
+  );
+  expect(result.breakdowns.workloadRounds).toEqual([
+    expect.objectContaining({
+      workType: 'browser',
+      taskRounds: 1,
+      browserInvolvedRounds: 1,
+      inputTokens: 10,
+      outputTokens: 5,
+    }),
+  ]);
+});
+
 it('keeps a task round in one broad category when action codes differ', async () => {
   const user = new mongoose.Types.ObjectId();
   await runAsSystem(async () =>
