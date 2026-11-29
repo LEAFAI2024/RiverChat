@@ -6,7 +6,11 @@ import type { ServerRequest } from '~/types';
 type LeafWorkspaceSetupRequest = Omit<ServerRequest, 'body'> & { user?: IUser };
 
 export interface LeafWorkspaceSetupHandlerDeps {
-  completeSetup: (userId: string, tenantId?: string) => Promise<IUser | null>;
+  completeSetup: (
+    userId: string,
+    tenantId: string | undefined,
+    options: { preserveExpiresAt: true },
+  ) => Promise<IUser | null>;
 }
 
 export function createLeafWorkspaceSetupHandler(deps: LeafWorkspaceSetupHandlerDeps) {
@@ -17,7 +21,9 @@ export function createLeafWorkspaceSetupHandler(deps: LeafWorkspaceSetupHandlerD
       return res.status(403).json({ error_code: 'LEAF_ACCOUNT_REQUIRED' });
 
     try {
-      const updated = await deps.completeSetup(userId, req.user.tenantId);
+      const updated = await deps.completeSetup(userId, req.user.tenantId, {
+        preserveExpiresAt: true,
+      });
       if (!updated) return res.status(404).json({ error_code: 'USER_NOT_FOUND' });
       if (updated.leafWorkspaceSetupStatus !== 'complete') {
         return res.status(500).json({ error_code: 'LEAF_WORKSPACE_SETUP_NOT_PERSISTED' });

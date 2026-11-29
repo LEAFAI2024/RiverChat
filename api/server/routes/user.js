@@ -38,11 +38,12 @@ const updateUserPreferences = createUserPreferencesHandler({
   updateMatterPreferences: updateUserMatterPreferences,
 });
 const completeLeafWorkspaceSetup = createLeafWorkspaceSetupHandler({
-  completeSetup: (userId, tenantId) =>
+  completeSetup: (userId, tenantId, options) =>
     updateUser(
       userId,
       { leafWorkspaceSetupStatus: 'complete' },
       { provider: 'leaf', ...(tenantId ? { tenantId } : {}) },
+      options,
     ),
 });
 

@@ -53,7 +53,9 @@ describe('LEAF workspace setup completion', () => {
       tenantId: 'tenant-a',
     });
 
-    expect(completeSetup).toHaveBeenCalledWith('leaf-user', 'tenant-a');
+    expect(completeSetup).toHaveBeenCalledWith('leaf-user', 'tenant-a', {
+      preserveExpiresAt: true,
+    });
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual({ updated: true, leafWorkspaceSetupStatus: 'complete' });
   });
