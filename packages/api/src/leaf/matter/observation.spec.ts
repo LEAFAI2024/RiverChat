@@ -16,6 +16,9 @@ const marker = `[[LEAF_MATTER_OBSERVATION:${JSON.stringify(payload)}[[/LEAF_MATT
 
 it('accepts only compact English observations with a 1–5 score and known boundary', () => {
   expect(parseMatterObservation(payload)).toEqual(payload);
+  const untaggedPayload = { ...payload };
+  delete (untaggedPayload as Partial<typeof payload>).kind;
+  expect(parseMatterObservation(untaggedPayload)).toEqual(payload);
   expect(parseMatterObservation({ kind: 'no_intent', score: 1 })).toEqual({
     kind: 'no_intent',
     score: 1,

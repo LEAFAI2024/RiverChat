@@ -12,7 +12,7 @@ const record = {
   sourceInstance: 'pms',
   sourceProjectId: '764',
   target: 'personal' as const,
-  policy: { minimumScore: 3 },
+  policy: { minimumScore: 3, segmentIdleTimeoutHours: 24 },
   observation: {
     kind: 'intent' as const,
     title: 'Seek a business partnership',

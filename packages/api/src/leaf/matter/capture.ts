@@ -15,7 +15,7 @@ export type MatterPending = {
   sourceInstance: string;
   sourceProjectId: string;
   target: 'personal' | 'project';
-  policy?: { minimumScore: number };
+  policy?: { minimumScore: number; segmentIdleTimeoutHours?: number };
   observation?: Extract<MatterObservation, { kind: 'intent' }>;
   state: 'awaiting' | 'ready' | 'completed' | 'failed';
   sourceRevision?: string;
@@ -49,8 +49,12 @@ export function createMatterCaptureRuntime(deps: {
     if (record.state === 'completed') return;
     if (record.state === 'failed') throw new Error('MATTER_OBSERVATION_INVALID');
     const observation = record.observation;
-    const policy = record.policy;
-    if (!observation || !policy) throw new Error('MATTER_OBSERVATION_UNAVAILABLE');
+    const storedPolicy = record.policy;
+    if (!observation || !storedPolicy) throw new Error('MATTER_OBSERVATION_UNAVAILABLE');
+    const policy = {
+      minimumScore: storedPolicy.minimumScore,
+      segmentIdleTimeoutHours: storedPolicy.segmentIdleTimeoutHours ?? 24,
+    };
     const context = await deps.authorize(req, record);
     if (
       context.owner.tenantId !== record.tenantId ||
@@ -102,7 +106,7 @@ export function createMatterCaptureRuntime(deps: {
       typeof response !== 'object' ||
       !('matterIds' in response) ||
       !Array.isArray(response.matterIds) ||
-      response.matterIds.length !== body.issues.length ||
+      response.matterIds.length !== 1 ||
       response.matterIds.some(
         (id) =>
           typeof id !== 'string' ||

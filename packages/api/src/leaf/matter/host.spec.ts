@@ -33,7 +33,7 @@ const input = {
   sourceMessageId: 'message-a',
   responseMessageId: 'response-a',
   target: 'project' as const,
-  policy: { minimumScore: 3 },
+  policy: { minimumScore: 3, segmentIdleTimeoutHours: 24 },
   observation: {
     kind: 'intent' as const,
     title: 'Explore business partnership',

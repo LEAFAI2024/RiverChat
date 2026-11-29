@@ -14,7 +14,7 @@ const input = {
   sourceInstance: 'instance',
   sourceProjectId: 'project',
   target: 'personal' as const,
-  policy: { minimumScore: 3 },
+  policy: { minimumScore: 3, segmentIdleTimeoutHours: 24 },
   observation: {
     kind: 'intent' as const,
     title: 'Partnership search',
@@ -115,7 +115,7 @@ test('admitted turn persists one observation after the assistant response is sto
       observation: input.observation,
       expectedProject: 'other',
     }),
-  ).rejects.toThrow('MATTER_PROJECT_CONTEXT_CHANGED');
+  ).rejects.toThrow('MATTER_ADMISSION_PROJECT_CONTEXT_CHANGED');
   const pending = await host.admit(req, {
     conversationId: input.conversationId,
     sourceMessageId: input.sourceMessageId,

@@ -214,12 +214,19 @@ describe('LEAF WhatsApp receiver config', () => {
 describe('LEAF Matter observation config', () => {
   it('uses a bounded default score threshold', () => {
     expect(configSchema.parse({ version: '1.0' }).leafMatter.observationMinimumScore).toBe(3);
+    expect(configSchema.parse({ version: '1.0' }).leafMatter.segmentIdleTimeoutHours).toBe(24);
     expect(
       configSchema.parse({
         version: '1.0',
         leafMatter: { observationMinimumScore: 5 },
       }).leafMatter.observationMinimumScore,
     ).toBe(5);
+    expect(
+      configSchema.parse({
+        version: '1.0',
+        leafMatter: { observationMinimumScore: 5, segmentIdleTimeoutHours: 48 },
+      }).leafMatter.segmentIdleTimeoutHours,
+    ).toBe(48);
     expect(
       configSchema.safeParse({ version: '1.0', leafMatter: { observationMinimumScore: 6 } })
         .success,

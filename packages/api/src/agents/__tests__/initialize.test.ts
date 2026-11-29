@@ -1362,8 +1362,13 @@ it('does not expose the removed Matter intent tool even when stale request local
   const tools: readonly GenericTool[] = result.tools;
   expect(tools.some(({ name }) => name === 'leaf_report_matter_intents')).toBe(false);
   expect(result.additional_instructions).not.toContain('issues: []');
-  expect(result.additional_instructions).toContain('"kind":"no_intent"');
-  expect(result.additional_instructions).toContain('Do not call a Matter tool');
+  expect(result.additional_instructions).toContain(
+    'Do not emit an annotation for greetings, acknowledgements, or ordinary conversation',
+  );
+  expect(result.additional_instructions).not.toContain('"kind":"no_intent"');
+  expect(result.additional_instructions).toContain(
+    'Do not call a tool or perform an extra analysis step for Matter',
+  );
 });
 
 it('gives Agent communication one clear route alongside LEAF service discovery', async () => {

@@ -92,9 +92,10 @@ projects:
 #   personalCardImageMaxBytes: 15728640
 
 # Matter Center automatic observation capture threshold (1–5, default 3).
-# Ordinary conversation is annotated as no_intent and never creates a Matter.
+# Ordinary conversation is not annotated and never creates a Matter.
 # leafMatter:
 #   observationMinimumScore: 3
+#   segmentIdleTimeoutHours: 24
 
 # Single strategy for all file types (legacy format, still supported)
 # fileStrategy: "s3"

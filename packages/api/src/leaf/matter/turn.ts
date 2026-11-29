@@ -32,7 +32,9 @@ export async function admitMatterTurn(input: {
   let admissionStarted = false;
   let deliveryPromise: Promise<void> | undefined;
   const host = input.res.locals.leafMatterCaptureHost as MatterHost | undefined;
-  const policy = input.res.locals.leafMatterCapturePolicy as { minimumScore: number } | undefined;
+  const policy = input.res.locals.leafMatterCapturePolicy as
+    | { minimumScore: number; segmentIdleTimeoutHours: number }
+    | undefined;
   const target: unknown = input.req.body?.matterCaptureTarget;
   const eligible =
     !input.req.body?.isTemporary &&

@@ -12,13 +12,14 @@ type IntentObservation = {
   score: number;
   boundary: 'continue' | 'topic_change' | 'complete';
 };
+type ParsedIntentObservation = Omit<IntentObservation, 'kind'> & { kind?: 'intent' };
 
 const noIntentSchema: z.ZodType<NoIntentObservation> = z
   .object({ kind: z.literal('no_intent'), score: z.literal(1) })
   .strict();
-const intentSchema: z.ZodType<IntentObservation> = z
+const intentSchema: z.ZodType<ParsedIntentObservation> = z
   .object({
-    kind: z.literal('intent'),
+    kind: z.literal('intent').optional(),
     title: z.string().trim().min(1).max(255),
     intentSummary: z.string().trim().min(1).max(160),
     score: z.number().int().min(1).max(5),
@@ -38,7 +39,14 @@ export function parseMatterObservation(value: unknown): MatterObservation | null
     parsed.data.intentSummary.split(/\s+/u).length > 20
   )
     return null;
-  return parsed.data;
+  const observation: IntentObservation = {
+    kind: 'intent',
+    title: parsed.data.title,
+    intentSummary: parsed.data.intentSummary,
+    score: parsed.data.score,
+    boundary: parsed.data.boundary,
+  };
+  return observation;
 }
 
 export interface MatterObservationStreamFilter {

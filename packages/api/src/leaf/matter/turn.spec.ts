@@ -33,7 +33,7 @@ function setup(
   const res: { locals: Record<string, unknown> } = {
     locals: {
       leafMatterCaptureHost: host,
-      leafMatterCapturePolicy: { minimumScore: 3 },
+      leafMatterCapturePolicy: { minimumScore: 3, segmentIdleTimeoutHours: 24 },
       leafMatterCaptureSourceAllowed: true,
       ...overrides.locals,
     },
@@ -120,7 +120,11 @@ it.each([
 ])(
   'applies the configured score threshold: score %i, minimum %i, admitted %s',
   async (score, minimumScore, admitted) => {
-    const fixture = setup({ locals: { leafMatterCapturePolicy: { minimumScore } } });
+    const fixture = setup({
+      locals: {
+        leafMatterCapturePolicy: { minimumScore, segmentIdleTimeoutHours: 24 },
+      },
+    });
     const turn = await admitMatterTurn({
       ...base,
       req: fixture.req as never,

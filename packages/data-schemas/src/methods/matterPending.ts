@@ -24,7 +24,7 @@ export type MatterPendingInput = {
   sourceInstance: string;
   sourceProjectId: string;
   target: 'personal' | 'project';
-  policy: { minimumScore: number };
+  policy: { minimumScore: number; segmentIdleTimeoutHours: number };
   observation: {
     kind: 'intent';
     title: string;
@@ -66,6 +66,7 @@ const admission: z.ZodType<MatterPendingInput> = z
     policy: z
       .object({
         minimumScore: z.number().int().min(1).max(5),
+        segmentIdleTimeoutHours: z.number().int().min(1).max(720),
       })
       .strict(),
     observation: z
@@ -122,7 +123,7 @@ const messagesInput: z.ZodType<MatterPendingMessagesInput> = z
   .strict()
   .refine((v) => v.sourceMessageId !== v.responseMessageId);
 export interface MatterPendingRecord extends Omit<MatterPendingInput, 'observation' | 'policy'> {
-  policy?: MatterPendingInput['policy'];
+  policy?: { minimumScore: number; segmentIdleTimeoutHours?: number };
   observation?: MatterPendingInput['observation'];
   /** True only when a completed pre-observation record carries its former proof. */
   legacyCompletionProofValid?: boolean;
@@ -197,6 +198,7 @@ const schema = new Schema(
     target: { type: String, required: true, enum: ['personal', 'project'] },
     policy: {
       minimumScore: { type: Number, required: true, min: 1, max: 5, validate: Number.isInteger },
+      segmentIdleTimeoutHours: { type: Number, min: 1, max: 720, validate: Number.isInteger },
     },
     observation: {
       kind: { type: String, required: true, enum: ['intent'] },

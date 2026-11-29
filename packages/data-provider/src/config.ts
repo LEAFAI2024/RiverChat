@@ -147,6 +147,7 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'leafSocialRooms.revocationPageSize',
   'leafSocialRooms.revocationInviteSettleMs',
   'leafMatter.observationMinimumScore',
+  'leafMatter.segmentIdleTimeoutHours',
 ] as const;
 
 export const defaultRetrievalModels = [
@@ -4351,9 +4352,12 @@ export const configSchema = z.object({
     })),
   /** Admission threshold for private assistant intent observations. */
   leafMatter: z
-    .object({ observationMinimumScore: z.number().int().min(1).max(5).default(3) })
+    .object({
+      observationMinimumScore: z.number().int().min(1).max(5).default(3),
+      segmentIdleTimeoutHours: z.number().int().min(1).max(720).default(24),
+    })
     .strict()
-    .default(() => ({ observationMinimumScore: 3 })),
+    .default(() => ({ observationMinimumScore: 3, segmentIdleTimeoutHours: 24 })),
   /** Provider-side silent socket failure detection for the LEAF WhatsApp receiver. */
   leafWhatsApp: z
     .object({

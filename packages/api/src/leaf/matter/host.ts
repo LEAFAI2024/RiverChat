@@ -25,6 +25,7 @@ const row = z
   .object({
     messageId: z.string(),
     conversationId: z.string(),
+    createdAt: z.date(),
     user: z.string(),
     tenantId: z.string(),
     parentMessageId: z.string().nullable().optional(),
@@ -47,7 +48,7 @@ type MatterHost = {
       sourceMessageId: string;
       responseMessageId: string;
       target: 'personal' | 'project';
-      policy: { minimumScore: number };
+      policy: { minimumScore: number; segmentIdleTimeoutHours: number };
       observation: Extract<MatterObservation, { kind: 'intent' }>;
       expectedProject?: unknown;
     },
@@ -128,7 +129,7 @@ export function createMatterHost(deps: {
         sourceMessageId: string;
         responseMessageId: string;
         target: 'personal' | 'project';
-        policy: { minimumScore: number };
+        policy: { minimumScore: number; segmentIdleTimeoutHours: number };
         observation: Extract<MatterObservation, { kind: 'intent' }>;
         expectedProject?: unknown;
       },

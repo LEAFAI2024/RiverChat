@@ -19,7 +19,7 @@ const input = {
   target: 'project' as const,
   targetProjectId: '764',
   observation,
-  policy: { minimumScore: 3 },
+  policy: { minimumScore: 3, segmentIdleTimeoutHours: 24 },
   source: {
     user: 'user',
     tenantId: 'tenant',
@@ -41,16 +41,20 @@ const input = {
   },
 };
 
-it('builds one compact capture issue from the private observation, not copied text', () => {
+it('builds a compact scored observation with source anchors, not copied chat text', () => {
   const result = prepareMatterCapture(input);
   expect(result).toEqual(prepareMatterCapture(input));
-  expect(result.issues).toHaveLength(1);
-  expect(result.issues[0]).toMatchObject({
+  expect(result.observation).toMatchObject({
     title: observation.title,
     intentSummary: observation.intentSummary,
+    score: observation.score,
+    boundary: observation.boundary,
   });
-  expect(result.issues[0].issueKey).toMatch(/^[a-f0-9]{64}$/u);
+  expect(result.observation.observationKey).toMatch(/^[a-f0-9]{64}$/u);
   expect(result.source.revision).toMatch(/^[a-f0-9]{64}$/u);
+  expect(result.source.responseRevision).toMatch(/^[a-f0-9]{64}$/u);
+  expect(result.source.sourceCreatedAt).toBe(input.source.createdAt);
+  expect(result.source.responseCreatedAt).toBe(input.response.createdAt);
   expect(JSON.stringify(result)).not.toContain(input.source.text);
   expect(JSON.stringify(result)).not.toContain(input.response.content[0].text);
 });
@@ -79,10 +83,10 @@ it('rejects non-user, social, private, incomplete, or mismatched source records'
 it('rejects weak or invalid observations and policy instead of persisting a substitute', () => {
   expect(() =>
     prepareMatterCapture({ ...input, observation: { ...observation, score: 2 } }),
+  ).toThrow('MATTER_CAPTURE_INVALID');
+  expect(() =>
+    prepareMatterCapture({ ...input, policy: { minimumScore: 0, segmentIdleTimeoutHours: 24 } }),
   ).toThrow('MATTER_POLICY_INVALID');
-  expect(() => prepareMatterCapture({ ...input, policy: { minimumScore: 0 } })).toThrow(
-    'MATTER_POLICY_INVALID',
-  );
   expect(() =>
     prepareMatterCapture({ ...input, observation: { ...observation, intentSummary: '意圖摘要' } }),
   ).toThrow('MATTER_OBSERVATION_INVALID');
