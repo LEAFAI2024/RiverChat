@@ -41,16 +41,13 @@ import {
   formatVerifiedSessionPrincipal,
   requiredLeafAccessSecret,
 } from './runtime';
-import {
-  matterIntentCaptureCapabilityId,
-  whatsappMessageSendCapabilityId,
-} from '../capabilities/catalog';
 import { bindActionTurn, bindActionPersistence } from '../../actionGovernance/turn';
 import { LeafLoginBridge, sessionDisplayNameFromVerifiedProfile } from './bridge';
 import { workOrderAssigneeReadPermission } from '../workorders/permissions';
 import { mergeActionApprovalHooks } from '../../actionGovernance/approval';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
+import { whatsappMessageSendCapabilityId } from '../capabilities/catalog';
 import { createPrivateDraftReadBridge } from '../email/draftReadBridge';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
 import { LeafWorkCategoryCatalog } from '../work-categories/catalog';
@@ -307,12 +304,10 @@ async function createWorkRuntimeFixture(
       }),
     );
     matterProjectAccessCheck = track(
-      jest
-        .spyOn(LeafFoundation.prototype, 'verifyUserGroupAccess')
-        .mockImplementation(async () => {
-          if (options.matterProjectAccessError) throw new Error('unavailable');
-          return options.matterProjectAccessAllowed ?? true;
-        }),
+      jest.spyOn(LeafFoundation.prototype, 'verifyUserGroupAccess').mockImplementation(async () => {
+        if (options.matterProjectAccessError) throw new Error('unavailable');
+        return options.matterProjectAccessAllowed ?? true;
+      }),
     );
   }
   track(jest.spyOn(LeafMasterSettingsStore.prototype, 'bootstrap').mockResolvedValue(undefined));
@@ -686,7 +681,8 @@ async function createWorkRuntimeFixture(
     checkBan: (_request, _response, next) => next(),
     getNativeUserId: (request) => {
       const authenticatedId = request.user as
-        (NonNullable<Request['user']> & { id?: unknown; idOnTheSource?: unknown }) | undefined;
+        | (NonNullable<Request['user']> & { id?: unknown; idOnTheSource?: unknown })
+        | undefined;
       const id = options.hubDiscovery ? authenticatedId?.id : authenticatedId?.idOnTheSource;
       if (typeof id !== 'string' || id.length === 0)
         throw new Error('AUTHENTICATED_NATIVE_ID_REQUIRED');
@@ -738,7 +734,10 @@ async function createWorkRuntimeFixture(
   response.getHeader = jest.fn();
   response.status = jest.fn().mockReturnThis();
   response.json = jest.fn().mockReturnThis();
-  response.locals = { leafScope: { type: 'single', groupIds: ['901'] }, ...(options.matterEnabled ? { leafMatterCaptureHost: {} } : {}) };
+  response.locals = {
+    leafScope: { type: 'single', groupIds: ['901'] },
+    ...(options.matterEnabled ? { leafMatterCaptureHost: {} } : {}),
+  };
 
   const dispose = async (): Promise<void> => {
     try {
@@ -1220,12 +1219,14 @@ describe('governed WhatsApp fresh role authorization', () => {
       const listRun = jest.spyOn(WhatsAppActionOutbox.prototype, 'listRun').mockResolvedValue([]);
       const enqueue = jest.spyOn(WhatsAppActionOutbox.prototype, 'enqueue');
       const sender = jest.spyOn(WhatsAppManualSend.prototype, 'send');
-      const findNativeUser = jest.fn(async (id: string): Promise<NativeLeafUser> => ({
-        _id: { toString: () => id },
-        provider: 'leaf',
-        idOnTheSource: id,
-        role: 'USER',
-      }));
+      const findNativeUser = jest.fn(
+        async (id: string): Promise<NativeLeafUser> => ({
+          _id: { toString: () => id },
+          provider: 'leaf',
+          idOnTheSource: id,
+          role: 'USER',
+        }),
+      );
       const dependencies: ActionGovernanceDependencies = {
         store: {
           appendActionLogEvent: unexpected,
@@ -2319,23 +2320,15 @@ it('installs the request Hub for read-only Calendar access without advertising w
   }
 });
 
-it('registers the Matter intent signal only after current single-Project authorization', async () => {
+it('authorizes a capture source without registering a Matter tool', async () => {
   const fixture = await createWorkRuntimeFixture(() => false, {
     workToolsEnabled: false,
     matterEnabled: true,
     hubDiscovery: { workOrderReadAllowed: true },
   });
   try {
-    expect(fixture.response.locals.leafMatterIntentSignalAllowed).toBe(true);
-    const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
-    await expect(port('901', matterIntentCaptureCapabilityId)).resolves.toMatchObject({
-      id: matterIntentCaptureCapabilityId,
-      authorization: {
-        feature: 'LEAF_MATTER',
-        permissions: ['READ', 'USE'],
-      },
-    });
-    expect(fixture.matterProjectAccessCheck).toHaveBeenCalledTimes(2);
+    expect(fixture.response.locals.leafMatterCaptureSourceAllowed).toBe(true);
+    expect(fixture.matterProjectAccessCheck).toHaveBeenCalledTimes(1);
     expect(fixture.matterProjectAccessCheck).toHaveBeenCalledWith(
       {
         tenantId: 'runtime-test-tenant',
@@ -2345,7 +2338,7 @@ it('registers the Matter intent signal only after current single-Project authori
       '901',
       { moduleCode: 'MODULE__PMS', capability: 'read' },
     );
-    expect(fixture.matterConversationGet).toHaveBeenCalledTimes(4);
+    expect(fixture.matterConversationGet).toHaveBeenCalledTimes(2);
   } finally {
     await fixture.dispose();
   }
@@ -2353,31 +2346,38 @@ it('registers the Matter intent signal only after current single-Project authori
 
 it('does not let Matter discovery failure interrupt normal chat setup', async () => {
   const fixture = await createWorkRuntimeFixture(() => false, {
-    workToolsEnabled: false, matterEnabled: true, matterProjectAccessError: true,
+    workToolsEnabled: false,
+    matterEnabled: true,
+    matterProjectAccessError: true,
     hubDiscovery: { workOrderReadAllowed: true },
   });
   try {
-    expect(fixture.response.locals.leafMatterIntentSignalAllowed).toBe(false);
+    expect(fixture.response.locals.leafMatterCaptureSourceAllowed).toBe(false);
     expect(fixture.matterProjectAccessCheck).toHaveBeenCalled();
-  } finally { await fixture.dispose(); }
+  } finally {
+    await fixture.dispose();
+  }
 });
 
 it('does not call Matter source authorization for an ordinary turn without a capture target', async () => {
   const fixture = await createWorkRuntimeFixture(() => false, {
-    workToolsEnabled: false, matterEnabled: true, matterNoTarget: true,
+    workToolsEnabled: false,
+    matterEnabled: true,
+    matterNoTarget: true,
     hubDiscovery: { workOrderReadAllowed: true },
   });
   try {
-    expect(fixture.response.locals.leafMatterIntentSignalAllowed).toBe(false);
+    expect(fixture.response.locals.leafMatterCaptureSourceAllowed).toBe(false);
     expect(fixture.matterProjectAccessCheck).not.toHaveBeenCalled();
-  } finally { await fixture.dispose(); }
+  } finally {
+    await fixture.dispose();
+  }
 });
 
 it.each([
   ['Matter READ denied', { matterReadAllowed: false }],
-  ['Matter USE denied', { matterUseAllowed: false }],
   ['current PMS Project access denied', { matterProjectAccessAllowed: false }],
-])('does not register the Matter intent signal when %s', async (_label, authorization) => {
+])('does not authorize Matter capture source when %s', async (_label, authorization) => {
   const fixture = await createWorkRuntimeFixture(() => false, {
     workToolsEnabled: false,
     calendarActions: ['READ'],
@@ -2386,14 +2386,7 @@ it.each([
     ...authorization,
   });
   try {
-    expect(fixture.response.locals.leafMatterIntentSignalAllowed).toBe(false);
-    const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
-    await expect(port('901', 'list')).resolves.not.toMatchObject({
-      capabilities: expect.arrayContaining([{ id: matterIntentCaptureCapabilityId }]),
-    });
-    await expect(port('901', matterIntentCaptureCapabilityId)).rejects.toMatchObject({
-      code: 'CAPABILITY_HUB_NOT_AVAILABLE',
-    });
+    expect(fixture.response.locals.leafMatterCaptureSourceAllowed).toBe(false);
   } finally {
     await fixture.dispose();
   }
@@ -4045,10 +4038,7 @@ it.each([
     target: 'project',
     state: 'completed',
     sourceRevision: 'a'.repeat(64),
-    proofDigest: 'b'.repeat(64),
-    signalDigest: 'b'.repeat(64),
-    proofCallId: 'call',
-    toolCallIds: ['call'],
+    captureDigest: 'b'.repeat(64),
   });
   const fixture = await createWorkRuntimeFixture(() => false, {
     skipWorkContext: true,

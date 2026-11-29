@@ -79,6 +79,7 @@ const {
   getVerifiedOpenIMSourceStamp,
   logOpenIMFailure,
   admitMatterTurn,
+  stripMatterObservationMessage,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
@@ -1766,6 +1767,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     editedContent,
     isCompaction,
     isAgentTrigger: req._isAgentTrigger === true,
+    isAgentContinuation: req._socialContinuationProof != null,
     report: (code) => logger.warn('[Matter] Capture status', { code }),
   });
 
@@ -2979,7 +2981,18 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           });
         }
 
-        const response = await sendPromise;
+        const rawResponse = await sendPromise;
+        const sanitizedResponse =
+          rawResponse && typeof rawResponse === 'object'
+            ? stripMatterObservationMessage(rawResponse)
+            : { message: rawResponse };
+        const response = sanitizedResponse.message;
+        if (
+          sanitizedResponse.observation &&
+          typeof res.locals?.leafMatterObservationSink === 'function'
+        ) {
+          res.locals.leafMatterObservationSink(sanitizedResponse.observation);
+        }
 
         // HITL: the turn paused for human review (see AgentClient.handleRunInterrupt).
         // The job is already `requires_action` with the pending action persisted and
@@ -3362,7 +3375,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           'api/server/controllers/agents/request.js - recovered response message reference',
           { requireConversation: true },
         );
-        matterTurn.start(!responseIsUnfinished && response.error !== true, savedResponseMessage);
+        await matterTurn.start(
+          !responseIsUnfinished && response.error !== true,
+          savedResponseMessage,
+        );
         logAgentMemorySnapshot('after_terminal_save', terminalMemoryContext);
         if (appliedEventActor != null) {
           const recorded = await recordAgentEventActorReconciliation({
@@ -3644,7 +3660,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           startupTelemetry?.end(
             'aborted',
             undefined,
-            job.abortController.signal.aborted ? 'generation_abort_signal' : 'abort_error_unclassified',
+            job.abortController.signal.aborted
+              ? 'generation_abort_signal'
+              : 'abort_error_unclassified',
           );
           // abortJob already handled emitDone and completeJob
         } else {

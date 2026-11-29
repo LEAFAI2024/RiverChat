@@ -146,6 +146,7 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'leafSocialRooms.revocationBatchSize',
   'leafSocialRooms.revocationPageSize',
   'leafSocialRooms.revocationInviteSettleMs',
+  'leafMatter.observationMinimumScore',
 ] as const;
 
 export const defaultRetrievalModels = [
@@ -2681,7 +2682,10 @@ export const traceViewerDefaults = {
 } as const;
 
 type TraceViewerLimitField =
-  'maxRecords' | 'maxContentLength' | 'requestsPerMinute' | 'requestTimeoutMs';
+  | 'maxRecords'
+  | 'maxContentLength'
+  | 'requestsPerMinute'
+  | 'requestTimeoutMs';
 
 /** Inclusive bounds for the numeric `interface.traceViewer` fields. */
 export const traceViewerLimits: Readonly<
@@ -4345,6 +4349,11 @@ export const configSchema = z.object({
       revocationPageSize: 50,
       revocationInviteSettleMs: 60_000,
     })),
+  /** Admission threshold for private assistant intent observations. */
+  leafMatter: z
+    .object({ observationMinimumScore: z.number().int().min(1).max(5).default(3) })
+    .strict()
+    .default(() => ({ observationMinimumScore: 3 })),
   /** Provider-side silent socket failure detection for the LEAF WhatsApp receiver. */
   leafWhatsApp: z
     .object({
@@ -6273,7 +6282,7 @@ export type TSpecialVarLabel = `com_ui_special_var_${keyof typeof specialVariabl
  * Does not infer or default any endpoint type when absent.
  */
 export function getEndpointField<
-  K extends (TConfig[keyof TConfig] extends never ? never : keyof TConfig),
+  K extends TConfig[keyof TConfig] extends never ? never : keyof TConfig,
 >(
   endpointsConfig: TEndpointsConfig | undefined | null,
   endpoint: EModelEndpoint | string | null | undefined,

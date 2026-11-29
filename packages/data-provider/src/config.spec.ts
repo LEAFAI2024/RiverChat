@@ -211,6 +211,22 @@ describe('LEAF WhatsApp receiver config', () => {
   });
 });
 
+describe('LEAF Matter observation config', () => {
+  it('uses a bounded default score threshold', () => {
+    expect(configSchema.parse({ version: '1.0' }).leafMatter.observationMinimumScore).toBe(3);
+    expect(
+      configSchema.parse({
+        version: '1.0',
+        leafMatter: { observationMinimumScore: 5 },
+      }).leafMatter.observationMinimumScore,
+    ).toBe(5);
+    expect(
+      configSchema.safeParse({ version: '1.0', leafMatter: { observationMinimumScore: 6 } })
+        .success,
+    ).toBe(false);
+  });
+});
+
 describe('LEAF Contacts config', () => {
   it('bounds retained business-card images and supports a lower configured ceiling', () => {
     expect(configSchema.parse({ version: '1.0' }).leafContacts.personalCardImageMaxBytes).toBe(

@@ -1,8 +1,9 @@
 import { createMatterCaptureRuntime } from './capture';
 
 const owner = { tenantId: 't', riverUserId: 'u', leafUserId: 'l', sessionId: 's' };
+const scope = { type: 'personal' as const, id: 'u' };
 const record = {
-  pendingId: 'p',
+  pendingId: '00000000-0000-4000-8000-000000000011',
   tenantId: 't',
   actorId: 'u',
   conversationId: 'c',
@@ -11,6 +12,14 @@ const record = {
   sourceInstance: 'pms',
   sourceProjectId: '764',
   target: 'personal' as const,
+  policy: { minimumScore: 3 },
+  observation: {
+    kind: 'intent' as const,
+    title: 'Seek a business partnership',
+    intentSummary: 'Explore potential partnership opportunities',
+    score: 4,
+    boundary: 'continue' as const,
+  },
   state: 'awaiting' as const,
 };
 const rows = {
@@ -19,8 +28,9 @@ const rows = {
     user: 'u',
     conversationId: 'c',
     messageId: 'm',
+    createdAt: new Date('2026-11-27T06:52:00.000Z'),
     isCreatedByUser: true,
-    text: 'Real text',
+    text: 'Please help me find potential business partners.',
   },
   response: {
     tenantId: 't',
@@ -28,68 +38,61 @@ const rows = {
     conversationId: 'c',
     messageId: 'r',
     parentMessageId: 'm',
+    createdAt: new Date('2026-11-27T06:52:03.000Z'),
     isCreatedByUser: false,
-    content: [
-      {
-        type: 'tool_call',
-        tool_call: {
-          id: 'call',
-          name: 'leaf_report_matter_intents',
-          args: '{"issues":[]}',
-          output: 'MATTER_INTENT_SIGNAL_RECORDED',
-        },
-      },
-    ],
+    content: [{ type: 'text', text: 'I will help explore the opportunity.' }],
   },
 };
 
-it('reauthorizes and rereads the saved source before delivery and completes only on receipt', async () => {
-  const authorize = jest.fn().mockResolvedValue({ owner, scope: { type: 'personal', id: 'u' } });
-  const readRows = jest.fn().mockResolvedValue(rows);
+function setup(overrides: { rows?: typeof rows; receipt?: unknown } = {}) {
+  const authorize = jest.fn().mockResolvedValue({ owner, scope });
+  const readRows = jest.fn().mockResolvedValue(overrides.rows ?? rows);
   const markReady = jest.fn().mockResolvedValue(undefined);
   const complete = jest.fn().mockResolvedValue(undefined);
-  const call = jest.fn().mockResolvedValue({ status: 200, body: { matterIds: [] } });
+  const call = jest.fn().mockResolvedValue(
+    overrides.receipt ?? {
+      status: 200,
+      body: { matterIds: ['00000000-0000-4000-8000-000000000012'] },
+    },
+  );
   const run = createMatterCaptureRuntime({ authorize, readRows, markReady, complete, call });
-  await run({} as never, record);
-  expect(authorize).toHaveBeenCalledTimes(2);
-  expect(readRows).toHaveBeenCalledTimes(2);
-  expect(call).toHaveBeenCalledTimes(1);
-  expect(complete).toHaveBeenCalledTimes(1);
+  return { authorize, readRows, markReady, complete, call, run };
+}
+
+it('reauthorizes and rereads the saved user source before accepting exactly one Matter receipt', async () => {
+  const fixture = setup();
+  await fixture.run({} as never, record);
+  expect(fixture.authorize).toHaveBeenCalledTimes(2);
+  expect(fixture.readRows).toHaveBeenCalledTimes(2);
+  expect(fixture.markReady).toHaveBeenCalledTimes(1);
+  expect(fixture.call).toHaveBeenCalledTimes(1);
+  expect(fixture.complete).toHaveBeenCalledTimes(1);
 });
 
 it('does not deliver a changed source or complete a failed service call', async () => {
-  const authorize = jest.fn().mockResolvedValue({ owner, scope: { type: 'personal', id: 'u' } });
-  const readRows = jest
-    .fn()
+  const fixture = setup();
+  fixture.readRows
     .mockResolvedValueOnce(rows)
     .mockResolvedValueOnce({ ...rows, source: { ...rows.source, text: 'Changed' } });
-  const markReady = jest.fn().mockResolvedValue(undefined);
-  const complete = jest.fn().mockResolvedValue(undefined);
-  const call = jest.fn();
-  const run = createMatterCaptureRuntime({ authorize, readRows, markReady, complete, call });
-  await expect(run({} as never, record)).rejects.toThrow('MATTER_SOURCE_CHANGED');
-  expect(call).not.toHaveBeenCalled();
-  expect(complete).not.toHaveBeenCalled();
+  fixture.call.mockClear();
+  await expect(fixture.run({} as never, record)).rejects.toThrow('MATTER_SOURCE_CHANGED');
+  expect(fixture.call).not.toHaveBeenCalled();
+  expect(fixture.complete).not.toHaveBeenCalled();
 });
 
 it.each([
-  { status: 503, body: { matterIds: [] } },
+  { status: 503, body: { matterIds: ['00000000-0000-4000-8000-000000000012'] } },
   { status: 200, body: {} },
+  { status: 200, body: { matterIds: [] } },
   { status: 200, body: { matterIds: ['not-a-uuid'] } },
-  { status: 200, body: { matterIds: ['00000000-0000-4000-8000-000000000001'] } },
-])(
-  'does not complete without a valid receipt matching the verified issue count',
-  async (receipt) => {
-    const authorize = jest.fn().mockResolvedValue({ owner, scope: { type: 'personal', id: 'u' } });
-    const complete = jest.fn();
-    const run = createMatterCaptureRuntime({
-      authorize,
-      readRows: jest.fn().mockResolvedValue(rows),
-      markReady: jest.fn(),
-      complete,
-      call: jest.fn().mockResolvedValue(receipt),
-    });
-    await expect(run({} as never, record)).rejects.toThrow();
-    expect(complete).not.toHaveBeenCalled();
+  {
+    status: 200,
+    body: {
+      matterIds: ['00000000-0000-4000-8000-000000000012', '00000000-0000-4000-8000-000000000013'],
+    },
   },
-);
+])('keeps the capture incomplete without exactly one valid Matter receipt', async (receipt) => {
+  const fixture = setup({ receipt });
+  await expect(fixture.run({} as never, record)).rejects.toThrow('MATTER_CAPTURE_FAILED');
+  expect(fixture.complete).not.toHaveBeenCalled();
+});

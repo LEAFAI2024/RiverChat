@@ -50,6 +50,7 @@ import type { WhatsAppActionPhotoInput } from '../../actionGovernance/request';
 import type { PrivateEmailFirstTurnAdmissionScope } from '../email/admission';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
 import type { PersonalContactsPermission } from '../contacts/personal-http';
+import type { WhatsAppStatusDiagnostic } from '../whatsapp/connectionHttp';
 import type { AuthContext, VerifiedIdentity } from '../foundation/types';
 import type { WorkHandoffRuntimeDependencies } from '../handoff/runtime';
 import type { WorkspaceSessionResolver } from '../../workspace/session';
@@ -58,7 +59,6 @@ import type { LeafFeatureDependencies } from '../features/permissions';
 import type { BrowserProjectScope } from '../../browser/projectAccess';
 import type { PrivateEmailSenderDependencies } from '../email/sender';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
-import type { WhatsAppStatusDiagnostic } from '../whatsapp/connectionHttp';
 import type { PrivateEmailInitialAssistant } from '../email/initial';
 import type { LeafPrivateEmailHostOptions } from '../email/runtime';
 import type { VoiceConversationIdentity } from '../../voice/http';
@@ -90,7 +90,6 @@ import {
   reportGenerationCapabilityId,
   workOrderQueryCapabilityId,
   todoReminderCreateCapabilityId,
-  matterIntentCaptureCapabilityId,
   whatsappMessageSendCapabilityId,
 } from '../capabilities/catalog';
 import {
@@ -177,7 +176,6 @@ import { createTodoReminderCapabilityResolver } from '../../todo/assistant-tools
 import { createWhatsAppActionGovernance } from '../../actionGovernance/whatsapp';
 import { createCalendarCapabilityResolvers } from '../calendar/assistant-tools';
 import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
-import { createMatterIntentCapabilityResolver } from '../matter/capabilities';
 import { createPrivateEmailReadOnlySession } from '../email/readOnlySession';
 import { bindWhatsAppActionRequest } from '../../actionGovernance/request';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
@@ -2345,7 +2343,16 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       res.locals.leafSpecialAgentId = specialAgentId;
       scopeStage = 'bind-group-context';
       bindLeafGroupIds(res.locals.leafScope.groupIds);
-      if (matterHost) res.locals.leafMatterCaptureHost = matterHost;
+      if (matterHost) {
+        try {
+          res.locals.leafMatterCapturePolicy = configSchema.shape.leafMatter.parse(
+            (req as ServerRequest).config?.config?.leafMatter,
+          );
+          res.locals.leafMatterCaptureHost = matterHost;
+        } catch {
+          reportFailureSafely(options.reportFailure, 'MATTER_CAPTURE_POLICY_UNAVAILABLE');
+        }
+      }
       return true;
     } catch (error) {
       if (rcCreationAttempted && rcOwner) {
@@ -2520,7 +2527,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
     };
 
-    let matterIntentSignalAllowed = false;
+    let matterCaptureSourceAllowed = false;
     const sourceScope = res.locals.leafScope as { type?: unknown; groupIds?: unknown } | undefined;
     const sourceGroupId =
       sourceScope?.type === 'single' &&
@@ -2541,12 +2548,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     if (sourceGroupId && matterConfigured) {
       try {
         await authorizeMatterIntentSourceProject(sourceGroupId);
-        matterIntentSignalAllowed = true;
+        matterCaptureSourceAllowed = true;
       } catch {
-        reportFailureSafely(options.reportFailure, 'MATTER_SIGNAL_DISCOVERY_UNAVAILABLE');
+        reportFailureSafely(options.reportFailure, 'MATTER_CAPTURE_SOURCE_AUTH_UNAVAILABLE');
       }
     }
-    res.locals.leafMatterIntentSignalAllowed = matterIntentSignalAllowed;
+    res.locals.leafMatterCaptureSourceAllowed = matterCaptureSourceAllowed;
     if (privateEmail) {
       const emailPort = privateEmail.createAssistantPort(req, privateEmailProjectCheck);
       if (emailPort) {
@@ -2604,8 +2611,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       workToolsEnabled ||
       res.locals.leafPrivateEmailMcpPort ||
       calendarAllowedOperations.length > 0 ||
-      todoReminderCreateAllowed ||
-      matterIntentSignalAllowed
+      todoReminderCreateAllowed
         ? installRequestCapabilityScope(res.locals, getWorkSessionId)
         : undefined;
     const capabilityResolvers = capabilityScope?.resolvers ?? new Map<string, CapabilityResolver>();
@@ -2620,14 +2626,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     );
     if (todoReminderCreateAllowed)
       capabilityResolvers.set(todoReminderCreateCapabilityId, todoReminderResolver);
-    if (matterIntentSignalAllowed) {
-      capabilityResolvers.set(
-        matterIntentCaptureCapabilityId,
-        createMatterIntentCapabilityResolver({
-          authorizeSourceProject: authorizeMatterIntentSourceProject,
-        }),
-      );
-    }
     if (workToolsEnabled) {
       if (options.env.LEAF_ALL_MCP_TOOLS === 'true' && options.env.LEAF_WORK_MCP_URL) {
         const remoteClient = new LeafRemoteClient(

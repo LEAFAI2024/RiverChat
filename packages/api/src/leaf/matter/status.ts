@@ -56,24 +56,15 @@ export function createMatterStatusRouter(options: {
         !['personal', 'project'].includes(record.target)
       )
         throw new Error('MATTER_PENDING_STATE_INVALID');
+      const captureDigestValid = /^[a-f0-9]{64}$/.test(record.captureDigest ?? '');
       if (
         record.state === 'completed' &&
-        (!/^[a-f0-9]{64}$/.test(record.sourceRevision ?? '') ||
-          !/^[a-f0-9]{64}$/.test(record.proofDigest ?? '') ||
-          record.proofDigest !== record.signalDigest ||
-          !record.proofCallId ||
-          record.toolCallIds?.length !== 1 ||
-          record.toolCallIds[0] !== record.proofCallId)
+        (!/^[a-f0-9]{64}$/.test(record.sourceRevision ?? '') || !captureDigestValid)
       )
         throw new Error('MATTER_PENDING_PROOF_INVALID');
-      const status =
-        record.state === 'completed'
-          ? 'complete'
-          : record.state === 'failed'
-            ? record.failureCode === 'SIGNAL_INVALID'
-              ? 'signal_invalid'
-              : 'failed'
-            : 'pending';
+      let status: 'complete' | 'failed' | 'pending' = 'pending';
+      if (record.state === 'completed') status = 'complete';
+      else if (record.state === 'failed') status = 'failed';
       res.json({
         status,
         conversationId: record.conversationId,

@@ -10,57 +10,128 @@ const base = {
   isCompaction: false,
   isAgentTrigger: false,
 };
+const observation = {
+  kind: 'intent' as const,
+  title: 'Seek a business partnership',
+  intentSummary: 'Explore potential partnership opportunities',
+  score: 4,
+  boundary: 'continue' as const,
+};
 
-it('records the chosen target before the model and reports pending while delivery runs', async () => {
+function setup(
+  overrides: {
+    body?: Record<string, unknown>;
+    locals?: Record<string, unknown>;
+  } = {},
+) {
   const admit = jest.fn().mockResolvedValue({ pendingId: 'p' });
-  const finish = jest.fn().mockReturnValue(new Promise(() => {}));
-  const prove = jest.fn().mockResolvedValue(undefined);
-  const host = { admit, finish, recover: jest.fn(), prove };
-  const res: {
+  const finish = jest.fn().mockResolvedValue(undefined);
+  const recover = jest.fn().mockResolvedValue({ pending: false });
+  const host = { admit, finish, recover, prove: jest.fn() };
+  const req = { body: { matterCaptureTarget: 'personal', ...overrides.body } };
+  const res: { locals: Record<string, unknown> } = {
     locals: {
-      leafMatterCaptureHost: typeof host;
-      leafMatterSignalProof?: (issues: [], callId: string) => Promise<void>;
-    };
-  } = { locals: { leafMatterCaptureHost: host } };
+      leafMatterCaptureHost: host,
+      leafMatterCapturePolicy: { minimumScore: 3 },
+      leafMatterCaptureSourceAllowed: true,
+      ...overrides.locals,
+    },
+  };
+  return { admit, finish, recover, host, req, res };
+}
+
+it('admits one eligible observation from the assistant completion without a Matter tool call', async () => {
+  const fixture = setup();
   const turn = await admitMatterTurn({
     ...base,
-    req: { body: { matterCaptureTarget: 'personal' } } as never,
-    res: res as never,
+    req: fixture.req as never,
+    res: fixture.res as never,
     report: jest.fn(),
   });
-  expect(admit).toHaveBeenCalledWith(
-    expect.anything(),
-    expect.objectContaining({ target: 'personal' }),
+  (fixture.res.locals.leafMatterObservationSink as (value: unknown) => void)(observation);
+  await turn.start(true, { messageId: 'r' });
+  expect(fixture.admit).toHaveBeenCalledTimes(1);
+  expect(fixture.admit).toHaveBeenCalledWith(
+    fixture.req,
+    expect.objectContaining({ target: 'personal', observation }),
   );
-  if (!res.locals.leafMatterSignalProof) throw new Error('Missing proof callback');
-  await res.locals.leafMatterSignalProof([], 'call');
-  expect(prove).toHaveBeenCalledWith(expect.anything(), { pendingId: 'p' }, [], 'call');
-  turn.start(true, {
-    content: [
-      {
-        type: 'tool_call',
-        tool_call: {
-          id: 'call',
-          name: 'leaf_report_matter_intents',
-          args: '{"issues":[]}',
-          output: 'MATTER_INTENT_SIGNAL_RECORDED',
-        },
-      },
-    ],
-  });
-  expect(finish).toHaveBeenCalledTimes(1);
-  expect(turn.status()).toBe('pending');
-  expect(turn.captureId()).toBe('p');
+  expect(fixture.finish).toHaveBeenCalledWith(fixture.req, { pendingId: 'p' });
+  await turn.recover();
+  expect(fixture.recover).toHaveBeenCalledWith(fixture.req, 'c', 'p');
+  expect(turn.status()).toBe('complete');
 });
 
-it('does not record regenerated turns and exposes admission failure', async () => {
+it('does not admit greetings, weak observations, or disallowed agent-source turns', async () => {
+  for (const { body, locals, score, turnOverrides } of [
+    { body: {}, locals: {}, score: undefined, turnOverrides: {} },
+    { body: {}, locals: {}, score: 2, turnOverrides: {} },
+    {
+      body: {},
+      locals: { leafMatterCaptureSourceAllowed: false },
+      score: 4,
+      turnOverrides: {},
+    },
+    { body: {}, locals: {}, score: 4, turnOverrides: { isAgentTrigger: true } },
+  ]) {
+    const fixture = setup({ body, locals });
+    const turn = await admitMatterTurn({
+      ...base,
+      ...turnOverrides,
+      req: fixture.req as never,
+      res: fixture.res as never,
+      report: jest.fn(),
+    });
+    if (score !== undefined && typeof fixture.res.locals.leafMatterObservationSink === 'function')
+      (fixture.res.locals.leafMatterObservationSink as (value: unknown) => void)({
+        ...observation,
+        score,
+      });
+    await turn.start(true, { messageId: 'r' });
+    expect(fixture.admit).not.toHaveBeenCalled();
+    expect(fixture.finish).not.toHaveBeenCalled();
+  }
+});
+
+it('records explicit no_intent without creating a pending Matter or calling the host', async () => {
+  const fixture = setup();
+  const turn = await admitMatterTurn({
+    ...base,
+    req: fixture.req as never,
+    res: fixture.res as never,
+    report: jest.fn(),
+  });
+  (fixture.res.locals.leafMatterObservationSink as (value: unknown) => void)({
+    kind: 'no_intent',
+    score: 1,
+  });
+  await turn.start(true, { messageId: 'r' });
+  expect(fixture.admit).not.toHaveBeenCalled();
+  expect(fixture.finish).not.toHaveBeenCalled();
+  expect(turn.status()).toBeUndefined();
+});
+
+it('does not admit regenerated or mismatched response turns', async () => {
+  const fixture = setup();
+  const turn = await admitMatterTurn({
+    ...base,
+    isRegenerate: true,
+    req: fixture.req as never,
+    res: fixture.res as never,
+    report: jest.fn(),
+  });
+  await turn.start(true, { messageId: 'r' });
+  expect(fixture.admit).not.toHaveBeenCalled();
+
+  const second = setup();
   const report = jest.fn();
-  const req = { body: { matterCaptureTarget: 'project' } } as never;
-  const res = { locals: {} } as never;
-  const skipped = await admitMatterTurn({ ...base, isRegenerate: true, req, res, report });
-  expect(skipped.status()).toBeUndefined();
-  const failed = await admitMatterTurn({ ...base, req, res, report });
-  expect(failed.status()).toBe('unavailable');
-  expect(failed.captureId()).toBeUndefined();
-  expect(report).toHaveBeenCalledWith('MATTER_CAPTURE_ADMISSION_UNAVAILABLE');
+  const eligible = await admitMatterTurn({
+    ...base,
+    req: second.req as never,
+    res: second.res as never,
+    report,
+  });
+  (second.res.locals.leafMatterObservationSink as (value: unknown) => void)(observation);
+  await eligible.start(true, { messageId: 'other' });
+  expect(second.admit).not.toHaveBeenCalled();
+  expect(report).toHaveBeenCalledWith('MATTER_CAPTURE_SOURCE_MISMATCH');
 });

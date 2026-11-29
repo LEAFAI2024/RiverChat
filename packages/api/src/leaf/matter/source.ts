@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { MATTER_SIGNAL_TOOL, readMatterSignal } from './signal';
+import { parseMatterObservation, type MatterObservation } from './observation';
 
 type MessageRow = {
   user?: string;
@@ -14,8 +14,10 @@ type MessageRow = {
   unfinished?: boolean;
   error?: boolean;
   privacyRevision?: string;
+  socialDelivery?: unknown;
   content?: Array<{
     type?: string;
+    text?: string;
     tool_call?: { id?: string; name?: string; args?: string; output?: string };
   }>;
 };
@@ -48,6 +50,8 @@ export function prepareMatterCapture(input: {
   sourceProjectId: string;
   target: 'personal' | 'project';
   targetProjectId?: string;
+  observation: MatterObservation;
+  policy: { minimumScore: number };
   source: MessageRow;
   response: MessageRow;
 }): MatterCapturePayload {
@@ -98,24 +102,34 @@ export function prepareMatterCapture(input: {
     response.isUserSubmitted === true ||
     response.unfinished === true ||
     response.error === true ||
+    source.socialDelivery !== undefined ||
     source.privacyRevision ||
     !source.text ||
     !source.text.trim()
   )
     throw new Error('MATTER_SOURCE_INVALID');
-  const calls = (response.content ?? []).filter(
-    (part) => part.type === 'tool_call' && part.tool_call?.name === MATTER_SIGNAL_TOOL,
-  );
-  if (calls.length !== 1) throw new Error('MATTER_SIGNAL_MISSING_OR_REPEATED');
-  const issues = calls.flatMap((part) => readMatterSignal(part.tool_call!));
-  if (issues.length > 100 || new Set(issues.map((issue) => issue.issueKey)).size !== issues.length)
-    throw new Error('MATTER_SIGNAL_INVALID');
+  const observation = parseMatterObservation(input.observation);
+  if (!observation || observation.kind !== 'intent') throw new Error('MATTER_OBSERVATION_INVALID');
+  if (
+    !Number.isInteger(input.policy.minimumScore) ||
+    input.policy.minimumScore < 1 ||
+    input.policy.minimumScore > 5 ||
+    observation.score < input.policy.minimumScore
+  )
+    throw new Error('MATTER_POLICY_INVALID');
   const revision = createHash('sha256').update(source.text, 'utf8').digest('hex');
+  const issueKey = createHash('sha256')
+    .update(JSON.stringify([responseMessageId, revision, observation]))
+    .digest('hex');
   const body = {
     source: { sourceInstance, conversationId, messageId: sourceMessageId, revision },
-    issues,
+    issues: [
+      {
+        issueKey,
+        title: observation.title,
+        intentSummary: observation.intentSummary,
+      },
+    ],
   };
-  if (Buffer.byteLength(JSON.stringify(body), 'utf8') > 32768)
-    throw new Error('MATTER_SIGNAL_TOO_LARGE');
   return body;
 }

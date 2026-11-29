@@ -1,6 +1,5 @@
 import mongoose, { Schema } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createMatterSignalTool, MATTER_SIGNAL_TOOL } from '../../../api/src/leaf/matter/signal';
 import { createMatterHost } from '../../../api/src/leaf/matter/host';
 import { createMatterPendingMethods } from './matterPending';
 
@@ -15,6 +14,14 @@ const input = {
   sourceInstance: 'instance',
   sourceProjectId: 'project',
   target: 'personal' as const,
+  policy: { minimumScore: 3 },
+  observation: {
+    kind: 'intent' as const,
+    title: 'Partnership search',
+    intentSummary: 'Find potential business partners',
+    score: 4,
+    boundary: 'continue' as const,
+  },
 };
 const revision = 'a'.repeat(64);
 const digest = 'b'.repeat(64);
@@ -80,25 +87,7 @@ test('status lookup is scoped to tenant and actor and returns absence', async ()
     }),
   ).toBeNull();
 });
-test('server proof is immutable and missing signal is terminal without delivery', async () => {
-  const pending = await methods.enqueueMatterPending(input);
-  const base = { tenantId: input.tenantId, actorId: input.actorId, pendingId: pending.pendingId };
-  await methods.recordMatterSignalProof({ ...base, toolCallId: 'call', signalDigest: digest });
-  await expect(
-    methods.recordMatterSignalProof({ ...base, toolCallId: 'other', signalDigest: digest }),
-  ).rejects.toThrow('MATTER_PENDING_CONFLICT');
-  expect((await methods.failMatterPending(base)).state).toBe('failed');
-  expect((await methods.failMatterPending(base)).failureCode).toBe('SIGNAL_INVALID');
-  await expect(
-    methods.markMatterPendingReady({
-      ...base,
-      sourceRevision: revision,
-      signalDigest: digest,
-      toolCallIds: ['call'],
-    }),
-  ).rejects.toThrow('MATTER_PENDING_CONFLICT');
-});
-test('admitted turn requires a real tool callback before stored source is delivered', async () => {
+test('admitted turn persists one observation after the assistant response is stored', async () => {
   const owner = {
     tenantId: input.tenantId,
     riverUserId: input.actorId,
@@ -122,6 +111,8 @@ test('admitted turn requires a real tool callback before stored source is delive
       sourceMessageId: input.sourceMessageId,
       responseMessageId: input.responseMessageId,
       target: 'project',
+      policy: input.policy,
+      observation: input.observation,
       expectedProject: 'other',
     }),
   ).rejects.toThrow('MATTER_PROJECT_CONTEXT_CHANGED');
@@ -130,14 +121,9 @@ test('admitted turn requires a real tool callback before stored source is delive
     sourceMessageId: input.sourceMessageId,
     responseMessageId: input.responseMessageId,
     target: input.target,
+    policy: input.policy,
+    observation: input.observation,
   });
-  const issues = [{ title: 'Supplier', intentSummary: 'Evaluate supplier' }];
-  const args = JSON.stringify({ issues });
-  const toolResult = await createMatterSignalTool({
-    onExecuted: (values, id) => host.prove(req, pending, values, id),
-  }).invoke({ issues }, { toolCall: { id: 'call', name: MATTER_SIGNAL_TOOL, args: { issues } } });
-  const output = typeof toolResult === 'string' ? toolResult : toolResult.content;
-  expect(typeof output).toBe('string');
   await mongoose.models.Message.create([
     {
       tenantId: input.tenantId,
@@ -146,6 +132,7 @@ test('admitted turn requires a real tool callback before stored source is delive
       messageId: input.sourceMessageId,
       isCreatedByUser: true,
       text: 'Please evaluate this supplier.',
+      createdAt: new Date('2026-11-27T06:52:00.000Z'),
     },
     {
       tenantId: input.tenantId,
@@ -154,9 +141,8 @@ test('admitted turn requires a real tool callback before stored source is delive
       messageId: input.responseMessageId,
       parentMessageId: input.sourceMessageId,
       isCreatedByUser: false,
-      content: [
-        { type: 'tool_call', tool_call: { id: 'call', name: MATTER_SIGNAL_TOOL, args, output } },
-      ],
+      content: [{ type: 'text', text: 'I found possible supplier leads.' }],
+      createdAt: new Date('2026-11-27T06:52:03.000Z'),
     },
   ]);
   await host.finish(req, pending);
@@ -170,16 +156,14 @@ test('admitted turn requires a real tool callback before stored source is delive
     }),
   ).toHaveLength(0);
 });
-test('ready and completion CAS reject changed digest and preserve zero issues', async () => {
+test('ready and completion CAS reject changed source revision', async () => {
   const pending = await methods.enqueueMatterPending(input);
   const base = { tenantId: input.tenantId, actorId: input.actorId, pendingId: pending.pendingId };
-  const ready = { ...base, sourceRevision: revision, signalDigest: digest, toolCallIds: ['tool'] };
-  await expect(methods.markMatterPendingReady(ready)).rejects.toThrow('MATTER_PENDING_CONFLICT');
-  await methods.recordMatterSignalProof({ ...base, toolCallId: 'tool', signalDigest: digest });
+  const ready = { ...base, sourceRevision: revision, captureDigest: digest };
   expect((await methods.markMatterPendingReady(ready)).state).toBe('ready');
-  expect((await methods.markMatterPendingReady(ready)).toolCallIds).toEqual(['tool']);
+  expect((await methods.markMatterPendingReady(ready)).captureDigest).toBe(digest);
   await expect(
-    methods.markMatterPendingReady({ ...ready, signalDigest: revision }),
+    methods.markMatterPendingReady({ ...ready, captureDigest: revision }),
   ).rejects.toThrow('MATTER_PENDING_CONFLICT');
   await expect(methods.completeMatterPending({ ...base, sourceRevision: digest })).rejects.toThrow(
     'MATTER_PENDING_CONFLICT',
@@ -206,20 +190,12 @@ test('ready records take precedence over older awaiting records', async () => {
     sourceMessageId: 'source2',
     responseMessageId: 'response2',
   });
-  await methods.recordMatterSignalProof({
-    tenantId: input.tenantId,
-    actorId: input.actorId,
-    pendingId: next.pendingId,
-    toolCallId: 'tool',
-    signalDigest: digest,
-  });
   await methods.markMatterPendingReady({
     tenantId: input.tenantId,
     actorId: input.actorId,
     pendingId: next.pendingId,
     sourceRevision: revision,
-    signalDigest: digest,
-    toolCallIds: ['tool'],
+    captureDigest: digest,
   });
   expect(
     (
@@ -302,20 +278,12 @@ test('deferred failed ready item moves behind other ready work', async () => {
     responseMessageId: 'response2',
   });
   for (const pending of [first, second]) {
-    await methods.recordMatterSignalProof({
-      tenantId: input.tenantId,
-      actorId: input.actorId,
-      pendingId: pending.pendingId,
-      toolCallId: 'tool',
-      signalDigest: digest,
-    });
     await methods.markMatterPendingReady({
       tenantId: input.tenantId,
       actorId: input.actorId,
       pendingId: pending.pendingId,
       sourceRevision: revision,
-      signalDigest: digest,
-      toolCallIds: ['tool'],
+      captureDigest: digest,
     });
   }
   await new Promise((resolve) => setTimeout(resolve, 10));

@@ -36,6 +36,7 @@ const {
   getAttachmentOwnership,
   collectToolCallIds,
   createToolTimingAdapter,
+  createMatterObservationStreamAdapter,
   stampCommandExecutor,
   isFilexCapabilityToolName,
   recordModelUsageToolResult,
@@ -444,6 +445,14 @@ function getDefaultHandlers({
       `[getDefaultHandlers] Missing required options: res: ${!res}, aggregateContent: ${!aggregateContent}`,
     );
   }
+  const matterObservationStream = createMatterObservationStreamAdapter({
+    messageCreationType: StepTypes.MESSAGE_CREATION,
+    commentaryPhase: 'commentary',
+    textType: ContentTypes.TEXT,
+    isPrimaryAgent: (metadata) =>
+      checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node),
+    sink: res.locals?.leafMatterObservationSink,
+  });
   const eventActivityPhases = {
     [GraphEvents.ON_RUN_STEP]: 'run_step',
     [GraphEvents.ON_RUN_STEP_DELTA]: 'run_step_delta',
@@ -566,6 +575,7 @@ function getDefaultHandlers({
        * @param {GraphRunnableConfig['configurable']} [metadata] The runnable metadata.
        */
       handle: async (event, data, metadata) => {
+        matterObservationStream.begin(data, metadata);
         for (const toolCall of data?.stepDetails?.tool_calls ?? []) {
           const toolName = toolCall?.name ?? toolCall?.function?.name;
           if (toolCall?.name == null && typeof toolName === 'string') {
@@ -620,6 +630,11 @@ function getDefaultHandlers({
        */
       handle: async (event, data) => {
         const stepId = data?.id;
+        const flushData = matterObservationStream.finish(stepId);
+        if (flushData) {
+          aggregateContent({ event: GraphEvents.ON_RUN_STEP_DELTA, data: flushData });
+          await emitForJob({ event: GraphEvents.ON_RUN_STEP_DELTA, data: flushData });
+        }
         if (typeof stepId === 'string' && contentParts) {
           /**
            * Resolved through `stepMap` only. The event's own `index` is the
@@ -659,14 +674,15 @@ function getDefaultHandlers({
        * @param {GraphRunnableConfig['configurable']} [metadata] The runnable metadata.
        */
       handle: async (event, data, metadata) => {
-        aggregateContent({ event, data });
-        await toolTiming.delta(data);
+        const eventData = matterObservationStream.transform(data);
+        aggregateContent({ event, data: eventData });
+        await toolTiming.delta(eventData);
         if (data?.delta.type === StepTypes.TOOL_CALLS) {
-          await emitForJob({ event, data });
+          await emitForJob({ event, data: eventData });
         } else if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
-          await emitForJob({ event, data });
+          await emitForJob({ event, data: eventData });
         } else if (!metadata?.hide_sequential_outputs) {
-          await emitForJob({ event, data });
+          await emitForJob({ event, data: eventData });
         }
       },
     },
@@ -727,14 +743,15 @@ function getDefaultHandlers({
        * @param {GraphRunnableConfig['configurable']} [metadata] The runnable metadata.
        */
       handle: async (event, data, metadata) => {
+        const eventData = matterObservationStream.transform(data);
         if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
-          aggregateContent({ event, data });
-          await emitForJob({ event, data });
+          aggregateContent({ event, data: eventData });
+          await emitForJob({ event, data: eventData });
         } else if (!metadata?.hide_sequential_outputs) {
-          aggregateContent({ event, data });
-          await emitForJob({ event, data });
+          aggregateContent({ event, data: eventData });
+          await emitForJob({ event, data: eventData });
         } else {
-          aggregateContent({ event, data });
+          aggregateContent({ event, data: eventData });
         }
       },
     },

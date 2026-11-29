@@ -1,54 +1,17 @@
-import { z } from 'zod';
 import type { Request, Response } from 'express';
 import type { MatterPending } from './capture';
 import type { createMatterHost } from './host';
-import { MATTER_SIGNAL_TOOL, readMatterSignal } from './signal';
+import { parseMatterObservation, type MatterObservation } from './observation';
 
 type MatterHost = ReturnType<typeof createMatterHost>;
-type MatterTurnStatus = 'pending' | 'complete' | 'unavailable' | 'signal_invalid';
+type MatterTurnStatus = 'pending' | 'complete' | 'unavailable';
 type MatterTurnAdmission = {
   status(): MatterTurnStatus | undefined;
   captureId(): string | undefined;
-  start(finished: boolean, response: unknown): void;
+  start(finished: boolean, response: unknown): Promise<void>;
   recover(): void;
 };
-const savedResponse = z
-  .object({
-    content: z.array(
-      z
-        .object({
-          type: z.string().optional(),
-          tool_call: z
-            .object({
-              id: z.string().optional(),
-              name: z.string().optional(),
-              args: z.string().optional(),
-              output: z.string().optional(),
-            })
-            .passthrough()
-            .optional(),
-        })
-        .passthrough(),
-    ),
-  })
-  .passthrough();
 
-function validSignal(response: unknown): boolean {
-  const parsed = savedResponse.safeParse(response);
-  if (!parsed.success) return false;
-  const calls = parsed.data.content.filter(
-    (item) => item.type === 'tool_call' && item.tool_call?.name === MATTER_SIGNAL_TOOL,
-  );
-  if (calls.length !== 1 || !calls[0].tool_call) return false;
-  try {
-    readMatterSignal(calls[0].tool_call);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The turn records intent before generation; capture failures never alter the chat result. */
 export async function admitMatterTurn(input: {
   req: Request;
   res: Response;
@@ -60,11 +23,16 @@ export async function admitMatterTurn(input: {
   editedContent: unknown;
   isCompaction: boolean;
   isAgentTrigger: boolean;
+  isAgentContinuation?: boolean;
   report(code: string): void;
 }): Promise<MatterTurnAdmission> {
   let status: MatterTurnStatus | undefined;
   let pending: MatterPending | undefined;
+  let observation: MatterObservation | undefined;
+  let admissionStarted = false;
+  let deliveryPromise: Promise<void> | undefined;
   const host = input.res.locals.leafMatterCaptureHost as MatterHost | undefined;
+  const policy = input.res.locals.leafMatterCapturePolicy as { minimumScore: number } | undefined;
   const target: unknown = input.req.body?.matterCaptureTarget;
   const eligible =
     !input.req.body?.isTemporary &&
@@ -73,52 +41,70 @@ export async function admitMatterTurn(input: {
     input.editedContent == null &&
     !input.isCompaction &&
     !input.isAgentTrigger &&
-    !input.req.body?.privateEmailIntent;
-  if (eligible && (target === 'personal' || target === 'project')) {
-    try {
-      if (!host) throw new Error('MATTER_CAPTURE_UNAVAILABLE');
-      const admitted = await host.admit(input.req, {
-        conversationId: input.conversationId,
-        sourceMessageId: input.sourceMessageId,
-        responseMessageId: input.responseMessageId,
-        target,
-        expectedProject: input.req.body?.matterExpectedProject,
-      });
-      pending = admitted;
-      input.res.locals.leafMatterSignalProof = (
-        issues: Parameters<MatterHost['prove']>[2],
-        callId: string,
-      ) => host.prove(input.req, admitted, issues, callId);
-      status = 'pending';
-    } catch {
-      status = 'unavailable';
-      input.report('MATTER_CAPTURE_ADMISSION_UNAVAILABLE');
-    }
+    !input.isAgentContinuation &&
+    !input.req.body?.privateEmailIntent &&
+    (target === 'personal' || target === 'project') &&
+    input.res.locals.leafMatterCaptureSourceAllowed === true &&
+    policy != null &&
+    host != null;
+
+  if (eligible) {
+    input.res.locals.leafMatterObservationSink = (value: unknown) => {
+      if (observation) return;
+      observation = parseMatterObservation(value) ?? undefined;
+    };
   }
+
   return {
     status: () => status,
     captureId: () => pending?.pendingId,
-    start: (finished: boolean, response: unknown) => {
-      if (!pending || !host || !finished) return;
-      if (!validSignal(response)) status = 'signal_invalid';
-      void host.finish(input.req, pending).then(
+    start: async (finished: boolean, response: unknown) => {
+      if (!eligible || !host || !policy || !finished || !observation || admissionStarted) return;
+      if (observation.kind === 'no_intent' || observation.score < policy.minimumScore) return;
+      if (
+        !response ||
+        typeof response !== 'object' ||
+        !('messageId' in response) ||
+        response.messageId !== input.responseMessageId
+      ) {
+        input.report('MATTER_CAPTURE_SOURCE_MISMATCH');
+        return;
+      }
+      admissionStarted = true;
+      status = 'pending';
+      try {
+        pending = await host.admit(input.req, {
+          conversationId: input.conversationId,
+          sourceMessageId: input.sourceMessageId,
+          responseMessageId: input.responseMessageId,
+          target: target as 'personal' | 'project',
+          policy,
+          observation,
+          expectedProject: input.req.body?.matterExpectedProject,
+        });
+      } catch {
+        status = 'unavailable';
+        input.report('MATTER_CAPTURE_ADMISSION_UNAVAILABLE');
+        return;
+      }
+      deliveryPromise = host.finish(input.req, pending).then(
         () => {
           status = 'complete';
         },
-        (error: unknown) => {
-          status =
-            error instanceof Error && error.message === 'MATTER_SIGNAL_INVALID'
-              ? 'signal_invalid'
-              : 'pending';
+        () => {
+          status = 'pending';
           input.report('MATTER_CAPTURE_PENDING');
         },
       );
     },
     recover: () => {
-      if (!host || !pending) return;
-      void host.recover(input.req, input.conversationId, pending.pendingId).catch(() => {
-        input.report('MATTER_CAPTURE_RECOVERY_UNAVAILABLE');
-      });
+      if (!eligible || !host) return;
+      const recovery = deliveryPromise
+        ? deliveryPromise.then(() =>
+            host.recover(input.req, input.conversationId, pending?.pendingId),
+          )
+        : host.recover(input.req, input.conversationId, pending?.pendingId);
+      void recovery.catch(() => input.report('MATTER_CAPTURE_RECOVERY_UNAVAILABLE'));
     },
   };
 }

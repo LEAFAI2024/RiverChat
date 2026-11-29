@@ -1,0 +1,78 @@
+import {
+  createMatterObservationStreamFilter,
+  parseMatterObservation,
+  stripMatterObservation,
+  stripMatterObservationMessage,
+} from './observation';
+
+const payload = {
+  kind: 'intent',
+  title: 'Seek a business partnership',
+  intentSummary: 'Explore potential partnership opportunities',
+  score: 4,
+  boundary: 'continue',
+};
+const marker = `[[LEAF_MATTER_OBSERVATION:${JSON.stringify(payload)}[[/LEAF_MATTER_OBSERVATION]]`;
+
+it('accepts only compact English observations with a 1–5 score and known boundary', () => {
+  expect(parseMatterObservation(payload)).toEqual(payload);
+  expect(parseMatterObservation({ kind: 'no_intent', score: 1 })).toEqual({
+    kind: 'no_intent',
+    score: 1,
+  });
+  expect(parseMatterObservation({ kind: 'no_intent', score: 2 })).toBeNull();
+  expect(parseMatterObservation({ ...payload, score: 6 })).toBeNull();
+  expect(
+    parseMatterObservation({
+      ...payload,
+      intentSummary:
+        'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty one',
+    }),
+  ).toBeNull();
+  expect(parseMatterObservation({ ...payload, intentSummary: '尋找合作機會' })).toBeNull();
+  expect(parseMatterObservation({ ...payload, boundary: 'unknown' })).toBeNull();
+});
+
+it('removes the private payload from the visible completion and exposes it once', () => {
+  const result = stripMatterObservation(`Answer to the user. ${marker} trailing visible text`);
+  expect(result.text).toBe('Answer to the user.  trailing visible text');
+  expect(result.observation).toEqual(payload);
+});
+
+it('removes private annotations from the saved message shape', () => {
+  const message = {
+    text: `Answer. ${marker}`,
+    content: [{ type: 'text', text: `Answer. ${marker}` }],
+  };
+  const result = stripMatterObservationMessage(message);
+  expect(result.message.text).toBe('Answer. ');
+  expect(result.message.content[0].text).toBe('Answer. ');
+  expect(JSON.stringify(result.message)).not.toContain('LEAF_MATTER_OBSERVATION');
+  expect(result.observation).toEqual(payload);
+});
+
+it('strips a marker split across streamed chunks without losing surrounding text', () => {
+  const filter = createMatterObservationStreamFilter();
+  const encoded = `before${marker}after`;
+  let visible = '';
+  let observation: unknown;
+  for (let index = 0; index < encoded.length; index += 3) {
+    const result = filter.push(encoded.slice(index, index + 3));
+    visible += result.text;
+    observation ??= result.observation;
+  }
+  visible += filter.flush();
+  expect(visible).toBe('beforeafter');
+  expect(observation).toEqual(payload);
+});
+
+it('strips malformed or incomplete private payloads without admitting an observation', () => {
+  expect(
+    stripMatterObservation(`visible [[LEAF_MATTER_OBSERVATION:{bad}[[/LEAF_MATTER_OBSERVATION]]`),
+  ).toEqual({
+    text: 'visible ',
+  });
+  expect(stripMatterObservation('visible [[LEAF_MATTER_OBSERVATION:{"secret":true}')).toEqual({
+    text: 'visible ',
+  });
+});

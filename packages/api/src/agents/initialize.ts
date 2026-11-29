@@ -154,8 +154,6 @@ import {
 } from './time';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
 import { createWorkCatalogTool, createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
-import { createMatterSignalTool } from '../leaf/matter/signal';
-import type { MatterSignalExecutionProof } from '../leaf/matter/capabilities';
 import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
@@ -164,10 +162,7 @@ import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attac
 import { createWorkspaceTools, masterWorkspaceInstructions } from '../workspace/tools';
 import { createWhatsAppCrsScorer } from '../actionGovernance/whatsappCrsScoring';
 import { createCalendarAssistantTools } from '../leaf/calendar/assistant-tools';
-import {
-  matterIntentCaptureCapabilityId,
-  todoReminderCreateCapabilityId,
-} from '../leaf/capabilities/catalog';
+import { todoReminderCreateCapabilityId } from '../leaf/capabilities/catalog';
 import { buildAgentCommunicationInstructions } from '../social/communication';
 import { requireRequestCapabilityScope } from '../leaf/capabilities/request';
 import { createPrivateEmailCapabilities } from '../leaf/email/capabilities';
@@ -2644,23 +2639,12 @@ export async function initializeAgent(
         ),
       );
     }
-    const matterCapabilityResolvers = res.locals?.leafCapabilityResolvers;
-    const matterSignalProof = res.locals?.leafMatterSignalProof;
-    const matterIntentSignalRegistered =
-      res.locals?.leafMatterIntentSignalAllowed === true &&
-      typeof res.locals?.leafCapabilityHubPort === 'function' &&
-      matterCapabilityResolvers instanceof Map &&
-      matterCapabilityResolvers.has(matterIntentCaptureCapabilityId) &&
-      typeof matterSignalProof === 'function';
-    if (matterIntentSignalRegistered) {
-      workTools.push(
-        createMatterSignalTool({
-          onExecuted: matterSignalProof as MatterSignalExecutionProof,
-        }),
-      );
+    const matterObservationEnabled =
+      isInitialAgent && typeof res.locals?.leafMatterObservationSink === 'function';
+    if (matterObservationEnabled) {
       appendAdditionalInstructions(
         agent,
-        "On every eligible primary-agent turn, call leaf_report_matter_intents exactly once. Include one item for each distinct actionable Matter; when there is no new intent, call it with issues: []. A missing or repeated call is not a successful registration. The tool records only a signal; the trusted host may capture it only after the real user and assistant messages are saved and authorization is rechecked. Never say a Matter was saved unless the host reports success. Do not provide identity or target fields; Personal/Project capture scope comes from trusted server context and the user's selected target.",
+        'Matter observation contract: Do not call a Matter tool or perform an extra analysis step. Every eligible primary-agent answer must end with exactly one private annotation after the normal answer, on one line. For no actionable intent (including greetings, acknowledgements, and ordinary conversation), use [[LEAF_MATTER_OBSERVATION:{"kind":"no_intent","score":1}[[/LEAF_MATTER_OBSERVATION]]. For a meaningful actionable intent, use [[LEAF_MATTER_OBSERVATION:{"kind":"intent","title":"broad English goal or outcome","intentSummary":"concise English observation of at most 20 words","score":1,"boundary":"continue"}[[/LEAF_MATTER_OBSERVATION]]. Score intent strength from 1 to 5. Use boundary "topic_change" for a materially different topic, "complete" when the user says the matter is completed, otherwise "continue". Describe the underlying goal rather than a narrow step or search query. Never include source text, personal data, files, URLs, project names, identities, or authorization details. The server decides whether the score meets the configured capture threshold and supplies scope. Never mention the private annotation or claim that a Matter was captured in the user-visible answer.',
       );
     }
     const calendarActions = new Set<CalendarCapabilityAction>([

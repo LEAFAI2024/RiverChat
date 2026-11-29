@@ -5,11 +5,16 @@ import type { Model } from 'mongoose';
 import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
 import { currentTenantScope } from '~/tenant/policy';
 
-const id = z
+const hasForbiddenIdentifierCharacters = (value: string) =>
+  Array.from(value).some((character) => {
+    const code = character.charCodeAt(0);
+    return /\s/u.test(character) || code <= 0x1f || code === 0x7f;
+  });
+const id: z.ZodEffects<z.ZodString, string, string> = z
   .string()
   .min(1)
   .max(256)
-  .regex(/^[^\s\x00-\x1f\x7f]+$/);
+  .refine((value) => !hasForbiddenIdentifierCharacters(value));
 export type MatterPendingInput = {
   tenantId: string;
   actorId: string;
@@ -19,18 +24,24 @@ export type MatterPendingInput = {
   sourceInstance: string;
   sourceProjectId: string;
   target: 'personal' | 'project';
+  policy: { minimumScore: number };
+  observation: {
+    kind: 'intent';
+    title: string;
+    intentSummary: string;
+    score: number;
+    boundary: 'continue' | 'topic_change' | 'complete';
+  };
 };
 type MatterPendingIdentityInput = { tenantId: string; actorId: string; pendingId: string };
+type MatterPendingFailureInput = MatterPendingIdentityInput & {
+  failureCode?: 'OBSERVATION_INVALID' | 'OBSERVATION_UNAVAILABLE';
+};
 type MatterPendingReadyInput = MatterPendingIdentityInput & {
   sourceRevision: string;
-  signalDigest: string;
-  toolCallIds: string[];
+  captureDigest: string;
 };
 type MatterPendingCompleteInput = MatterPendingIdentityInput & { sourceRevision: string };
-type MatterPendingProofInput = MatterPendingIdentityInput & {
-  toolCallId: string;
-  signalDigest: string;
-};
 type MatterPendingListingInput = {
   tenantId: string;
   actorId: string;
@@ -52,28 +63,45 @@ const admission: z.ZodType<MatterPendingInput> = z
     sourceInstance: id,
     sourceProjectId: id,
     target: z.enum(['personal', 'project']),
+    policy: z
+      .object({
+        minimumScore: z.number().int().min(1).max(5),
+      })
+      .strict(),
+    observation: z
+      .object({
+        kind: z.literal('intent'),
+        title: z
+          .string()
+          .trim()
+          .min(1)
+          .max(255)
+          .regex(/^[\x20-\x7e]+$/u),
+        intentSummary: z
+          .string()
+          .trim()
+          .min(1)
+          .max(160)
+          .refine((value) => /^[\x20-\x7e]+$/u.test(value) && value.split(/\s+/u).length <= 20),
+        score: z.number().int().min(1).max(5),
+        boundary: z.enum(['continue', 'topic_change', 'complete']),
+      })
+      .strict(),
   })
   .strict()
   .refine((v) => v.sourceMessageId !== v.responseMessageId);
 const identity: z.ZodObject<
-  { tenantId: z.ZodString; actorId: z.ZodString; pendingId: z.ZodString },
+  { tenantId: typeof id; actorId: typeof id; pendingId: z.ZodString },
   'strict'
 > = z.object({ tenantId: id, actorId: id, pendingId: z.string().uuid() }).strict();
 const ready: z.ZodType<MatterPendingReadyInput> = identity
   .extend({
     sourceRevision: z.string().regex(/^[a-f0-9]{64}$/),
-    signalDigest: z.string().regex(/^[a-f0-9]{64}$/),
-    toolCallIds: z
-      .array(id)
-      .max(100)
-      .refine((ids) => new Set(ids).size === ids.length),
+    captureDigest: z.string().regex(/^[a-f0-9]{64}$/),
   })
   .strict();
 const complete: z.ZodType<MatterPendingCompleteInput> = identity
   .extend({ sourceRevision: z.string().regex(/^[a-f0-9]{64}$/) })
-  .strict();
-const proof: z.ZodType<MatterPendingProofInput> = identity
-  .extend({ toolCallId: id, signalDigest: z.string().regex(/^[a-f0-9]{64}$/) })
   .strict();
 const listing: z.ZodType<MatterPendingListingInput> = z
   .object({
@@ -93,15 +121,14 @@ const messagesInput: z.ZodType<MatterPendingMessagesInput> = z
   })
   .strict()
   .refine((v) => v.sourceMessageId !== v.responseMessageId);
-export interface MatterPendingRecord extends MatterPendingInput {
+export interface MatterPendingRecord extends Omit<MatterPendingInput, 'observation' | 'policy'> {
+  policy?: MatterPendingInput['policy'];
+  observation?: MatterPendingInput['observation'];
   pendingId: string;
   state: 'awaiting' | 'ready' | 'completed' | 'failed';
-  failureCode?: 'SIGNAL_INVALID';
-  proofCallId?: string;
-  proofDigest?: string;
+  failureCode?: 'OBSERVATION_INVALID' | 'OBSERVATION_UNAVAILABLE';
   sourceRevision?: string;
-  signalDigest?: string;
-  toolCallIds?: string[];
+  captureDigest?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -118,7 +145,9 @@ export interface MatterCaptureMessage {
   isTemporary?: boolean;
   unfinished?: boolean;
   error?: boolean;
+  socialDelivery?: unknown;
   content?: unknown[];
+  createdAt: Date;
 }
 export interface MatterCaptureMessages {
   source: MatterCaptureMessage;
@@ -140,8 +169,7 @@ export interface MatterPendingMethods {
   listRecoverableMatterPending(input: z.infer<typeof listing>): Promise<MatterPendingRecord[]>;
   completeMatterPending(input: z.infer<typeof complete>): Promise<MatterPendingRecord>;
   deferMatterPending(input: z.infer<typeof identity>): Promise<MatterPendingRecord>;
-  failMatterPending(input: z.infer<typeof identity>): Promise<MatterPendingRecord>;
-  recordMatterSignalProof(input: z.infer<typeof proof>): Promise<MatterPendingRecord>;
+  failMatterPending(input: MatterPendingFailureInput): Promise<MatterPendingRecord>;
 }
 export class MatterPendingConflictError extends Error {
   constructor() {
@@ -161,13 +189,20 @@ const schema = new Schema(
     sourceInstance: identifier,
     sourceProjectId: identifier,
     target: { type: String, required: true, enum: ['personal', 'project'] },
+    policy: {
+      minimumScore: { type: Number, required: true, min: 1, max: 5, validate: Number.isInteger },
+    },
+    observation: {
+      kind: { type: String, required: true, enum: ['intent'] },
+      title: { type: String, required: true, maxlength: 255, match: /^[\x20-\x7e]+$/ },
+      intentSummary: { type: String, required: true, maxlength: 160, match: /^[\x20-\x7e]+$/ },
+      score: { type: Number, required: true, min: 1, max: 5, validate: Number.isInteger },
+      boundary: { type: String, required: true, enum: ['continue', 'topic_change', 'complete'] },
+    },
     state: { type: String, required: true, enum: ['awaiting', 'ready', 'completed', 'failed'] },
-    failureCode: { type: String, enum: ['SIGNAL_INVALID'] },
-    proofCallId: identifier,
-    proofDigest: { type: String, match: /^[a-f0-9]{64}$/ },
+    failureCode: { type: String, enum: ['OBSERVATION_INVALID', 'OBSERVATION_UNAVAILABLE'] },
     sourceRevision: { type: String, match: /^[a-f0-9]{64}$/ },
-    signalDigest: { type: String, match: /^[a-f0-9]{64}$/ },
-    toolCallIds: { type: [String], default: undefined },
+    captureDigest: { type: String, match: /^[a-f0-9]{64}$/ },
   },
   { collection: 'leaf_matter_pending', timestamps: true, strict: 'throw', versionKey: false },
 );
@@ -194,13 +229,12 @@ function view(row: MatterPendingRecord): MatterPendingRecord {
     sourceInstance: row.sourceInstance,
     sourceProjectId: row.sourceProjectId,
     target: row.target,
+    ...(row.policy ? { policy: { ...row.policy } } : {}),
+    ...(row.observation ? { observation: { ...row.observation } } : {}),
     state: row.state,
     ...(row.failureCode && { failureCode: row.failureCode }),
-    ...(row.proofCallId && { proofCallId: row.proofCallId }),
-    ...(row.proofDigest && { proofDigest: row.proofDigest }),
     ...(row.sourceRevision !== undefined ? { sourceRevision: row.sourceRevision } : {}),
-    ...(row.signalDigest !== undefined ? { signalDigest: row.signalDigest } : {}),
-    ...(row.toolCallIds !== undefined ? { toolCallIds: [...row.toolCallIds] } : {}),
+    ...(row.captureDigest !== undefined ? { captureDigest: row.captureDigest } : {}),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -262,7 +296,7 @@ export function createMatterPendingMethods(
         ],
       })
         .select(
-          '-_id tenantId user messageId conversationId text privacyRevision isCreatedByUser isTemporary unfinished error',
+          '-_id tenantId user messageId conversationId text privacyRevision isCreatedByUser isTemporary unfinished error createdAt sender socialSource socialDelivery',
         )
         .lean<MatterCaptureMessage | null>();
       if (
@@ -293,7 +327,7 @@ export function createMatterPendingMethods(
         ],
       })
         .select(
-          '-_id tenantId user messageId conversationId parentMessageId text privacyRevision isCreatedByUser isUserSubmitted isTemporary unfinished error content',
+          '-_id tenantId user messageId conversationId parentMessageId text privacyRevision isCreatedByUser isUserSubmitted isTemporary unfinished error content createdAt sender socialSource socialDelivery',
         )
         .lean<MatterCaptureMessage[]>();
       if (rows.length !== 2) return null;
@@ -336,29 +370,27 @@ export function createMatterPendingMethods(
         !row ||
         row.sourceInstance !== input.sourceInstance ||
         row.sourceProjectId !== input.sourceProjectId ||
-        row.target !== input.target
+        row.target !== input.target ||
+        (row.state !== 'completed' &&
+          JSON.stringify(row.observation) !== JSON.stringify(input.observation))
       )
         throw new MatterPendingConflictError();
       return view(row);
     },
     async markMatterPendingReady(raw) {
       const input = ready.parse(raw);
-      if (input.toolCallIds.length !== 1) throw new MatterPendingConflictError();
       tenant(input.tenantId);
       const Model = model();
       const row = await Model.findOneAndUpdate(
         {
           ...byId(input),
           state: 'awaiting',
-          proofCallId: input.toolCallIds[0],
-          proofDigest: input.signalDigest,
         },
         {
           $set: {
             state: 'ready',
             sourceRevision: input.sourceRevision,
-            signalDigest: input.signalDigest,
-            toolCallIds: input.toolCallIds,
+            captureDigest: input.captureDigest,
           },
         },
         { new: true, runValidators: true },
@@ -369,28 +401,7 @@ export function createMatterPendingMethods(
         !prior ||
         prior.state === 'awaiting' ||
         prior.sourceRevision !== input.sourceRevision ||
-        prior.signalDigest !== input.signalDigest ||
-        JSON.stringify(prior.toolCallIds) !== JSON.stringify(input.toolCallIds)
-      )
-        throw new MatterPendingConflictError();
-      return view(prior);
-    },
-    async recordMatterSignalProof(raw) {
-      const input = proof.parse(raw);
-      tenant(input.tenantId);
-      const Model = model();
-      const row = await Model.findOneAndUpdate(
-        { ...byId(input), state: 'awaiting', proofCallId: { $exists: false } },
-        { $set: { proofCallId: input.toolCallId, proofDigest: input.signalDigest } },
-        { new: true, runValidators: true },
-      ).lean<MatterPendingRecord>();
-      if (row) return view(row);
-      const prior = await Model.findOne(byId(input)).lean<MatterPendingRecord>();
-      if (
-        !prior ||
-        prior.state !== 'awaiting' ||
-        prior.proofCallId !== input.toolCallId ||
-        prior.proofDigest !== input.signalDigest
+        prior.captureDigest !== input.captureDigest
       )
         throw new MatterPendingConflictError();
       return view(prior);
@@ -419,17 +430,23 @@ export function createMatterPendingMethods(
       return view(row);
     },
     async failMatterPending(raw) {
-      const input = identity.parse(raw);
+      const input = identity
+        .extend({
+          failureCode: z
+            .enum(['OBSERVATION_INVALID', 'OBSERVATION_UNAVAILABLE'])
+            .default('OBSERVATION_INVALID'),
+        })
+        .parse(raw);
       tenant(input.tenantId);
       const Model = model();
       const row = await Model.findOneAndUpdate(
-        { ...byId(input), state: 'awaiting' },
-        { $set: { state: 'failed', failureCode: 'SIGNAL_INVALID' } },
+        { ...byId(input), state: { $in: ['awaiting', 'ready'] } },
+        { $set: { state: 'failed', failureCode: input.failureCode } },
         { new: true, runValidators: true },
       ).lean<MatterPendingRecord>();
       if (row) return view(row);
       const prior = await Model.findOne(byId(input)).lean<MatterPendingRecord>();
-      if (!prior || prior.state !== 'failed' || prior.failureCode !== 'SIGNAL_INVALID')
+      if (!prior || prior.state !== 'failed' || prior.failureCode !== input.failureCode)
         throw new MatterPendingConflictError();
       return view(prior);
     },
@@ -439,8 +456,10 @@ export function createMatterPendingMethods(
       const Model = model();
       const row = await Model.findOneAndUpdate(
         { ...byId(input), state: 'ready', sourceRevision: input.sourceRevision },
-        { $set: { state: 'completed' } },
-        { new: true, runValidators: true },
+        { $set: { state: 'completed' }, $unset: { observation: 1 } },
+        // Completion is guarded by the ready-state and source-revision CAS above;
+        // update validators would incorrectly require the intentionally scrubbed observation.
+        { new: true },
       ).lean<MatterPendingRecord>();
       if (row) return view(row);
       const prior = await Model.findOne(byId(input)).lean<MatterPendingRecord>();

@@ -91,6 +91,11 @@ projects:
 # leafContacts:
 #   personalCardImageMaxBytes: 15728640
 
+# Matter Center automatic observation capture threshold (1–5, default 3).
+# Ordinary conversation is annotated as no_intent and never creates a Matter.
+# leafMatter:
+#   observationMinimumScore: 3
+
 # Single strategy for all file types (legacy format, still supported)
 # fileStrategy: "s3"
 # Maximum rows returned when GET /files receives an explicit `limit` query parameter.

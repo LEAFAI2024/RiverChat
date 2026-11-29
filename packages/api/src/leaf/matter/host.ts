@@ -2,10 +2,10 @@ import { z } from 'zod';
 import type { MatterPendingMethods } from '@librechat/data-schemas';
 import type { Request } from 'express';
 import type { AuthContext } from '../foundation/types';
+import type { MatterObservation } from './observation';
 import type { MatterClientCall } from './client';
 import type { MatterPending } from './capture';
 import { createMatterCaptureRuntime } from './capture';
-import { digestMatterSignal } from './signal';
 
 const part = z
   .object({
@@ -40,12 +40,6 @@ const row = z
   .passthrough();
 
 type MatterHost = {
-  prove(
-    req: Request,
-    pending: MatterPending,
-    issues: Parameters<typeof digestMatterSignal>[1],
-    callId: string,
-  ): Promise<void>;
   admit(
     req: Request,
     input: {
@@ -53,6 +47,8 @@ type MatterHost = {
       sourceMessageId: string;
       responseMessageId: string;
       target: 'personal' | 'project';
+      policy: { minimumScore: number };
+      observation: Extract<MatterObservation, { kind: 'intent' }>;
       expectedProject?: unknown;
     },
   ): Promise<MatterPending>;
@@ -112,21 +108,6 @@ export function createMatterHost(deps: {
     call: deps.call,
   });
   return {
-    async prove(
-      req: Request,
-      pending: MatterPending,
-      issues: Parameters<typeof digestMatterSignal>[1],
-      callId: string,
-    ) {
-      await authorize(req, pending);
-      await deps.pending.recordMatterSignalProof({
-        tenantId: pending.tenantId,
-        actorId: pending.actorId,
-        pendingId: pending.pendingId,
-        toolCallId: callId,
-        signalDigest: digestMatterSignal(callId, issues),
-      });
-    },
     async admit(
       req: Request,
       input: {
@@ -134,6 +115,8 @@ export function createMatterHost(deps: {
         sourceMessageId: string;
         responseMessageId: string;
         target: 'personal' | 'project';
+        policy: { minimumScore: number };
+        observation: Extract<MatterObservation, { kind: 'intent' }>;
         expectedProject?: unknown;
       },
     ) {
@@ -156,16 +139,14 @@ export function createMatterHost(deps: {
       try {
         await run(req, pending);
       } catch (error) {
-        if (
-          error instanceof Error &&
-          ['MATTER_SIGNAL_MISSING_OR_REPEATED', 'MATTER_SIGNAL_INVALID'].includes(error.message)
-        ) {
+        if (error instanceof Error && error.message === 'MATTER_OBSERVATION_UNAVAILABLE') {
           await deps.pending.failMatterPending({
             tenantId: pending.tenantId,
             actorId: pending.actorId,
             pendingId: pending.pendingId,
+            failureCode: 'OBSERVATION_UNAVAILABLE',
           });
-          throw new Error('MATTER_SIGNAL_INVALID');
+          throw error;
         }
         throw error;
       }
@@ -191,11 +172,11 @@ export function createMatterHost(deps: {
               actorId: record.actorId,
               pendingId: record.pendingId,
             };
-            if (
-              error instanceof Error &&
-              ['MATTER_SIGNAL_MISSING_OR_REPEATED', 'MATTER_SIGNAL_INVALID'].includes(error.message)
-            ) {
-              await deps.pending.failMatterPending(identity);
+            if (error instanceof Error && error.message === 'MATTER_OBSERVATION_UNAVAILABLE') {
+              await deps.pending.failMatterPending({
+                ...identity,
+                failureCode: 'OBSERVATION_UNAVAILABLE',
+              });
             } else {
               await deps.pending.deferMatterPending(identity);
             }

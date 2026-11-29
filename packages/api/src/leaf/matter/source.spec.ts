@@ -1,60 +1,89 @@
-import { createMatterSignalTool, MATTER_SIGNAL_TOOL } from './signal';
 import { prepareMatterCapture } from './source';
 
-it('binds the AI signal to the verified source and stable text revision', async () => {
-  const args = JSON.stringify({
-    issues: [{ title: 'Quote', intentSummary: 'Evaluate a supplier' }],
-  });
-  const toolResult = await createMatterSignalTool({ onExecuted: async () => {} }).invoke(
-    JSON.parse(args),
-    { toolCall: { id: 'call', name: MATTER_SIGNAL_TOOL, args: JSON.parse(args) } },
-  );
-  const output = typeof toolResult === 'string' ? toolResult : toolResult.content;
-  if (typeof output !== 'string') throw new Error('Expected a string tool result');
-  const owner = { user: 'user', tenantId: 'tenant', conversationId: 'conversation' };
-  const input = {
+const observation = {
+  kind: 'intent' as const,
+  title: 'Seek a business partnership',
+  intentSummary: 'Explore a partnership with a property management company',
+  score: 4,
+  boundary: 'continue' as const,
+};
+
+const input = {
+  tenantId: 'tenant',
+  actorId: 'user',
+  conversationId: 'conversation',
+  sourceMessageId: 'message',
+  responseMessageId: 'response',
+  sourceInstance: 'pms',
+  sourceProjectId: '764',
+  target: 'project' as const,
+  targetProjectId: '764',
+  observation,
+  policy: { minimumScore: 3 },
+  source: {
+    user: 'user',
     tenantId: 'tenant',
-    actorId: 'user',
     conversationId: 'conversation',
-    sourceMessageId: 'message',
-    responseMessageId: 'response',
-    sourceInstance: 'pms',
-    sourceProjectId: '764',
-    target: 'project' as const,
-    targetProjectId: '764',
-    source: {
-      ...owner,
-      messageId: 'message',
-      isCreatedByUser: true,
-      text: 'Please evaluate this supplier.',
-    },
-    response: {
-      ...owner,
-      messageId: 'response',
-      parentMessageId: 'message',
-      isCreatedByUser: false,
-      content: [
-        { type: 'tool_call', tool_call: { id: 'call', name: MATTER_SIGNAL_TOOL, args, output } },
-      ],
-    },
-  };
+    messageId: 'message',
+    createdAt: '2026-11-27T06:52:00.000Z',
+    isCreatedByUser: true,
+    text: 'Please help me find five nearby property management companies.',
+  },
+  response: {
+    user: 'user',
+    tenantId: 'tenant',
+    conversationId: 'conversation',
+    messageId: 'response',
+    parentMessageId: 'message',
+    createdAt: '2026-11-27T06:52:03.000Z',
+    isCreatedByUser: false,
+    content: [{ type: 'text', text: 'I will look for potential partnership opportunities.' }],
+  },
+};
+
+it('builds one compact capture issue from the private observation, not copied text', () => {
   const result = prepareMatterCapture(input);
-  expect(result.source.revision).toMatch(/^[a-f0-9]{64}$/);
+  expect(result).toEqual(prepareMatterCapture(input));
   expect(result.issues).toHaveLength(1);
-  expect(prepareMatterCapture(input)).toEqual(result);
-  expect(() => prepareMatterCapture({ ...input, targetProjectId: 'other' })).toThrow(
-    'MATTER_SOURCE_INVALID',
-  );
+  expect(result.issues[0]).toMatchObject({
+    title: observation.title,
+    intentSummary: observation.intentSummary,
+  });
+  expect(result.issues[0].issueKey).toMatch(/^[a-f0-9]{64}$/u);
+  expect(result.source.revision).toMatch(/^[a-f0-9]{64}$/u);
+  expect(JSON.stringify(result)).not.toContain(input.source.text);
+  expect(JSON.stringify(result)).not.toContain(input.response.content[0].text);
+});
+
+it('rejects non-user, social, private, incomplete, or mismatched source records', () => {
+  expect(() =>
+    prepareMatterCapture({ ...input, source: { ...input.source, isCreatedByUser: false } }),
+  ).toThrow('MATTER_SOURCE_INVALID');
+  expect(() =>
+    prepareMatterCapture({
+      ...input,
+      source: { ...input.source, socialDelivery: { kind: 'agent' } },
+    }),
+  ).toThrow('MATTER_SOURCE_INVALID');
   expect(() =>
     prepareMatterCapture({ ...input, source: { ...input.source, privacyRevision: 'private' } }),
   ).toThrow('MATTER_SOURCE_INVALID');
   expect(() =>
-    prepareMatterCapture({ ...input, response: { ...input.response, user: 'another' } }),
+    prepareMatterCapture({ ...input, response: { ...input.response, parentMessageId: 'other' } }),
   ).toThrow('MATTER_SOURCE_INVALID');
+  expect(() => prepareMatterCapture({ ...input, targetProjectId: 'other' })).toThrow(
+    'MATTER_SOURCE_INVALID',
+  );
+});
+
+it('rejects weak or invalid observations and policy instead of persisting a substitute', () => {
   expect(() =>
-    prepareMatterCapture({ ...input, response: { ...input.response, isUserSubmitted: true } }),
-  ).toThrow('MATTER_SOURCE_INVALID');
+    prepareMatterCapture({ ...input, observation: { ...observation, score: 2 } }),
+  ).toThrow('MATTER_POLICY_INVALID');
+  expect(() => prepareMatterCapture({ ...input, policy: { minimumScore: 0 } })).toThrow(
+    'MATTER_POLICY_INVALID',
+  );
   expect(() =>
-    prepareMatterCapture({ ...input, response: { ...input.response, unfinished: true } }),
-  ).toThrow('MATTER_SOURCE_INVALID');
+    prepareMatterCapture({ ...input, observation: { ...observation, intentSummary: '意圖摘要' } }),
+  ).toThrow('MATTER_OBSERVATION_INVALID');
 });

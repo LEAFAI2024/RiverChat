@@ -15,10 +15,7 @@ const row = {
   target: 'project',
   state: 'ready',
   sourceRevision: 'a'.repeat(64),
-  proofDigest: 'b'.repeat(64),
-  signalDigest: 'b'.repeat(64),
-  proofCallId: 'call',
-  toolCallIds: ['call'],
+  captureDigest: 'b'.repeat(64),
 };
 function setup() {
   const getMatterPending = jest.fn().mockResolvedValue(row);
@@ -63,24 +60,24 @@ it.each([
     projectId: 'p',
   });
 });
-it('reports signal_invalid only for the persisted reason and hides Project in personal scope', async () => {
+it('maps observation failures to failed and hides Project in personal scope', async () => {
   const { app, getMatterPending } = setup();
   getMatterPending.mockResolvedValue({
     ...row,
     state: 'failed',
-    failureCode: 'SIGNAL_INVALID',
+    failureCode: 'OBSERVATION_INVALID',
     target: 'personal',
   });
   expect((await request(app).get(`/${id}`)).body).toEqual({
-    status: 'signal_invalid',
+    status: 'failed',
     conversationId: 'c',
     target: 'personal',
     projectId: null,
   });
 });
-it('does not report completion if durable proof is missing', async () => {
+it('does not report completion if durable capture proof is missing', async () => {
   const { app, getMatterPending } = setup();
-  getMatterPending.mockResolvedValue({ ...row, state: 'completed', proofDigest: undefined });
+  getMatterPending.mockResolvedValue({ ...row, state: 'completed', captureDigest: undefined });
   expect((await request(app).get(`/${id}`)).status).toBe(503);
 });
 it('does not distinguish missing or revoked source; infrastructure failure is unavailable', async () => {
