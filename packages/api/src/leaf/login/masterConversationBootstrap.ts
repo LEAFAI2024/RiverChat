@@ -5,7 +5,13 @@ import { resolveModelSpecEndpoint } from 'librechat-data-provider';
 import type { TSpecsConfig } from 'librechat-data-provider';
 import { leafModelSelectionError } from './models';
 
-const rcSelection = z
+const rcSelection: z.ZodObject<
+  {
+    id: z.ZodEffects<z.ZodString, string, string>;
+    version: z.ZodEffects<z.ZodNumber, number, number>;
+  },
+  'strict'
+> = z
   .object({
     id: z
       .string()
@@ -15,13 +21,22 @@ const rcSelection = z
     version: z.number().int().nonnegative().refine(Number.isSafeInteger),
   })
   .strict();
-const singleMasterScope = z
+const singleMasterScope: z.ZodObject<
+  { type: z.ZodLiteral<'single'>; groupIds: z.ZodTuple<[z.ZodString]> },
+  'strict'
+> = z
   .object({
     type: z.literal('single'),
     groupIds: z.tuple([z.string().regex(/^[1-9]\d*$/)]),
   })
   .strict();
-const allGroupMasterScope = z
+const allGroupMasterScope: z.ZodObject<
+  {
+    type: z.ZodLiteral<'all-group'>;
+    groupIds: z.ZodEffects<z.ZodArray<z.ZodString>, string[], string[]>;
+  },
+  'strict'
+> = z
   .object({
     type: z.literal('all-group'),
     groupIds: z
@@ -30,7 +45,10 @@ const allGroupMasterScope = z
       .refine((ids) => new Set(ids).size === ids.length),
   })
   .strict();
-const masterScope = z.discriminatedUnion('type', [singleMasterScope, allGroupMasterScope]);
+const masterScope: z.ZodDiscriminatedUnion<
+  'type',
+  [typeof singleMasterScope, typeof allGroupMasterScope]
+> = z.discriminatedUnion('type', [singleMasterScope, allGroupMasterScope]);
 const masterRequestScope = z.discriminatedUnion('type', [
   singleMasterScope.extend({ rcSelection: rcSelection.optional() }),
   allGroupMasterScope.extend({ rcSelection: rcSelection.optional() }),
