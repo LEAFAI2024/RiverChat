@@ -2577,13 +2577,14 @@ export async function initializeAgent(
                     try {
                       await recordPrivateEmailCrsUsage(response, attributionContext, {
                         provider: agent.provider,
-                        model: agent.model,
+                        model: privateEmailRiskModelOptions(options.llmConfig).model,
                         recordUsage: params.recordSupplementalModelUsage,
                       });
                     } catch (error) {
-                      logger.warn('[initializeAgent] Failed to record Email CRS model usage', {
-                        error: error instanceof Error ? error.message : String(error),
-                      });
+                      logger.warn(
+                        '[initializeAgent] Failed to record Email CRS model usage',
+                        getSafeErrorMetadata(error),
+                      );
                     }
                     return response;
                   },
