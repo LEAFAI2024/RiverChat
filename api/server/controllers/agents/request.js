@@ -2259,7 +2259,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         error: 'Request aborted during initialization',
         clearConversationId: job.createdEventEmitted !== true,
       });
-      startupTelemetry?.end('aborted');
+      startupTelemetry?.end('aborted', undefined, 'generation_abort_signal');
       try {
         await finishResumableRequest(req, userId);
       } finally {
@@ -3641,7 +3641,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         } else if (job.abortController.signal.aborted || error.message?.includes('abort')) {
           ownsScheduledFailure = true;
           logger.debug(`[ResumableAgentController] Generation aborted for ${streamId}`);
-          startupTelemetry?.end('aborted');
+          startupTelemetry?.end(
+            'aborted',
+            undefined,
+            job.abortController.signal.aborted ? 'generation_abort_signal' : 'abort_error_unclassified',
+          );
           // abortJob already handled emitDone and completeJob
         } else {
           logger.error(`[ResumableAgentController] Generation error for ${streamId}:`, error);

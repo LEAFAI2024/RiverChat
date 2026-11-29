@@ -7,7 +7,7 @@ import {
   clearBrowserUiRunCloseError,
   closeBrowserUiRun,
   findBoundBrowserUiRun,
-  getBrowserUiConversationStatus,
+  getBrowserUiConversationStatusForActor,
   getBoundBrowserUiRunStatus,
   getBrowserUiRunOwnerForActor,
   setBrowserUiRunCloseStatus,
@@ -22,7 +22,7 @@ jest.mock('./browserUiRunRegistry', () => ({
   clearBrowserUiRunCloseError: jest.fn(),
   closeBrowserUiRun: jest.fn(),
   findBoundBrowserUiRun: jest.fn(),
-  getBrowserUiConversationStatus: jest.fn(),
+  getBrowserUiConversationStatusForActor: jest.fn(),
   getBoundBrowserUiRunStatus: jest.fn(),
   getBrowserUiRunOwnerForActor: jest.fn(),
   setBrowserUiRunCloseStatus: jest.fn(),
@@ -63,7 +63,8 @@ describe('createBrowserUiRunHandler permission gate', () => {
     }));
     jest.mocked(beginBrowserUiRun).mockImplementation(async ({ initialize }) => ({
       runId: 'browser-run-1',
-      leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      openedAt: new Date().toISOString(),
+      sessionLifetime: 'until_closed',
       policyRevision: 'policy-v1',
       ...(await initialize?.('browser-run-1', new AbortController().signal)),
     }));
@@ -122,13 +123,17 @@ describe('createBrowserUiRunHandler permission gate', () => {
     expect(response.status).toHaveBeenCalledWith(404);
   });
 
-  it('returns only the authenticated conversation Browser status', async () => {
+  it('returns owner-scoped status without repeating conversation or Project authorization', async () => {
     const getConversation = jest.fn().mockResolvedValue({ conversationId: 'owned-chat' });
+    const authorizeProject = jest.fn();
+    const getRoleForRequest = jest.fn();
     const handler = createBrowserUiRunHandler({
-      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getRoleByName: jest.fn(),
+      getRoleForRequest,
       getConversation,
+      authorizeProject,
     });
-    jest.mocked(getBrowserUiConversationStatus).mockReturnValue('session-open');
+    jest.mocked(getBrowserUiConversationStatusForActor).mockReturnValue('session-open');
     const req = makeRequest();
     req.method = 'GET';
     req.params = { conversationId: 'owned-chat' };
@@ -136,8 +141,10 @@ describe('createBrowserUiRunHandler permission gate', () => {
 
     await handler(req, response);
 
-    expect(getConversation).toHaveBeenCalledWith('user-1', 'owned-chat');
-    expect(getBrowserUiConversationStatus).toHaveBeenCalledWith({
+    expect(getConversation).not.toHaveBeenCalled();
+    expect(getRoleForRequest).not.toHaveBeenCalled();
+    expect(authorizeProject).not.toHaveBeenCalled();
+    expect(getBrowserUiConversationStatusForActor).toHaveBeenCalledWith({
       tenantId: 'tenant-1',
       actorId: 'user-1',
       conversationId: 'owned-chat',
@@ -145,6 +152,25 @@ describe('createBrowserUiRunHandler permission gate', () => {
     expect(response.set).toHaveBeenCalledWith('Cache-Control', 'no-store');
     expect(response.status).toHaveBeenCalledWith(200);
     expect(response.json).toHaveBeenCalledWith({ status: 'session-open' });
+  });
+
+  it('keeps status read-only when Engine reports a closed session', async () => {
+    const handler = createBrowserUiRunHandler({
+      getRoleByName: jest.fn(),
+      getConversation: jest.fn(),
+      authorizeProject: jest.fn(),
+    });
+    jest.mocked(getBrowserUiConversationStatusForActor).mockReturnValue('ended');
+    const req = makeRequest();
+    req.method = 'GET';
+    req.params = { conversationId: 'owned-chat' };
+    const response = makeResponse();
+
+    await handler(req, response);
+
+    expect(response.json).toHaveBeenCalledWith({ status: 'ended' });
+    expect(closeBrowserUiRun).not.toHaveBeenCalled();
+    expect(waitForBrowserUiCleanup).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -190,6 +216,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
       tenantId: 'trusted-tenant',
       riverUserId: 'user-1',
       groupId: '764',
+      browserEnabled: true,
       authorizeBrowserProject,
     });
     const handler = createBrowserUiRunHandler({
@@ -199,10 +226,10 @@ describe('createBrowserUiRunHandler permission gate', () => {
       authorizeProject,
     });
     jest.mocked(beginBrowserUiRun).mockImplementationOnce(async (input) => {
-      await input.authorizeBrowserProject?.('browser_open');
       return {
         runId: 'browser-run-1',
-        leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+        openedAt: new Date().toISOString(),
+        sessionLifetime: 'until_closed',
         policyRevision: 'policy-v1',
       };
     });
@@ -212,13 +239,19 @@ describe('createBrowserUiRunHandler permission gate', () => {
 
     expect(getRoleForRequest).toHaveBeenCalledWith(req, 'USER');
     expect(authorizeProject).toHaveBeenCalledWith(req, response, 'owned-chat');
-    expect(authorizeBrowserProject).toHaveBeenCalledWith('browser_open');
+    expect(authorizeBrowserProject).not.toHaveBeenCalled();
     expect(beginBrowserUiRun).toHaveBeenCalledWith(
       expect.objectContaining({
         tenantId: 'trusted-tenant',
         projectId: '764',
         conversationId: 'owned-chat',
         authorizeBrowserProject,
+        projectAuthorization: {
+          tenantId: 'trusted-tenant',
+          actorId: 'user-1',
+          conversationId: 'owned-chat',
+          projectId: '764',
+        },
       }),
     );
   });
@@ -228,9 +261,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
     req.user = { id: 'user-1', role: 'USER', provider: 'leaf' } as ServerRequest['user'];
     const handler = createBrowserUiRunHandler({
       getRoleByName: jest.fn(),
-      getRoleForRequest: jest
-        .fn()
-        .mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getRoleForRequest: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
       getConversation: jest.fn().mockResolvedValue({ conversationId: 'owned-chat' }),
       authorizeProject: jest.fn().mockResolvedValue(null),
     });
@@ -255,9 +286,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
     });
     const handler = createBrowserUiRunHandler({
       getRoleByName: jest.fn(),
-      getRoleForRequest: jest
-        .fn()
-        .mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getRoleForRequest: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
       getConversation: jest.fn().mockResolvedValue({ conversationId: 'owned-chat' }),
       authorizeProject,
     });
@@ -377,12 +406,10 @@ describe('createBrowserUiRunHandler permission gate', () => {
     const handler = createBrowserUiRunHandler({
       getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
     });
-    jest
-      .mocked(resolveBrowserUiRun)
-      .mockReturnValueOnce({
-        hasClosedBrowserSession: () => false,
-        getActiveViewerSession: () => ({ sourceRef: 'browser', sessionId: 'session-1' }),
-      } as ReturnType<typeof resolveBrowserUiRun>);
+    jest.mocked(resolveBrowserUiRun).mockReturnValueOnce({
+      hasClosedBrowserSession: () => false,
+      getActiveViewerSession: () => ({ sourceRef: 'browser', sessionId: 'session-1' }),
+    } as ReturnType<typeof resolveBrowserUiRun>);
     jest.mocked(closeBrowserUiRun).mockReturnValueOnce(false).mockReturnValueOnce(true);
     jest.mocked(waitForBrowserUiCleanup).mockResolvedValueOnce(undefined);
     const request = makeRequest();
@@ -458,6 +485,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
       undefined,
       expect.any(AbortSignal),
       'tenant-1',
+      undefined,
     );
     expect(openBrowser).toHaveBeenNthCalledWith(
       2,
@@ -466,6 +494,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
       'https://example.com/',
       expect.any(AbortSignal),
       'tenant-1',
+      undefined,
     );
     expect(response.status).toHaveBeenCalledWith(201);
   });
@@ -531,6 +560,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
       'https://example.com/next',
       expect.any(AbortSignal),
       'tenant-1',
+      undefined,
     );
     expect(beginBrowserUiRun).not.toHaveBeenCalled();
     expect(closeBrowserUiRun).not.toHaveBeenCalled();

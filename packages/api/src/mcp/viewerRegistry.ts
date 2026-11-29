@@ -16,6 +16,7 @@ export interface BrowserViewerRuntime {
   issueViewerGrant(
     requestId: string,
     signal: AbortSignal,
+    authorizedRevision?: number,
   ): Promise<{ grant?: string; audit: string }>;
   recordViewerOutcome(
     audit: string,

@@ -22,6 +22,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { ClientSession, FilterQuery, Types } from 'mongoose';
 import type { Response } from 'express';
+import type { BrowserAccessMutationHandler } from '../browser/access';
 import type { ServerRequest } from '~/types/http';
 import type { RecordAuditEntry } from './audit';
 import { createAdminAuditEmitter, diffRolePermissions } from './audit';
@@ -202,6 +203,7 @@ type AdminRoleDeletionOptions = {
 type AdminRoleDeletionArgument = Types.ObjectId | string | AdminRoleDeletionOptions;
 
 export interface AdminRolesDeps {
+  onBrowserAccessMutation?: BrowserAccessMutationHandler;
   listRoles: (options?: { limit?: number; offset?: number }) => Promise<RoleListItem[]>;
   countRoles: () => Promise<number>;
   getRoleByName: (name: string, fields?: string | string[] | null) => Promise<IRole | null>;
@@ -362,6 +364,19 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     recordAuditEntry,
     logPrefix: '[adminRoles]',
   });
+
+  async function notifyBrowserAccess(
+    req: ServerRequest,
+    actorIds: readonly string[],
+    roleName: string,
+  ) {
+    try {
+      await deps.onBrowserAccessMutation?.(req, actorIds, { roleName });
+      return undefined;
+    } catch {
+      return new Error('BROWSER_REVOCATION_UNAVAILABLE');
+    }
+  }
 
   async function listRolesHandler(req: ServerRequest, res: Response) {
     try {
@@ -666,6 +681,14 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(404).json({ error: 'Role not found' });
       }
       const changes = diffRolePermissions(existing.permissions, updated.permissions);
+      let browserAccessError: Error | undefined;
+      if (changes.some((change) => change.startsWith(`${PermissionTypes.BROWSER}.`))) {
+        browserAccessError = await notifyBrowserAccess(
+          req,
+          await inRoleScope(existing, () => findUserIdsByRole(existing.name)),
+          updated.name,
+        );
+      }
       if (changes.length > 0) {
         await emitAudit(req, {
           action: 'role.permissions_updated',
@@ -674,6 +697,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
           metadata: { changes: changes.join(', '), changeCount: changes.length, roleId },
         });
       }
+      if (browserAccessError) throw browserAccessError;
       return res.status(200).json({ role: updated });
     } catch (error) {
       logger.error('[adminRoles] updateRolePermissionsById error:', getSafeErrorMetadata(error));
@@ -824,6 +848,8 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(404).json({ error: 'Role not found' });
       }
 
+      const browserAccessError = await notifyBrowserAccess(req, memberIds, SystemRoles.USER);
+
       try {
         await invalidatePromptGroupAccessContext();
       } catch (error) {
@@ -848,6 +874,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
           },
         });
       }
+      if (browserAccessError) throw browserAccessError;
       await recordOutcome('success', undefined, {
         grantsRemoved: auditSummary.attemptedEntries,
         membersReassigned: memberIds.length,
@@ -971,6 +998,8 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
           : {}),
       });
 
+      const browserAccessError = await notifyBrowserAccess(req, [userId], name);
+
       await emitAudit(req, {
         action: 'role.member_added',
         severity: memberChangeSeverity(name, user.role),
@@ -986,6 +1015,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
           metadata: { userId, newRole: name },
         });
       }
+      if (browserAccessError) throw browserAccessError;
       return res.status(200).json({ success: true });
     } catch (error) {
       if (error instanceof RoleConflictError) {
@@ -1040,12 +1070,15 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         ...(name === SystemRoles.ADMIN ? { minimumRemainingInRole: 1 } : {}),
       });
 
+      const browserAccessError = await notifyBrowserAccess(req, [userId], SystemRoles.USER);
+
       await emitAudit(req, {
         action: 'role.member_removed',
         severity: memberChangeSeverity(name),
         target: roleTarget(name),
         metadata: { userId, newRole: SystemRoles.USER },
       });
+      if (browserAccessError) throw browserAccessError;
       return res.status(200).json({ success: true });
     } catch (error) {
       if (error instanceof RoleConflictError) {
@@ -1127,6 +1160,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
             ...(movesLastAdmin ? { minimumRemainingInRole: 1 } : {}),
           }),
       );
+      const browserAccessError = await notifyBrowserAccess(req, [userId], role.name);
       await emitAudit(req, {
         action: 'role.member_added',
         severity: memberChangeSeverity(role.name, user.role),
@@ -1141,6 +1175,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
           metadata: { roleId, userId, newRole: role.name },
         });
       }
+      if (browserAccessError) throw browserAccessError;
       return res.status(200).json({ success: true });
     } catch (error) {
       if (error instanceof RoleConflictError) return res.status(409).json({ error: error.message });
@@ -1200,12 +1235,14 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
             ...(protectsLastAdmin ? { minimumRemainingInRole: 1 } : {}),
           }),
       );
+      const browserAccessError = await notifyBrowserAccess(req, [userId], SystemRoles.USER);
       await emitAudit(req, {
         action: 'role.member_removed',
         severity: memberChangeSeverity(role.name),
         target: roleTarget(role.name),
         metadata: { roleId, userId, newRole: SystemRoles.USER },
       });
+      if (browserAccessError) throw browserAccessError;
       return res.status(200).json({ success: true });
     } catch (error) {
       if (error instanceof RoleConflictError) return res.status(409).json({ error: error.message });
@@ -1235,6 +1272,8 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
 }
 
 export interface RolePermissionsUpdateDeps {
+  onBrowserAccessMutation?: BrowserAccessMutationHandler;
+  findUserIdsByRole?: (roleName: string) => Promise<string[]>;
   getRoleByName: (name: string, fields?: string | string[] | null) => Promise<IRole | null>;
   updateRoleByName: (name: string, updates: Partial<IRole>) => Promise<IRole | null>;
   recordAuditEntry?: RecordAuditEntry;
@@ -1305,12 +1344,24 @@ export function createRolePermissionsUpdateHandler(
         { [config.permissionType]: mergedPermissions[config.permissionType] },
       );
       if (updatedRole && changes.length > 0) {
+        let browserAccessError: Error | undefined;
+        if (config.permissionType === PermissionTypes.BROWSER && deps.onBrowserAccessMutation) {
+          try {
+            if (!deps.findUserIdsByRole) throw new Error('BROWSER_REVOCATION_UNAVAILABLE');
+            await deps.onBrowserAccessMutation(req, await deps.findUserIdsByRole(roleName), {
+              roleName,
+            });
+          } catch {
+            browserAccessError = new Error('BROWSER_REVOCATION_UNAVAILABLE');
+          }
+        }
         await emitAudit(req, {
           action: 'role.permissions_updated',
           severity: 'warning',
           target: roleTarget(roleName),
           metadata: { changes: changes.join(', '), changeCount: changes.length },
         });
+        if (browserAccessError) throw browserAccessError;
       }
       return res.status(200).send(updatedRole);
     } catch (error) {

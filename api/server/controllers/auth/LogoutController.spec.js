@@ -1,6 +1,7 @@
 const cookies = require('cookie');
 
 const mockLogoutUser = jest.fn();
+const mockRevokeBrowserAccessAfterLogout = jest.fn();
 const mockLogger = { warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
 const mockIsEnabled = jest.fn();
 const mockGetOpenIdConfig = jest.fn();
@@ -10,6 +11,7 @@ const mockRevokeOpenIDRefreshTokenChain = jest.fn();
 
 jest.mock('cookie');
 jest.mock('@librechat/api', () => ({
+  revokeBrowserAccessAfterLogout: (...args) => mockRevokeBrowserAccessAfterLogout(...args),
   clearSessionHintCookie: (res) => res.clearCookie('session_hint'),
   isEnabled: (...args) => mockIsEnabled(...args),
   math: (_value, fallback) => fallback,
@@ -87,6 +89,14 @@ afterAll(() => {
 });
 
 describe('LogoutController', () => {
+  it('delivers the native logout result to the shared Browser lifecycle after commit', async () => {
+    const req = buildReq();
+    await logoutController(req, buildRes());
+    expect(mockRevokeBrowserAccessAfterLogout).toHaveBeenCalledWith(req, 200);
+    expect(mockLogoutUser.mock.invocationCallOrder[0]).toBeLessThan(
+      mockRevokeBrowserAccessAfterLogout.mock.invocationCallOrder[0],
+    );
+  });
   describe('id_token_hint from session', () => {
     it('sets id_token_hint when session has idToken', async () => {
       const req = buildReq();

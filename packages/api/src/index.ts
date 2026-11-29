@@ -111,7 +111,6 @@ export * from './mcp/capabilityHub';
 export * from './mcp/capabilityHubRuntime';
 export * from './mcp/browserTransportScheduler';
 export * from './mcp/browserRun';
-export * from './mcp/browserOwnerAuthorization';
 export * from './mcp/capabilityHubBootstrap';
 export * from './mcp/capabilityHubMCP';
 export * from './mcp/capabilityHubLocalProvider';
@@ -323,3 +322,10 @@ export { createWorkspaceHandlers } from './workspace/handlers';
 export { SocialSendStageError, withSocialSendStage } from './social/sendStage';
 export { createUserAgentMiddleware } from './middleware/userAgent';
 export { createOpenIMRecoveryHost } from './social/openIMRecoveryHost';
+export {
+  createBrowserAccessMutationHandler,
+  revokeCommittedBrowserAccess,
+  revokeBrowserAccessAfterLogout,
+  revokeDeletedAccountBrowserAccess,
+  sendDeletedAccountBrowserResult,
+} from './browser/access';

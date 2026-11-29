@@ -380,6 +380,48 @@ describe('createAdminRolesHandlers', () => {
   });
 
   describe('updateRolePermissionsById', () => {
+    it('notifies Browser access only after the permission mutation commits', async () => {
+      const role = mockRole({ permissions: { BROWSER: { USE: true } } } as Partial<IRole>);
+      const updated = mockRole({
+        ...role,
+        permissions: { BROWSER: { USE: false } },
+      } as Partial<IRole>);
+      const onBrowserAccessMutation = jest.fn().mockResolvedValue(undefined);
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValueOnce(role).mockResolvedValueOnce(updated),
+        findUserIdsByRole: jest.fn().mockResolvedValue([validUserId]),
+        onBrowserAccessMutation,
+      });
+      const { req, res, status } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { permissions: { BROWSER: { USE: false } } },
+      });
+      await createAdminRolesHandlers(deps).updateRolePermissionsById(req, res);
+      expect(status).toHaveBeenCalledWith(200);
+      expect(onBrowserAccessMutation).toHaveBeenCalledWith(req, [validUserId], {
+        roleName: role.name,
+      });
+      expect(jest.mocked(deps.updateAccessPermissions).mock.invocationCallOrder[0]).toBeLessThan(
+        onBrowserAccessMutation.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('does not revoke Browser access when the permission write fails', async () => {
+      const role = mockRole({ permissions: { BROWSER: { USE: true } } } as Partial<IRole>);
+      const onBrowserAccessMutation = jest.fn();
+      const deps = createDeps({
+        getRoleById: jest.fn().mockResolvedValue(role),
+        updateAccessPermissions: jest.fn().mockRejectedValue(new Error('write failed')),
+        onBrowserAccessMutation,
+      });
+      const { req, res, status } = createReqRes({
+        params: { roleId: role._id.toString() },
+        body: { permissions: { BROWSER: { USE: false } } },
+      });
+      await createAdminRolesHandlers(deps).updateRolePermissionsById(req, res);
+      expect(status).toHaveBeenCalledWith(500);
+      expect(onBrowserAccessMutation).not.toHaveBeenCalled();
+    });
     it.each([
       { LEAF_NOTEBOOK: { READ: 'true' } },
       { LEAF_NOTEBOOK: { OWNER_OVERRIDE: true } },

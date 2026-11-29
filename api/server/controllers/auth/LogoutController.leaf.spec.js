@@ -10,6 +10,7 @@ const mockPgClient = { query: jest.fn(), release: jest.fn() };
 const mockPgPool = { connect: jest.fn(), end: jest.fn() };
 jest.mock('pg', () => ({ Pool: jest.fn().mockImplementation(() => mockPgPool) }));
 jest.mock('@librechat/api', () => ({
+  revokeBrowserAccessAfterLogout: jest.fn(),
   isEnabled: (value) => value === 'true',
   math: (_value, fallback) => fallback,
   clearSessionHintCookie: (res) => res.clearCookie('session_hint'),

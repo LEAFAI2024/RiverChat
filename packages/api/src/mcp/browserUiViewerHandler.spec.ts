@@ -1,7 +1,9 @@
 import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
+import { createCapabilityHubLocalTestProvider } from './capabilityHubLocalProvider';
 import { createBrowserUiViewerHandler } from './browserUiViewerHandler';
+import { CapabilityHubMCPRuntime } from './capabilityHubRuntime';
 import * as browserUiRunRegistry from './browserUiRunRegistry';
 
 function makeRequest(overrides: { method?: string; enabled?: boolean; role?: string } = {}) {
@@ -41,6 +43,43 @@ function makeResponse() {
 describe('createBrowserUiViewerHandler', () => {
   afterEach(() => jest.restoreAllMocks());
 
+  it('rejects an exchange authorized before a concurrent committed revocation', async () => {
+    jest.spyOn(browserUiRunRegistry, 'captureBrowserUiViewerAuthorization').mockReturnValue(1);
+    const runtime = new CapabilityHubMCPRuntime({
+      port: createCapabilityHubLocalTestProvider({
+        enabled: true,
+        runtimeMode: 'test',
+        maxOutcomeRecords: 10,
+      }).port,
+      context: {
+        requestId: 'request',
+        tenantId: 'tenant-1',
+        actor: { kind: 'user', id: 'user-1' },
+        runId: 'run-1',
+        source: 'browser_ui',
+        sessionLifetime: 'until_closed',
+      },
+      control: { signal: new AbortController().signal },
+      resolveSourceRevision: () => undefined,
+    });
+    jest
+      .spyOn(runtime, 'getActiveViewerSession')
+      .mockReturnValue({ sourceRef: 'source', sessionId: 'session' });
+    jest.spyOn(runtime, 'getViewerAccessState').mockReturnValue({ revision: 2, revoked: true });
+    const acceptViewerAuthorization = jest.spyOn(runtime, 'acceptViewerAuthorization');
+    jest.spyOn(browserUiRunRegistry, 'resolveBrowserUiRun').mockReturnValue(runtime);
+    const handler = createBrowserUiViewerHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+    });
+    const request = makeRequest({ method: 'POST' });
+    request.body = { browserRunId: 'run-1' };
+    const { response, status, json } = makeResponse();
+    await handler(request, response);
+    expect(status).toHaveBeenCalledWith(403);
+    expect(json).toHaveBeenCalledWith({ code: 'BROWSER_ACCESS_REVOKED' });
+    expect(acceptViewerAuthorization).not.toHaveBeenCalled();
+  });
+
   it('reports a pending session only for an owned Browser run that has not opened yet', async () => {
     jest.spyOn(browserUiRunRegistry, 'resolveBrowserUiRun').mockReturnValue({
       getActiveViewerSession: () => undefined,
@@ -60,6 +99,24 @@ describe('createBrowserUiViewerHandler', () => {
     });
     expect(status).toHaveBeenCalledWith(409);
     expect(json).toHaveBeenCalledWith({ code: 'BROWSER_SESSION_PENDING' });
+  });
+
+  it('reports unavailable when the owned run is missing without claiming the Engine closed it', async () => {
+    jest.spyOn(browserUiRunRegistry, 'resolveBrowserUiRun').mockReturnValue(undefined);
+    const retire = jest.spyOn(browserUiRunRegistry, 'retireBrowserUiRunFromViewer');
+    const { response, json, status } = makeResponse();
+    const handler = createBrowserUiViewerHandler({
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+    });
+    const request = makeRequest({ method: 'POST' });
+    request.body = { browserRunId: 'run-unknown' };
+
+    await handler(request, response);
+
+    expect(status).toHaveBeenCalledWith(503);
+    expect(json).toHaveBeenCalledWith({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
+    expect(json).not.toHaveBeenCalledWith({ code: 'BROWSER_SESSION_ENDED' });
+    expect(retire).not.toHaveBeenCalled();
   });
 
   it('returns a Project-disabled code only after the conversation scope is reauthorized', async () => {
@@ -83,9 +140,7 @@ describe('createBrowserUiViewerHandler', () => {
     request.body = { browserRunId: 'run-1' };
     const handler = createBrowserUiViewerHandler({
       getRoleByName: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
-      getRoleForRequest: jest
-        .fn()
-        .mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
+      getRoleForRequest: jest.fn().mockResolvedValue({ permissions: { BROWSER: { USE: true } } }),
       authorizeProject,
     });
 

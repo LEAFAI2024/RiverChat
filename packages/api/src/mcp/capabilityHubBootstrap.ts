@@ -48,8 +48,6 @@ export function createCapabilityHubLocalBootstrap({
   app,
   appConfig,
   mode,
-  browserRunLeaseMs,
-  reauthorizeBrowserOwner,
 }: {
   app: {
     locals: Record<string, unknown>;
@@ -70,13 +68,6 @@ export function createCapabilityHubLocalBootstrap({
       }
     | undefined;
   mode?: string;
-  /** Trusted process configuration for local acceptance; omitted keeps the one-hour default. */
-  browserRunLeaseMs?: number;
-  reauthorizeBrowserOwner?: (
-    userId: string,
-    tenantId: string,
-    conversationId?: string,
-  ) => Promise<boolean>;
 }): Bootstrap {
   const hubSettings = appConfig?.config?.capabilityHub;
   const localTest = hubSettings?.localTest;
@@ -111,22 +102,16 @@ export function createCapabilityHubLocalBootstrap({
   }
   const runtimeMode = mode === 'development' || mode === 'test' ? mode : 'production';
   const provider = localPoc?.enabled
-    ? createCapabilityHubLocalPocProvider(
-        {
-          enabled: true,
-          profile: 'single-process-local',
-          maxOutcomeRecords: localPoc.maxOutcomeRecords,
-        },
-        { browserRunLeaseMs },
-      )
-    : createCapabilityHubLocalTestProvider(
-        {
-          enabled: true,
-          maxOutcomeRecords: settings.maxOutcomeRecords,
-          runtimeMode,
-        },
-        { browserRunLeaseMs },
-      );
+    ? createCapabilityHubLocalPocProvider({
+        enabled: true,
+        profile: 'single-process-local',
+        maxOutcomeRecords: localPoc.maxOutcomeRecords,
+      })
+    : createCapabilityHubLocalTestProvider({
+        enabled: true,
+        maxOutcomeRecords: settings.maxOutcomeRecords,
+        runtimeMode,
+      });
   app.get(provider.jwksPath, createCapabilityHubJwksHandler(provider));
   return {
     async initialize(getServerConfig: ResolveServer): Promise<void> {
@@ -155,7 +140,6 @@ export function createCapabilityHubLocalBootstrap({
       }
       app.locals.capabilityHubMCPComposition = createCapabilityHubMCPComposition({
         port: provider.port,
-        reauthorizeBrowserOwner,
         resolveSourceRevision: provider.resolveSourceRevision,
         createCleanupSignal: () => AbortSignal.timeout(settings.cleanupTimeoutMs),
         browserSchedulerOptions: resolveBrowserTransportSchedulerOptions(

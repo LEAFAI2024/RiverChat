@@ -3,7 +3,13 @@ import { getDefaultStore } from 'jotai';
 import { Folder, NotebookPen } from 'lucide-react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
-import { act, cleanup, render, renderHook as renderTestHook, waitFor } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  render,
+  renderHook as renderTestHook,
+  waitFor,
+} from '@testing-library/react';
 import type { ComponentType } from 'react';
 import type { NavLink } from '~/common';
 import {
@@ -25,7 +31,8 @@ let mockHash = '';
 jest.mock('@librechat/client', () => {
   const React = jest.requireActual<typeof import('react')>('react');
   return {
-    Alert: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
+    Alert: ({ children }: { children: React.ReactNode }) =>
+      React.createElement('div', null, children),
     Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
       React.createElement('button', props, children),
   };
@@ -161,19 +168,14 @@ it.each([
   '/contacts',
   '/files',
   '/admin/usage',
-])(
-  'shows Browser on %s from the loaded role without waiting for viewer config',
-  (path) => {
-    mockPathname = path;
-    grantBrowser();
-    jest.spyOn(dataService, 'getBrowserViewerConfig').mockImplementation(
-      () => new Promise(() => {}),
-    );
-    const { result } = renderHook(() => useUnifiedSidebarLinks());
-    expect(result.current.find((link) => link.id === 'browser-viewer')).toBeDefined();
-    expect(dataService.getBrowserViewerConfig).not.toHaveBeenCalled();
-  },
-);
+])('shows Browser on %s from the loaded role without waiting for viewer config', (path) => {
+  mockPathname = path;
+  grantBrowser();
+  jest.spyOn(dataService, 'getBrowserViewerConfig').mockImplementation(() => new Promise(() => {}));
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  expect(result.current.find((link) => link.id === 'browser-viewer')).toBeDefined();
+  expect(dataService.getBrowserViewerConfig).not.toHaveBeenCalled();
+});
 
 it('hides Browser when the loaded role lacks BROWSER.USE', () => {
   const permissions = Object.fromEntries(
@@ -263,6 +265,43 @@ it.each(['/whatsapp', '/files', '/tasks'])(
     getDefaultStore().set(matterPanelOpenAtom, false);
   },
 );
+
+it('reads the Browser rail status once without polling or focus-triggered requests', async () => {
+  jest.useFakeTimers();
+  const status = jest
+    .spyOn(dataService, 'getBrowserRunStatus')
+    .mockResolvedValue({ status: 'session-open' });
+  let view: ReturnType<typeof renderHook> | undefined;
+  let iconView: ReturnType<typeof render> | undefined;
+  try {
+    grantBrowser();
+    mockPathname = '/c/conversation-1';
+    view = renderHook(() => useUnifiedSidebarLinks());
+    const BrowserIcon = view.result.current.find((link) => link.id === 'browser-viewer')
+      ?.icon as ComponentType;
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    iconView = render(createElement(BrowserIcon), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+    await act(async () => undefined);
+    expect(status).toHaveBeenCalledTimes(1);
+    for (let step = 0; step < 10; step++) {
+      await act(async () => jest.advanceTimersByTime(1000));
+    }
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('online'));
+    });
+    await act(async () => undefined);
+    expect(status).toHaveBeenCalledTimes(1);
+  } finally {
+    iconView?.unmount();
+    view?.unmount();
+    jest.useRealTimers();
+  }
+});
 
 it('uses the server session state to show a green Browser dot while its panel is hidden', async () => {
   grantBrowser();

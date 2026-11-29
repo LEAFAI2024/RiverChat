@@ -415,7 +415,8 @@ describe('ChatView Browser panel workspace', () => {
       })
       .mockResolvedValueOnce({
         runId: 'replacement-run',
-        leaseExpiresAt: '2099-01-01T00:00:00Z',
+        openedAt: '2026-11-29T00:00:00Z',
+        sessionLifetime: 'until_closed',
         policyRevision: 'rev-2',
       });
     const store = createStore();
@@ -440,13 +441,14 @@ describe('ChatView Browser panel workspace', () => {
     beginBrowserRun.mockRestore();
   });
 
-  test('closing while an open is pending closes the run that was created', async () => {
+  test('closing while an open is pending looks up once and closes the run that was created', async () => {
     const lookup = jest
       .spyOn(dataService, 'lookupBrowserRun')
       .mockRejectedValue({ response: { status: 404 } });
     let finishOpening!: (value: {
       runId: string;
-      leaseExpiresAt: string;
+      openedAt: string;
+      sessionLifetime: 'until_closed';
       policyRevision: string;
     }) => void;
     const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
@@ -464,12 +466,20 @@ describe('ChatView Browser panel workspace', () => {
       </JotaiProvider>,
     );
 
-    fireEvent.click(await screen.findByTestId('start-browser'));
+    await screen.findByTestId('start-browser');
+    jest.useFakeTimers();
+    fireEvent.click(screen.getByTestId('start-browser'));
     fireEvent.click(screen.getByTestId('end-browser'));
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(1000);
+    });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
     expect(close).not.toHaveBeenCalled();
     finishOpening({
       runId: 'run-pending',
-      leaseExpiresAt: '2099-01-01T00:00:00Z',
+      openedAt: '2026-11-29T00:00:00Z',
+      sessionLifetime: 'until_closed',
       policyRevision: 'rev-1',
     });
     await waitFor(() => expect(close).toHaveBeenCalledWith('run-pending'));
@@ -553,7 +563,8 @@ describe('ChatView Browser panel workspace', () => {
   test('stops an allocated run before its open request returns and ignores a late response', async () => {
     let finishOpening!: (value: {
       runId: string;
-      leaseExpiresAt: string;
+      openedAt: string;
+      sessionLifetime: 'until_closed';
       policyRevision: string;
     }) => void;
     const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
@@ -579,7 +590,8 @@ describe('ChatView Browser panel workspace', () => {
     await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
     finishOpening({
       runId: 'pending-run',
-      leaseExpiresAt: '2099-01-01T00:00:00Z',
+      openedAt: '2026-11-29T00:00:00Z',
+      sessionLifetime: 'until_closed',
       policyRevision: 'rev-1',
     });
     await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
@@ -591,7 +603,8 @@ describe('ChatView Browser panel workspace', () => {
   test('retains the exact run for retry when closing during open fails', async () => {
     let finishOpening!: (value: {
       runId: string;
-      leaseExpiresAt: string;
+      openedAt: string;
+      sessionLifetime: 'until_closed';
       policyRevision: string;
     }) => void;
     const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
@@ -623,7 +636,8 @@ describe('ChatView Browser panel workspace', () => {
     expect(close).toHaveBeenLastCalledWith('retry-run');
     finishOpening({
       runId: 'retry-run',
-      leaseExpiresAt: '2099-01-01T00:00:00Z',
+      openedAt: '2026-11-29T00:00:00Z',
+      sessionLifetime: 'until_closed',
       policyRevision: 'rev-1',
     });
     begin.mockRestore();
@@ -631,7 +645,9 @@ describe('ChatView Browser panel workspace', () => {
     close.mockRestore();
   });
 
-  test('closing Browser hides the panel and keeps its session without changing the route', async () => {
+  test('hiding and showing Browser keeps the same session without opening or closing it', async () => {
+    const begin = jest.spyOn(dataService, 'beginBrowserRun');
+    const close = jest.spyOn(dataService, 'closeBrowserRun');
     mockUser = { id: 'owner-A' };
     window.history.pushState({}, '', '/c/new');
     const store = createStore();
@@ -658,6 +674,18 @@ describe('ChatView Browser panel workspace', () => {
     );
     expect(store.get(browserWorkspaceOpenAtom)).toBe(false);
     expect(window.location.pathname).toBe('/c/new');
+    expect(screen.queryByTestId('browser-panel')).not.toBeInTheDocument();
+
+    act(() => store.set(browserViewerConversationAtom, 'new'));
+    expect(await screen.findByTestId('browser-panel')).toHaveAttribute(
+      'data-browser-run-id',
+      'run-1',
+    );
+    expect(begin).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/c/new');
+    begin.mockRestore();
+    close.mockRestore();
   });
 });
 

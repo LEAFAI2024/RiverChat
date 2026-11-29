@@ -93,7 +93,8 @@ function BrowserStatusIcon(props: LucideProps) {
     queryKey: [QueryKeys.browserRunStatus, user?.id, conversationId],
     queryFn: ({ signal }) => dataService.getBrowserRunStatus(conversationId!, signal),
     enabled: !!conversationId && conversationId !== 'new',
-    refetchInterval: 3000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
     staleTime: 0,
   });

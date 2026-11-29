@@ -6,6 +6,7 @@ const {
   deleteAllSharedLinksWithCleanup,
   createErasureResolver,
   createAdminUsersHandlers,
+  revokeCommittedBrowserAccess,
   revokeUserCodeEnvironmentWorkers,
 } = require('@librechat/api');
 const { SystemCapabilities } = require('@librechat/data-schemas');
@@ -53,6 +54,7 @@ const requireReadUsers = requireCapability(SystemCapabilities.READ_USERS);
 const requireManageUsers = requireCapability(SystemCapabilities.MANAGE_USERS);
 
 const handlers = createAdminUsersHandlers({
+  onBrowserAccessDeleted: revokeCommittedBrowserAccess,
   findUsers: db.findUsers,
   countUsers: db.countUsers,
   updateUser: db.updateUser,

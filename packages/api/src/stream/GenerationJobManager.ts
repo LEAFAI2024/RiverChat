@@ -1071,7 +1071,7 @@ class GenerationJobManagerClass {
       const replacedEventTransport = this.eventTransport;
       const pendingSubscriberCleanups = [...this.subscriberCleanupPromises];
       for (const runtime of this.runtimeState.values()) {
-        runtime.startupTelemetry?.end('aborted');
+        runtime.startupTelemetry?.end('aborted', undefined, 'manager_reconfigured');
         runtime.startupTelemetry = undefined;
         this.stopSubscriberLease(runtime);
         this.releaseAbortSubscription(runtime, true);
@@ -2047,7 +2047,7 @@ class GenerationJobManagerClass {
         // epoch. Retire its local provider immediately, before any fallible
         // cross-node publication. A terminal receipt, however, has no live
         // provider and may still be completing required persistence locally.
-        localPredecessor.startupTelemetry?.end('replaced');
+        localPredecessor.startupTelemetry?.end('replaced', undefined, 'generation_replaced');
         localPredecessor.startupTelemetry = undefined;
         localPredecessor.replacementTransportHold = true;
         localPredecessor.abortController.abort();
@@ -2951,7 +2951,7 @@ class GenerationJobManagerClass {
 
     const replacedRuntime = this.runtimeState.get(streamId);
     if (replacedRuntime) {
-      replacedRuntime.startupTelemetry?.end('replaced');
+      replacedRuntime.startupTelemetry?.end('replaced', undefined, 'generation_replaced');
       replacedRuntime.startupTelemetry = undefined;
       this.stopSubscriberLease(replacedRuntime);
       const durableReceipt = exactPredecessorsByEpoch.get(replacedRuntime.createdAt);
@@ -3277,7 +3277,7 @@ class GenerationJobManagerClass {
       return concurrentRuntime;
     }
     if (concurrentRuntime) {
-      concurrentRuntime.startupTelemetry?.end('replaced');
+      concurrentRuntime.startupTelemetry?.end('replaced', undefined, 'generation_replaced');
       concurrentRuntime.startupTelemetry = undefined;
       this.stopSubscriberLease(concurrentRuntime);
       this.releaseAbortSubscription(concurrentRuntime);
@@ -4617,7 +4617,7 @@ class GenerationJobManagerClass {
         if (status === 'error') {
           runtime.startupTelemetry?.end('error', new Error(error ?? 'Generation failed'));
         } else if (status === 'aborted') {
-          runtime.startupTelemetry?.end('aborted');
+          runtime.startupTelemetry?.end('aborted', undefined, 'terminal_status_aborted');
         } else {
           runtime.startupTelemetry?.end('completed_without_delta');
         }
@@ -7710,7 +7710,7 @@ class GenerationJobManagerClass {
     if (runtime.abortController.signal.aborted) {
       return;
     }
-    runtime.startupTelemetry?.end('replaced');
+    runtime.startupTelemetry?.end('replaced', undefined, 'generation_replaced');
     runtime.startupTelemetry = undefined;
     const ownsExactProvider = this.ownedJobs.get(streamId) === runtime.createdAt;
     runtime.abortController.abort();
@@ -9949,7 +9949,7 @@ class GenerationJobManagerClass {
     this.cancelFencedRuntimeRetirements();
 
     for (const runtime of this.runtimeState.values()) {
-      runtime.startupTelemetry?.end('aborted');
+      runtime.startupTelemetry?.end('aborted', undefined, 'manager_shutdown');
       runtime.startupTelemetry = undefined;
     }
 
@@ -9982,7 +9982,7 @@ class GenerationJobManagerClass {
     }
 
     for (const runtime of this.runtimeState.values()) {
-      runtime.startupTelemetry?.end('aborted');
+      runtime.startupTelemetry?.end('aborted', undefined, 'manager_shutdown');
       runtime.startupTelemetry = undefined;
       this.stopSubscriberLease(runtime);
       this.releaseAbortSubscription(runtime, true);

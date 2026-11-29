@@ -1,21 +1,31 @@
+import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { logger } from '@librechat/data-schemas';
 import { ApprovalEvents, StepEvents } from 'librechat-data-provider';
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import type { NextFunction, Response } from 'express';
-import type { AgentStartupMilestone, AgentStartupResult } from './phases';
+import type {
+  AgentStartupMilestone,
+  AgentStartupResult,
+  AgentStartupTerminalCause,
+} from './phases';
 import type { ServerRequest, ServerSentEvent } from '~/types';
 import {
   isMetricsConfigured,
   recordAgentStartupMilestone,
   recordAgentStartupResult,
 } from '~/app/metrics';
-import { agentStartupMilestones, agentStartupResults } from './phases';
+import {
+  agentStartupMilestones,
+  agentStartupResults,
+  agentStartupTerminalCauses,
+} from './phases';
 import { getSafeSpanException } from '~/telemetry/safeException';
 
 const SPAN_NAME = 'librechat.agent.startup';
 const MILESTONES = new Set<string>(agentStartupMilestones);
 const RESULTS = new Set<string>(agentStartupResults);
+const TERMINAL_CAUSES = new Set<string>(agentStartupTerminalCauses);
 const MILESTONE_LOG_LABELS: Record<AgentStartupMilestone, string> = {
   request_admitted: 'admit',
   job_created: 'job',
@@ -92,7 +102,7 @@ export interface AgentStartupTelemetry {
   mark: (milestone: AgentStartupMilestone) => void;
   setStreamId: (streamId: string) => void;
   recordGenerationEvent: (event: ServerSentEvent) => boolean;
-  end: (result: AgentStartupResult, error?: Error) => void;
+  end: (result: AgentStartupResult, error?: Error, cause?: AgentStartupTerminalCause) => void;
 }
 
 /**
@@ -206,6 +216,7 @@ export function createAgentStartupTelemetry(
   const loggedMilestones = options.clientRequestId
     ? new Map<AgentStartupMilestone, number>()
     : undefined;
+  const diagnosticCorrelationId = options.clientRequestId ? randomUUID() : undefined;
   let ended = false;
 
   const elapsedMilliseconds = (): number => Math.max(0, now() - startedAt);
@@ -237,28 +248,35 @@ export function createAgentStartupTelemetry(
     }
   };
 
-  const end = (result: AgentStartupResult, error?: Error): void => {
+  const end = (
+    result: AgentStartupResult,
+    error?: Error,
+    cause: AgentStartupTerminalCause = 'unknown',
+  ): void => {
     if (ended) {
       return;
     }
 
     ended = true;
     const normalizedResult: AgentStartupResult = RESULTS.has(result) ? result : 'error';
+    const normalizedCause: AgentStartupTerminalCause = TERMINAL_CAUSES.has(cause)
+      ? cause
+      : 'unknown';
     const durationMs = elapsedMilliseconds();
     if (options.clientRequestId && loggedMilestones) {
-      const requestId = options.clientRequestId;
+      const correlationId = diagnosticCorrelationId;
       const milestones = new Map(loggedMilestones);
       setImmediate(() => {
         try {
           logger.info(
-            `[agent-startup-timing] ${requestId} result=${normalizedResult} duration_ms=${Math.round(durationMs)}`,
+            `[agent-startup-timing] ${correlationId} result=${normalizedResult} terminal_cause=${normalizedCause} duration_ms=${Math.round(durationMs)}`,
           );
           MILESTONE_LOG_GROUPS.forEach((group, index) => {
             const values = group.map((milestone) => {
               const value = milestones.get(milestone);
               return `${MILESTONE_LOG_LABELS[milestone]}=${value == null ? '-' : Math.round(value)}`;
             });
-            logger.info(`[agent-startup-ms${index + 1}] ${requestId} ${values.join(' ')}`);
+            logger.info(`[agent-startup-ms${index + 1}] ${correlationId} ${values.join(' ')}`);
           });
         } catch {
           process.emitWarning('AGENT_STARTUP_TIMING_LOG_FAILED');
@@ -374,13 +392,16 @@ export function agentStartupTelemetryMiddleware(
   requestTelemetry.set(req, state);
 
   let responseEnded = false;
-  const endBeforeAcceptance = (result: AgentStartupResult): void => {
+  const endBeforeAcceptance = (
+    result: AgentStartupResult,
+    cause?: AgentStartupTerminalCause,
+  ): void => {
     if (responseEnded) {
       return;
     }
     responseEnded = true;
     if (!state.accepted) {
-      telemetry.end(result);
+      telemetry.end(result, undefined, cause);
     }
   };
 
@@ -392,7 +413,7 @@ export function agentStartupTelemetryMiddleware(
     endBeforeAcceptance(res.statusCode >= 500 ? 'error' : 'rejected');
   });
   res.once('close', () => {
-    endBeforeAcceptance('aborted');
+    endBeforeAcceptance('aborted', 'request_closed_before_acceptance');
   });
 
   next();

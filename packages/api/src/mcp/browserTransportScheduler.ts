@@ -112,8 +112,8 @@ export type BrowserTransportSchedulerDependencies<TConnection> = {
   ) => Promise<void>;
   /** Notifies the server-owned job lifecycle that this run must fail closed. */
   onFailure: (scope: BrowserRunTransportScope, error: BrowserTransportSchedulerError) => void;
-  /** A user-owned Browser session can remain alive while its MCP transport is unavailable. */
-  retryActiveRenewal?: boolean;
+  /** A verified until_closed Browser session keeps its established MCP connection without renewal timers. */
+  persistentConnection?: boolean;
   /** Joins this source to one job-owned terminal operation when the run has a coordinator. */
   coordinateRunEnd?: (
     scope: BrowserRunTransportScope,
@@ -280,7 +280,7 @@ export class BrowserRunTransportScheduler<TConnection> {
     ) => Promise<T>,
   ): Promise<T> {
     if (
-      this.dependencies.retryActiveRenewal &&
+      !this.dependencies.persistentConnection &&
       this.state === 'active' &&
       this.current &&
       Date.parse(this.current.session.expiresAt) <= this.now()
@@ -322,7 +322,10 @@ export class BrowserRunTransportScheduler<TConnection> {
       session: BrowserTransportConnection<TConnection>,
     ) => Promise<T>,
   ): Promise<T> {
-    if (Date.parse(record.session.expiresAt) <= this.now()) {
+    if (
+      !this.dependencies.persistentConnection &&
+      Date.parse(record.session.expiresAt) <= this.now()
+    ) {
       const error = new BrowserTransportSchedulerError('BROWSER_TRANSPORT_EXPIRY_INVALID');
       this.failClosed(error);
       throw error;
@@ -559,7 +562,7 @@ export class BrowserRunTransportScheduler<TConnection> {
         this.state !== 'ending' &&
         this.state !== 'suspending' &&
         this.state !== 'ended' &&
-        !(this.dependencies.retryActiveRenewal && this.state === 'active' && this.current)
+        !(this.dependencies.persistentConnection && this.state === 'active' && this.current)
       ) {
         this.failClosed(this.toSchedulerError(error, 'BROWSER_TRANSPORT_ISSUE_FAILED'));
       }
@@ -1044,6 +1047,7 @@ export class BrowserRunTransportScheduler<TConnection> {
 
   private scheduleRenewal(expiresAt: string): void {
     this.clearRenewalTimer();
+    if (this.dependencies.persistentConnection) return;
     const delay = Math.max(0, Date.parse(expiresAt) - this.now() - this.options.renewBeforeMs);
     this.timer = this.setTimer(() => {
       this.timer = undefined;

@@ -14,14 +14,25 @@ const {
   remoteAgentsPermissionsSchema,
   skillPermissionsSchema,
 } = require('librechat-data-provider');
-const { createRolePermissionsUpdateHandler, sendRoleReadError } = require('@librechat/api');
+const {
+  createRolePermissionsUpdateHandler,
+  createBrowserAccessMutationHandler,
+  sendRoleReadError,
+} = require('@librechat/api');
 const { hasCapability, requireCapability } = require('~/server/middleware/roles/capabilities');
-const { updateRoleByName, getRoleByName, recordAuditEntry } = require('~/models');
+const db = require('~/models');
+const { updateRoleByName, getRoleByName, recordAuditEntry } = db;
 const { requireJwtAuth } = require('~/server/middleware');
 const { readRoleForRequest } = require('~/server/services/leaf');
 
 const router = express.Router();
-router.use(readFailureTrace('/api/roles/:roleName', logger, (req) => req.method === 'GET' && /^\/[^/]+\/?$/.test(req.path)));
+router.use(
+  readFailureTrace(
+    '/api/roles/:roleName',
+    logger,
+    (req) => req.method === 'GET' && /^\/[^/]+\/?$/.test(req.path),
+  ),
+);
 router.use(requireJwtAuth);
 const manageRoles = requireCapability(SystemCapabilities.MANAGE_ROLES);
 
@@ -80,6 +91,8 @@ const permissionConfigs = {
 const createPermissionUpdateHandler = (permissionKey) =>
   createRolePermissionsUpdateHandler(
     {
+      onBrowserAccessMutation: createBrowserAccessMutationHandler(db),
+      findUserIdsByRole: db.findUserIdsByRole,
       getRoleByName,
       updateRoleByName,
       recordAuditEntry,

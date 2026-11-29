@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import type { IUser } from '@librechat/data-schemas';
 import type {
   BrowserTransportSchedulerDependencies,
@@ -10,9 +12,14 @@ import type { ParsedServerConfig } from './types';
 import type { MCPManager } from './MCPManager';
 import { BrowserRunTerminalCoordinator } from './browserRunTerminalCoordinator';
 import { BrowserRunTransportScheduler } from './browserTransportScheduler';
+import { logBrowserLifecycle } from './browserLifecycleTelemetry';
 import { quiesceMCPRequestContext } from './request';
 
 type Connection = ReturnType<CapabilityHubMCPRuntime['createBrowserConnection']>;
+export type BrowserTransportDispatchAccess = Pick<
+  BrowserRunTransportScheduler<Connection>,
+  'withCurrent' | 'withCurrentForCleanup'
+>;
 type Lifecycle = Pick<
   BrowserTransportSchedulerDependencies<Connection>,
   'coordinateRunEnd' | 'onFailure' | 'closeForSuspend'
@@ -75,6 +82,7 @@ export function createCapabilityHubBrowserScheduler(input: {
 }): BrowserRunTransportScheduler<Connection> {
   const { runtime, serverName, serverConfig, binding } = input;
   const scope = runtime.browserRunScope;
+  const transportDiagnostics = new Map<string, string>();
   if (
     scope.actor.kind !== 'user' ||
     scope.actor.id !== input.user.id ||
@@ -86,15 +94,33 @@ export function createCapabilityHubBrowserScheduler(input: {
   return new BrowserRunTransportScheduler(
     { ...scope, sourceRef: binding.sourceRef, sourceRevision },
     {
-      issueTransport: () =>
-        runtime.issueBrowserTransport({
+      issueTransport: async () => {
+        const issued = await runtime.issueBrowserTransport({
           serverName,
           config: serverConfig,
           binding,
           runId: scope.runId,
           fresh: true,
-        }),
+        });
+        const transportCorrelationId = randomUUID();
+        transportDiagnostics.set(issued.jti, transportCorrelationId);
+        logBrowserLifecycle({
+          correlationId: runtime.diagnosticId,
+          requestRef: runtime.requestId,
+          transportCorrelationId,
+          stage: 'transport_grant_issued',
+        });
+        return issued;
+      },
       initialize: async (_scope, issued, control) => {
+        const transportCorrelationId = transportDiagnostics.get(issued.jti) ?? randomUUID();
+        const startedAt = performance.now();
+        logBrowserLifecycle({
+          correlationId: runtime.diagnosticId,
+          requestRef: runtime.requestId,
+          transportCorrelationId,
+          stage: 'transport_initialize_started',
+        });
         const connection = runtime.createBrowserConnection(issued);
         try {
           await input.manager.initializeBrowserTransport({
@@ -106,13 +132,39 @@ export function createCapabilityHubBrowserScheduler(input: {
             browserTransport: connection,
             signal: control.signal,
           });
+          logBrowserLifecycle({
+            correlationId: runtime.diagnosticId,
+            requestRef: runtime.requestId,
+            transportCorrelationId,
+            stage: 'transport_initialized',
+            durationMs: performance.now() - startedAt,
+          });
           return connection;
         } catch (error) {
-          await quiesceMCPRequestContext(connection.connections);
+          try {
+            await quiesceMCPRequestContext(connection.connections);
+          } finally {
+            logBrowserLifecycle({
+              correlationId: runtime.diagnosticId,
+              requestRef: runtime.requestId,
+              transportCorrelationId,
+              stage: 'transport_initialize_failed',
+              code: 'BROWSER_TRANSPORT_INITIALIZE_FAILED',
+              durationMs: performance.now() - startedAt,
+            });
+          }
           throw error;
         }
       },
       dispose: async (disposeScope, session, reason) => {
+        const transportCorrelationId = transportDiagnostics.get(session.jti) ?? randomUUID();
+        const startedAt = performance.now();
+        logBrowserLifecycle({
+          correlationId: runtime.diagnosticId,
+          requestRef: runtime.requestId,
+          transportCorrelationId,
+          stage: 'transport_dispose_started',
+        });
         try {
           await quiesceMCPRequestContext(session.connection.connections);
         } catch (error) {
@@ -127,11 +179,30 @@ export function createCapabilityHubBrowserScheduler(input: {
               runtime,
             })
           ) {
+            logBrowserLifecycle({
+              correlationId: runtime.diagnosticId,
+              requestRef: runtime.requestId,
+              transportCorrelationId,
+              stage: 'transport_dispose_failed',
+              code: 'BROWSER_TRANSPORT_DISPOSE_FAILED',
+              durationMs: performance.now() - startedAt,
+            });
             throw error;
           }
+        } finally {
+          transportDiagnostics.delete(session.jti);
         }
+        logBrowserLifecycle({
+          correlationId: runtime.diagnosticId,
+          requestRef: runtime.requestId,
+          transportCorrelationId,
+          stage: 'transport_disposed',
+          durationMs: performance.now() - startedAt,
+        });
       },
-      retryActiveRenewal: runtime.browserRunSource === 'browser_ui',
+      persistentConnection:
+        runtime.browserRunSource === 'browser_ui' &&
+        runtime.browserSessionLifetime === 'until_closed',
       endRun: async () => {
         throw new Error('CAPABILITY_CLEANUP_FAILED');
       },
@@ -189,7 +260,7 @@ const runSchedulers = new WeakMap<CapabilityHubMCPRuntime, SchedulerEntry>();
 /** A run owns one Browser source and one single-flight scheduler. */
 export function getOrCreateCoordinatedBrowserScheduler(
   input: CoordinatedSchedulerInput,
-): Promise<BrowserRunTransportScheduler<Connection>> {
+): Promise<BrowserTransportDispatchAccess> {
   input.runtime.assertBrowserBinding(input.serverName, input.serverConfig, input.binding);
   const revision = input.runtime.getBrowserSourceRevision(input.serverName, input.serverConfig);
   const existing = runSchedulers.get(input.runtime);
@@ -202,7 +273,7 @@ export function getOrCreateCoordinatedBrowserScheduler(
     ) {
       return Promise.reject(new Error('BROWSER_TRANSPORT_SCOPE_MISMATCH'));
     }
-    return existing.scheduler;
+    return existing.scheduler.then(createBrowserTransportDispatchAccess);
   }
   const scheduler = createCoordinatedBrowserScheduler(input);
   const started = Promise.resolve().then(async () => {
@@ -215,7 +286,16 @@ export function getOrCreateCoordinatedBrowserScheduler(
     sourceRevision: revision,
     scheduler: started,
   });
-  return started;
+  return started.then(createBrowserTransportDispatchAccess);
+}
+
+function createBrowserTransportDispatchAccess(
+  scheduler: BrowserRunTransportScheduler<Connection>,
+): BrowserTransportDispatchAccess {
+  return Object.freeze({
+    withCurrent: scheduler.withCurrent.bind(scheduler),
+    withCurrentForCleanup: scheduler.withCurrentForCleanup.bind(scheduler),
+  });
 }
 
 /** Bind a managed Browser tool to the server-owned job and configured scheduler policy. */
@@ -232,7 +312,7 @@ export function createBrowserSchedulerProvider(input: {
   cleanupSignal?: (reason: CapabilityRunEndReason) => AbortSignal;
   failJob: (streamId: string, createdAt: number) => Promise<boolean>;
   reportFailure: (error: unknown) => void;
-}): () => Promise<BrowserRunTransportScheduler<Connection>> {
+}): () => Promise<BrowserTransportDispatchAccess> {
   return async () => {
     const { user, options, streamId, jobCreatedAt, cleanupSignal } = input;
     if (input.runtime.browserRunSource === 'browser_ui') {

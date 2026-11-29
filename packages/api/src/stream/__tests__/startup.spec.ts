@@ -750,7 +750,7 @@ describe('GenerationJobManager startup telemetry', () => {
 
     await manager.destroy();
 
-    expect(telemetry.end).toHaveBeenCalledWith('aborted');
+    expect(telemetry.end).toHaveBeenCalledWith('aborted', undefined, 'manager_shutdown');
     expect(job.abortController.signal.aborted).toBe(true);
   });
 
@@ -761,13 +761,13 @@ describe('GenerationJobManager startup telemetry', () => {
       startupTelemetry: telemetry,
     });
     oldJob.abortController.signal.addEventListener('abort', () => {
-      expect(telemetry.end).toHaveBeenCalledWith('replaced');
+      expect(telemetry.end).toHaveBeenCalledWith('replaced', undefined, 'generation_replaced');
     });
 
     await manager.createJob('stream-5', 'user-1', 'conversation-5');
 
     expect(oldJob.abortController.signal.aborted).toBe(true);
-    expect(telemetry.end).toHaveBeenCalledWith('replaced');
+    expect(telemetry.end).toHaveBeenCalledWith('replaced', undefined, 'generation_replaced');
     await manager.destroy();
   });
 
@@ -4161,7 +4161,7 @@ describe('GenerationJobManager startup telemetry', () => {
     manager.prepareForShutdown();
 
     expect(onError).toHaveBeenCalledWith('Server is shutting down');
-    expect(telemetry.end).toHaveBeenCalledWith('aborted');
+    expect(telemetry.end).toHaveBeenCalledWith('aborted', undefined, 'manager_shutdown');
     expect(job.abortController.signal.aborted).toBe(false);
     await expect(manager.createJob('stream-after-shutdown', 'user-1')).rejects.toThrow(
       'Generation job manager is shutting down',

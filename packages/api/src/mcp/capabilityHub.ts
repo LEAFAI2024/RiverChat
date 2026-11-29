@@ -38,7 +38,16 @@ export type CapabilityExecutionContext = {
   groupId?: string;
   projectId?: string;
   deadlineAt?: string;
+  sessionLifetime?: 'until_closed';
 };
+
+/** Server-only proof that one current RiverChat request already authorized this exact project scope. */
+export type VerifiedBrowserProjectScope = Readonly<{
+  tenantId: string;
+  actorId: string;
+  conversationId: string;
+  projectId: string;
+}>;
 
 export type CapabilityExecutionControl = {
   signal: AbortSignal;
@@ -47,7 +56,7 @@ export type CapabilityExecutionControl = {
 
 export type CapabilityHubBrowserRunBeginRequest = Omit<
   CapabilityExecutionContext,
-  'runId' | 'source'
+  'runId' | 'source' | 'sessionLifetime'
 >;
 
 export type CapabilityHubBrowserRunDecision =
@@ -55,7 +64,7 @@ export type CapabilityHubBrowserRunDecision =
       decision: 'allow';
       runId: string;
       source: 'browser_ui';
-      leaseExpiresAt: string;
+      sessionLifetime: 'until_closed';
       policyRevision: string;
     }
   | {
@@ -64,38 +73,11 @@ export type CapabilityHubBrowserRunDecision =
       policyRevision?: string;
     };
 
-/** A renewal continues one authorized browser; it never chooses or creates a session. */
-export type CapabilityHubBrowserRunRenewalRequest = {
-  version: 1;
-  renewalId: string;
-  sourceRef: string;
-  sourceRevision: string;
-  sessionId: string;
-  expectedLeaseExpiresAt: string;
-  expectedPolicyRevision: string;
-};
-
-export type CapabilityHubBrowserRunRenewalDecision =
-  | {
-      decision: 'allow';
-      version: 1;
-      renewalId: string;
-      runId: string;
-      sessionId: string;
-      previousLeaseExpiresAt: string;
-      leaseExpiresAt: string;
-      policyRevision: string;
-      /** Short-lived, exact-session Engine grant; not a Viewer or transport credential. */
-      grant: string;
-    }
-  | { decision: 'deny'; code: CapabilityErrorCode; policyRevision?: string };
-
 /** Server-only first binding, after the caller freshly verifies conversation access. */
 export type CapabilityHubBrowserConversationBindingRequest = {
   version: 1;
   conversationId: string;
   expectedConversationId: null;
-  expectedLeaseExpiresAt: string;
   expectedPolicyRevision: string;
 };
 
@@ -105,7 +87,6 @@ export type CapabilityHubBrowserConversationBindingDecision =
       version: 1;
       runId: string;
       conversationId: string;
-      leaseExpiresAt: string;
       policyRevision: string;
     }
   | { decision: 'deny'; code: CapabilityErrorCode; policyRevision?: string };
@@ -179,6 +160,7 @@ export type CapabilityAuthorizationRequest = {
   resourceRef?: string;
   runId: string;
   sessionId?: string;
+  viewerAccessRevision?: number;
 };
 
 /** Server-resolved Browser source/session for the Viewer ticket control-plane action. */
@@ -186,6 +168,7 @@ export type CapabilityHubBrowserViewerTicketRequest = {
   sourceRef: string;
   sourceRevision: string;
   sessionId: string;
+  viewerAccessRevision?: number;
 };
 
 export const BROWSER_VIEWER_TICKET_CAPABILITY = 'rc.browser.viewer.ticket.issue';
@@ -238,16 +221,16 @@ export type CapabilityOutcome = {
 };
 
 export interface CapabilityHubPort {
+  /** Server-only delivery of a committed RiverChat revocation; never a model capability. */
+  issueBrowserViewerRevocationGrant?(
+    context: CapabilityExecutionContext,
+    request: CapabilityHubBrowserViewerTicketRequest & { viewerAccessRevision: number },
+    control: CapabilityExecutionControl,
+  ): Promise<{ grant: string }>;
   beginRun(
     request: CapabilityHubBrowserRunBeginRequest,
     control: CapabilityExecutionControl,
   ): Promise<CapabilityHubBrowserRunDecision>;
-  /** Unsupported providers must reject renewal explicitly; callers cannot extend a lease locally. */
-  renewBrowserRun?(
-    context: CapabilityExecutionContext,
-    request: CapabilityHubBrowserRunRenewalRequest,
-    control: CapabilityExecutionControl,
-  ): Promise<CapabilityHubBrowserRunRenewalDecision>;
   /** Never expose as a model tool or public route. Context must be authenticated server scope;
    * the caller must freshly confirm this actor can access the target conversation first. */
   bindBrowserRunConversation?(

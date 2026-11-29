@@ -6,6 +6,7 @@ const {
   math,
   clearCloudFrontCookies,
   clearSessionHintCookie,
+  revokeBrowserAccessAfterLogout,
 } = require('@librechat/api');
 const { logger, DEFAULT_REFRESH_TOKEN_EXPIRY } = require('@librechat/data-schemas');
 const { logoutUser } = require('~/server/services/AuthService');
@@ -199,6 +200,7 @@ const logoutController = async (req, res) => {
       }
     }
     const { status, message } = logout;
+    await revokeBrowserAccessAfterLogout(req, status);
 
     res.clearCookie('refreshToken');
     res.clearCookie('openid_access_token');

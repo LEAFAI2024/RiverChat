@@ -71,6 +71,7 @@ export interface AdminErasureContext {
 }
 
 export interface AdminUsersDeps {
+  onBrowserAccessDeleted?: (req: ServerRequest, actorIds: readonly string[]) => Promise<void>;
   findUsers: (
     searchCriteria: FilterQuery<IUser>,
     fieldsToSelect?: string | string[] | null,
@@ -513,6 +514,12 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
       }
       let codeEnvironmentCleanupSafe = true;
       const postDeleteUnresolvedOperations: string[] = [];
+      try {
+        await deps.onBrowserAccessDeleted?.(req, [id]);
+      } catch {
+        postDeleteUnresolvedOperations.push('browserViewerAccess');
+        logger.error('[adminUsers] Browser Viewer access revocation delivery unconfirmed');
+      }
       if (deletionAuditFailed) postDeleteUnresolvedOperations.push('audit');
       try {
         await revokeUserCodeEnvironmentWorkers?.(id);
@@ -572,6 +579,9 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
           error: 'The user was deleted, but related cleanup could not be confirmed',
           user: { id, state: 'deleted' },
           cleanup: {
+            browserViewerAccess: postDeleteUnresolvedOperations.includes('browserViewerAccess')
+              ? 'uncertain'
+              : 'completed',
             codeEnvironmentWorkers: codeEnvironmentCleanupSafe ? 'completed' : 'uncertain',
             codeEnvironments: codeEnvironmentsState,
             passkeys: postDeleteUnresolvedOperations.includes('passkeys')

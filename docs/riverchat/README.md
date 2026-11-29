@@ -15,6 +15,7 @@
 | [Task / Work Order Workflow](workflows/task-work-order.md) | 浏览关联、同步、AI SQL、工单写入与失败状态 | 已补第一批；实际流程待验收 |
 | [部署與驗收證據帳本](governance/verification-status.md) | 目前部署識別、局部驗收、歷史同步與待補證據 | 2026-10-20統籌/owner回報；非本窗口重測 |
 | [多窗口協作規範](governance/multi-agent-collaboration-policy-v1.md) | 本專案窗口的隔離開發、交付、整合與發布責任 | 以已接受整合版本及其確切 commit 為準；不授權服務操作 |
+| [Browser lifecycle contract](browser-lifecycle-contract-v1.md) | 使用者 Browser 開啟、關閉、授權、提醒及日誌共同契約 | 2026-11-29產品規則；實作、部署與實機驗收分別記錄 |
 
 ## 状态规则
 

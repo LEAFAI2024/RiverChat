@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type {
   CapabilityAuthorizationRequest,
   CapabilityBinding,
@@ -5,8 +6,7 @@ import type {
   CapabilityErrorCode,
   CapabilityExecutionContext,
   CapabilityExecutionControl,
-  CapabilityHubBrowserRunRenewalRequest,
-  CapabilityHubBrowserRunRenewalDecision,
+  VerifiedBrowserProjectScope,
   CapabilityHubPort,
   CapabilityHubSourceRevisionResolver,
   CapabilityOutcome,
@@ -225,6 +225,8 @@ export type CreateCapabilityHubMCPRuntimeInput = {
   actorId?: string;
   runId?: string;
   conversationId?: string;
+  projectId?: string;
+  sessionLifetime?: CapabilityExecutionContext['sessionLifetime'];
   agentId?: string;
   signal?: AbortSignal;
   deadlineAt?: string;
@@ -248,11 +250,6 @@ export type CapabilityHubMCPComposition = Readonly<{
   resolveBrowserManifest?: CapabilityHubBrowserManifestResolver;
   listBrowserServers?: (tenantId: string) => string[];
   browserSchedulerOptions?: BrowserTransportSchedulerOptions;
-  reauthorizeBrowserOwner?: (
-    userId: string,
-    tenantId: string,
-    conversationId?: string,
-  ) => Promise<boolean>;
 }>;
 
 export type CapabilityHubMCPCompositionRequest = {
@@ -271,11 +268,6 @@ export function createCapabilityHubMCPComposition(input: {
   resolveBrowserManifest?: CapabilityHubBrowserManifestResolver;
   listBrowserServers?: (tenantId: string) => string[];
   browserSchedulerOptions?: BrowserTransportSchedulerOptions;
-  reauthorizeBrowserOwner?: (
-    userId: string,
-    tenantId: string,
-    conversationId?: string,
-  ) => Promise<boolean>;
 }): CapabilityHubMCPComposition {
   if (
     !input.port ||
@@ -295,9 +287,6 @@ export function createCapabilityHubMCPComposition(input: {
     port: input.port,
     resolveSourceRevision: input.resolveSourceRevision,
     createCleanupSignal: input.createCleanupSignal,
-    ...(input.reauthorizeBrowserOwner && {
-      reauthorizeBrowserOwner: input.reauthorizeBrowserOwner,
-    }),
     ...(input.resolveBrowserManifest && { resolveBrowserManifest: input.resolveBrowserManifest }),
     ...(input.listBrowserServers && { listBrowserServers: input.listBrowserServers }),
     ...(input.browserSchedulerOptions && {
@@ -367,6 +356,7 @@ export function getOrCreateCapabilityHubMCPRuntime(input: {
   runId?: string;
   source: CapabilityExecutionContext['source'];
   conversationId?: string;
+  projectId?: string;
   agentId?: string;
   signal?: AbortSignal;
   authorizeBrowserProject?: (operation: string) => Promise<boolean>;
@@ -579,6 +569,7 @@ function isVerifiedCleanup(evidence: CapabilityCleanupEvidence | undefined): boo
 }
 
 export class CapabilityHubMCPRuntime {
+  private readonly diagnosticCorrelationId = randomUUID();
   private readonly port: CapabilityHubPort;
   private readonly context: CapabilityExecutionContext;
   private readonly control: CapabilityExecutionControl;
@@ -586,6 +577,62 @@ export class CapabilityHubMCPRuntime {
   private readonly authorizeBrowserProject?: (operation: string) => Promise<boolean>;
   private availableBindings: CapabilityBinding[] | undefined;
   private readonly sessions = new Map<string, string>();
+  private viewerAccessRevision = 1;
+  private viewerAccessRevoked = false;
+
+  public getViewerAccessState(): { revision: number; revoked: boolean } {
+    return { revision: this.viewerAccessRevision, revoked: this.viewerAccessRevoked };
+  }
+
+  /** Called only after this HTTP request's RiverChat authorization succeeded. */
+  public acceptViewerAuthorization(expectedRevision: number): boolean {
+    if (expectedRevision !== this.viewerAccessRevision) return false;
+    this.viewerAccessRevoked = false;
+    return true;
+  }
+
+  public revokeViewerAuthorization(): number {
+    if (!Number.isSafeInteger(this.viewerAccessRevision + 1)) {
+      throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
+    }
+    const revision = this.viewerAccessRevision++;
+    this.viewerAccessRevoked = true;
+    return revision;
+  }
+
+  /** Fence in-flight exchanges before any network await; never ends the Browser run. */
+  public async issueViewerRevocationGrant(
+    revision: number,
+    signal: AbortSignal,
+  ): Promise<{
+    grant: string;
+    session: { sourceRef: string; sessionId: string };
+  }> {
+    const session = this.getActiveViewerSession();
+    const source = session && this.closeSessions.get(session.sourceRef);
+    if (
+      !session ||
+      !source ||
+      !this.port.issueBrowserViewerRevocationGrant ||
+      this.context.source !== 'browser_ui' ||
+      this.context.actor.kind !== 'user' ||
+      !Number.isSafeInteger(revision) ||
+      revision < 1 ||
+      revision >= this.viewerAccessRevision
+    ) {
+      throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
+    }
+    const result = await this.port.issueBrowserViewerRevocationGrant(
+      this.context,
+      {
+        ...session,
+        sourceRevision: this.getBrowserSourceRevision(source.serverName, source.serverConfig),
+        viewerAccessRevision: revision,
+      },
+      { signal },
+    );
+    return { ...result, session };
+  }
   private sessionOpenedObserver?: () => void;
   private readonly openingSources = new Map<string, Promise<void>>();
   private readonly openCompletionResolvers = new Map<string, () => void>();
@@ -602,7 +649,6 @@ export class CapabilityHubMCPRuntime {
       serverConfig: ParsedServerConfig;
       binding: CapabilityBinding;
       close: CapabilityHubMCPCloseSession;
-      renewalPolicy?: { allowedDomains?: string[] | null; allowedAddresses?: string[] | null };
       lifecycleFactory?: (
         sessionId: string,
       ) => (grant: string, signal: AbortSignal) => Promise<unknown>;
@@ -672,6 +718,16 @@ export class CapabilityHubMCPRuntime {
     return this.context.runId;
   }
 
+  /** Opaque server-generated ID for correlating safe lifecycle events without logging run IDs. */
+  public get diagnosticId(): string {
+    return this.diagnosticCorrelationId;
+  }
+
+  /** Signed request reference shared with the Engine's redacted request_ref field. */
+  public get requestId(): string {
+    return this.context.requestId;
+  }
+
   /** A scheduler receives the authenticated, server-owned run scope. */
   public get browserRunScope(): Pick<CapabilityExecutionContext, 'tenantId' | 'actor' | 'runId'> {
     return {
@@ -683,6 +739,10 @@ export class CapabilityHubMCPRuntime {
 
   public get browserRunSource(): CapabilityExecutionContext['source'] {
     return this.context.source;
+  }
+
+  public get browserSessionLifetime(): CapabilityExecutionContext['sessionLifetime'] {
+    return this.context.sessionLifetime;
   }
 
   /** Resolve the pinned source revision from the trusted server configuration. */
@@ -875,7 +935,10 @@ export class CapabilityHubMCPRuntime {
     let claimed = false;
     const resolveRequestHeaders = Object.assign(
       async () => {
-        if (Date.parse(transport.expiresAt) <= Date.now()) {
+        if (
+          this.context.sessionLifetime !== 'until_closed' &&
+          Date.parse(transport.expiresAt) <= Date.now()
+        ) {
           throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
         }
         return { authorization: `Bearer ${transport.token}` };
@@ -926,6 +989,7 @@ export class CapabilityHubMCPRuntime {
     binding,
     operation,
     runId,
+    projectAuthorization,
     actionKind,
     resourceRef,
     sessionId,
@@ -936,12 +1000,20 @@ export class CapabilityHubMCPRuntime {
     binding: CapabilityBinding;
     operation: string;
     runId?: string;
+    projectAuthorization?: VerifiedBrowserProjectScope;
     actionKind?: string;
     resourceRef?: string;
     sessionId?: string;
     /** The current chat turn may stop a call without ending the Browser-owned run. */
     signal?: AbortSignal;
   }): Promise<CapabilityHubMCPAuthorization> {
+    if (
+      this.context.source === 'browser_ui' &&
+      this.viewerAccessRevoked &&
+      operation !== 'browser_close'
+    ) {
+      throw new CapabilityHubError('CAPABILITY_RUN_REVOKED');
+    }
     const callControl = signal
       ? { signal, ...(this.control.deadlineAt != null && { deadlineAt: this.control.deadlineAt }) }
       : this.control;
@@ -953,9 +1025,21 @@ export class CapabilityHubMCPRuntime {
         throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
       }
       if (
+        projectAuthorization &&
+        (this.context.source !== 'browser_ui' ||
+          this.context.actor.kind !== 'user' ||
+          this.context.tenantId !== projectAuthorization.tenantId ||
+          this.context.actor.id !== projectAuthorization.actorId ||
+          this.context.conversationId !== projectAuthorization.conversationId ||
+          this.context.projectId !== projectAuthorization.projectId)
+      ) {
+        throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+      }
+      if (
         CAPABILITY_HUB_BROWSER_OPERATIONS.has(operation) &&
         operation !== 'browser_close' &&
         this.authorizeBrowserProject &&
+        !projectAuthorization &&
         !(await this.authorizeBrowserProject(operation))
       ) {
         throw new CapabilityHubError('CAPABILITY_RUN_REVOKED');
@@ -1089,12 +1173,6 @@ export class CapabilityHubMCPRuntime {
     this.sessionOpenedObserver = observer;
   }
 
-  public getBrowserRenewalPolicy(
-    sourceRef: string,
-  ): { allowedDomains?: string[] | null; allowedAddresses?: string[] | null } | undefined {
-    return this.closeSessions.get(sourceRef)?.renewalPolicy;
-  }
-
   public getSessionId(sourceRef: string): string | undefined {
     return this.sessions.get(sourceRef);
   }
@@ -1138,52 +1216,9 @@ export class CapabilityHubMCPRuntime {
     };
   }
 
-  /** Update both run context and operation control only after the Engine acknowledges the lease. */
-  public commitBrowserLease(expected: string, next: string): boolean {
-    if (
-      this.context.source !== 'browser_ui' ||
-      this.ended ||
-      this.control.signal.aborted ||
-      this.context.deadlineAt !== expected ||
-      this.control.deadlineAt !== expected ||
-      Date.parse(expected) <= Date.now() ||
-      !Number.isFinite(Date.parse(next)) ||
-      Date.parse(next) <= Date.parse(expected)
-    )
-      return false;
-    this.context.deadlineAt = next;
-    this.control.deadlineAt = next;
-    return true;
-  }
-
-  public async issueBrowserLeaseRenewal(
-    request: CapabilityHubBrowserRunRenewalRequest,
-    signal: AbortSignal,
-  ): Promise<CapabilityHubBrowserRunRenewalDecision> {
-    const source = this.getBrowserLeaseSource();
-    if (
-      this.context.source !== 'browser_ui' ||
-      !this.port.renewBrowserRun ||
-      !source ||
-      source.sourceRef !== request.sourceRef ||
-      source.sourceRevision !== request.sourceRevision ||
-      source.sessionId !== request.sessionId ||
-      this.context.deadlineAt !== request.expectedLeaseExpiresAt
-    )
-      throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
-    signal.throwIfAborted();
-    return this.trackTerminalWork(
-      this.port.renewBrowserRun({ ...this.context, requestId: request.renewalId }, request, {
-        signal,
-        deadlineAt: this.control.deadlineAt,
-      }),
-    );
-  }
-
   /** Caller must freshly verify the owner's access to this conversation. */
   public async bindBrowserConversation(
     conversationId: string,
-    expectedLeaseExpiresAt: string,
     expectedPolicyRevision: string,
     signal: AbortSignal,
   ): Promise<boolean> {
@@ -1191,10 +1226,7 @@ export class CapabilityHubMCPRuntime {
       this.context.source !== 'browser_ui' ||
       this.ended ||
       this.control.signal.aborted ||
-      !this.getActiveViewerSession() ||
-      !this.port.bindBrowserRunConversation ||
-      this.context.deadlineAt !== expectedLeaseExpiresAt ||
-      Date.parse(expectedLeaseExpiresAt) <= Date.now()
+      !this.port.bindBrowserRunConversation
     )
       return false;
     if (this.context.conversationId) return this.context.conversationId === conversationId;
@@ -1204,10 +1236,9 @@ export class CapabilityHubMCPRuntime {
         version: 1,
         conversationId,
         expectedConversationId: null,
-        expectedLeaseExpiresAt,
         expectedPolicyRevision,
       },
-      { signal, deadlineAt: expectedLeaseExpiresAt },
+      { signal },
     );
     signal.throwIfAborted();
     if (
@@ -1215,11 +1246,9 @@ export class CapabilityHubMCPRuntime {
       decision.version !== 1 ||
       decision.runId !== this.runId ||
       decision.conversationId !== conversationId ||
-      decision.leaseExpiresAt !== expectedLeaseExpiresAt ||
       decision.policyRevision !== expectedPolicyRevision ||
       this.ended ||
       this.control.signal.aborted ||
-      this.context.deadlineAt !== expectedLeaseExpiresAt ||
       (this.context.conversationId != null && this.context.conversationId !== conversationId)
     )
       return false;
@@ -1254,11 +1283,19 @@ export class CapabilityHubMCPRuntime {
   public async issueViewerGrant(
     requestId: string,
     signal: AbortSignal,
+    authorizedRevision?: number,
   ): Promise<{
     grant?: string;
     audit: string;
   }> {
     signal.throwIfAborted();
+    const viewerRevision = this.viewerAccessRevision;
+    if (
+      (authorizedRevision != null && authorizedRevision !== viewerRevision) ||
+      (this.viewerAccessRevoked && authorizedRevision !== viewerRevision)
+    ) {
+      throw new CapabilityHubError('CAPABILITY_RUN_REVOKED');
+    }
     const session = this.getActiveViewerSession();
     const source = session && this.closeSessions.get(session.sourceRef);
     if (!session || !source || !requestId || this.viewerAudits.has(requestId)) {
@@ -1277,10 +1314,14 @@ export class CapabilityHubMCPRuntime {
           sourceRef: session.sourceRef,
           sourceRevision: this.getBrowserSourceRevision(source.serverName, source.serverConfig),
           sessionId: session.sessionId,
+          ...(context.source === 'browser_ui' && { viewerAccessRevision: viewerRevision }),
         },
         { signal },
       ),
     );
+    if (this.viewerAccessRevision !== viewerRevision) {
+      throw new CapabilityHubError('CAPABILITY_RUN_REVOKED');
+    }
     if (decision.decision !== 'allow') {
       await this.port.recordOutcome(
         context,
@@ -1425,7 +1466,6 @@ export class CapabilityHubMCPRuntime {
       serverConfig: ParsedServerConfig;
       binding: CapabilityBinding;
       close: CapabilityHubMCPCloseSession;
-      renewalPolicy?: { allowedDomains?: string[] | null; allowedAddresses?: string[] | null };
       lifecycleFactory?: (
         sessionId: string,
       ) => (grant: string, signal: AbortSignal) => Promise<unknown>;
@@ -1465,6 +1505,9 @@ export class CapabilityHubMCPRuntime {
 
   /** Idempotent run finalization. Cleanup is successful only with Browser evidence. */
   public endRun(reason: CapabilityRunEndReason, cleanupSignal: AbortSignal): Promise<void> {
+    if (this.context.sessionLifetime === 'until_closed' && reason === 'lease_expired') {
+      return Promise.reject(new CapabilityHubError('CAPABILITY_RUN_REVOKED'));
+    }
     if (this.terminalReason != null && this.terminalReason !== reason) {
       return Promise.reject(new CapabilityHubError('CAPABILITY_RUN_REVOKED'));
     }
@@ -1953,6 +1996,15 @@ export function createCapabilityHubMCPRuntime(
   ) {
     throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
   }
+  if (
+    input.sessionLifetime != null &&
+    (input.sessionLifetime !== 'until_closed' ||
+      input.source !== 'browser_ui' ||
+      input.actorKind !== 'user' ||
+      input.deadlineAt != null)
+  ) {
+    throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+  }
   const signal = input.signal ?? new AbortController().signal;
   const context: CapabilityExecutionContext = {
     requestId: input.requestId,
@@ -1961,6 +2013,8 @@ export function createCapabilityHubMCPRuntime(
     runId: input.runId,
     source: input.source,
     ...(input.conversationId != null && { conversationId: input.conversationId }),
+    ...(input.projectId != null && { projectId: input.projectId }),
+    ...(input.sessionLifetime != null && { sessionLifetime: input.sessionLifetime }),
     ...(input.agentId != null && { agent: { id: input.agentId } }),
     ...(input.deadlineAt != null && { deadlineAt: input.deadlineAt }),
   };

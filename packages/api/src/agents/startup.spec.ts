@@ -237,6 +237,24 @@ describe('createAgentStartupTelemetry', () => {
     expect(span.addEvent).not.toHaveBeenCalled();
   });
 
+  it('logs an opaque correlation ID and a bounded abort cause without the client request ID', async () => {
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => logger);
+    const span = createSpan();
+    mockTracer(span);
+    const clientRequestId = 'request-id-canary';
+    const telemetry = createAgentStartupTelemetry({
+      clientRequestId,
+      now: () => 10,
+    })!;
+
+    telemetry.end('aborted', undefined, 'generation_abort_signal');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    const output = info.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(output).toMatch(/agent-startup-timing\] [0-9a-f-]{36} result=aborted terminal_cause=generation_abort_signal/);
+    expect(output).not.toContain(clientRequestId);
+  });
+
   it('drops untyped milestones and normalizes untyped terminal results', () => {
     const span = createSpan();
     mockTracer(span);
@@ -296,26 +314,21 @@ describe('createAgentStartupTelemetry', () => {
     expect(log).not.toHaveBeenCalled();
     await new Promise<void>((resolve) => setImmediate(resolve));
 
-    expect(log).toHaveBeenNthCalledWith(
-      1,
-      `[agent-startup-timing] ${requestId} result=content_queued duration_ms=80`,
+    const logMessages = log.mock.calls.map(([message]) => String(message));
+    const correlationId = logMessages[0].match(/agent-startup-timing\] ([0-9a-f-]{36})/)?.[1];
+    expect(correlationId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(logMessages[0]).toBe(
+      `[agent-startup-timing] ${correlationId} result=content_queued terminal_cause=unknown duration_ms=80`,
     );
-    expect(log).toHaveBeenNthCalledWith(
-      2,
-      `[agent-startup-ms1] ${requestId} admit=- job=25 ack=- conv=- code_env=- deps=- primary=- graph=- meta=- init=- hist=- msg=-`,
+    expect(logMessages[1]).toBe(
+      `[agent-startup-ms1] ${correlationId} admit=- job=25 ack=- conv=- code_env=- deps=- primary=- graph=- meta=- init=- hist=- msg=-`,
     );
-    expect(log).toHaveBeenNthCalledWith(
-      3,
-      `[agent-startup-ms2] ${requestId} input=- run=- stream=-`,
+    expect(logMessages[2]).toBe(`[agent-startup-ms2] ${correlationId} input=- run=- stream=-`);
+    expect(logMessages[3]).toBe(
+      `[agent-startup-ms3] ${correlationId} labels=- context=- invoke=- process=- model=- chunk=-`,
     );
-    expect(log).toHaveBeenNthCalledWith(
-      4,
-      `[agent-startup-ms3] ${requestId} labels=- context=- invoke=- process=- model=- chunk=-`,
-    );
-    expect(log).toHaveBeenNthCalledWith(
-      5,
-      `[agent-startup-ms4] ${requestId} req=- resp=80 first=80`,
-    );
+    expect(logMessages[4]).toBe(`[agent-startup-ms4] ${correlationId} req=- resp=80 first=80`);
+    expect(logMessages.join('\n')).not.toContain(requestId);
     expect(log.mock.calls.every(([message]) => String(message).length < 150)).toBe(true);
     expect(recordAgentStartupMilestone).not.toHaveBeenCalled();
     expect(recordAgentStartupResult).not.toHaveBeenCalled();

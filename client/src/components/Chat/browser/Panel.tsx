@@ -160,8 +160,21 @@ export function BrowserViewerPanel({
   onReplyToAssistant: (message: string) => boolean;
 }) {
   const localize = useLocalize();
+  const queryClient = useQueryClient();
+  const runStatusQueryKey = useMemo(
+    () => [QueryKeys.browserRunStatus, userId, conversationId] as const,
+    [userId, conversationId],
+  );
   // A UI-owned browser outlives individual chat generations.
   const viewerCreatedAt = browserRunId ? null : createdAt;
+  const viewerScopeKey = useMemo(
+    () => JSON.stringify([userId, conversationId, browserRunId, viewerCreatedAt]),
+    [userId, conversationId, browserRunId, viewerCreatedAt],
+  );
+  const currentViewerScope = useRef(viewerScopeKey);
+  useLayoutEffect(() => {
+    currentViewerScope.current = viewerScopeKey;
+  }, [viewerScopeKey]);
   const frame = useRef<HTMLIFrameElement>(null);
   const [status, setStatus] = useState<PanelStatus>('loading');
   const [controlStatus, setControlStatus] = useState<ControlStatus>('waiting');
@@ -181,6 +194,9 @@ export function BrowserViewerPanel({
     };
   }, [conversationId, browserRunId]);
   const starting = useRef(false);
+  const closeRequested = useRef(false);
+  const lifecycleRevision = useRef(0);
+  const viewerAccessDeniedRef = useRef<string>();
   const [startInFlight, setStartInFlight] = useState(false);
   const [queuedUrl, setQueuedUrl] = useState<string>();
   const autoStarted = useRef(false);
@@ -192,6 +208,35 @@ export function BrowserViewerPanel({
   startOnOpenRef.current = startOnOpen;
   const startRef = useRef(onStartBrowser);
   startRef.current = onStartBrowser;
+  const requestStart = useCallback(
+    async (operation: () => boolean | Promise<boolean>) => {
+      const revision = lifecycleRevision.current;
+      await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
+      if (closeRequested.current || viewerAccessDeniedRef.current === viewerScopeKey) return false;
+      const initiallyEnded =
+        queryClient.getQueryData<Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>>(
+          runStatusQueryKey,
+        )?.status === 'ended';
+      const opened = await operation();
+      if (
+        !opened ||
+        closeRequested.current ||
+        viewerAccessDeniedRef.current === viewerScopeKey ||
+        lifecycleRevision.current !== revision
+      )
+        return false;
+      if (
+        !initiallyEnded &&
+        queryClient.getQueryData<Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>>(
+          runStatusQueryKey,
+        )?.status === 'ended'
+      )
+        return false;
+      queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
+      return true;
+    },
+    [queryClient, runStatusQueryKey, viewerScopeKey],
+  );
   const startRequestedBrowser = useCallback(
     (options: { replaceFailedRun?: boolean; reconnectAfterStart?: boolean } = {}) => {
       if (starting.current || closeInFlight.current) return;
@@ -199,8 +244,11 @@ export function BrowserViewerPanel({
       setStartInFlight(true);
       setStatus('loading');
       void Promise.resolve()
-        .then(() => startRef.current('https://duckduckgo.com/', options.replaceFailedRun))
+        .then(() =>
+          requestStart(() => startRef.current('https://duckduckgo.com/', options.replaceFailedRun)),
+        )
         .then((ok) => {
+          if (closeRequested.current) return;
           if (!ok) {
             setStatus('error');
           } else {
@@ -216,7 +264,7 @@ export function BrowserViewerPanel({
           setStartInFlight(false);
         });
     },
-    [],
+    [requestStart],
   );
   const access = useRef<ViewerAccess>();
   const connectViewer = useRef<() => void>(() => undefined);
@@ -224,6 +272,13 @@ export function BrowserViewerPanel({
   const pendingControl = useRef<{ action: 'takeover' | 'return-control'; requestId: string }>();
   const [controlError, setControlError] = useState(false);
   const [streamDisconnected, setStreamDisconnected] = useState(false);
+  const [streamPaused, setStreamPaused] = useState(false);
+  const [accessDenial, setAccessDenial] = useState<{
+    scopeKey: string;
+    reason: 'forbidden' | 'revoked';
+  }>();
+  const denialReason = accessDenial?.scopeKey === viewerScopeKey ? accessDenial.reason : undefined;
+  const viewerAccessDenied = denialReason != null;
   const [streamRecoveryExpired, setStreamRecoveryExpired] = useState(false);
   const [viewportCaptureError, setViewportCaptureError] = useState(false);
   const viewportCaptureErrorSessionId = useRef<string>();
@@ -232,12 +287,10 @@ export function BrowserViewerPanel({
   const [endError, setEndError] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
   const [endedNoticeOpen, setEndedNoticeOpen] = useState(false);
-  const closeRequested = useRef(false);
   const [menuPage, setMenuPage] = useState<MenuPage | null>(null);
   const [bookmarks, setBookmarks] = useState<SavedBookmark[]>([]);
   const [passwordDraftRequest, setPasswordDraftRequest] = useState<PasswordDraftRequest>();
   const passwordDraftSequence = useRef(0);
-  const queryClient = useQueryClient();
   const [bookmarkStatus, setBookmarkStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>(
     'idle',
   );
@@ -275,12 +328,14 @@ export function BrowserViewerPanel({
   const configErrorCode = getResponseErrorCode(config.error);
   const configErrorStatus = getResponseStatus(config.error);
   const projectBrowserDisabled = configErrorCode === 'BROWSER_PROJECT_DISABLED';
-  const configAccessDenied = configErrorStatus === 403 && !projectBrowserDisabled;
+  const configAccessDenied =
+    viewerAccessDenied || (configErrorStatus === 403 && !projectBrowserDisabled);
   const serverRunStatus = useQuery({
     queryKey: [QueryKeys.browserRunStatus, userId, conversationId],
     queryFn: ({ signal }) => dataService.getBrowserRunStatus(conversationId, signal),
     enabled: !!userId && conversationId !== Constants.NEW_CONVO && !ending,
-    refetchInterval: 3000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
     staleTime: 0,
   });
@@ -317,10 +372,6 @@ export function BrowserViewerPanel({
       }));
     return [...manual, ...savedCredentials];
   }, [bookmarks, browserPasswordEntries]);
-  const runStatusQueryKey = useMemo(
-    () => [QueryKeys.browserRunStatus, userId, conversationId] as const,
-    [userId, conversationId],
-  );
   const exchange = useMutation({
     mutationKey: [MutationKeys.browserViewer],
     mutationFn: ({
@@ -379,6 +430,7 @@ export function BrowserViewerPanel({
     pendingControl.current = undefined;
     setControlError(false);
     setStreamDisconnected(false);
+    setStreamPaused(false);
     setControlStatus('waiting');
     lastConfirmedControlStatus.current = 'waiting';
     if (config.isLoading) {
@@ -386,6 +438,10 @@ export function BrowserViewerPanel({
       return;
     }
     if (config.isError) {
+      setStatus('error');
+      return;
+    }
+    if (viewerAccessDenied) {
       setStatus('error');
       return;
     }
@@ -418,7 +474,13 @@ export function BrowserViewerPanel({
       lastConfirmedControlStatus.current = 'waiting';
       setControlStatus('waiting');
       setStreamDisconnected(true);
+      setStreamPaused(false);
       setStatus(nextStatus);
+      if (nextStatus === 'ended' && !closeRequested.current) {
+        lifecycleRevision.current += 1;
+        void queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
+        queryClient.setQueryData(runStatusQueryKey, { status: 'ended' });
+      }
       if (
         nextStatus === 'ended' &&
         !closeRequested.current &&
@@ -426,6 +488,17 @@ export function BrowserViewerPanel({
         !replaceEndedRunAfterInitialOpen.current
       )
         setEndedNoticeOpen(true);
+    };
+    const denyAccess = (reason: 'forbidden' | 'revoked') => {
+      if (finished || controller.signal.aborted || currentViewerScope.current !== viewerScopeKey)
+        return;
+      viewerAccessDeniedRef.current = viewerScopeKey;
+      lifecycleRevision.current += 1;
+      setAccessDenial({ scopeKey: viewerScopeKey, reason });
+      setMenuPage(null);
+      void queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
+      queryClient.setQueryData(runStatusQueryKey, { status: 'error' });
+      fail();
     };
     const ensureConnectionTimeout = () => {
       if (connectionTimeout !== undefined) return;
@@ -456,6 +529,13 @@ export function BrowserViewerPanel({
           }
           await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
           if (finished || controller.signal.aborted) return;
+          if (
+            queryClient.getQueryData<Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>>(
+              runStatusQueryKey,
+            )?.status === 'ended'
+          ) {
+            return fail('ended');
+          }
           queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
           frame.current?.contentWindow?.postMessage(
             { type: 'leaf-browser-viewer:connect', ...value },
@@ -468,6 +548,14 @@ export function BrowserViewerPanel({
           if (response?.status === 409 && response.data?.code === 'BROWSER_SESSION_PENDING') {
             exchanging = false;
             if (!finished) retryTimer = window.setTimeout(connect, 1000);
+            return;
+          }
+          if (response?.status === 403 && response.data?.code === 'BROWSER_VIEWER_FORBIDDEN') {
+            denyAccess('forbidden');
+            return;
+          }
+          if (response?.status === 403 && response.data?.code === 'BROWSER_ACCESS_REVOKED') {
+            denyAccess('revoked');
             return;
           }
           if (response?.status === 410 && response.data?.code === 'BROWSER_SESSION_ENDED') {
@@ -483,6 +571,13 @@ export function BrowserViewerPanel({
       if (event.origin !== viewer.origin || event.source !== frame.current?.contentWindow) return;
       if (event.data?.type === 'leaf-browser-viewer:ready') {
         connect();
+      } else if (
+        access.current &&
+        event.data?.sessionId === access.current.sessionId &&
+        event.data.type === 'leaf-browser-viewer:access-revoked' &&
+        event.data.code === 'BROWSER_ACCESS_REVOKED'
+      ) {
+        denyAccess('revoked');
       } else if (
         access.current &&
         event.data?.sessionId === access.current.sessionId &&
@@ -517,6 +612,17 @@ export function BrowserViewerPanel({
         replaceEndedRunAfterInitialOpen.current = false;
         setStreamDisconnected(false);
         setStreamRecoveryExpired(false);
+        setStreamPaused(false);
+        setStatus('connected');
+      } else if (
+        event.data?.type === 'leaf-browser-viewer:stream-paused' &&
+        access.current &&
+        event.data.sessionId === access.current.sessionId
+      ) {
+        window.clearTimeout(streamRecoveryTimer);
+        setStreamRecoveryExpired(false);
+        setStreamPaused(true);
+        setStreamDisconnected(true);
         setStatus('connected');
       } else if (
         event.data?.type === 'leaf-browser-viewer:status' &&
@@ -568,6 +674,7 @@ export function BrowserViewerPanel({
           event.data.type === 'leaf-browser-viewer:stream-live')
       ) {
         const disconnected = event.data.type === 'leaf-browser-viewer:stream-disconnected';
+        setStreamPaused(false);
         window.clearTimeout(streamRecoveryTimer);
         setStreamDisconnected(disconnected);
         if (disconnected) {
@@ -698,6 +805,8 @@ export function BrowserViewerPanel({
   }, [
     config.isLoading,
     config.isError,
+    viewerAccessDenied,
+    viewerScopeKey,
     browserRunId,
     conversationId,
     viewerCreatedAt,
@@ -712,6 +821,7 @@ export function BrowserViewerPanel({
   const controlCopy = localize(controlCopyKeys[controlStatus]);
   let indicatorStatus: BrowserViewerIndicatorStatus = status;
   if (status === 'connected' && streamDisconnected) indicatorStatus = 'connecting';
+  if (status === 'connected' && streamPaused) indicatorStatus = 'session-open';
   if (streamRecoveryExpired) indicatorStatus = 'error';
   if (
     status === 'connected' &&
@@ -754,6 +864,7 @@ export function BrowserViewerPanel({
     indicatorCopy = localize(statusCopyKeys[indicatorStatus]);
   }
   if (projectBrowserDisabled) indicatorCopy = localize('com_ui_browser_project_disabled');
+  else if (denialReason === 'revoked') indicatorCopy = localize('com_ui_browser_access_revoked');
   else if (configAccessDenied) indicatorCopy = localize('com_ui_browser_access_denied');
   else if (endError) indicatorCopy = localize('com_ui_browser_viewer_end_error');
   else if (viewportCaptureError && indicatorStatus === 'error')
@@ -761,8 +872,12 @@ export function BrowserViewerPanel({
   const indicatorDotClass = getBrowserIndicatorDotClass(indicatorStatus);
 
   useEffect(() => {
-    if (serverLifecycle !== 'ended' || status !== 'connected') return;
+    if (serverLifecycle !== 'ended' || status === 'ended' || startInFlight || ending) return;
     access.current = undefined;
+    pendingControl.current = undefined;
+    window.clearTimeout(controlTimeout.current);
+    lastConfirmedControlStatus.current = 'waiting';
+    setControlStatus('waiting');
     setStreamDisconnected(true);
     setStatus('ended');
     if (
@@ -771,7 +886,7 @@ export function BrowserViewerPanel({
       !replaceEndedRunAfterInitialOpen.current
     )
       setEndedNoticeOpen(true);
-  }, [serverLifecycle, status]);
+  }, [serverLifecycle, status, startInFlight, ending]);
 
   useLayoutEffect(() => {
     onStatusChange?.(indicatorStatus);
@@ -783,7 +898,7 @@ export function BrowserViewerPanel({
   }, [browserRunId]);
 
   useEffect(() => {
-    if (config.isError) return;
+    if (config.isError || viewerAccessDenied) return;
     if (ending || closeInFlight.current || serverRunStatus.data?.status === 'ending') return;
     if (status === 'ended' && replaceEndedRunAfterInitialOpen.current) {
       if (startInFlight) return;
@@ -862,6 +977,7 @@ export function BrowserViewerPanel({
   }, [
     config.isError,
     status,
+    viewerAccessDenied,
     browserRunId,
     createdAt,
     startOnOpen,
@@ -880,6 +996,8 @@ export function BrowserViewerPanel({
       startInFlight ||
       ending ||
       closeInFlight.current ||
+      closeRequested.current ||
+      viewerAccessDenied ||
       serverRunStatus.data?.status === 'ending' ||
       !browserRunId
     )
@@ -889,7 +1007,7 @@ export function BrowserViewerPanel({
     starting.current = true;
     setStartInFlight(true);
     void Promise.resolve()
-      .then(() => startRef.current(target))
+      .then(() => requestStart(() => startRef.current(target)))
       .then((opened) => {
         if (opened) setUrl(target);
         else setFormError(localize('com_ui_browser_viewer_error'));
@@ -899,10 +1017,20 @@ export function BrowserViewerPanel({
         starting.current = false;
         setStartInFlight(false);
       });
-  }, [queuedUrl, startInFlight, ending, browserRunId, localize, serverRunStatus.data?.status]);
+  }, [
+    queuedUrl,
+    startInFlight,
+    ending,
+    browserRunId,
+    localize,
+    requestStart,
+    viewerAccessDenied,
+    serverRunStatus.data?.status,
+  ]);
 
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (viewerAccessDenied) return;
     if (ending || closeInFlight.current || serverRunStatus.data?.status === 'ending') return;
     setFormError('');
     let target: string;
@@ -940,17 +1068,18 @@ export function BrowserViewerPanel({
     starting.current = true;
     setStartInFlight(true);
     try {
-      await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
-      const opened = await (status === 'ended'
-        ? onStartBrowser(target, true)
-        : onStartBrowser(target));
+      const opened = await requestStart(() =>
+        status === 'ended' || replaceEndedRunOnRetry.current
+          ? onStartBrowser(target, true)
+          : onStartBrowser(target),
+      );
+      if (closeRequested.current) return;
       if (!opened) {
         setFormError(localize('com_ui_browser_viewer_error'));
         return;
       }
       setEndError(false);
       setUrl(target);
-      queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
       if (!browserRunId && createdAt == null) setStatus('loading');
     } catch {
       setFormError(localize('com_ui_browser_viewer_error'));
@@ -1053,7 +1182,7 @@ export function BrowserViewerPanel({
       );
     } else {
       try {
-        if (!(await onStartBrowser(target))) {
+        if (!(await requestStart(() => onStartBrowser(target)))) {
           setBookmarkStatus('error');
           return;
         }
@@ -1138,7 +1267,7 @@ export function BrowserViewerPanel({
             type="text"
             required
             value={url}
-            disabled={ending || serverLifecycle === 'ending' || startInFlight}
+            disabled={viewerAccessDenied || ending || serverLifecycle === 'ending' || startInFlight}
             onChange={(event) => {
               setUrl(event.target.value);
               setFormError('');
@@ -1173,6 +1302,7 @@ export function BrowserViewerPanel({
           className="text-text-primary shrink-0 rounded px-2 text-xl"
           aria-label={localize('com_ui_browser_viewer_menu')}
           aria-expanded={menuPage !== null}
+          disabled={viewerAccessDenied}
           onClick={() => setMenuPage((page) => (page === null ? 'menu' : null))}
         >
           {'⋯'}
@@ -1189,9 +1319,9 @@ export function BrowserViewerPanel({
         </p>
       )}
       <div className="bg-avatar-edge relative min-h-0 min-w-0 flex-1">
-        {viewer && (browserRunId != null || createdAt != null) && (
+        {!viewerAccessDenied && viewer && (browserRunId != null || createdAt != null) && (
           <iframe
-            key={browserRunId}
+            key={viewerScopeKey}
             ref={frame}
             title={localize('com_ui_browser_viewer_title')}
             src={viewer.href}
@@ -1204,7 +1334,7 @@ export function BrowserViewerPanel({
             }}
           />
         )}
-        {menuPage !== null && (
+        {!viewerAccessDenied && menuPage !== null && (
           <aside
             className="bg-surface-primary border-border-light text-text-primary absolute inset-y-0 right-0 z-20 flex w-[min(100%,320px)] flex-col border-l shadow-lg"
             aria-label={localize('com_ui_browser_viewer_menu')}
@@ -1273,7 +1403,10 @@ export function BrowserViewerPanel({
                 ) : (
                   <ul className="flex flex-col gap-1">
                     {displayBookmarks.map((item) => (
-                      <li key={item.url} className="hover:bg-surface-hover flex items-start gap-1 rounded p-1">
+                      <li
+                        key={item.url}
+                        className="hover:bg-surface-hover flex items-start gap-1 rounded p-1"
+                      >
                         <button
                           type="button"
                           onClick={() => void openBookmark(item.url)}
@@ -1293,9 +1426,7 @@ export function BrowserViewerPanel({
                             title={localize('com_ui_browser_password_manage_for_site', {
                               site: item.title,
                             })}
-                            onClick={() =>
-                              openPasswordDraft(item.url, item.credential?.id)
-                            }
+                            onClick={() => openPasswordDraft(item.url, item.credential?.id)}
                             className="text-text-secondary rounded p-2"
                           >
                             <KeyRound size={15} />
@@ -1358,65 +1489,74 @@ export function BrowserViewerPanel({
         <div className="grid w-full grid-cols-[auto_1fr] items-center gap-2 sm:grid-cols-3 sm:gap-4">
           <div
             className={
-              status === 'connected' && !viewportCaptureError
+              status === 'connected' && !viewportCaptureError && !streamPaused
                 ? 'hidden sm:block'
                 : 'col-span-2 min-w-0 sm:col-span-1'
             }
           >
-            {(status !== 'connected' || viewportCaptureError) && (
+            {(status !== 'connected' || viewportCaptureError || streamPaused) && (
               <div
                 className={`${viewportCaptureError ? 'text-status-warning-strong' : 'text-text-secondary'} flex min-w-0 flex-wrap items-center gap-2 text-left text-xs`}
                 role={status === 'error' || viewportCaptureError ? 'alert' : 'status'}
               >
                 <p>
-                  {config.isError
-                    ? projectBrowserDisabled
-                      ? localize('com_ui_browser_project_disabled')
-                      : configAccessDenied
+                  {indicatorStatus === 'ended'
+                    ? indicatorCopy
+                    : denialReason === 'revoked'
+                      ? localize('com_ui_browser_access_revoked')
+                      : viewerAccessDenied
                         ? localize('com_ui_browser_access_denied')
-                        : localize('com_ui_browser_viewer_config_error')
-                    : viewportCaptureError
-                      ? localize('com_ui_browser_viewer_capture_error')
-                      : streamDisconnected && status === 'error'
-                        ? localize('com_ui_browser_viewer_connection_error')
-                        : statusCopy}
+                        : config.isError
+                          ? projectBrowserDisabled
+                            ? localize('com_ui_browser_project_disabled')
+                            : configAccessDenied
+                              ? localize('com_ui_browser_access_denied')
+                              : localize('com_ui_browser_viewer_config_error')
+                          : viewportCaptureError
+                            ? localize('com_ui_browser_viewer_capture_error')
+                            : streamPaused && status === 'connected'
+                              ? localize('com_ui_browser_viewer_stream_paused')
+                              : streamDisconnected && status === 'error'
+                                ? localize('com_ui_browser_viewer_connection_error')
+                                : statusCopy}
                 </p>
                 {(status === 'error' || viewportCaptureError) &&
+                  indicatorStatus !== 'ended' &&
                   !configAccessDenied &&
                   !projectBrowserDisabled && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={config.isFetching || startInFlight || ending}
-                    onClick={async () => {
-                      const context = retryContext.current;
-                      if (config.isError) {
-                        const refreshed = await config.refetch();
-                        if (refreshed.isError || !context.active) return;
-                      }
-                      if (replaceEndedRunOnRetry.current) {
-                        startRequestedBrowser({ replaceFailedRun: true });
-                        return;
-                      }
-                      if (!browserRunId && createdAt == null) {
-                        startRequestedBrowser();
-                        return;
-                      }
-                      if (browserRunId && openFailed) {
-                        startRequestedBrowser({ replaceFailedRun: true });
-                        return;
-                      }
-                      if (browserRunId && initialNavigationFailed) {
-                        startRequestedBrowser({ reconnectAfterStart: true });
-                        return;
-                      }
-                      setStatus('loading');
-                      setRetry((value) => value + 1);
-                    }}
-                  >
-                    {localize('com_ui_retry')}
-                  </Button>
-                )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={config.isFetching || startInFlight || ending}
+                      onClick={async () => {
+                        const context = retryContext.current;
+                        if (config.isError) {
+                          const refreshed = await config.refetch();
+                          if (refreshed.isError || !context.active) return;
+                        }
+                        if (replaceEndedRunOnRetry.current) {
+                          startRequestedBrowser({ replaceFailedRun: true });
+                          return;
+                        }
+                        if (!browserRunId && createdAt == null) {
+                          startRequestedBrowser();
+                          return;
+                        }
+                        if (browserRunId && openFailed) {
+                          startRequestedBrowser({ replaceFailedRun: true });
+                          return;
+                        }
+                        if (browserRunId && initialNavigationFailed) {
+                          startRequestedBrowser({ reconnectAfterStart: true });
+                          return;
+                        }
+                        setStatus('loading');
+                        setRetry((value) => value + 1);
+                      }}
+                    >
+                      {localize('com_ui_retry')}
+                    </Button>
+                  )}
               </div>
             )}
           </div>
@@ -1432,7 +1572,7 @@ export function BrowserViewerPanel({
             }
             onClick={requestControl}
             data-testid="browser-takeover-button"
-            className="relative h-9 min-h-9 justify-self-start before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] sm:h-auto sm:min-h-11 sm:justify-self-center sm:before:inset-y-0"
+            className="relative h-9 min-h-9 justify-self-start before:absolute before:-inset-y-1 before:inset-x-0 before:content-[''] sm:h-auto sm:min-h-11 sm:justify-self-center sm:before:inset-y-0"
           >
             {localize(
               controlStatus === 'human'
@@ -1447,7 +1587,7 @@ export function BrowserViewerPanel({
                 variant="outline"
                 size="compact"
                 disabled={ending}
-                className="relative h-9 min-h-9 before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] sm:h-auto sm:min-h-11 sm:before:inset-y-0"
+                className="relative h-9 min-h-9 before:absolute before:-inset-y-1 before:inset-x-0 before:content-[''] sm:h-auto sm:min-h-11 sm:before:inset-y-0"
                 onClick={() => setConfirmEnd(true)}
               >
                 {localize(
@@ -1462,7 +1602,7 @@ export function BrowserViewerPanel({
               variant="outline"
               size="compact"
               onClick={onClose}
-              className="relative h-9 min-h-9 justify-self-end before:absolute before:inset-x-0 before:-inset-y-1 before:content-[''] sm:h-auto sm:min-h-11 sm:before:inset-y-0"
+              className="relative h-9 min-h-9 justify-self-end before:absolute before:-inset-y-1 before:inset-x-0 before:content-[''] sm:h-auto sm:min-h-11 sm:before:inset-y-0"
             >
               {localize('com_ui_hide')}
             </Button>
@@ -1543,7 +1683,7 @@ export function BrowserViewerPanel({
         {endError && (
           <p
             role="alert"
-            className="text-status-error w-full text-left text-sm leading-5 font-medium"
+            className="text-status-error w-full text-left text-sm font-medium leading-5"
           >
             {localize('com_ui_browser_viewer_end_error')}
           </p>
