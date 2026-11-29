@@ -1,11 +1,11 @@
-import { Router } from 'express';
 import { z } from 'zod';
+import { Router } from 'express';
 import type { Request, RequestHandler } from 'express';
-import type { MatterContext } from './context';
 import type { MatterClientCall } from './client';
+import type { MatterContext } from './context';
 import { LeafFeatureError, sendLeafFeatureError } from '../features/permissions';
-import { FoundationError } from '../foundation/types';
 import { detailMatterCandidate, paginateMatterItems } from './candidates';
+import { FoundationError } from '../foundation/types';
 
 const id = z.string().uuid();
 const scopeMode = z.enum(['project', 'personal']);
@@ -41,7 +41,7 @@ const detail = z
     title: z.string(),
     status: z.enum(['open', 'closed']),
     version: z.number().int().positive(),
-    origin: z.literal('ai').optional(),
+    origin: z.enum(['ai', 'ai_inferred']).optional(),
     summary: z.string().nullable(),
     intentSummary: z.string().nullable(),
     sourceRef: z.string().nullable(),
@@ -49,9 +49,12 @@ const detail = z
       z
         .object({
           id,
-          type: z.literal('matter_created'),
+          type: z.enum(['matter_created', 'observation_recorded']),
           sequence: z.number().int().positive(),
           occurredAt: z.string().datetime(),
+          intentSummary: z.string().nullable().optional(),
+          score: z.number().int().min(1).max(5).nullable().optional(),
+          sourceKinds: z.array(z.string()).optional(),
         })
         .strict(),
     ),
@@ -70,6 +73,7 @@ function expectedProject(req: Request, mode: 'project' | 'personal'): string | u
     !headers[0] ||
     headers[0].length > 256 ||
     headers[0] !== headers[0].trim() ||
+    // eslint-disable-next-line no-control-regex -- Project headers must reject control characters.
     /[\x00-\x20\x7f,]/u.test(headers[0])
   )
     throw new FoundationError('MATTER_SCOPE_INVALID');
@@ -187,7 +191,11 @@ export function createMatterReadRouter(options: {
               scope,
               item: {
                 ...parsed.data,
-                origin: 'origin' in parsed.data ? (parsed.data.origin ?? 'manual') : 'manual',
+                origin:
+                  'origin' in parsed.data &&
+                  (parsed.data.origin === 'ai' || parsed.data.origin === 'ai_inferred')
+                    ? 'ai'
+                    : 'manual',
               },
             }
           : { scope, ...parsed.data },

@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
-import { createMatterReadRouter } from './http';
+import { createHash } from 'node:crypto';
 import { projectMatterCandidates } from './candidates';
+import { createMatterReadRouter } from './http';
 
 const owner = { tenantId: 't', riverUserId: 'u', leafUserId: 'l', sessionId: 's' };
 const scope = { type: 'personal' as const, id: 'u' };
@@ -82,6 +82,47 @@ it('returns an AI origin only for an authorized projected detail', async () => {
   const response = await request(app).get(`/personal/${first}`).expect(200);
   expect(response.body.item).toMatchObject({ origin: 'ai', intentSummary: 'Follow up' });
   expect(response.body.item).not.toHaveProperty('source');
+});
+
+it('reads a scored observation timeline from the Matter service detail', async () => {
+  const observed = {
+    id: first,
+    type: 'observation_recorded' as const,
+    sequence: 1,
+    occurredAt: '2026-11-27T06:52:03.000Z',
+    intentSummary: 'Explore potential partnership opportunities',
+    score: 4,
+    sourceKinds: ['riverchat_message', 'riverchat_message'],
+  };
+  const app = express();
+  app.use(
+    createMatterReadRouter({
+      requireAuth: (_req, _res, next) => next(),
+      authorize: async () => {},
+      resolve: async () => ({ owner, scope }),
+      call: async () => ({
+        status: 200,
+        body: {
+          id: first,
+          displayNumber: 'M-000001',
+          title: 'Seek a business partnership',
+          status: 'open',
+          version: 1,
+          origin: 'ai_inferred',
+          summary: null,
+          intentSummary: observed.intentSummary,
+          sourceRef: null,
+          timeline: [observed],
+        },
+      }),
+    }),
+  );
+  const response = await request(app).get(`/personal/${first}`).expect(200);
+  expect(response.body.item).toMatchObject({
+    origin: 'ai',
+    intentSummary: observed.intentSummary,
+    timeline: [observed],
+  });
 });
 
 it('returns a fixed conflict when source authorization changes during a read', async () => {
