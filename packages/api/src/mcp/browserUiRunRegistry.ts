@@ -60,7 +60,7 @@ export function browserUiAccessTargets(
 }
 
 /** Capture before asynchronous request authorization, so a concurrent revoke wins. */
-export function captureBrowserUiViewerAuthorization(input: { runId: string; actorId: string }) {
+export function captureBrowserUiViewerAuthorization(input: { runId: string; actorId: string }): number | undefined {
   const run = runs.get(input.runId);
   return run?.actorId === input.actorId ? run.runtime.getViewerAccessState().revision : undefined;
 }
