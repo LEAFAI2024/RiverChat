@@ -10,7 +10,10 @@ function adapter(sink: jest.Mock) {
     textType: 'text',
     isPrimaryAgent: (metadata) =>
       metadata === 'primary' ||
-      (typeof metadata === 'object' && metadata !== null && 'primary' in metadata && metadata.primary === true),
+      (typeof metadata === 'object' &&
+        metadata !== null &&
+        'primary' in metadata &&
+        metadata.primary === true),
     sink,
   });
 }
@@ -155,7 +158,10 @@ it('keeps one filter across step and message delta channels', () => {
     'step',
   );
   const second = stream.transform(
-    { id: 'message-5', delta: { content: { type: 'text', text: annotation.slice(52) + ' Tail.' } } },
+    {
+      id: 'message-5',
+      delta: { content: { type: 'text', text: annotation.slice(52) + ' Tail.' } },
+    },
     metadata,
     'message',
   );
@@ -193,4 +199,35 @@ it('uses the sole active primary step when a message delta has no run id', () =>
     boundary: 'continue',
   });
   expect(stream.finish('step-4')).toBeUndefined();
+});
+
+it('removes an internal text-form Matter annotation from streamed answer text', () => {
+  const sink = jest.fn();
+  const stream = adapter(sink);
+  const metadata = { run_id: 'run-text-matter', primary: true };
+  stream.begin(
+    {
+      id: 'step-text-matter',
+      stepDetails: { type: 'message_creation', message_creation: { phase: 'final' } },
+    },
+    metadata,
+  );
+
+  const result = stream.transform(
+    {
+      id: 'step-text-matter',
+      delta: {
+        content: {
+          type: 'text',
+          text: 'Visible answer.\nMatter: intent="Define Cedar launch plan" title="Project Cedar launch plan" scope=4',
+        },
+      },
+    },
+    metadata,
+  );
+
+  expect(result.delta?.content).toMatchObject({ text: 'Visible answer.\n' });
+  expect(JSON.stringify(result)).not.toContain('Matter: intent=');
+  expect(sink).not.toHaveBeenCalled();
+  expect(stream.finish('step-text-matter', 'run-text-matter')).toBeUndefined();
 });

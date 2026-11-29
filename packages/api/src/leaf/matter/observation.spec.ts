@@ -76,3 +76,23 @@ it('strips malformed or incomplete private payloads without admitting an observa
     text: 'visible ',
   });
 });
+
+it('hides the model’s text-form Matter annotation without treating it as capture data', () => {
+  const result = stripMatterObservation(
+    'Visible answer.\nMatter: intent="Define Cedar launch plan" title="Project Cedar launch plan" scope=4',
+  );
+  expect(result).toEqual({ text: 'Visible answer.\n' });
+});
+
+it('hides the text-form annotation across streamed chunks and preserves following answer text', () => {
+  const filter = createMatterObservationStreamFilter();
+  const chunks = [
+    'Visible answer.\nMat',
+    'ter: intent="Define Cedar launch plan" title="Project Cedar launch plan" scope=',
+    '4\nStill visible.',
+  ];
+  let visible = '';
+  for (const chunk of chunks) visible += filter.push(chunk).text;
+  visible += filter.flush();
+  expect(visible).toBe('Visible answer.\nStill visible.');
+});

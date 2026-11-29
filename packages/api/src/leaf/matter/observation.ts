@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 export const MATTER_OBSERVATION_OPEN = '[[LEAF_MATTER_OBSERVATION:';
 export const MATTER_OBSERVATION_CLOSE = '[[/LEAF_MATTER_OBSERVATION]]';
+const MATTER_TEXT_ANNOTATION_OPEN = 'Matter: intent=';
 
 type NoIntentObservation = { kind: 'no_intent'; score: 1 };
 type IntentObservation = {
@@ -84,10 +85,18 @@ export function stripMatterObservationMessage<T extends { text?: unknown; conten
 export function createMatterObservationStreamFilter(): MatterObservationStreamFilter {
   let pending = '';
   let inside = false;
+  let insideTextAnnotation = false;
   let observationSeen = false;
 
   return {
     push(text) {
+      if (insideTextAnnotation) {
+        const newlineAt = text.indexOf('\n');
+        if (newlineAt < 0) return { text: '' };
+        insideTextAnnotation = false;
+        pending = '';
+        return { text: text.slice(newlineAt + 1) };
+      }
       if (inside) {
         pending += text;
         const closeAt = pending.indexOf(MATTER_OBSERVATION_CLOSE);
@@ -117,7 +126,22 @@ export function createMatterObservationStreamFilter(): MatterObservationStreamFi
 
       pending += text;
       const markerAt = pending.indexOf(MATTER_OBSERVATION_OPEN);
-      if (markerAt >= 0) {
+      const textAnnotationAt = pending.indexOf(MATTER_TEXT_ANNOTATION_OPEN);
+      const markerFirst = markerAt >= 0 && (textAnnotationAt < 0 || markerAt < textAnnotationAt);
+      if (textAnnotationAt >= 0 && !markerFirst) {
+        const visible = pending.slice(0, textAnnotationAt);
+        const afterPrefix = pending.slice(textAnnotationAt + MATTER_TEXT_ANNOTATION_OPEN.length);
+        observationSeen = true;
+        const newlineAt = afterPrefix.indexOf('\n');
+        if (newlineAt < 0) {
+          pending = '';
+          insideTextAnnotation = true;
+          return { text: visible };
+        }
+        pending = '';
+        return { text: visible + afterPrefix.slice(newlineAt + 1) };
+      }
+      if (markerFirst) {
         const visible = pending.slice(0, markerAt);
         pending = pending.slice(markerAt + MATTER_OBSERVATION_OPEN.length);
         inside = true;
@@ -143,7 +167,11 @@ export function createMatterObservationStreamFilter(): MatterObservationStreamFi
       let retained = 0;
       const max = Math.min(pending.length, MATTER_OBSERVATION_OPEN.length - 1);
       for (let size = max; size > 0; size -= 1) {
-        if (MATTER_OBSERVATION_OPEN.startsWith(pending.slice(-size))) {
+        const suffix = pending.slice(-size);
+        if (
+          MATTER_OBSERVATION_OPEN.startsWith(suffix) ||
+          MATTER_TEXT_ANNOTATION_OPEN.startsWith(suffix)
+        ) {
           retained = size;
           break;
         }
@@ -153,6 +181,11 @@ export function createMatterObservationStreamFilter(): MatterObservationStreamFi
       return { text: visible };
     },
     flush() {
+      if (insideTextAnnotation) {
+        insideTextAnnotation = false;
+        pending = '';
+        return '';
+      }
       if (inside) {
         pending = '';
         inside = false;
@@ -162,7 +195,11 @@ export function createMatterObservationStreamFilter(): MatterObservationStreamFi
       let retained = 0;
       const max = Math.min(pending.length, MATTER_OBSERVATION_OPEN.length - 1);
       for (let size = max; size > 0; size -= 1) {
-        if (MATTER_OBSERVATION_OPEN.startsWith(pending.slice(-size))) {
+        const suffix = pending.slice(-size);
+        if (
+          MATTER_OBSERVATION_OPEN.startsWith(suffix) ||
+          MATTER_TEXT_ANNOTATION_OPEN.startsWith(suffix)
+        ) {
           retained = size;
           break;
         }
