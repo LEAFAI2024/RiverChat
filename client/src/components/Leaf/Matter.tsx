@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { FormEvent, ReactNode } from 'react';
 import { Button } from '@librechat/client';
+import type { FormEvent, ReactNode } from 'react';
 import useLocalize from '~/hooks/useLocalize';
 
 /** Presentation-only contracts. A trusted host supplies authorized results and actions. */
@@ -47,9 +47,12 @@ export interface MatterDetail {
   evidence?: MatterEvidenceItem[] | null;
   timeline?: Array<{
     id: string;
-    type: 'matter_created';
+    type: 'matter_created' | 'observation_recorded';
     sequence: number;
     occurredAt: string;
+    intentSummary?: string | null;
+    score?: number | null;
+    sourceKinds?: string[];
   }> | null;
 }
 
@@ -204,14 +207,15 @@ export default function MatterWorkspace({
   const previousSelection = useRef<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const detailHeadingRef = useRef<HTMLHeadingElement>(null);
+  const detailId = detail?.status === 'ready' ? detail.data.id : null;
   useEffect(() => {
-    if (selectedId && detail?.status === 'ready' && detail.data.id === selectedId) {
+    if (selectedId && detailId === selectedId) {
       detailHeadingRef.current?.focus({ preventScroll: true });
     } else if (!selectedId && previousSelection.current) {
       rowRefs.current.get(previousSelection.current)?.focus({ preventScroll: true });
     }
     previousSelection.current = selectedId;
-  }, [selectedId, detail?.status]);
+  }, [selectedId, detail?.status, detailId]);
   return (
     <main className="h-full min-h-0 overflow-hidden">
       <section
@@ -311,7 +315,7 @@ export default function MatterWorkspace({
       <section
         aria-label={localize('com_ui_matter_details')}
         hidden={!selectedId}
-        className="h-full min-w-0 w-full space-y-4 overflow-auto p-4"
+        className="h-full w-full min-w-0 space-y-4 overflow-auto p-4"
       >
         {selectedId && (
           <Button type="button" variant="outline" onClick={() => selectMatter('')}>
@@ -410,18 +414,34 @@ export default function MatterWorkspace({
                 <h3 id="matter-timeline-heading" className="font-semibold">
                   {localize('com_ui_matter_timeline')}
                 </h3>
-                {detail.data.timeline == null ? (
+                {detail.data.timeline == null && (
                   <p>{localize('com_ui_matter_timeline_unavailable')}</p>
-                ) : detail.data.timeline.length === 0 ? (
+                )}
+                {detail.data.timeline?.length === 0 && (
                   <p>{localize('com_ui_matter_timeline_empty')}</p>
-                ) : (
+                )}
+                {detail.data.timeline && detail.data.timeline.length > 0 && (
                   <ol className="space-y-2">
-                    {detail.data.timeline.map((event) => (
-                      <li key={event.id}>
-                        <span>{localize('com_ui_matter_created_event')}</span>{' '}
-                        <time dateTime={event.occurredAt}>{event.occurredAt}</time>
-                      </li>
-                    ))}
+                    {detail.data.timeline.map((event) => {
+                      const eventLabel =
+                        event.type === 'observation_recorded'
+                          ? 'com_ui_matter_observation_event'
+                          : 'com_ui_matter_created_event';
+                      return (
+                        <li key={event.id}>
+                          <span>{localize(eventLabel)}</span>{' '}
+                          <time dateTime={event.occurredAt}>{event.occurredAt}</time>
+                          {event.type === 'observation_recorded' && event.intentSummary && (
+                            <p>{event.intentSummary}</p>
+                          )}
+                          {event.type === 'observation_recorded' && event.score != null && (
+                            <p>
+                              {localize('com_ui_matter_observation_score', { score: event.score })}
+                            </p>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ol>
                 )}
               </section>
@@ -429,11 +449,11 @@ export default function MatterWorkspace({
                 <h3 id="matter-intents-heading" className="font-semibold">
                   {localize('com_ui_matter_intents')}
                 </h3>
-                {detail.data.intents == null ? (
+                {detail.data.intents == null && (
                   <p>{localize('com_ui_matter_intents_unavailable')}</p>
-                ) : detail.data.intents.length === 0 ? (
-                  <p>{localize('com_ui_matter_no_intents')}</p>
-                ) : (
+                )}
+                {detail.data.intents?.length === 0 && <p>{localize('com_ui_matter_no_intents')}</p>}
+                {detail.data.intents && detail.data.intents.length > 0 && (
                   <ul className="space-y-2">
                     {detail.data.intents.map((intent) => (
                       <li key={intent.id} className="border-border-light rounded-lg border p-3">
@@ -453,11 +473,13 @@ export default function MatterWorkspace({
                 <h3 id="matter-evidence-heading" className="font-semibold">
                   {localize('com_ui_matter_evidence')}
                 </h3>
-                {detail.data.evidence == null ? (
+                {detail.data.evidence == null && (
                   <p>{localize('com_ui_matter_evidence_not_connected')}</p>
-                ) : detail.data.evidence.length === 0 ? (
+                )}
+                {detail.data.evidence?.length === 0 && (
                   <p>{localize('com_ui_matter_no_evidence')}</p>
-                ) : (
+                )}
+                {detail.data.evidence && detail.data.evidence.length > 0 && (
                   <ul className="space-y-2">
                     {detail.data.evidence.map((item) => (
                       <li key={item.id} className="flex items-center gap-2">

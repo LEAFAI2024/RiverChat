@@ -4,6 +4,8 @@
   "com_ui_matter_timeline_unavailable": "Timeline is not connected.",
   "com_ui_matter_timeline_empty": "No timeline events are available.",
   "com_ui_matter_created_event": "Matter created manually",
+  "com_ui_matter_observation_event": "Observation recorded",
+  "com_ui_matter_observation_score": "Observation score: {{score}}/5",
   "com_ui_matter_load_more": "Load more",
   "com_ui_matter_project_unavailable": "Matter is unavailable until a single project is active in the sidebar.",
   "com_ui_matter_personal": "Personal",

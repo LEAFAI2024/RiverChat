@@ -33,9 +33,12 @@ const detailSchema = z.object({
     timeline: z.array(
       z.object({
         id: z.string().min(1),
-        type: z.literal('matter_created'),
+        type: z.enum(['matter_created', 'observation_recorded']),
         sequence: z.number().int().positive(),
         occurredAt: z.string().min(1),
+        intentSummary: z.string().nullable().optional(),
+        score: z.number().int().min(1).max(5).nullable().optional(),
+        sourceKinds: z.array(z.string()).optional(),
       }),
     ),
   }),

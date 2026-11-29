@@ -2,7 +2,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps, ReactNode } from 'react';
 import MatterWorkspace from './Matter';
 
-jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
+jest.mock('~/hooks/useLocalize', () => ({
+  __esModule: true,
+  default: () => (key: string, values?: { score?: number }) =>
+    values?.score ? `${key} ${values.score}/5` : key,
+}));
 jest.mock('@librechat/client', () => ({
   Button: ({
     children,
@@ -50,6 +54,43 @@ describe('Matter workspace', () => {
     );
     expect(screen.getByText('com_ui_matter_created_event')).toBeInTheDocument();
     expect(screen.getByText('2026-11-25T00:00:00Z')).toBeInTheDocument();
+  });
+  it('renders an AI observation and its score in the timeline', () => {
+    render(
+      <MatterWorkspace
+        scopes={[]}
+        selectedScopeId="g"
+        scopeDisplay="Project A"
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'g', data: [] }}
+        selectedId="m1"
+        detail={{
+          status: 'ready',
+          scopeId: 'g',
+          data: {
+            id: 'm1',
+            title: 'Matter',
+            status: 'open',
+            summary: null,
+            timeline: [
+              {
+                id: 'event1',
+                type: 'observation_recorded',
+                sequence: 1,
+                occurredAt: '2026-11-27T06:52:03.000Z',
+                intentSummary: 'Explore potential partnership opportunities',
+                score: 4,
+              },
+            ],
+          },
+        }}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+      />,
+    );
+    expect(screen.getByText('com_ui_matter_observation_event')).toBeInTheDocument();
+    expect(screen.getByText('Explore potential partnership opportunities')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_matter_observation_score 4/5')).toBeInTheDocument();
   });
   it('displays the active shell scope without another selector', () => {
     render(
@@ -205,11 +246,11 @@ describe('Matter workspace', () => {
         }}
         selectMatter={selectMatter}
         openEvidence={openEvidence}
-        chat={{ scopeId: 'p', matterId: 'a', content: <p>Old chat</p> }}
+        chat={{ scopeId: 'p', matterId: 'a', content: <p data-testid="old-chat" /> }}
       />,
     );
     expect(screen.queryByText('Private stale title')).not.toBeInTheDocument();
-    expect(screen.queryByText('Old chat')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('old-chat')).not.toBeInTheDocument();
   });
   it('distinguishes unavailable analysis and evidence from empty results', () => {
     render(
@@ -403,12 +444,12 @@ describe('Matter workspace', () => {
         }}
         selectMatter={selectMatter}
         openEvidence={openEvidence}
-        chat={{ scopeId: 'p', matterId: 'a', content: <p>Private chat</p> }}
+        chat={{ scopeId: 'p', matterId: 'a', content: <p data-testid="private-chat" /> }}
       />,
     );
     expect(screen.queryByText('Private list')).not.toBeInTheDocument();
     expect(screen.queryByText('Private detail')).not.toBeInTheDocument();
-    expect(screen.queryByText('Private chat')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('private-chat')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_matter_counts')).not.toBeInTheDocument();
   });
   it('shows separate intents sharing one source and prevents opening pending evidence', () => {

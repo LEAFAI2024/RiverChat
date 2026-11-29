@@ -1,5 +1,5 @@
-import request from './request';
 import { createMatter, getMatterDetail, getMatterList } from './matter';
+import request from './request';
 
 jest.mock('./request', () => ({
   __esModule: true,
@@ -57,4 +57,32 @@ it('does not treat an unverified source as a link and rejects malformed details'
   expect(result.item.sourceRef).toBe('email 42');
   get.mockResolvedValue({ scope: { type: 'personal' }, item: { id: 'one' } });
   await expect(getMatterDetail({ mode: 'personal' }, 'one')).rejects.toThrow();
+});
+
+it('parses a scored AI observation timeline from the Matter detail API', async () => {
+  const timeline = {
+    id: 'event-1',
+    type: 'observation_recorded',
+    sequence: 1,
+    occurredAt: '2026-11-27T06:52:03.000Z',
+    intentSummary: 'Explore potential partnership opportunities',
+    score: 4,
+    sourceKinds: ['riverchat_message'],
+  };
+  get.mockResolvedValue({
+    scope: { type: 'personal' },
+    item: {
+      id: 'one',
+      title: 'Seek a business partnership',
+      status: 'open',
+      version: 2,
+      origin: 'ai',
+      summary: null,
+      intentSummary: timeline.intentSummary,
+      sourceRef: null,
+      timeline: [timeline],
+    },
+  });
+  const result = await getMatterDetail({ mode: 'personal' }, 'one');
+  expect(result.item.timeline).toEqual([timeline]);
 });
