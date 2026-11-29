@@ -1,0 +1,14 @@
+services:
+  roundcube:
+    image: leaf-roundcube:riverchat-email-filex-ee9ebfd73d
+    environment:
+      ROUNDCUBEMAIL_PLUGINS: archive,zipdownload,riverchat_session,riverchat_filex_attachment,riverchat_signin,riverchat_identity,riverchat_draft,riverchat_send
+    build:
+      context: ${RIVERCHAT_LIBRECHAT_REPO:?Set the checked-out LibreChat repository root}/integrations/roundcube
+      dockerfile: Dockerfile
+      pull: false
+    volumes:
+      - type: bind
+        source: ${RIVERCHAT_ROUNDCUBE_SESSION_CONFIG_SOURCE:?Set the versioned riverchat-session.php path}
+        target: /var/roundcube/config/riverchat-session.php
+        read_only: true
