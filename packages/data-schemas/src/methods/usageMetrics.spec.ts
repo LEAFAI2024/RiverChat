@@ -355,20 +355,31 @@ it('uses one per-call estimate and never falls back for explicitly unpriced new 
       }),
     ]),
   );
-  expect(result.breakdowns.sourceBreakdowns).toEqual([
-    expect.objectContaining({
-      moduleCode: 'unclassified',
-      actionCode: 'unclassified',
-      estimatedCostUsd: null,
-      partialEstimatedCostUsd: 0.25,
-      transactionRows: 5,
-      modelCalls: 3,
-      operationCount: 2,
-      unpricedModelCalls: 2,
-      transactionRowsWithoutCallId: 0,
-      transactionRowsWithoutOperationId: 0,
-    }),
-  ]);
+  expect(result.breakdowns.sourceBreakdowns).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        moduleCode: 'agent.general',
+        actionCode: 'agent.respond',
+        estimatedCostUsd: 0.25,
+        partialEstimatedCostUsd: 0.25,
+        transactionRows: 2,
+        modelCalls: 1,
+        operationCount: 1,
+      }),
+      expect.objectContaining({
+        moduleCode: 'unclassified',
+        actionCode: 'unclassified',
+        estimatedCostUsd: null,
+        partialEstimatedCostUsd: 0,
+        transactionRows: 3,
+        modelCalls: 2,
+        operationCount: 2,
+        unpricedModelCalls: 2,
+        transactionRowsWithoutCallId: 0,
+        transactionRowsWithoutOperationId: 0,
+      }),
+    ]),
+  );
   expect(
     result.breakdowns.sourceBreakdowns.reduce((sum, row) => sum + row.partialEstimatedCostUsd, 0),
   ).toBeCloseTo(result.partialEstimatedCostUsd);
@@ -607,7 +618,7 @@ it('counts one task round per tenant, user, and generation job rather than per m
   }
 });
 
-it('keeps mixed-target generation jobs together in the separate not-categorized total', async () => {
+it('attributes mixed-target generation cost by model-call source while keeping its task round mixed', async () => {
   const user = new mongoose.Types.ObjectId();
   await runAsSystem(async () =>
     Transaction.collection.insertMany(
@@ -679,18 +690,30 @@ it('keeps mixed-target generation jobs together in the separate not-categorized 
   const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
     methods.getUsageMetrics({ scope: tenantAScope, from, to }),
   );
-  expect(result.breakdowns.sourceBreakdowns).toEqual([
-    expect.objectContaining({
-      moduleCode: 'unclassified',
-      actionCode: 'unclassified',
-      operationCount: 1,
-      modelCalls: 2,
-      transactionRows: 4,
-      inputTokens: 20,
-      outputTokens: 10,
-      estimatedCostUsd: 0.1,
-    }),
-  ]);
+  expect(result.breakdowns.sourceBreakdowns).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        moduleCode: 'email',
+        actionCode: 'email_related_turn',
+        operationCount: 1,
+        modelCalls: 1,
+        transactionRows: 2,
+        inputTokens: 10,
+        outputTokens: 5,
+        estimatedCostUsd: 0.03,
+      }),
+      expect.objectContaining({
+        moduleCode: 'browser',
+        actionCode: 'browser_related_turn',
+        operationCount: 1,
+        modelCalls: 1,
+        transactionRows: 2,
+        inputTokens: 10,
+        outputTokens: 5,
+        estimatedCostUsd: 0.07,
+      }),
+    ]),
+  );
   expect(result.breakdowns.workloadRounds).toEqual([
     expect.objectContaining({
       workType: 'unclassified',
@@ -699,6 +722,45 @@ it('keeps mixed-target generation jobs together in the separate not-categorized 
       estimatedCostUsd: 0.1,
       inputTokens: 20,
       outputTokens: 10,
+    }),
+  ]);
+});
+
+it('keeps known module cost classified when the Hub task-run link is missing', async () => {
+  const user = new mongoose.Types.ObjectId();
+  await runAsSystem(async () =>
+    Transaction.collection.insertMany(
+      (['prompt', 'completion'] as const).map((tokenType, index) => ({
+        tenantId: TENANT_A,
+        user,
+        conversationId: 'email-without-hub-run',
+        modelCallRunId: 'email-call-without-hub-run',
+        modelCallSeq: 0,
+        moduleCode: 'email',
+        actionCode: 'email.search',
+        costBasis: 'configured_rate_estimate',
+        estimatedCallCostUsd: 0.04,
+        tokenType,
+        rawAmount: index === 0 ? -12 : -4,
+        tokenValue: index === 0 ? -120 : -40,
+        createdAt: new Date('2026-10-04T12:00:00.000Z'),
+      })),
+    ),
+  );
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+  );
+
+  expect(result.breakdowns.sourceBreakdowns).toEqual([
+    expect.objectContaining({
+      moduleCode: 'email',
+      actionCode: 'email.search',
+      operationCount: 0,
+      modelCalls: 1,
+      transactionRows: 2,
+      transactionRowsWithoutOperationId: 2,
+      estimatedCostUsd: 0.04,
     }),
   ]);
 });
@@ -828,7 +890,7 @@ it('keeps a task round in one broad category when action codes differ', async ()
   ]);
 });
 
-it('keeps background subagent cost with its parent task and counts standalone background rounds', async () => {
+it('attributes source cost per module while keeping task-round lineage intact', async () => {
   const parentUser = new mongoose.Types.ObjectId();
   const backgroundUser = new mongoose.Types.ObjectId();
   const callRows = ({
@@ -903,15 +965,15 @@ it('keeps background subagent cost with its parent task and counts standalone ba
         moduleCode: 'email',
         actionCode: 'email_related_turn',
         operationCount: 1,
-        modelCalls: 2,
-        estimatedCostUsd: 0.1,
+        modelCalls: 1,
+        estimatedCostUsd: 0.03,
       }),
       expect.objectContaining({
         moduleCode: 'agent',
         actionCode: 'subagent',
-        operationCount: 1,
-        modelCalls: 1,
-        estimatedCostUsd: 0.05,
+        operationCount: 2,
+        modelCalls: 2,
+        estimatedCostUsd: 0.12000000000000001,
       }),
     ]),
   );

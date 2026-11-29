@@ -6,8 +6,8 @@ describe('classifyUsageWorkload', () => {
   });
 
   it.each([
-    ['agent', 'general', 'unclassified'],
-    ['agent.general', 'agent.respond', 'unclassified'],
+    ['agent', 'general', 'conversation'],
+    ['agent.general', 'agent.respond', 'conversation'],
     ['conversation', 'conversation_turn', 'conversation'],
     ['browser', 'browser_related_turn', 'browser'],
     ['browser', 'browser.search', 'browser'],

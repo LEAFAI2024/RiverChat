@@ -28,7 +28,10 @@ export function classifyUsageWorkload(
   if (module === 'multi_tool') return 'unclassified';
   if (module === 'unclassified') return 'unclassified';
   if (module === 'agent' && action === 'subagent') return 'background_ai';
-  if (['agent', 'agent.general'].includes(module)) return 'unclassified';
+  if (module === 'agent.general' || (module === 'agent' && action === 'general')) {
+    return 'conversation';
+  }
+  if (module === 'agent') return 'unclassified';
   if (['conversation', 'chat'].includes(module)) return 'conversation';
   if (module === 'browser') return 'browser';
   if (module === 'filex') return 'files';

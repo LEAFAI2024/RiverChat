@@ -1976,6 +1976,7 @@ export function createUsageMetricsMethods(
                       },
                     ],
                   },
+                  sourceModuleCode: '$_id.moduleCode',
                 },
                 sourcePairs: {
                   $addToSet: {
@@ -2040,45 +2041,17 @@ export function createUsageMetricsMethods(
             {
               $set: {
                 moduleCode: {
-                  $cond: [
-                    {
-                      $or: [
-                        { $eq: ['$_id.hasOperation', false] },
-                        { $gt: [{ $size: '$primaryModuleCodes' }, 1] },
-                      ],
-                    },
-                    'unclassified',
-                    {
-                      $cond: [
-                        { $eq: [{ $size: '$primaryModuleCodes' }, 0] },
-                        'agent',
-                        { $arrayElemAt: ['$primaryModuleCodes', 0] },
-                      ],
-                    },
-                  ],
+                  $ifNull: ['$_id.sourceModuleCode', 'unclassified'],
                 },
                 actionCode: {
                   $cond: [
-                    {
-                      $or: [
-                        { $eq: ['$_id.hasOperation', false] },
-                        { $gt: [{ $size: '$primaryModuleCodes' }, 1] },
-                      ],
-                    },
-                    'unclassified',
+                    { $eq: [{ $size: '$primaryModuleCodes' }, 0] },
+                    'subagent',
                     {
                       $cond: [
-                        { $eq: [{ $size: '$primaryModuleCodes' }, 0] },
-                        'subagent',
-                        {
-                          $cond: [
-                            { $eq: [{ $size: '$primarySourcePairs' }, 1] },
-                            {
-                              $arrayElemAt: ['$primarySourcePairs.actionCode', 0],
-                            },
-                            'workload_related_turn',
-                          ],
-                        },
+                        { $eq: [{ $size: '$primarySourcePairs' }, 1] },
+                        { $arrayElemAt: ['$primarySourcePairs.actionCode', 0] },
+                        'workload_related_turn',
                       ],
                     },
                   ],
