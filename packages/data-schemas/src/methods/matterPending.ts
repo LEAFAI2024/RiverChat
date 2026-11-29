@@ -124,6 +124,12 @@ const messagesInput: z.ZodType<MatterPendingMessagesInput> = z
 export interface MatterPendingRecord extends Omit<MatterPendingInput, 'observation' | 'policy'> {
   policy?: MatterPendingInput['policy'];
   observation?: MatterPendingInput['observation'];
+  /** True only when a completed pre-observation record carries its former proof. */
+  legacyCompletionProofValid?: boolean;
+  signalDigest?: string;
+  proofCallId?: string;
+  proofDigest?: string;
+  toolCallIds?: string[];
   pendingId: string;
   state: 'awaiting' | 'ready' | 'completed' | 'failed';
   failureCode?: 'OBSERVATION_INVALID' | 'OBSERVATION_UNAVAILABLE';
@@ -203,6 +209,11 @@ const schema = new Schema(
     failureCode: { type: String, enum: ['OBSERVATION_INVALID', 'OBSERVATION_UNAVAILABLE'] },
     sourceRevision: { type: String, match: /^[a-f0-9]{64}$/ },
     captureDigest: { type: String, match: /^[a-f0-9]{64}$/ },
+    // Read-only compatibility for completed records written by the former signal flow.
+    signalDigest: { type: String, match: /^[a-f0-9]{64}$/ },
+    proofCallId: identifier,
+    proofDigest: { type: String, match: /^[a-f0-9]{64}$/ },
+    toolCallIds: [{ type: String, maxlength: 256 }],
   },
   { collection: 'leaf_matter_pending', timestamps: true, strict: 'throw', versionKey: false },
 );
@@ -219,6 +230,22 @@ function tenant(tenantId: string): void {
     throw new Error('MATTER_PENDING_TENANT_MISMATCH');
 }
 function view(row: MatterPendingRecord): MatterPendingRecord {
+  const legacyProof = row as MatterPendingRecord & {
+    signalDigest?: string;
+    proofCallId?: string;
+    proofDigest?: string;
+    toolCallIds?: string[];
+  };
+  const legacyCompletionProofValid =
+    row.state === 'completed' &&
+    /^[a-f0-9]{64}$/.test(row.sourceRevision ?? '') &&
+    /^[a-f0-9]{64}$/.test(legacyProof.signalDigest ?? '') &&
+    /^[a-f0-9]{64}$/.test(legacyProof.proofDigest ?? '') &&
+    legacyProof.proofDigest === legacyProof.signalDigest &&
+    typeof legacyProof.proofCallId === 'string' &&
+    legacyProof.proofCallId.length > 0 &&
+    legacyProof.toolCallIds?.length === 1 &&
+    legacyProof.toolCallIds[0] === legacyProof.proofCallId;
   return {
     pendingId: row.pendingId,
     tenantId: row.tenantId,
@@ -231,6 +258,7 @@ function view(row: MatterPendingRecord): MatterPendingRecord {
     target: row.target,
     ...(row.policy ? { policy: { ...row.policy } } : {}),
     ...(row.observation ? { observation: { ...row.observation } } : {}),
+    ...(legacyCompletionProofValid ? { legacyCompletionProofValid: true } : {}),
     state: row.state,
     ...(row.failureCode && { failureCode: row.failureCode }),
     ...(row.sourceRevision !== undefined ? { sourceRevision: row.sourceRevision } : {}),
@@ -410,7 +438,13 @@ export function createMatterPendingMethods(
       const input = listing.parse(raw);
       tenant(input.tenantId);
       const rows = await model()
-        .find({ tenantId: input.tenantId, actorId: input.actorId, state: input.state })
+        .find({
+          tenantId: input.tenantId,
+          actorId: input.actorId,
+          state: input.state,
+          observation: { $exists: true },
+          policy: { $exists: true },
+        })
         .sort({ updatedAt: 1, pendingId: 1 })
         .limit(input.limit)
         .lean<MatterPendingRecord[]>();

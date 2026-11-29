@@ -3,8 +3,19 @@ import { z } from 'zod';
 export const MATTER_OBSERVATION_OPEN = '[[LEAF_MATTER_OBSERVATION:';
 export const MATTER_OBSERVATION_CLOSE = '[[/LEAF_MATTER_OBSERVATION]]';
 
-const noIntentSchema = z.object({ kind: z.literal('no_intent'), score: z.literal(1) }).strict();
-const intentSchema = z
+type NoIntentObservation = { kind: 'no_intent'; score: 1 };
+type IntentObservation = {
+  kind: 'intent';
+  title: string;
+  intentSummary: string;
+  score: number;
+  boundary: 'continue' | 'topic_change' | 'complete';
+};
+
+const noIntentSchema: z.ZodType<NoIntentObservation> = z
+  .object({ kind: z.literal('no_intent'), score: z.literal(1) })
+  .strict();
+const intentSchema: z.ZodType<IntentObservation> = z
   .object({
     kind: z.literal('intent'),
     title: z.string().trim().min(1).max(255),
@@ -14,7 +25,7 @@ const intentSchema = z
   })
   .strict();
 
-export type MatterObservation = z.infer<typeof noIntentSchema> | z.infer<typeof intentSchema>;
+export type MatterObservation = NoIntentObservation | IntentObservation;
 
 export function parseMatterObservation(value: unknown): MatterObservation | null {
   const parsed = z.discriminatedUnion('kind', [noIntentSchema, intentSchema]).safeParse(value);

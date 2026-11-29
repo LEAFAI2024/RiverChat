@@ -136,20 +136,10 @@ export function createMatterHost(deps: {
       });
     },
     async finish(req: Request, pending: MatterPending) {
-      try {
-        await run(req, pending);
-      } catch (error) {
-        if (error instanceof Error && error.message === 'MATTER_OBSERVATION_UNAVAILABLE') {
-          await deps.pending.failMatterPending({
-            tenantId: pending.tenantId,
-            actorId: pending.actorId,
-            pendingId: pending.pendingId,
-            failureCode: 'OBSERVATION_UNAVAILABLE',
-          });
-          throw error;
-        }
-        throw error;
-      }
+      // Existing pending records predate private observations. Keep them visible
+      // as pending; they cannot be safely captured from legacy tool-call content.
+      if (!pending.observation || !pending.policy) return;
+      await run(req, pending);
     },
     async recover(req: Request, conversationId: string, excludePendingId?: string) {
       const { owner } = await deps.sourceAccess(req, conversationId);
@@ -163,23 +153,17 @@ export function createMatterHost(deps: {
         });
         for (const record of records) {
           if (record.pendingId === excludePendingId) continue;
+          if (!record.observation || !record.policy) continue;
           try {
             await run(req, record);
-          } catch (error) {
+          } catch {
             failed = true;
             const identity = {
               tenantId: record.tenantId,
               actorId: record.actorId,
               pendingId: record.pendingId,
             };
-            if (error instanceof Error && error.message === 'MATTER_OBSERVATION_UNAVAILABLE') {
-              await deps.pending.failMatterPending({
-                ...identity,
-                failureCode: 'OBSERVATION_UNAVAILABLE',
-              });
-            } else {
-              await deps.pending.deferMatterPending(identity);
-            }
+            await deps.pending.deferMatterPending(identity);
           }
         }
       }

@@ -59,7 +59,8 @@ export function createMatterStatusRouter(options: {
       const captureDigestValid = /^[a-f0-9]{64}$/.test(record.captureDigest ?? '');
       if (
         record.state === 'completed' &&
-        (!/^[a-f0-9]{64}$/.test(record.sourceRevision ?? '') || !captureDigestValid)
+        (!/^[a-f0-9]{64}$/.test(record.sourceRevision ?? '') ||
+          (!captureDigestValid && record.legacyCompletionProofValid !== true))
       )
         throw new Error('MATTER_PENDING_PROOF_INVALID');
       let status: 'complete' | 'failed' | 'pending' = 'pending';

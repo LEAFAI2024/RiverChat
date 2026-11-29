@@ -80,6 +80,21 @@ it('does not report completion if durable capture proof is missing', async () =>
   getMatterPending.mockResolvedValue({ ...row, state: 'completed', captureDigest: undefined });
   expect((await request(app).get(`/${id}`)).status).toBe(503);
 });
+it('continues to report a legacy completed record with its original valid proof', async () => {
+  const { app, getMatterPending } = setup();
+  getMatterPending.mockResolvedValue({
+    ...row,
+    state: 'completed',
+    captureDigest: undefined,
+    legacyCompletionProofValid: true,
+  });
+  expect((await request(app).get(`/${id}`)).body).toEqual({
+    status: 'complete',
+    conversationId: 'c',
+    target: 'project',
+    projectId: 'p',
+  });
+});
 it('does not distinguish missing or revoked source; infrastructure failure is unavailable', async () => {
   const { app, getMatterPending, sourceAccess } = setup();
   getMatterPending.mockResolvedValueOnce(null);

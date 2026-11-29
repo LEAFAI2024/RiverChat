@@ -216,6 +216,128 @@ test('ready records take precedence over older awaiting records', async () => {
     }),
   ).toHaveLength(1);
 });
+
+test('legacy pending records stay pending and legacy completed proof remains queryable', async () => {
+  const currentPending = await methods.enqueueMatterPending(input);
+  const legacyPending = {
+    tenantId: input.tenantId,
+    actorId: input.actorId,
+    conversationId: input.conversationId,
+    sourceMessageId: 'legacy-source',
+    responseMessageId: 'legacy-response',
+    sourceInstance: input.sourceInstance,
+    sourceProjectId: input.sourceProjectId,
+    target: input.target,
+    sourceRevision: revision,
+    signalDigest: digest,
+    proofDigest: digest,
+    proofCallId: 'legacy-tool-call',
+    toolCallIds: ['legacy-tool-call'],
+    createdAt: new Date('2026-11-20T00:00:00.000Z'),
+    updatedAt: new Date('2026-11-20T00:00:00.000Z'),
+  };
+  const Model = mongoose.models.MatterPending;
+  await Model.collection.insertMany([
+    {
+      ...legacyPending,
+      pendingId: '00000000-0000-4000-8000-000000000101',
+      sourceMessageId: 'legacy-source-awaiting',
+      responseMessageId: 'legacy-response-awaiting',
+      state: 'awaiting',
+    },
+    {
+      ...legacyPending,
+      pendingId: '00000000-0000-4000-8000-000000000102',
+      sourceMessageId: 'legacy-source-ready',
+      responseMessageId: 'legacy-response-ready',
+      state: 'ready',
+    },
+    {
+      ...legacyPending,
+      pendingId: '00000000-0000-4000-8000-000000000103',
+      sourceMessageId: 'legacy-source-completed',
+      responseMessageId: 'legacy-response-completed',
+      state: 'completed',
+    },
+  ]);
+
+  const awaiting = await methods.getMatterPending({
+    tenantId: input.tenantId,
+    actorId: input.actorId,
+    pendingId: '00000000-0000-4000-8000-000000000101',
+  });
+  const ready = await methods.getMatterPending({
+    tenantId: input.tenantId,
+    actorId: input.actorId,
+    pendingId: '00000000-0000-4000-8000-000000000102',
+  });
+  const completed = await methods.getMatterPending({
+    tenantId: input.tenantId,
+    actorId: input.actorId,
+    pendingId: '00000000-0000-4000-8000-000000000103',
+  });
+  expect(awaiting?.state).toBe('awaiting');
+  expect(ready?.state).toBe('ready');
+  expect(awaiting).not.toHaveProperty('observation');
+  expect(ready).not.toHaveProperty('policy');
+  expect(completed?.legacyCompletionProofValid).toBe(true);
+
+  const recoverableAwaiting = await methods.listRecoverableMatterPending({
+    tenantId: input.tenantId,
+    actorId: input.actorId,
+    limit: 10,
+    state: 'awaiting',
+  });
+  expect(recoverableAwaiting.map((record) => record.pendingId)).toEqual([currentPending.pendingId]);
+  expect(recoverableAwaiting.map((record) => record.pendingId)).not.toContain(
+    '00000000-0000-4000-8000-000000000101',
+  );
+  expect(
+    await methods.listRecoverableMatterPending({
+      tenantId: input.tenantId,
+      actorId: input.actorId,
+      limit: 10,
+      state: 'ready',
+    }),
+  ).toEqual([]);
+
+  const fail = jest.spyOn(methods, 'failMatterPending');
+  const host = createMatterHost({
+    sourceInstance: input.sourceInstance,
+    pending: methods,
+    sourceAccess: async () => ({
+      owner: {
+        tenantId: input.tenantId,
+        riverUserId: input.actorId,
+        leafUserId: 'leaf',
+        sessionId: 'session',
+      },
+      projectId: input.sourceProjectId,
+    }),
+    call: jest.fn(),
+  });
+  await host.recover({} as never, input.conversationId, currentPending.pendingId);
+  expect(fail).not.toHaveBeenCalled();
+  expect(
+    (
+      await methods.getMatterPending({
+        tenantId: input.tenantId,
+        actorId: input.actorId,
+        pendingId: '00000000-0000-4000-8000-000000000101',
+      })
+    )?.state,
+  ).toBe('awaiting');
+  expect(
+    (
+      await methods.getMatterPending({
+        tenantId: input.tenantId,
+        actorId: input.actorId,
+        pendingId: '00000000-0000-4000-8000-000000000102',
+      })
+    )?.state,
+  ).toBe('ready');
+});
+
 test('owner scoped messages return only linked persisted ordinary content', async () => {
   const Message = mongoose.models.Message;
   await Message.create([
