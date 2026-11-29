@@ -7,6 +7,7 @@ import { resolveStreamServicesBackend } from '~/stream/streamServicePolicy';
 import { InMemoryJobStore } from './implementations/InMemoryJobStore';
 import { RedisJobStore } from './implementations/RedisJobStore';
 import { createIoRedisSubscriber } from '~/cache/redisUtils';
+import { waitForRedisReady } from './redisReadiness';
 import { ioredisClient } from '~/cache/redisClients';
 import { cacheConfig } from '~/cache/cacheConfig';
 
@@ -47,6 +48,8 @@ export interface StreamServices {
   jobStore: IJobStoreV2;
   eventTransport: IEventTransport;
   isRedis: boolean;
+  /** Waits for both Redis connections to finish connecting before accepting API traffic. */
+  waitUntilReady?: () => Promise<void>;
 }
 
 /**
@@ -124,6 +127,34 @@ export function createStreamServices(config: StreamServicesConfig = {}): StreamS
       jobStore,
       eventTransport,
       isRedis: true,
+      waitUntilReady: async () => {
+        const readinessController = new AbortController();
+        try {
+          await Promise.all([
+            waitForRedisReady(
+              redisClient,
+              cacheConfig.REDIS_CONNECT_TIMEOUT,
+              readinessController.signal,
+            ),
+            waitForRedisReady(
+              subscriber,
+              cacheConfig.REDIS_CONNECT_TIMEOUT,
+              readinessController.signal,
+            ),
+          ]);
+        } catch {
+          readinessController.abort();
+          if (ownsSubscriber) {
+            try {
+              subscriber.disconnect();
+            } catch {
+              // Keep startup diagnostics independent of driver error text.
+            }
+          }
+          logger.error('[StreamServices] Redis connections did not become ready');
+          throw new Error('STREAM_SERVICES_REDIS_READINESS_FAILED');
+        }
+      },
     };
   } catch {
     if (ownsSubscriber) {

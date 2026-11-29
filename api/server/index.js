@@ -151,8 +151,9 @@ const rejectScheduleWritesUntilReady = createScheduleWriteGate({
   retryAfterSeconds: CHAT_START_RETRY_AFTER_SECONDS,
 });
 
-const configureGenerationStreams = () => {
+const configureGenerationStreams = async () => {
   const streamServices = createStreamServices();
+  await streamServices.waitUntilReady?.();
   GenerationJobManager.configure({
     ...streamServices,
     cleanupOnComplete: !isEnabled(process.env.STREAM_KEEP_COMPLETED_JOBS),
@@ -562,7 +563,7 @@ const startServer = async () => {
   /** Error handler (must be last - Express identifies error middleware by its 4-arg signature) */
   app.use(ErrorController);
 
-  configureGenerationStreams();
+  await configureGenerationStreams();
 
   const server = app.listen(port, host, async (err) => {
     if (err) {
