@@ -413,7 +413,7 @@ module.exports = createLeafRuntime({
     const files = await getFiles({ user: owner, file_id: { $in: ids } }, {}, 'file_id');
     return files.map((file) => file.file_id);
   },
-  createNativeUser: async (id, identity, tenantId) => {
+  createNativeUser: async (id, identity, tenantId, leafWorkspaceSetupStatus) => {
     await tenantStorage.run({ tenantId }, () =>
       createUser({
         _id: new Types.ObjectId(id),
@@ -423,6 +423,7 @@ module.exports = createLeafRuntime({
         idOnTheSource: identity.leafUserId,
         tenantId,
         role: SystemRoles.USER,
+        leafWorkspaceSetupStatus,
       }),
     );
   },

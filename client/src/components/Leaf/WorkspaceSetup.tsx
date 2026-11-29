@@ -1,21 +1,21 @@
 import { useMemo, useRef, useState, useEffect, useCallback } from 'react';
 import { isAxiosError } from 'axios';
+import { Button, Spinner } from '@librechat/client';
 import { Navigate, useNavigate } from 'react-router-dom';
 import type { FormEvent } from 'react';
-import { Button, Spinner } from '@librechat/client';
 import {
   useLeafLifecycle,
   useSelectLeafRoom,
   useOptionalLeafLifecycle,
 } from '~/data-provider/Leaf';
 import { useAvailableRiverChatProjects } from '~/data-provider/Leaf/availableProjects';
-import { markLeafWorkspaceSetupComplete } from '~/data-provider/Leaf/onboarding';
+import { useCompleteLeafWorkspaceSetup } from '~/data-provider/Leaf/onboarding';
+import EmailSettings from '~/components/Nav/SettingsTabs/Email/EmailSettings';
+import useLocalize, { type TranslationKeys } from '~/hooks/useLocalize';
+import WhatsAppConnections from '~/components/Nav/Settings/Connections';
 import { currentContext } from '~/data-provider/Leaf/context';
 import { useAuthContext } from '~/hooks/AuthContext';
-import useLocalize, { type TranslationKeys } from '~/hooks/useLocalize';
 import { sortLeafGroups } from './groupSort';
-import EmailSettings from '~/components/Nav/SettingsTabs/Email/EmailSettings';
-import WhatsAppConnections from '~/components/Nav/Settings/Connections';
 
 type Step = 'workspace' | 'email' | 'whatsapp' | 'review';
 const steps: Step[] = ['workspace', 'email', 'whatsapp', 'review'];
@@ -42,11 +42,13 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
   const { user, logout } = useAuthContext();
   const { context } = useLeafLifecycle(accountId);
   const selectRoom = useSelectLeafRoom(accountId);
+  const completeSetup = useCompleteLeafWorkspaceSetup();
   const projects = useAvailableRiverChatProjects(accountId, !!context.data && !context.locked);
   const [step, setStep] = useState<Step>('workspace');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [selectionFailed, setSelectionFailed] = useState(false);
+  const [completionFailed, setCompletionFailed] = useState(false);
   const [skippedEmail, setSkippedEmail] = useState(false);
   const [skippedWhatsApp, setSkippedWhatsApp] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
@@ -117,6 +119,16 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
       setStep('email');
     } catch {
       setSelectionFailed(true);
+    }
+  };
+
+  const enterRiverChat = async () => {
+    setCompletionFailed(false);
+    try {
+      await completeSetup.mutateAsync();
+      navigate('/assistant', { replace: true });
+    } catch {
+      setCompletionFailed(true);
     }
   };
 
@@ -487,18 +499,25 @@ function AccountWorkspaceSetup({ accountId }: { accountId: string }) {
                           })}
                         </li>
                       </ul>
+                      {completionFailed && (
+                        <p role="alert" className="mt-5 text-sm">
+                          {localize('com_ui_rc_setup_completion_failed')}
+                        </p>
+                      )}
                       <div className="mt-8 flex flex-wrap justify-between gap-3">
                         <Button type="button" variant="outline" onClick={() => setStep('whatsapp')}>
                           {localize('com_ui_rc_setup_review_setup')}
                         </Button>
                         <Button
                           type="button"
-                          onClick={() => {
-                            markLeafWorkspaceSetupComplete(accountId);
-                            navigate('/assistant', { replace: true });
-                          }}
+                          disabled={completeSetup.isLoading}
+                          onClick={() => void enterRiverChat()}
                         >
-                          {localize('com_ui_rc_setup_enter')}
+                          {localize(
+                            completeSetup.isLoading
+                              ? 'com_ui_rc_setup_saving'
+                              : 'com_ui_rc_setup_enter',
+                          )}
                         </Button>
                       </div>
                     </div>

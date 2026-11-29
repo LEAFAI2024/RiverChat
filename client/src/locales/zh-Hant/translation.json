@@ -2239,6 +2239,7 @@
   "com_ui_rc_setup_retry": "重試",
   "com_ui_rc_setup_offline": "請先連上網路，才能儲存工作區。",
   "com_ui_rc_setup_save_failed": "伺服器尚未確認這個工作區。設定尚未完成，請重試。",
+  "com_ui_rc_setup_completion_failed": "無法儲存設定完成狀態，請重試。",
   "com_ui_rc_setup_saving": "正在儲存工作區……",
   "com_ui_rc_setup_continue": "繼續",
   "com_ui_rc_setup_review_heading": "工作區已準備好。",

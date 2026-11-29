@@ -204,6 +204,10 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
       },
       default: {},
     },
+    leafWorkspaceSetupStatus: {
+      type: String,
+      enum: ['required', 'complete'],
+    },
     favorites: {
       type: [
         {

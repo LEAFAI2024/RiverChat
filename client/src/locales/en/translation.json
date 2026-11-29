@@ -4840,6 +4840,7 @@
   "com_ui_rc_setup_retry": "Retry",
   "com_ui_rc_setup_offline": "Connect to the internet before saving a workspace.",
   "com_ui_rc_setup_save_failed": "The workspace was not confirmed by the server. Your setup is not complete; please retry.",
+  "com_ui_rc_setup_completion_failed": "We could not save that setup is complete. Please retry.",
   "com_ui_rc_setup_saving": "Saving workspace…",
   "com_ui_rc_setup_continue": "Continue",
   "com_ui_rc_setup_review_heading": "Your workspace is ready.",

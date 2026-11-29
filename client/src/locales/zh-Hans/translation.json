@@ -1627,6 +1627,7 @@
   "com_ui_rc_setup_retry": "重试",
   "com_ui_rc_setup_offline": "请先连接网络，才能保存工作区。",
   "com_ui_rc_setup_save_failed": "服务器尚未确认这个工作区。设置尚未完成，请重试。",
+  "com_ui_rc_setup_completion_failed": "无法保存设置完成状态，请重试。",
   "com_ui_rc_setup_saving": "正在保存工作区……",
   "com_ui_rc_setup_continue": "继续",
   "com_ui_rc_setup_review_heading": "工作区已准备好。",

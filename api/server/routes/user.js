@@ -1,7 +1,10 @@
 const express = require('express');
 const { logger } = require('@librechat/data-schemas');
 const { readFailureTrace } = require('./readFailureTrace');
-const { createUserPreferencesHandler } = require('@librechat/api');
+const {
+  createUserPreferencesHandler,
+  createLeafWorkspaceSetupHandler,
+} = require('@librechat/api');
 const {
   updateUserPluginsController,
   resendVerificationController,
@@ -26,7 +29,7 @@ const {
 } = require('~/server/middleware');
 
 const settings = require('./settings');
-const { updateUserStatefulCodeEnvironment, updateUserMatterPreferences } = require('~/models');
+const { updateUserStatefulCodeEnvironment, updateUserMatterPreferences, updateUser } = require('~/models');
 
 const router = express.Router();
 
@@ -34,10 +37,19 @@ const updateUserPreferences = createUserPreferencesHandler({
   updateStatefulCodeEnvironment: updateUserStatefulCodeEnvironment,
   updateMatterPreferences: updateUserMatterPreferences,
 });
+const completeLeafWorkspaceSetup = createLeafWorkspaceSetupHandler({
+  completeSetup: (userId, tenantId) =>
+    updateUser(
+      userId,
+      { leafWorkspaceSetupStatus: 'complete' },
+      { provider: 'leaf', ...(tenantId ? { tenantId } : {}) },
+    ),
+});
 
 router.use('/settings', settings);
 router.get('/', readFailureTrace('/api/user', logger), requireJwtAuth, getUserController);
 router.patch('/preferences', requireJwtAuth, configMiddleware, updateUserPreferences);
+router.post('/leaf-workspace-setup/complete', requireJwtAuth, completeLeafWorkspaceSetup);
 router.get('/terms', requireJwtAuth, getTermsStatusController);
 router.post('/terms/accept', requireJwtAuth, acceptTermsController);
 router.post('/plugins', requireJwtAuth, updateUserPluginsController);

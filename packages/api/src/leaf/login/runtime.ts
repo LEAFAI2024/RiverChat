@@ -412,7 +412,12 @@ export interface LeafRuntimeOptions
   findRolesByNames?: (names: string[], fields?: string | string[]) => Promise<IRole[]>;
   runAsSystem: <T>(operation: () => Promise<T>) => Promise<T>;
   tenantStorage: LeafTenantContextStorage;
-  createNativeUser: (id: string, identity: VerifiedIdentity, tenantId: string) => Promise<void>;
+  createNativeUser: (
+    id: string,
+    identity: VerifiedIdentity,
+    tenantId: string,
+    workspaceSetupStatus: 'required',
+  ) => Promise<void>;
   updateNativeUser: (id: string, identity: VerifiedIdentity) => Promise<void>;
   bindNativeUserTenant?: (
     id: string,

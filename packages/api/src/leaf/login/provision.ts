@@ -11,12 +11,18 @@ export interface NativeLeafUser {
   email?: string;
   avatar?: string;
   createdAt?: Date | string;
+  leafWorkspaceSetupStatus?: 'required' | 'complete';
 }
 
 interface NativeUserProvisioningOptions {
   tenantId: string;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
-  createNativeUser: (id: string, identity: VerifiedIdentity, tenantId: string) => Promise<void>;
+  createNativeUser: (
+    id: string,
+    identity: VerifiedIdentity,
+    tenantId: string,
+    workspaceSetupStatus: 'required',
+  ) => Promise<void>;
   updateNativeUser: (id: string, identity: VerifiedIdentity) => Promise<void>;
   bindNativeUserTenant?: (
     id: string,
@@ -120,7 +126,7 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
       }
 
       try {
-        await options.createNativeUser(id, identity, options.tenantId);
+        await options.createNativeUser(id, identity, options.tenantId, 'required');
       } catch (error) {
         const concurrent = await options.findNativeUser(id);
         if (!concurrent) throw error;

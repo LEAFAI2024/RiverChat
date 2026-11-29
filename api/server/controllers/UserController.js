@@ -89,6 +89,7 @@ const PUBLIC_USER_RESPONSE_FIELDS = [
   'twoFactorEnabled',
   'termsAccepted',
   'personalization',
+  'leafWorkspaceSetupStatus',
   'favorites',
   'skillStates',
   'createdAt',

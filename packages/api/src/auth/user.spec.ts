@@ -9,6 +9,7 @@ describe('sanitizeUserForResponse', () => {
     provider: 'local',
     role: 'USER',
     twoFactorEnabled: true,
+    leafWorkspaceSetupStatus: 'required',
   };
 
   it('keeps the fields a client is allowed to receive', () => {

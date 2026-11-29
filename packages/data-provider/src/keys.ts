@@ -286,6 +286,7 @@ export enum MutationKeys {
   revertAgentVersion = 'revertAgentVersion',
   deleteUser = 'deleteUser',
   updateUserPreferences = 'updateUserPreferences',
+  completeLeafWorkspaceSetup = 'completeLeafWorkspaceSetup',
   updateRole = 'updateRole',
   enableTwoFactor = 'enableTwoFactor',
   verifyTwoFactor = 'verifyTwoFactor',

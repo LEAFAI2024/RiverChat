@@ -18,6 +18,47 @@ const nativeUser = (overrides: Partial<NativeLeafUser> = {}): NativeLeafUser => 
 });
 
 describe('LEAF native user provisioning', () => {
+  it('marks only a newly created LEAF account as requiring first-login setup', async () => {
+    const createNativeUser = jest.fn(async () => {});
+    const invalidateNativeUser = jest.fn(async () => {});
+    const provision = createLeafNativeUserProvisioner({
+      tenantId,
+      findNativeUser: async () => null,
+      createNativeUser,
+      updateNativeUser: jest.fn(async () => {}),
+      invalidateNativeUser,
+      reportFailure: jest.fn(),
+    });
+
+    await provision('new-leaf-user', identity);
+
+    expect(createNativeUser).toHaveBeenCalledWith(
+      'new-leaf-user',
+      identity,
+      tenantId,
+      'required',
+    );
+    expect(invalidateNativeUser).toHaveBeenCalledWith('new-leaf-user');
+  });
+
+  it('leaves an existing pre-feature account without an explicit setup marker', async () => {
+    const legacy = nativeUser();
+    const createNativeUser = jest.fn(async () => {});
+    const provision = createLeafNativeUserProvisioner({
+      tenantId,
+      findNativeUser: async () => legacy,
+      createNativeUser,
+      updateNativeUser: jest.fn(async () => {}),
+      invalidateNativeUser: jest.fn(async () => {}),
+      reportFailure: jest.fn(),
+    });
+
+    await provision('native-user', identity);
+
+    expect(createNativeUser).not.toHaveBeenCalled();
+    expect(legacy.leafWorkspaceSetupStatus).toBeUndefined();
+  });
+
   it('does not block provisioning of an existing verified user while profile refresh fails', async () => {
     let rejectUpdate!: (error: Error) => void;
     const pendingUpdate = new Promise<void>((_resolve, reject) => {
@@ -348,7 +389,12 @@ describe('LEAF native user provisioning', () => {
     });
 
     await provision('native-user', identity);
-    expect(createNativeUser).toHaveBeenCalledWith('native-user', identity, tenantId);
+    expect(createNativeUser).toHaveBeenCalledWith(
+      'native-user',
+      identity,
+      tenantId,
+      'required',
+    );
     expect(invalidateNativeUser).toHaveBeenCalledWith('native-user');
   });
 

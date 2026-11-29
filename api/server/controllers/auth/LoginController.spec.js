@@ -9,9 +9,13 @@ const mockGetUserById = jest.fn(async () => ({
   credentialsChangedAt: record.credentialsChangedAt,
 }));
 
-jest.mock('@librechat/data-schemas', () => ({
-  logger: { error: jest.fn(), warn: jest.fn() },
-}));
+jest.mock('@librechat/data-schemas', () => {
+  const actual = jest.requireActual('@librechat/data-schemas');
+  return {
+    ...actual,
+    logger: { error: jest.fn(), warn: jest.fn() },
+  };
+});
 
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
@@ -126,6 +130,31 @@ describe('loginController', () => {
         _id: 'user-3',
         email: 'user@example.com',
         id: 'user-3',
+      },
+    });
+  });
+
+  it('returns the persisted LEAF setup state with the authenticated login user', async () => {
+    const req = {
+      user: {
+        _id: 'leaf-user',
+        provider: 'leaf',
+        email: 'leaf@example.com',
+        leafWorkspaceSetupStatus: 'required',
+      },
+    };
+    const res = createResponse();
+
+    await loginController(req, res);
+
+    expect(res.send).toHaveBeenCalledWith({
+      token: 'auth-token',
+      user: {
+        _id: 'leaf-user',
+        provider: 'leaf',
+        email: 'leaf@example.com',
+        leafWorkspaceSetupStatus: 'required',
+        id: 'leaf-user',
       },
     });
   });

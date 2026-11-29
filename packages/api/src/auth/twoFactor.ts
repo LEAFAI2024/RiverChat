@@ -57,6 +57,7 @@ export interface TwoFactorAccount extends TokenRetirementSignals {
   _id?: UserDocumentId;
   id?: string;
   provider?: string;
+  leafWorkspaceSetupStatus?: 'required' | 'complete';
   role?: string;
   tenantId?: string;
   orgId?: string;

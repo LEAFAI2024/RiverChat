@@ -80,6 +80,8 @@ export interface IUser extends Document {
     matterObservationMinimumScore?: number;
     matterDefaultAgentId?: string;
   };
+  /** LEAF first-login wizard state; absent is the pre-feature legacy account state. */
+  leafWorkspaceSetupStatus?: 'required' | 'complete';
   favorites?: TUserFavorite[];
   /** Display order for the sidebar's Pinned section: favorite and pinned-chat
    *  entry keys interleaved (`agent:`, `spec:`, `model:`, `convo:` prefixes). */

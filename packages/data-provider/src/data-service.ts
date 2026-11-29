@@ -633,6 +633,13 @@ export function updateUserPreferences(
   return request.patch(endpoints.userPreferences(), preferences);
 }
 
+export function completeLeafWorkspaceSetup(): Promise<{
+  updated: boolean;
+  leafWorkspaceSetupStatus: 'complete';
+}> {
+  return request.post(endpoints.completeLeafWorkspaceSetup());
+}
+
 export function getUserBalance(): Promise<t.TBalanceResponse> {
   return request.get(endpoints.balance());
 }

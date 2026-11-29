@@ -346,6 +346,7 @@ export type TUser = {
     matterObservationMinimumScore?: number;
     matterDefaultAgentId?: string;
   };
+  leafWorkspaceSetupStatus?: 'required' | 'complete';
   createdAt: string;
   updatedAt: string;
 };
