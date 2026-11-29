@@ -66,7 +66,8 @@ it('parses a scored AI observation timeline from the Matter detail API', async (
     sequence: 1,
     occurredAt: '2026-11-27T06:52:03.000Z',
     intentSummary: 'Explore potential partnership opportunities',
-    score: 4,
+    metaScore: 4,
+    importanceScore: 5,
     sourceKinds: ['riverchat_message'],
   };
   get.mockResolvedValue({

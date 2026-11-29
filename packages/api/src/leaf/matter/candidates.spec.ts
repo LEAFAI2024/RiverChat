@@ -8,6 +8,8 @@ const candidate = (n: string) => ({
   status: 'open' as const,
   version: 1,
   intentSummary: `Intent ${n}`,
+  metaScore: 4,
+  importanceScore: 3,
   sources: [
     {
       sourceInstance: 'instance',
@@ -153,11 +155,11 @@ test('preserves service-assigned numbers for an authorized AI item and its detai
   ).rejects.toThrow();
 });
 
-test('orders the Matter list by descending display number, with stable fallback for unnumbered items', () => {
+test('orders the Matter list by importance, then descending display number', () => {
   const numbered = [
-    { ...candidate('1'), displayNumber: 'M-000009' },
-    { ...candidate('2'), displayNumber: 'M-000015' },
-    { ...candidate('3'), displayNumber: 'M-000010' },
+    { ...candidate('1'), displayNumber: 'M-000015', importanceScore: 2 },
+    { ...candidate('2'), displayNumber: 'M-000009', importanceScore: 5 },
+    { ...candidate('3'), displayNumber: 'M-000010', importanceScore: 3 },
   ];
   const visible = numbered.map((entry) => ({
     item: {
@@ -168,18 +170,27 @@ test('orders the Matter list by descending display number, with stable fallback 
       version: entry.version,
     },
     intentSummary: entry.intentSummary,
+    metaScore: entry.metaScore,
+    importanceScore: entry.importanceScore,
   }));
 
   expect(paginateMatterItems([], visible).items.map((entry) => entry.displayNumber)).toEqual([
-    'M-000015',
-    'M-000010',
     'M-000009',
+    'M-000010',
+    'M-000015',
   ]);
 });
-
 test('all three observation sources are checked and a denied historical source hides the item', async () => {
   const one = candidate('1');
-  const multi = { ...one, sources: [...one.sources, ...candidate('2').sources, ...candidate('3').sources] };
+  const multi = {
+    ...one,
+    sources: [...one.sources, ...candidate('2').sources, ...candidate('3').sources],
+  };
   expect(await projectMatterCandidates([multi], opts)).toHaveLength(1);
-  expect(await projectMatterCandidates([multi], { ...opts, authorizeSource: async (id) => id === 'conversation2' ? 'denied' : 'allowed' })).toEqual([]);
+  expect(
+    await projectMatterCandidates([multi], {
+      ...opts,
+      authorizeSource: async (id) => (id === 'conversation2' ? 'denied' : 'allowed'),
+    }),
+  ).toEqual([]);
 });

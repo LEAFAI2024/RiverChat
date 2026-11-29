@@ -79,7 +79,8 @@ describe('Matter workspace', () => {
                 sequence: 1,
                 occurredAt: '2026-11-27T06:52:03.000Z',
                 intentSummary: 'Explore potential partnership opportunities',
-                score: 4,
+                metaScore: 4,
+                importanceScore: 5,
               },
             ],
           },
@@ -90,7 +91,8 @@ describe('Matter workspace', () => {
     );
     expect(screen.getByText('com_ui_matter_observation_event')).toBeInTheDocument();
     expect(screen.getByText('Explore potential partnership opportunities')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_matter_observation_score 4/5')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_matter_observation_meta_score 4/5')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_matter_observation_importance 5/5')).toBeInTheDocument();
   });
   it('displays the active shell scope without another selector', () => {
     render(

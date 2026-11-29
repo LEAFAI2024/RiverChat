@@ -1,7 +1,7 @@
 import { createMatterObservationStreamAdapter } from './stream';
 
 const annotation =
-  '[[LEAF_MATTER_OBSERVATION:{"kind":"intent","title":"Find a business partner","intentSummary":"Seek partnership opportunities","score":4,"boundary":"continue"}[[/LEAF_MATTER_OBSERVATION]]';
+  '[[LEAF_MATTER_OBSERVATION:{"kind":"intent","title":"Find a business partner","intentSummary":"Seek partnership opportunities","metaScore":4,"importanceScore":3,"boundary":"continue"}[[/LEAF_MATTER_OBSERVATION]]';
 
 function adapter(sink: jest.Mock) {
   return createMatterObservationStreamAdapter({
@@ -48,7 +48,8 @@ it('keeps annotations private across chunks and flushes only visible text', () =
     kind: 'intent',
     title: 'Find a business partner',
     intentSummary: 'Seek partnership opportunities',
-    score: 4,
+    metaScore: 4,
+    importanceScore: 3,
     boundary: 'continue',
   });
   expect(stream.finish('step-1')).toBeUndefined();
@@ -134,7 +135,8 @@ it('filters message deltas when their message id differs from the run-step id', 
     kind: 'intent',
     title: 'Find a business partner',
     intentSummary: 'Seek partnership opportunities',
-    score: 4,
+    metaScore: 4,
+    importanceScore: 3,
     boundary: 'continue',
   });
   expect(stream.finish('step-3', 'run-3')).toBeUndefined();
@@ -195,7 +197,8 @@ it('uses the sole active primary step when a message delta has no run id', () =>
     kind: 'intent',
     title: 'Find a business partner',
     intentSummary: 'Seek partnership opportunities',
-    score: 4,
+    metaScore: 4,
+    importanceScore: 3,
     boundary: 'continue',
   });
   expect(stream.finish('step-4')).toBeUndefined();

@@ -4,7 +4,8 @@ const observation = {
   kind: 'intent' as const,
   title: 'Seek a business partnership',
   intentSummary: 'Explore a partnership with a property management company',
-  score: 4,
+  metaScore: 4,
+  importanceScore: 5,
   boundary: 'continue' as const,
 };
 
@@ -47,7 +48,8 @@ it('builds a compact scored observation with source anchors, not copied chat tex
   expect(result.observation).toMatchObject({
     title: observation.title,
     intentSummary: observation.intentSummary,
-    score: observation.score,
+    metaScore: observation.metaScore,
+    importanceScore: observation.importanceScore,
     boundary: observation.boundary,
   });
   expect(result.observation.observationKey).toMatch(/^[a-f0-9]{64}$/u);
@@ -82,7 +84,7 @@ it('rejects non-user, social, private, incomplete, or mismatched source records'
 
 it('rejects weak or invalid observations and policy instead of persisting a substitute', () => {
   expect(() =>
-    prepareMatterCapture({ ...input, observation: { ...observation, score: 2 } }),
+    prepareMatterCapture({ ...input, observation: { ...observation, metaScore: 2 } }),
   ).toThrow('MATTER_CAPTURE_INVALID');
   expect(() =>
     prepareMatterCapture({ ...input, policy: { minimumScore: 0, segmentIdleTimeoutHours: 24 } }),

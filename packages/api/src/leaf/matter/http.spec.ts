@@ -32,6 +32,8 @@ it('projects and counts only AI matters whose source remains authorized', async 
               status: 'open',
               version: 1,
               intentSummary: 'Follow up',
+              metaScore: 4,
+              importanceScore: 5,
               sources: [source],
             },
             {
@@ -40,6 +42,8 @@ it('projects and counts only AI matters whose source remains authorized', async 
               status: 'open',
               version: 1,
               intentSummary: 'Private',
+              metaScore: 4,
+              importanceScore: 2,
               sources: [{ ...source, conversationId: 'denied' }],
             },
           ],
@@ -76,7 +80,9 @@ it('returns an AI origin only for an authorized projected detail', async () => {
       authorize: async () => {},
       resolve: async () => ({ owner, scope }),
       call: async () => ({ status: 404, body: {} }),
-      projectCandidates: async () => [{ item, intentSummary: 'Follow up' }],
+      projectCandidates: async () => [
+        { item, intentSummary: 'Follow up', metaScore: 4, importanceScore: 3 },
+      ],
     }),
   );
   const response = await request(app).get(`/personal/${first}`).expect(200);
@@ -91,7 +97,8 @@ it('reads a scored observation timeline from the Matter service detail', async (
     sequence: 1,
     occurredAt: '2026-11-27T06:52:03.000Z',
     intentSummary: 'Explore potential partnership opportunities',
-    score: 4,
+    metaScore: 4,
+    importanceScore: 5,
     sourceKinds: ['riverchat_message', 'riverchat_message'],
   };
   const app = express();
@@ -110,6 +117,8 @@ it('reads a scored observation timeline from the Matter service detail', async (
             version: 1,
           },
           intentSummary: observed.intentSummary,
+          metaScore: 4,
+          importanceScore: 5,
         },
       ],
       call: async () => ({

@@ -9,22 +9,27 @@ const payload = {
   kind: 'intent',
   title: 'Seek a business partnership',
   intentSummary: 'Explore potential partnership opportunities',
-  score: 4,
+  metaScore: 4,
+  importanceScore: 2,
   boundary: 'continue',
 };
 const marker = `[[LEAF_MATTER_OBSERVATION:${JSON.stringify(payload)}[[/LEAF_MATTER_OBSERVATION]]`;
 
-it('accepts only compact English observations with a 1–5 score and known boundary', () => {
+it('accepts compact English observations with separate 1–5 meta and importance scores', () => {
   expect(parseMatterObservation(payload)).toEqual(payload);
   const untaggedPayload = { ...payload };
   delete (untaggedPayload as Partial<typeof payload>).kind;
   expect(parseMatterObservation(untaggedPayload)).toEqual(payload);
-  expect(parseMatterObservation({ kind: 'no_intent', score: 1 })).toEqual({
+  expect(parseMatterObservation({ kind: 'no_intent', metaScore: 1, importanceScore: 1 })).toEqual({
     kind: 'no_intent',
-    score: 1,
+    metaScore: 1,
+    importanceScore: 1,
   });
-  expect(parseMatterObservation({ kind: 'no_intent', score: 2 })).toBeNull();
-  expect(parseMatterObservation({ ...payload, score: 6 })).toBeNull();
+  expect(
+    parseMatterObservation({ kind: 'no_intent', metaScore: 2, importanceScore: 1 }),
+  ).toBeNull();
+  expect(parseMatterObservation({ ...payload, metaScore: 6 })).toBeNull();
+  expect(parseMatterObservation({ ...payload, importanceScore: 0 })).toBeNull();
   expect(
     parseMatterObservation({
       ...payload,

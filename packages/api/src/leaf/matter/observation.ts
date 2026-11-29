@@ -4,25 +4,31 @@ export const MATTER_OBSERVATION_OPEN = '[[LEAF_MATTER_OBSERVATION:';
 export const MATTER_OBSERVATION_CLOSE = '[[/LEAF_MATTER_OBSERVATION]]';
 const MATTER_TEXT_ANNOTATION_OPEN = 'Matter: intent=';
 
-type NoIntentObservation = { kind: 'no_intent'; score: 1 };
+type NoIntentObservation = { kind: 'no_intent'; metaScore: 1; importanceScore: 1 };
 type IntentObservation = {
   kind: 'intent';
   title: string;
   intentSummary: string;
-  score: number;
+  metaScore: number;
+  importanceScore: number;
   boundary: 'continue' | 'topic_change' | 'complete';
 };
 type ParsedIntentObservation = Omit<IntentObservation, 'kind'> & { kind?: 'intent' };
 
 const noIntentSchema: z.ZodType<NoIntentObservation> = z
-  .object({ kind: z.literal('no_intent'), score: z.literal(1) })
+  .object({
+    kind: z.literal('no_intent'),
+    metaScore: z.literal(1),
+    importanceScore: z.literal(1),
+  })
   .strict();
 const intentSchema: z.ZodType<ParsedIntentObservation> = z
   .object({
     kind: z.literal('intent').optional(),
     title: z.string().trim().min(1).max(255),
     intentSummary: z.string().trim().min(1).max(160),
-    score: z.number().int().min(1).max(5),
+    metaScore: z.number().int().min(1).max(5),
+    importanceScore: z.number().int().min(1).max(5),
     boundary: z.enum(['continue', 'topic_change', 'complete']),
   })
   .strict();
@@ -43,7 +49,8 @@ export function parseMatterObservation(value: unknown): MatterObservation | null
     kind: 'intent',
     title: parsed.data.title,
     intentSummary: parsed.data.intentSummary,
-    score: parsed.data.score,
+    metaScore: parsed.data.metaScore,
+    importanceScore: parsed.data.importanceScore,
     boundary: parsed.data.boundary,
   };
   return observation;

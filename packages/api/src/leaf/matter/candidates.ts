@@ -17,6 +17,8 @@ const item = z
 const candidate = item
   .extend({
     intentSummary: z.string().min(1).max(255),
+    metaScore: z.number().int().min(1).max(5),
+    importanceScore: z.number().int().min(1).max(5).nullable(),
     sources: z
       .array(
         z
@@ -34,7 +36,12 @@ const candidate = item
   .strict();
 type Candidate = z.infer<typeof candidate>;
 type Item = z.infer<typeof item>;
-type ProjectedMatterCandidate = { item: Item; intentSummary: string };
+type ProjectedMatterCandidate = {
+  item: Item;
+  intentSummary: string;
+  metaScore: number;
+  importanceScore: number | null;
+};
 type MatterCandidatePage = {
   items: Item[];
   total: number;
@@ -78,12 +85,12 @@ export interface MatterCandidateOptions {
 export async function projectMatterCandidates(
   raw: unknown,
   options: MatterCandidateOptions,
-): Promise<Array<{ item: Item; intentSummary: string }>> {
+): Promise<ProjectedMatterCandidate[]> {
   const candidates = z.array(candidate).max(500).parse(raw);
   const seen = new Set<string>();
   const authorization = new Map<string, Promise<'allowed' | 'denied'>>();
   const sources = new Map<string, Promise<MatterSourceRow | null>>();
-  const visible: Array<{ item: Item; intentSummary: string }> = [];
+  const visible: ProjectedMatterCandidate[] = [];
   for (const c of candidates) {
     if (
       seen.has(c.id) ||
@@ -142,6 +149,8 @@ export async function projectMatterCandidates(
         version: c.version,
       },
       intentSummary: c.intentSummary,
+      metaScore: c.metaScore,
+      importanceScore: c.importanceScore,
     };
   };
   for (let index = 0; index < candidates.length; index += 8) {
@@ -170,17 +179,20 @@ export function paginateMatterItems(
     const number = value.displayNumber?.match(/^M-([0-9]{6,})$/)?.[1];
     return number ? Number(number) : null;
   };
-  const items = ai
-    .map((entry) => entry.item)
+  const items = [...ai]
     .sort((a, b) => {
-      const aSequence = displaySequence(a);
-      const bSequence = displaySequence(b);
+      const aImportance = a.importanceScore ?? 0;
+      const bImportance = b.importanceScore ?? 0;
+      if (aImportance !== bImportance) return bImportance - aImportance;
+      const aSequence = displaySequence(a.item);
+      const bSequence = displaySequence(b.item);
       if (aSequence !== null && bSequence !== null && aSequence !== bSequence)
         return bSequence - aSequence;
       if (aSequence !== null && bSequence === null) return -1;
       if (aSequence === null && bSequence !== null) return 1;
-      return a.id.localeCompare(b.id);
-    });
+      return a.item.id.localeCompare(b.item.id);
+    })
+    .map((entry) => entry.item);
   if (new Set(items.map((entry) => entry.id)).size !== items.length)
     throw new Error('MATTER_CANDIDATE_INVALID');
   const total = items.length,

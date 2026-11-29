@@ -39,7 +39,8 @@ type MatterCapturePayload = {
     observationKey: string;
     title: string;
     intentSummary: string;
-    score: number;
+    metaScore: number;
+    importanceScore: number;
     boundary: 'continue' | 'topic_change' | 'complete';
   };
   policy: { minimumScore: number; segmentIdleTimeoutHours: number };
@@ -146,7 +147,7 @@ export function prepareMatterCapture(input: {
     input.policy.segmentIdleTimeoutHours > 720
   )
     throw new Error('MATTER_POLICY_INVALID');
-  if (observation.score < input.policy.minimumScore) throw new Error('MATTER_CAPTURE_INVALID');
+  if (observation.metaScore < input.policy.minimumScore) throw new Error('MATTER_CAPTURE_INVALID');
   const revision = createHash('sha256').update(source.text, 'utf8').digest('hex');
   const responseRevision = createHash('sha256')
     .update(
@@ -177,7 +178,8 @@ export function prepareMatterCapture(input: {
             {
               title: observation.title,
               intentSummary: observation.intentSummary,
-              score: observation.score,
+              metaScore: observation.metaScore,
+              importanceScore: observation.importanceScore,
               boundary: observation.boundary,
             },
           ]),
@@ -185,7 +187,8 @@ export function prepareMatterCapture(input: {
         .digest('hex'),
       title: observation.title,
       intentSummary: observation.intentSummary,
-      score: observation.score,
+      metaScore: observation.metaScore,
+      importanceScore: observation.importanceScore,
       boundary: observation.boundary,
     },
     policy: { ...input.policy },

@@ -62,7 +62,7 @@ export async function admitMatterTurn(input: {
     captureId: () => pending?.pendingId,
     start: async (finished: boolean, response: unknown) => {
       if (!eligible || !host || !policy || !finished || !observation || admissionStarted) return;
-      if (observation.kind === 'no_intent' || observation.score < policy.minimumScore) return;
+      if (observation.kind === 'no_intent' || observation.metaScore < policy.minimumScore) return;
       if (
         !response ||
         typeof response !== 'object' ||

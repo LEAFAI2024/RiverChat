@@ -53,7 +53,8 @@ const detail = z
           sequence: z.number().int().positive(),
           occurredAt: z.string().datetime(),
           intentSummary: z.string().nullable().optional(),
-          score: z.number().int().min(1).max(5).nullable().optional(),
+          metaScore: z.number().int().min(1).max(5).nullable().optional(),
+          importanceScore: z.number().int().min(1).max(5).nullable().optional(),
           sourceKinds: z.array(z.string()).optional(),
         })
         .strict(),

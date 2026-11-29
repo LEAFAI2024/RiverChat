@@ -51,7 +51,8 @@ export interface MatterDetail {
     sequence: number;
     occurredAt: string;
     intentSummary?: string | null;
-    score?: number | null;
+    metaScore?: number | null;
+    importanceScore?: number | null;
     sourceKinds?: string[];
   }> | null;
 }
@@ -434,11 +435,21 @@ export default function MatterWorkspace({
                           {event.type === 'observation_recorded' && event.intentSummary && (
                             <p>{event.intentSummary}</p>
                           )}
-                          {event.type === 'observation_recorded' && event.score != null && (
+                          {event.type === 'observation_recorded' && event.metaScore != null && (
                             <p>
-                              {localize('com_ui_matter_observation_score', { score: event.score })}
+                              {localize('com_ui_matter_observation_meta_score', {
+                                score: event.metaScore,
+                              })}
                             </p>
                           )}
+                          {event.type === 'observation_recorded' &&
+                            event.importanceScore != null && (
+                              <p>
+                                {localize('com_ui_matter_observation_importance', {
+                                  score: event.importanceScore,
+                                })}
+                              </p>
+                            )}
                         </li>
                       );
                     })}

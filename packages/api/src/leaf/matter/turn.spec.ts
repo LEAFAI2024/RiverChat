@@ -15,7 +15,8 @@ const observation = {
   kind: 'intent' as const,
   title: 'Seek a business partnership',
   intentSummary: 'Explore potential partnership opportunities',
-  score: 4,
+  metaScore: 4,
+  importanceScore: 3,
   boundary: 'continue' as const,
 };
 
@@ -63,16 +64,16 @@ it('admits one eligible observation from the assistant completion without a Matt
 });
 
 it('does not admit greetings, weak observations, or disallowed agent-source turns', async () => {
-  for (const { body, locals, score, turnOverrides } of [
-    { body: {}, locals: {}, score: undefined, turnOverrides: {} },
-    { body: {}, locals: {}, score: 2, turnOverrides: {} },
+  for (const { body, locals, metaScore, turnOverrides } of [
+    { body: {}, locals: {}, metaScore: undefined, turnOverrides: {} },
+    { body: {}, locals: {}, metaScore: 2, turnOverrides: {} },
     {
       body: {},
       locals: { leafMatterCaptureSourceAllowed: false },
-      score: 4,
+      metaScore: 4,
       turnOverrides: {},
     },
-    { body: {}, locals: {}, score: 4, turnOverrides: { isAgentTrigger: true } },
+    { body: {}, locals: {}, metaScore: 4, turnOverrides: { isAgentTrigger: true } },
   ]) {
     const fixture = setup({ body, locals });
     const turn = await admitMatterTurn({
@@ -82,10 +83,13 @@ it('does not admit greetings, weak observations, or disallowed agent-source turn
       res: fixture.res as never,
       report: jest.fn(),
     });
-    if (score !== undefined && typeof fixture.res.locals.leafMatterObservationSink === 'function')
+    if (
+      metaScore !== undefined &&
+      typeof fixture.res.locals.leafMatterObservationSink === 'function'
+    )
       (fixture.res.locals.leafMatterObservationSink as (value: unknown) => void)({
         ...observation,
-        score,
+        metaScore,
       });
     await turn.start(true, { messageId: 'r' });
     expect(fixture.admit).not.toHaveBeenCalled();
@@ -103,7 +107,8 @@ it('records explicit no_intent without creating a pending Matter or calling the 
   });
   (fixture.res.locals.leafMatterObservationSink as (value: unknown) => void)({
     kind: 'no_intent',
-    score: 1,
+    metaScore: 1,
+    importanceScore: 1,
   });
   await turn.start(true, { messageId: 'r' });
   expect(fixture.admit).not.toHaveBeenCalled();
@@ -133,7 +138,7 @@ it.each([
     });
     (fixture.res.locals.leafMatterObservationSink as (value: unknown) => void)({
       ...observation,
-      score,
+      metaScore: score,
     });
     await turn.start(true, { messageId: 'r' });
     expect(fixture.admit).toHaveBeenCalledTimes(admitted ? 1 : 0);
