@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { KeyRound, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
@@ -55,6 +55,9 @@ export function PasswordsPanel({
   const localize = useLocalize();
   const queryClient = useQueryClient();
   const secretInput = useRef<HTMLInputElement>(null);
+  const confirmationInput = useRef<HTMLInputElement>(null);
+  const siteExampleId = useId();
+  const passwordErrorId = useId();
   const secretForRequest = useRef<string>();
   const consumedDraftId = useRef<number>();
   const [credentialId, setCredentialId] = useState<string>();
@@ -103,11 +106,11 @@ export function PasswordsPanel({
       setSite('');
       setUsername('');
       setErrorCode(undefined);
-      if (secretInput.current) secretInput.current.value = '';
+      clearPasswordInputs();
     },
     onError: (error) => {
       secretForRequest.current = undefined;
-      if (secretInput.current) secretInput.current.value = '';
+      clearPasswordInputs();
       const code = responseCode(error) ?? (error instanceof Error ? error.message : undefined);
       const key: PasswordErrorKey =
         code === 'BROWSER_PASSWORD_DUPLICATE'
@@ -121,9 +124,14 @@ export function PasswordsPanel({
     },
     onSettled: () => {
       secretForRequest.current = undefined;
-      if (secretInput.current) secretInput.current.value = '';
+      clearPasswordInputs();
     },
   });
+
+  function clearPasswordInputs() {
+    if (secretInput.current) secretInput.current.value = '';
+    if (confirmationInput.current) confirmationInput.current.value = '';
+  }
 
   const deleteMutation = useMutation<void, unknown, string>({
     mutationKey: [MutationKeys.browserPasswordCredentialDelete],
@@ -134,6 +142,8 @@ export function PasswordsPanel({
         setCredentialId(undefined);
         setSite('');
         setUsername('');
+        clearPasswordInputs();
+        secretForRequest.current = undefined;
       }
       setDeleteTarget(undefined);
       setDeleteFailed(false);
@@ -151,7 +161,7 @@ export function PasswordsPanel({
     setSite(existing?.hostname ?? draftRequest.site);
     setUsername(existing?.username ?? '');
     setErrorCode(undefined);
-    if (secretInput.current) secretInput.current.value = '';
+    clearPasswordInputs();
   }, [draftRequest, entries, loading]);
 
   const resetForm = () => {
@@ -159,7 +169,7 @@ export function PasswordsPanel({
     setSite('');
     setUsername('');
     setErrorCode(undefined);
-    if (secretInput.current) secretInput.current.value = '';
+    clearPasswordInputs();
     secretForRequest.current = undefined;
   };
 
@@ -171,8 +181,13 @@ export function PasswordsPanel({
       setErrorCode('com_ui_browser_password_password_required');
       return;
     }
+    if (password !== (confirmationInput.current?.value ?? '')) {
+      setErrorCode('com_ui_browser_password_mismatch');
+      confirmationInput.current?.focus();
+      return;
+    }
     secretForRequest.current = password || undefined;
-    if (secretInput.current) secretInput.current.value = '';
+    clearPasswordInputs();
     setErrorCode(undefined);
     saveMutation.mutate({
       ...(credentialId ? { id: credentialId } : {}),
@@ -187,9 +202,7 @@ export function PasswordsPanel({
     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-4">
       <form onSubmit={submit} autoComplete="off" className="flex flex-col gap-3">
         <h4 className="text-text-primary text-sm font-semibold">
-          {localize(
-            editing ? 'com_ui_browser_password_edit' : 'com_ui_browser_password_add',
-          )}
+          {localize(editing ? 'com_ui_browser_password_edit' : 'com_ui_browser_password_add')}
         </h4>
         <label className="flex flex-col gap-1 text-xs">
           <span>{localize('com_ui_browser_password_site')}</span>
@@ -200,9 +213,13 @@ export function PasswordsPanel({
             value={site}
             onChange={(event) => setSite(event.target.value)}
             placeholder={localize('com_ui_browser_password_site_placeholder')}
+            aria-describedby={siteExampleId}
             className="border-border-medium bg-surface-primary text-text-primary rounded-md border px-2 py-2 text-sm"
           />
         </label>
+        <p id={siteExampleId} className="text-text-secondary text-xs">
+          {localize('com_ui_browser_password_site_example')}
+        </p>
         <label className="flex flex-col gap-1 text-xs">
           <span>{localize('com_ui_browser_password_username')}</span>
           <input
@@ -223,10 +240,23 @@ export function PasswordsPanel({
             required={!editing}
             maxLength={2048}
             autoComplete="new-password"
-            placeholder={
-              editing ? localize('com_ui_browser_password_keep_existing') : undefined
-            }
+            placeholder={editing ? localize('com_ui_browser_password_keep_existing') : undefined}
             aria-label={localize('com_ui_browser_password_password')}
+            className="border-border-medium bg-surface-primary text-text-primary rounded-md border px-2 py-2 text-sm"
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-xs">
+          <span>{localize('com_ui_browser_password_confirm')}</span>
+          <input
+            ref={confirmationInput}
+            type="password"
+            required={!editing}
+            maxLength={2048}
+            autoComplete="new-password"
+            aria-invalid={errorCode === 'com_ui_browser_password_mismatch'}
+            aria-describedby={
+              errorCode === 'com_ui_browser_password_mismatch' ? passwordErrorId : undefined
+            }
             className="border-border-medium bg-surface-primary text-text-primary rounded-md border px-2 py-2 text-sm"
           />
         </label>
@@ -234,7 +264,7 @@ export function PasswordsPanel({
           {localize('com_ui_browser_password_security_note')}
         </p>
         {errorCode && (
-          <p className="text-status-error text-xs" role="alert">
+          <p id={passwordErrorId} className="text-status-error text-xs" role="alert">
             {localize(errorCode)}
           </p>
         )}
@@ -278,9 +308,7 @@ export function PasswordsPanel({
             {localize('com_ui_browser_password_load_error')}
           </p>
         ) : entries.length === 0 ? (
-          <p className="text-text-secondary text-sm">
-            {localize('com_ui_browser_password_empty')}
-          </p>
+          <p className="text-text-secondary text-sm">{localize('com_ui_browser_password_empty')}</p>
         ) : (
           <ul className="flex flex-col gap-2">
             {entries.map((entry) => (
@@ -290,9 +318,7 @@ export function PasswordsPanel({
               >
                 <KeyRound className="text-text-secondary mt-0.5 shrink-0" size={15} />
                 <div className="min-w-0 flex-1">
-                  <p className="text-text-primary truncate text-sm font-medium">
-                    {entry.hostname}
-                  </p>
+                  <p className="text-text-primary truncate text-sm font-medium">{entry.hostname}</p>
                   <p className="text-text-secondary truncate text-xs">{entry.username}</p>
                   <p
                     className="text-text-secondary text-xs"
@@ -314,7 +340,7 @@ export function PasswordsPanel({
                     setSite(entry.hostname);
                     setUsername(entry.username);
                     setErrorCode(undefined);
-                    if (secretInput.current) secretInput.current.value = '';
+                    clearPasswordInputs();
                   }}
                   className="text-text-secondary rounded p-1"
                 >
