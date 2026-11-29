@@ -438,7 +438,10 @@ export function createDirectMessageHandler(deps: {
         if (
           !hasDirectPrincipal(req) ||
           input.ownerUserId !== req.user.id ||
-          input.conversationId !== req.body?.conversationId ||
+          !input.conversationId ||
+          (req.body?.conversationId && input.conversationId !== req.body.conversationId) ||
+          typeof input.agentId !== 'string' ||
+          !input.agentId.trim() ||
           input.agentId !== currentSenderId ||
           typeof input.turnId !== 'string' ||
           !input.turnId.trim() ||

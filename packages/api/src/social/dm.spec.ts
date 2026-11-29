@@ -1210,6 +1210,26 @@ it('rejects mismatched trusted resume identity and keeps regenerated turns witho
   expect(regenerated.bindResumedAgentCommunication).toBeUndefined();
 });
 
+it('binds a resumed Agent send to the server-claimed conversation when the request omits it', async () => {
+  const s = setup();
+  await request(s.app)
+    .post('/resume')
+    .set('x-test-special', '1')
+    .send({ text: 'Synthetic work' })
+    .expect(204);
+
+  const locals = s.initializeModel.mock.calls[0][1].locals;
+  await locals.bindResumedAgentCommunication({
+    ownerUserId: 'user-1',
+    conversationId,
+    agentId: 'agent_staff',
+    turnId: 'server-claimed-user-message',
+  });
+
+  expect(locals.agentCommunicationSend).toBeInstanceOf(Function);
+  expect(s.initializeModel.mock.calls[0][1].locals.agentCommunicationSenderId).toBe('agent_staff');
+});
+
 it('resolves the reserved Master alias and saved LEAF Assistant name to the same recipient from a Staff chat', async () => {
   const s = setup();
   s.findAgentsByName.mockResolvedValue([

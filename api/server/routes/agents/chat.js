@@ -61,6 +61,7 @@ const { findAccessibleResources } = require('~/server/services/PermissionService
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 
 const router = express.Router();
+const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
 
 const checkAgentAccess = generateCheckAccess({
   permissionType: PermissionTypes.AGENTS,
@@ -248,7 +249,32 @@ const resumeController = async (req, res, next) => {
  * @access Private
  * @returns {void}
  */
-router.post('/resume', resumeController);
+router.post(
+  '/resume',
+  ...(leaf
+    ? [
+        function captureLeafResumeConversation(req, res, next) {
+          const conversationId = req.body?.conversationId;
+          if (typeof conversationId !== 'string' || conversationId.length === 0) {
+            return next();
+          }
+          return leaf
+            .captureConversation(
+              req,
+              res,
+              conversationId,
+              false,
+              req.get('X-LibreChat-Generation-Protocol') === '2' ? 2 : 1,
+            )
+            .then((captured) => {
+              if (captured) next();
+            })
+            .catch(next);
+        },
+      ]
+    : []),
+  resumeController,
+);
 
 /**
  * @route POST / (regular endpoint)

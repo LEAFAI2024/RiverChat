@@ -11,15 +11,20 @@ const mockGetSafeErrorMetadata = jest.fn((error) => ({
 const mockLogger = {
   warn: jest.fn(),
 };
+const mockCaptureConversation = jest.fn();
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: mockLogger,
   createAgentMessageFenceMethods: mockCreateAgentMessageFenceMethods,
+  createAgentConversationDeletionMethods: jest.fn(() => ({
+    isAgentConversationDeletionPending: jest.fn().mockResolvedValue(false),
+  })),
 }));
 
 jest.mock('@librechat/api', () => ({
   createMessageFilterPii: mockCreateMessageFilterPii,
   createDirectMessageHandler: jest.fn(() => mockDirectMessageHandler),
+  createAgentMessageHistoryMiddleware: jest.fn(() => (_req, _res, next) => next()),
   getConfiguredSocialTenantId: jest.fn(() => 'tenant-1'),
   generateCheckAccess: jest.fn(() => (_req, _res, next) => next()),
   skipAgentCheck: jest.fn(),
@@ -57,12 +62,29 @@ jest.mock('~/server/services/Endpoints/agents', () => ({
 jest.mock('~/server/controllers/agents/request', () => jest.fn());
 jest.mock('~/server/controllers/agents/resume', () => jest.fn());
 jest.mock('~/server/services/Endpoints/agents/title', () => jest.fn());
+jest.mock('~/server/services/leaf', () => ({
+  captureConversation: (...args) => mockCaptureConversation(...args),
+}));
 jest.mock('~/models', () => ({
   getFiles: mockGetFiles,
   getRoleByName: jest.fn(),
 }));
 
 describe('agents chat content filtering', () => {
+  const previousLeafLoginEnabled = process.env.LEAF_LOGIN_ENABLED;
+
+  beforeAll(() => {
+    process.env.LEAF_LOGIN_ENABLED = 'true';
+  });
+
+  afterAll(() => {
+    if (previousLeafLoginEnabled === undefined) {
+      delete process.env.LEAF_LOGIN_ENABLED;
+    } else {
+      process.env.LEAF_LOGIN_ENABLED = previousLeafLoginEnabled;
+    }
+  });
+
   it('provides owner-scoped canonical file lookup to the message filter', () => {
     require('../chat');
 
@@ -96,6 +118,50 @@ describe('agents chat content filtering', () => {
     expect(handlers.indexOf(mockModerateText)).toBeLessThan(
       handlers.indexOf(mockBuildEndpointOption),
     );
+  });
+
+  it('captures the server-owned LEAF conversation before invoking the resume controller', async () => {
+    mockCaptureConversation.mockResolvedValueOnce(true);
+    const router = require('../chat');
+    const route = router.stack.find(
+      (layer) => layer.route?.path === '/resume' && layer.route.methods.post,
+    );
+    const capture = route.route.stack[0].handle;
+    const req = {
+      body: { conversationId: 'claimed-conversation' },
+      get: jest.fn(() => '2'),
+    };
+    const res = {};
+    const next = jest.fn();
+
+    await capture(req, res, next);
+
+    expect(mockCaptureConversation).toHaveBeenCalledWith(
+      req,
+      res,
+      'claimed-conversation',
+      false,
+      2,
+    );
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not resume when LEAF rejects the requested conversation capture', async () => {
+    mockCaptureConversation.mockResolvedValueOnce(false);
+    const router = require('../chat');
+    const route = router.stack.find(
+      (layer) => layer.route?.path === '/resume' && layer.route.methods.post,
+    );
+    const capture = route.route.stack[0].handle;
+    const next = jest.fn();
+
+    await capture(
+      { body: { conversationId: 'unavailable-conversation' }, get: jest.fn(() => undefined) },
+      {},
+      next,
+    );
+
+    expect(next).not.toHaveBeenCalled();
   });
 
   it('logs only bounded metadata when resume context restoration fails', async () => {
