@@ -27,6 +27,7 @@ import ConversationModeSwitch from '../SettingsTabs/Speech/ConversationModeSwitc
 import EnableTwoFactorItem from '../SettingsTabs/Account/TwoFactorAuthentication';
 import LangfuseConnection from '../SettingsTabs/Integrations/LangfuseConnection';
 import ClockFormatSelector from '../SettingsTabs/General/ClockFormatSelector';
+import MatterAnalysisStrength from '../SettingsTabs/Matter/AnalysisStrength';
 import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
 import WeekStartSelector from '../SettingsTabs/General/WeekStartSelector';
@@ -37,6 +38,8 @@ import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
 import { EngineSTTSetting, EngineTTSSetting } from './SpeechControls';
 import UiScaleSelector from '../SettingsTabs/General/UiScaleSelector';
 import FontSizeSelector from '../SettingsTabs/Chat/FontSizeSelector';
+import ShowPersonalMatter from '../SettingsTabs/Matter/ShowPersonal';
+import MatterDefaultAgent from '../SettingsTabs/Matter/DefaultAgent';
 import RoleManagement from '../SettingsTabs/General/RoleManagement';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
 import AdvancedPrompts from '../SettingsTabs/Chat/AdvancedPrompts';
@@ -46,7 +49,6 @@ import StatefulWorkspaceDefault from './StatefulWorkspaceDefault';
 import { ForkSettings } from '../SettingsTabs/Chat/ForkSettings';
 import AdminUsageLink from '../SettingsTabs/General/AdminUsage';
 import EmailSettings from '../SettingsTabs/Email/EmailSettings';
-import ShowPersonalMatter from '../SettingsTabs/Matter/ShowPersonal';
 import ChatDirection from '../SettingsTabs/Chat/ChatDirection';
 import { DeleteCache } from '../SettingsTabs/Data/DeleteCache';
 import { ManageFiles } from '../SettingsTabs/Data/ManageFiles';
@@ -86,6 +88,24 @@ export const registry: SettingEntry[] = [
     keywords: ['personal', 'matter'],
     show: (ctx) => ctx.isLeafProvider,
     Component: ShowPersonalMatter,
+  },
+  {
+    id: 'matterAnalysisStrength',
+    tab: 'matter',
+    section: 'matter',
+    labelKey: 'com_ui_matter_analysis_strength',
+    keywords: ['matter', 'analysis', 'strength', 'score', 'threshold'],
+    show: (ctx) => ctx.isLeafProvider,
+    Component: MatterAnalysisStrength,
+  },
+  {
+    id: 'matterDefaultAgent',
+    tab: 'matter',
+    section: 'matter',
+    labelKey: 'com_ui_matter_default_agent',
+    keywords: ['matter', 'default', 'agent', 'assistant'],
+    show: (ctx) => ctx.isLeafProvider,
+    Component: MatterDefaultAgent,
   },
   {
     id: 'voiceEngine',

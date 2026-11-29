@@ -2758,6 +2758,42 @@ describe('User Methods - Database Tests', () => {
     });
   });
 
+  describe('updateUserMatterPreferences', () => {
+    test('updates only the supplied Matter preference and preserves other personalization', async () => {
+      const user = await User.create({
+        email: 'matter-preference@example.com',
+        provider: 'local',
+        personalization: { memories: false, statefulCodeEnvironment: 'user' },
+      });
+
+      const updated = await methods.updateUserMatterPreferences(user._id.toString(), {
+        matterObservationMinimumScore: 4,
+      });
+
+      expect(updated?.personalization).toMatchObject({
+        memories: false,
+        statefulCodeEnvironment: 'user',
+        matterObservationMinimumScore: 4,
+      });
+      expect(updated?.personalization?.matterDefaultAgentId).toBeUndefined();
+    });
+
+    test('rejects invalid scores and agent identifiers before writing', async () => {
+      const user = await User.create({ email: 'invalid-matter-preference@example.com' });
+      const userId = user._id.toString();
+
+      await expect(
+        methods.updateUserMatterPreferences(userId, { matterObservationMinimumScore: 6 }),
+      ).rejects.toThrow('MATTER_PREFERENCES_INVALID');
+      await expect(
+        methods.updateUserMatterPreferences(userId, { matterDefaultAgentId: '../other' }),
+      ).rejects.toThrow('MATTER_PREFERENCES_INVALID');
+      await expect(User.findById(userId).lean()).resolves.toMatchObject({
+        personalization: {},
+      });
+    });
+  });
+
   describe('Email Normalization Edge Cases', () => {
     test('should handle email with multiple spaces', async () => {
       await User.create({

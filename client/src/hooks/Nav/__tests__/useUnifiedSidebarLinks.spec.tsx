@@ -23,6 +23,9 @@ import { AuthContext } from '~/hooks/AuthContext';
 const mockNavigate = jest.fn();
 const mockAuthContext = jest.fn();
 const mockUseSideNavLinks = jest.fn();
+const mockSelectAgent = jest.fn();
+let mockMatterUser: { personalization?: { matterDefaultAgentId?: string } } | undefined;
+let mockAgentMap: Record<string, { id: string; name: string }> | undefined;
 let mockStartupConfig = { interface: {} as Record<string, unknown> };
 let mockPathname = '/c/new';
 let mockSearch = '';
@@ -35,6 +38,7 @@ jest.mock('@librechat/client', () => {
       React.createElement('div', null, children),
     Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
       React.createElement('button', props, children),
+    useToastContext: () => ({ showToast: jest.fn() }),
   };
 });
 
@@ -55,8 +59,14 @@ jest.mock('librechat-data-provider', () => ({
 jest.mock('~/data-provider', () => ({
   useGetEndpointsQuery: () => ({ data: {} }),
   useGetStartupConfig: () => ({ data: mockStartupConfig }),
+  useGetUserQuery: () => ({ data: mockMatterUser }),
   useInsightsAccessQuery: () => ({ data: undefined }),
 }));
+jest.mock('~/hooks/Agents/useSelectAgent', () => ({
+  __esModule: true,
+  default: () => ({ onSelect: mockSelectAgent }),
+}));
+jest.mock('~/Providers', () => ({ useAgentsMapContext: () => mockAgentMap }));
 jest.mock('~/components/UnifiedSidebar/ConversationsSection', () => ({
   __esModule: true,
   default: () => null,
@@ -132,6 +142,39 @@ beforeEach(() => {
   mockAuthContext.mockReturnValue(authFor('USER'));
   mockUseSideNavLinks.mockReturnValue([existingLink]);
   mockStartupConfig = { interface: {} };
+  mockMatterUser = undefined;
+  mockAgentMap = undefined;
+  mockSelectAgent.mockReset().mockResolvedValue(undefined);
+});
+
+it('opens a newly selected Matter agent before showing the Matter panel', async () => {
+  mockMatterUser = { personalization: { matterDefaultAgentId: 'finance_agent' } };
+  mockAgentMap = { finance_agent: { id: 'finance_agent', name: 'Finance Agent' } };
+  const permissions = Object.fromEntries(
+    featureTypes.map((type) => [type, { USE: true, READ: true }]),
+  );
+  permissions[PermissionTypes.LEAF_MATTER] = { USE: true, READ: true };
+  mockAuthContext.mockReturnValue(authFor('USER', 'leaf', permissions));
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  await act(async () => result.current.find((link) => link.id === 'leaf-matter')?.onClick?.());
+  expect(mockSelectAgent).toHaveBeenCalledWith('finance_agent');
+  expect(getDefaultStore().get(matterPanelOpenAtom)).toBe(true);
+});
+
+it('opens Master Agent by default', async () => {
+  const dispatch = jest.spyOn(window, 'dispatchEvent');
+  const permissions = Object.fromEntries(
+    featureTypes.map((type) => [type, { USE: true, READ: true }]),
+  );
+  permissions[PermissionTypes.LEAF_MATTER] = { USE: true, READ: true };
+  mockAuthContext.mockReturnValue(authFor('USER', 'leaf', permissions));
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+
+  await act(async () => result.current.find((link) => link.id === 'leaf-matter')?.onClick?.());
+
+  expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'leaf:open-master' }));
+  expect(getDefaultStore().get(matterPanelOpenAtom)).toBe(true);
+  expect(mockSelectAgent).not.toHaveBeenCalled();
 });
 
 afterEach(() => {
@@ -271,7 +314,7 @@ it('reads the Browser rail status once without polling or focus-triggered reques
   const status = jest
     .spyOn(dataService, 'getBrowserRunStatus')
     .mockResolvedValue({ status: 'session-open' });
-  let view: ReturnType<typeof renderHook> | undefined;
+  let view: { result: { current: NavLink[] }; unmount: () => void } | undefined;
   let iconView: ReturnType<typeof render> | undefined;
   try {
     grantBrowser();

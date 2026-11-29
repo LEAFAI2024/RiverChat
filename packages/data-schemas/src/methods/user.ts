@@ -282,6 +282,8 @@ export function createUserMethods(
       personalization?: {
         memories?: boolean;
         statefulCodeEnvironment?: import('librechat-data-provider').StatefulCodeEnvironment;
+        matterObservationMinimumScore?: number;
+        matterDefaultAgentId?: string;
       };
       favorites?: import('librechat-data-provider').TUserFavorite[];
       skillStates?: Record<string, boolean>;
@@ -329,6 +331,10 @@ export function createUserMethods(
   updateUserStatefulCodeEnvironment: (
     userId: string,
     environment: StatefulCodeEnvironment,
+  ) => Promise<IUser | null>;
+  updateUserMatterPreferences: (
+    userId: string,
+    preferences: { matterObservationMinimumScore?: number; matterDefaultAgentId?: string },
   ) => Promise<IUser | null>;
   updateUserAgentAppearance: (
     userId: string,
@@ -1499,6 +1505,36 @@ export function createUserMethods(
     return updated;
   }
 
+  async function updateUserMatterPreferences(
+    userId: string,
+    preferences: { matterObservationMinimumScore?: number; matterDefaultAgentId?: string },
+  ): Promise<IUser | null> {
+    if (
+      Object.keys(preferences).length === 0 ||
+      (preferences.matterObservationMinimumScore !== undefined &&
+        (!Number.isInteger(preferences.matterObservationMinimumScore) ||
+          preferences.matterObservationMinimumScore < 1 ||
+          preferences.matterObservationMinimumScore > 5)) ||
+      (preferences.matterDefaultAgentId !== undefined &&
+        !/^[a-zA-Z0-9_-]{1,128}$/.test(preferences.matterDefaultAgentId))
+    )
+      throw new Error('MATTER_PREFERENCES_INVALID');
+
+    const $set: Record<string, number | string> = {};
+    if (preferences.matterObservationMinimumScore !== undefined)
+      $set['personalization.matterObservationMinimumScore'] =
+        preferences.matterObservationMinimumScore;
+    if (preferences.matterDefaultAgentId !== undefined)
+      $set['personalization.matterDefaultAgentId'] = preferences.matterDefaultAgentId;
+
+    const User = mongoose.models.User;
+    const updated = await attemptUserMutation(userId, () =>
+      User.findByIdAndUpdate(userId, { $set }, { new: true, runValidators: true }).lean<IUser>(),
+    );
+    if (updated) await invalidateAuthUserDocCache(userId, true);
+    return updated;
+  }
+
   async function updateUserAgentAppearance(
     userId: string,
     agentId: string,
@@ -1712,6 +1748,7 @@ export function createUserMethods(
     updateUserPlugins,
     toggleUserMemories,
     updateUserStatefulCodeEnvironment,
+    updateUserMatterPreferences,
     updateUserAgentAppearance,
   };
 }

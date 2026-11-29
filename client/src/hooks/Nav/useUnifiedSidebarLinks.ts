@@ -1,6 +1,7 @@
 import { createElement, useEffect, useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useQuery } from '@tanstack/react-query';
+import { useToastContext } from '@librechat/client';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { dataService, QueryKeys } from 'librechat-data-provider';
@@ -35,37 +36,26 @@ import {
   browserViewerOpenRevisionAtom,
   browserViewerStateAtom,
 } from '~/components/Chat/browser/state';
-import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
+import {
+  useGetEndpointsQuery,
+  useGetStartupConfig,
+  useGetUserQuery,
+  useInsightsAccessQuery,
+} from '~/data-provider';
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
+import { MATTER_DEFAULT_AGENT_MASTER } from '~/components/Leaf/Matter/preferences';
 import { getBrowserIndicatorDotClass } from '~/components/Chat/browser/indicator';
 import { getActiveRouteLinkId } from '~/components/UnifiedSidebar/route';
 import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
 import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
+import useSelectAgent from '~/hooks/Agents/useSelectAgent';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
+import MatterIcon from '~/components/Leaf/Matter/Icon';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
+import { useAgentsMapContext } from '~/Providers';
+import useLocalize from '~/hooks/useLocalize';
 import { useAuthContext } from '~/hooks';
 import store from '~/store';
-
-function MatterChipIcon(props: LucideProps) {
-  return createElement(
-    'svg',
-    {
-      viewBox: '0 0 24 24',
-      fill: 'none',
-      stroke: 'currentColor',
-      strokeWidth: 1.8,
-      strokeLinecap: 'round',
-      strokeLinejoin: 'round',
-      ...props,
-    },
-    createElement('rect', { x: 4, y: 4, width: 16, height: 16, rx: 2 }),
-    createElement('path', {
-      d: 'M8 4V2m4 2V2m4 2V2M8 22v-2m4 2v-2m4 2v-2M4 8H2m2 4H2m2 4H2m20-8h-2m2 4h-2m2 4h-2',
-    }),
-    createElement('path', { d: 'm7.5 16 2.5-7 2.5 7m-4-2h3M16 11v5' }),
-    createElement('circle', { cx: 16, cy: 8.5, r: 0.5, fill: 'currentColor', stroke: 'none' }),
-  );
-}
 
 const defaultInterface = getConfigDefaults().interface;
 const hiddenSidebarIds = new Set(['skills', 'memories', 'bookmarks', 'mcp-builder']);
@@ -161,6 +151,11 @@ export default function useUnifiedSidebarLinks(
   const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
   const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
   const setMatterPanelOpen = useSetAtom(matterPanelOpenAtom);
+  const { data: userPreferences } = useGetUserQuery();
+  const { onSelect: selectAgent } = useSelectAgent();
+  const agentsMap = useAgentsMapContext();
+  const { showToast } = useToastContext();
+  const localize = useLocalize();
   const browserStore = useStore();
   const { isAuthenticated, user } = useAuthContext();
   const routeConversation = location.pathname.match(/^\/c\/([^/]+)/)?.[1];
@@ -436,16 +431,35 @@ export default function useUnifiedSidebarLinks(
             {
               title: 'com_ui_matter_title',
               label: '',
-              icon: MatterChipIcon,
+              icon: MatterIcon,
               id: 'leaf-matter',
               onClick: () => {
-                const openMatter = () => {
+                const openMatter = async () => {
                   setBrowserViewerConversation(null);
+                  const defaultAgentId =
+                    userPreferences?.personalization?.matterDefaultAgentId ??
+                    MATTER_DEFAULT_AGENT_MASTER;
+                  if (defaultAgentId === MATTER_DEFAULT_AGENT_MASTER) {
+                    window.dispatchEvent(new Event('leaf:open-master'));
+                  } else {
+                    if (!agentsMap?.[defaultAgentId]) {
+                      showToast({
+                        message: localize('com_ui_matter_default_agent_unavailable'),
+                        status: 'error',
+                      });
+                      return;
+                    }
+                    await selectAgent(defaultAgentId);
+                  }
                   setMatterPanelOpen(true);
                 };
-                if (location.pathname.startsWith('/c/') && location.pathname !== '/c/new')
-                  openMatter();
-                else void returnToChat?.(openMatter);
+                if (location.pathname.startsWith('/c/') && location.pathname !== '/c/new') {
+                  void openMatter();
+                } else if (returnToChat) {
+                  void returnToChat(() => void openMatter());
+                } else {
+                  void openMatter();
+                }
               },
             },
           ]
@@ -499,7 +513,6 @@ export default function useUnifiedSidebarLinks(
     location.hash,
     navigate,
     setBrowserViewerConversation,
-    returnToChat,
     hasFilexAccess,
     canReadEmail,
     canReadFilex,
@@ -509,8 +522,14 @@ export default function useUnifiedSidebarLinks(
     isInsightsAccessLoading,
     isInsightsRoute,
     routeActiveId,
+    routeConversationId,
     sideNavLinks,
     user?.provider,
+    userPreferences?.personalization?.matterDefaultAgentId,
+    agentsMap,
+    selectAgent,
+    showToast,
+    localize,
   ]);
 
   return links;

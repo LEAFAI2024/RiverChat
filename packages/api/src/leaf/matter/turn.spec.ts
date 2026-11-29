@@ -146,6 +146,39 @@ it.each([
   },
 );
 
+it('uses a valid per-user Matter score preference instead of the deployment default', async () => {
+  const fixture = setup();
+  (fixture.req as { user?: unknown }).user = {
+    personalization: { matterObservationMinimumScore: 5 },
+  };
+  const turn = await admitMatterTurn({
+    ...base,
+    req: fixture.req as never,
+    res: fixture.res as never,
+    report: jest.fn(),
+  });
+  (fixture.res.locals.leafMatterObservationSink as (value: unknown) => void)({
+    ...observation,
+    metaScore: 4,
+  });
+  await turn.start(true, { messageId: 'r' });
+  expect(fixture.admit).not.toHaveBeenCalled();
+
+  const next = setup();
+  (next.req as { user?: unknown }).user = {
+    personalization: { matterObservationMinimumScore: 4 },
+  };
+  const admitted = await admitMatterTurn({
+    ...base,
+    req: next.req as never,
+    res: next.res as never,
+    report: jest.fn(),
+  });
+  (next.res.locals.leafMatterObservationSink as (value: unknown) => void)(observation);
+  await admitted.start(true, { messageId: 'r' });
+  expect(next.admit).toHaveBeenCalledTimes(1);
+});
+
 it('does not admit regenerated or mismatched response turns', async () => {
   const fixture = setup();
   const turn = await admitMatterTurn({

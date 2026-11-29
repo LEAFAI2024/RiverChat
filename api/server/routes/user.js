@@ -26,12 +26,13 @@ const {
 } = require('~/server/middleware');
 
 const settings = require('./settings');
-const { updateUserStatefulCodeEnvironment } = require('~/models');
+const { updateUserStatefulCodeEnvironment, updateUserMatterPreferences } = require('~/models');
 
 const router = express.Router();
 
 const updateUserPreferences = createUserPreferencesHandler({
   updateStatefulCodeEnvironment: updateUserStatefulCodeEnvironment,
+  updateMatterPreferences: updateUserMatterPreferences,
 });
 
 router.use('/settings', settings);

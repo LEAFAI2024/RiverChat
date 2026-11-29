@@ -1,9 +1,10 @@
 import { createElement } from 'react';
 import { SettingsTabValues } from 'librechat-data-provider';
-import { MessageSquare, Info, Mail, Plug } from 'lucide-react';
+import { Info, Mail, MessageSquare, Plug } from 'lucide-react';
 import { GearIcon, DataIcon, UserIcon, SpeechIcon } from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
+import MatterIcon from '~/components/Leaf/Matter/Icon';
 
 export type SettingsTab =
   | 'voiceEngine'
@@ -118,7 +119,7 @@ export const TABS: TabMeta[] = [
   {
     id: 'matter',
     labelKey: 'com_ui_matter_title',
-    icon: createElement(MessageSquare, { className: 'icon-sm', 'aria-hidden': true }),
+    icon: createElement(MatterIcon, { className: 'icon-sm', 'aria-hidden': true }),
     sections: [{ id: 'matter', labelKey: 'com_ui_matter_title' }],
     show: (ctx) => ctx.isLeafProvider,
   },

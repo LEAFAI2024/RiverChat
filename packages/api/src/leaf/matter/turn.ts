@@ -32,9 +32,20 @@ export async function admitMatterTurn(input: {
   let admissionStarted = false;
   let deliveryPromise: Promise<void> | undefined;
   const host = input.res.locals.leafMatterCaptureHost as MatterHost | undefined;
-  const policy = input.res.locals.leafMatterCapturePolicy as
+  const configuredPolicy = input.res.locals.leafMatterCapturePolicy as
     | { minimumScore: number; segmentIdleTimeoutHours: number }
     | undefined;
+  const savedMinimumScore = input.req.user?.personalization?.matterObservationMinimumScore;
+  const savedScoreValid =
+    savedMinimumScore === undefined ||
+    (Number.isInteger(savedMinimumScore) && savedMinimumScore >= 1 && savedMinimumScore <= 5);
+  const policy =
+    configuredPolicy && savedScoreValid
+      ? {
+          ...configuredPolicy,
+          minimumScore: savedMinimumScore ?? configuredPolicy.minimumScore,
+        }
+      : undefined;
   const target: unknown = input.req.body?.matterCaptureTarget;
   const eligible =
     !input.req.body?.isTemporary &&
@@ -56,6 +67,7 @@ export async function admitMatterTurn(input: {
       observation = parseMatterObservation(value) ?? undefined;
     };
   }
+  if (configuredPolicy && !savedScoreValid) input.report('MATTER_CAPTURE_POLICY_INVALID');
 
   return {
     status: () => status,

@@ -191,6 +191,16 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
           enum: STATEFUL_CODE_ENVIRONMENTS,
           default: 'user',
         },
+        matterObservationMinimumScore: {
+          type: Number,
+          min: 1,
+          max: 5,
+          validate: Number.isInteger,
+        },
+        matterDefaultAgentId: {
+          type: String,
+          maxlength: 128,
+        },
       },
       default: {},
     },

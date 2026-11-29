@@ -343,13 +343,17 @@ export type TUser = {
   personalization?: {
     memories?: boolean;
     statefulCodeEnvironment?: StatefulCodeEnvironment;
+    matterObservationMinimumScore?: number;
+    matterDefaultAgentId?: string;
   };
   createdAt: string;
   updatedAt: string;
 };
 
 export type TUpdateUserPreferencesRequest = {
-  statefulCodeEnvironment: StatefulCodeEnvironment;
+  statefulCodeEnvironment?: StatefulCodeEnvironment;
+  matterObservationMinimumScore?: number;
+  matterDefaultAgentId?: string;
 };
 
 export type TUpdateUserPreferencesResponse = {

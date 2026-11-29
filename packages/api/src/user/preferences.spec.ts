@@ -116,4 +116,67 @@ describe('createUserPreferencesHandler', () => {
 
     expect(response.statusCode).toBe(404);
   });
+
+  it('persists the Matter minimum score for the authenticated user', async () => {
+    const updateMatterPreferences = jest.fn().mockResolvedValue({
+      personalization: { matterObservationMinimumScore: 4 },
+    });
+    const handler = createUserPreferencesHandler({
+      updateStatefulCodeEnvironment: jest.fn(),
+      updateMatterPreferences,
+    });
+    const response = createResponse();
+
+    await handler(
+      createRequest({ matterObservationMinimumScore: 4 }) as Parameters<typeof handler>[0],
+      response as Response,
+    );
+
+    expect(updateMatterPreferences).toHaveBeenCalledWith('user-1', {
+      matterObservationMinimumScore: 4,
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toEqual({
+      updated: true,
+      preferences: { matterObservationMinimumScore: 4 },
+    });
+  });
+
+  it.each([0, 6, 2.5, '3'])('rejects invalid Matter minimum score %p', async (score) => {
+    const updateMatterPreferences = jest.fn();
+    const handler = createUserPreferencesHandler({
+      updateStatefulCodeEnvironment: jest.fn(),
+      updateMatterPreferences,
+    });
+    const response = createResponse();
+
+    await handler(
+      createRequest({ matterObservationMinimumScore: score }) as Parameters<typeof handler>[0],
+      response as Response,
+    );
+
+    expect(updateMatterPreferences).not.toHaveBeenCalled();
+    expect(response.statusCode).toBe(400);
+  });
+
+  it('persists the selected Matter agent', async () => {
+    const updateMatterPreferences = jest.fn().mockResolvedValue({
+      personalization: { matterDefaultAgentId: 'finance_agent' },
+    });
+    const handler = createUserPreferencesHandler({
+      updateStatefulCodeEnvironment: jest.fn(),
+      updateMatterPreferences,
+    });
+    const response = createResponse();
+
+    await handler(
+      createRequest({ matterDefaultAgentId: 'finance_agent' }) as Parameters<typeof handler>[0],
+      response as Response,
+    );
+
+    expect(updateMatterPreferences).toHaveBeenCalledWith('user-1', {
+      matterDefaultAgentId: 'finance_agent',
+    });
+    expect(response.statusCode).toBe(200);
+  });
 });
