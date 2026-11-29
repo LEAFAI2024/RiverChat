@@ -352,6 +352,9 @@ it('opens the same FileX picker on a verified compose session and posts the sele
   expect(
     screen.getByRole('heading', { name: 'com_ui_email_filex_picker_title' }),
   ).toBeInTheDocument();
+  // The shared picker first asks the user to choose an authorized project.
+  // Only after that explicit selection does it open a FileX session/listing.
+  fireEvent.click(screen.getByRole('button', { name: 'Hillcrest' }));
   await waitFor(() =>
     expect(dataService.listFilexFiles).toHaveBeenCalledWith('764', '', 'resource:1'),
   );
