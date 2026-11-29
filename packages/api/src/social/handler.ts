@@ -1,3 +1,4 @@
+import { DEFAULT_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
 import { createOpenIMClient, OpenIMError, type OpenIMClientConfig } from './openim';
@@ -73,7 +74,12 @@ export function createSocialSessionHandler(deps: {
         res.status(403).json({ code: 'SOCIAL_ACCESS_DENIED' });
         return;
       }
-      res.status(200).json(session);
+      res.status(200).json({
+        ...session,
+        connectionReadyTimeoutMs:
+          req.config?.leafSocialRooms?.connectionReadyTimeoutMs ??
+          DEFAULT_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS,
+      });
     } catch (error) {
       if (error instanceof SocialSessionError) {
         const status = error.code === 'SOCIAL_PROFILE_INCOMPLETE' ? 422 : 409;

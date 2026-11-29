@@ -22,6 +22,8 @@ export type SocialIMSession = {
   expiresInSeconds: number;
   apiAddr: string;
   wsAddr: string;
+  /** Server-configured upper bound for OpenIM WebSocket readiness. */
+  connectionReadyTimeoutMs?: number;
 };
 
 export type CreateSocialRoomInput = {

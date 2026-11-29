@@ -1679,6 +1679,7 @@
   "com_social_room_chat_group_unavailable": "The group messaging service is not available for this chat.",
   "com_social_room_chat_title": "Messages",
   "com_social_room_chat_connecting": "Connecting to group chat…",
+  "com_social_room_chat_reconnecting": "Connection interrupted. Reconnecting to group chat…",
   "com_social_room_chat_connection_error": "Could not connect to group chat.",
   "com_social_room_chat_reload_required": "The previous group chat session could not be closed. Reload this page to reconnect.",
   "com_social_room_chat_reload": "Reload page",

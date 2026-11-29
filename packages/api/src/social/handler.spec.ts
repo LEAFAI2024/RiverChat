@@ -1,14 +1,21 @@
 import express from 'express';
 import request from 'supertest';
 import { createHmac } from 'node:crypto';
+import { DEFAULT_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS } from 'librechat-data-provider';
 import { createSocialSessionHandler } from './handler';
 
 describe('Social session response authorization', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it.each(['allow', 'ban', 'unavailable', 'changed'] as const)(
+  it.each([
+    ['allow', 25_000],
+    ['allow', undefined],
+    ['ban', undefined],
+    ['unavailable', undefined],
+    ['changed', undefined],
+  ] as const)(
     'checks current ban state after OpenIM issues a token: %s',
-    async (outcome) => {
+    async (outcome, configuredReadyTimeoutMs) => {
       const userID = `rc_${'a'.repeat(32)}`;
       const secret = 'synthetic-openim-secret';
       const proof = `riverchat:v1:${createHmac('sha256', secret).update(userID).digest('hex')}`;
@@ -79,6 +86,11 @@ describe('Social session response authorization', () => {
       const app = express();
       app.post('/session', (req, res) => {
         Object.assign(req, { user: currentUser });
+        if (configuredReadyTimeoutMs !== undefined) {
+          Object.assign(req, {
+            config: { leafSocialRooms: { connectionReadyTimeoutMs: configuredReadyTimeoutMs } },
+          });
+        }
         void handler(req as Parameters<typeof handler>[0], res);
       });
       const response = await request(app).post('/session');
@@ -87,6 +99,9 @@ describe('Social session response authorization', () => {
       if (outcome === 'allow') {
         expect(response.status).toBe(200);
         expect(response.body.token).toBe('synthetic-user-token');
+        expect(response.body.connectionReadyTimeoutMs).toBe(
+          configuredReadyTimeoutMs ?? DEFAULT_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS,
+        );
       } else {
         expect(response.status).toBe(outcome === 'unavailable' ? 503 : 403);
         expect(response.text).not.toContain('synthetic-user-token');
