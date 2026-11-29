@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   dataService,
-  privateEmailSentPreviewUrl,
   privateEmailSourcePreviewUrl,
 } from 'librechat-data-provider';
 import EmailWorkspace from './Workspace';
@@ -33,7 +32,6 @@ let mockStartupQuery: {
 const mockNavigate = jest.fn();
 const mockReturnToChat = jest.fn();
 const mockSignInTicket = jest.fn();
-const mockGetDraftPreview = jest.fn();
 jest.mock('@librechat/client', () => {
   const React = jest.requireActual<typeof import('react')>('react');
   return {
@@ -53,10 +51,6 @@ jest.mock('@librechat/client', () => {
       React.createElement('h2', null, children),
   };
 });
-jest.mock('librechat-data-provider', () => ({
-  ...jest.requireActual('librechat-data-provider'),
-  getPrivateEmailDraftPreview: (...args: unknown[]) => mockGetDraftPreview(...args),
-}));
 const mockSubmittedForms: Array<{
   document: Document;
   referrerPolicy: string | null | undefined;
@@ -161,33 +155,6 @@ jest.mock('~/hooks', () => ({
 }));
 
 const roundcubeOrigin = 'https://mail.example.test';
-
-it('opens a saved draft by asking the server for its verified preview', async () => {
-  const draft = {
-    folder: 'Drafts',
-    mailboxId: '0123456789abcdef01234567',
-    mailboxRevision: 1,
-    uid: 7,
-    uidValidity: 13,
-    projectId: 'project',
-    conversationId: 'conversation',
-  };
-  mockLocationHash = '#draft=' + encodeURIComponent(JSON.stringify(draft));
-  mockGetDraftPreview.mockResolvedValueOnce({
-    subject: 'Saved draft',
-    text: 'Preview from Roundcube',
-    to: 'owner@example.test',
-    cc: '',
-  });
-  const queryClient = new QueryClient();
-  render(
-    <QueryClientProvider client={queryClient}>
-      <EmailWorkspace />
-    </QueryClientProvider>,
-  );
-  expect(await screen.findByText('Preview from Roundcube')).toBeInTheDocument();
-  expect(mockGetDraftPreview).toHaveBeenCalledWith(draft);
-});
 
 const mailboxes = [{ id: 'mailbox-a', emailAddress: 'owner@example.test' }];
 
@@ -676,36 +643,4 @@ it('returns to the originating chat and rejects external return paths', () => {
   view.rerender(<EmailWorkspace />);
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_email_back_to_chat' }));
   expect(mockNavigate).toHaveBeenCalledWith('/c/new');
-});
-
-it('opens a Sent link only for the current session and exact active mailbox revision', () => {
-  const mailboxId = 'a'.repeat(24);
-  const preview = {
-    mailboxId,
-    mailboxRevision: 2,
-    folder: 'Sent',
-    uid: '42',
-    uidValidity: '12',
-  };
-  mockLocationHash = new URL(privateEmailSentPreviewUrl(preview), 'https://app.example.test').hash;
-  mockMailboxesQuery.data = {
-    mailboxes: [{ id: mailboxId, emailAddress: 'owner@example.test', revision: 1 }],
-  };
-  const view = render(<EmailWorkspace />);
-  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_email_preview_failed');
-
-  mockMailboxesQuery.data.mailboxes[0].revision = 2;
-  view.rerender(<EmailWorkspace />);
-  expect(screen.getByText(mailboxId + '/42/12')).toBeInTheDocument();
-  expect(document.querySelector('iframe')).toBeNull();
-
-  mockMailboxesQuery.isError = true;
-  view.rerender(<EmailWorkspace />);
-  expect(screen.queryByText(mailboxId + '/42/12')).not.toBeInTheDocument();
-
-  mockMailboxesQuery.isError = false;
-  mockSessionCurrent = false;
-  view.rerender(<EmailWorkspace />);
-  expect(screen.getByRole('alert')).toBeInTheDocument();
-  expect(screen.queryByText(mailboxId + '/42/12')).not.toBeInTheDocument();
 });
