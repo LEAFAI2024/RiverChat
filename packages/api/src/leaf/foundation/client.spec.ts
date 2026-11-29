@@ -83,14 +83,62 @@ describe('formal access transport', () => {
     expect((await client.getUserAccess('1', '1')).group_id).toBe('1');
   });
   test('redacts external transport errors', async () => {
+    const reportTransportFailure = jest.fn();
     const client = new AccessRightClient({
       endpoint: secureEndpoint,
       getSecret: () => 'test-runtime-only',
+      reportTransportFailure,
       fetchImpl: async () => {
         throw new Error('secret echoed');
       },
     });
     await expect(client.getUserAccess('1', '1')).rejects.toThrow('ACCESS_TRANSPORT_FAILED');
+    expect(reportTransportFailure).toHaveBeenCalledWith({
+      requestId: expect.stringMatching(/^[a-f0-9-]{36}$/),
+      kind: 'network',
+    });
+    expect(JSON.stringify(reportTransportFailure.mock.calls)).not.toMatch(
+      /secret|test-runtime-only/,
+    );
+  });
+  test('reports the timeout with the RPC correlation id', async () => {
+    const reportTransportFailure = jest.fn();
+    let rpcId = '';
+    const client = new AccessRightClient({
+      endpoint: secureEndpoint,
+      getSecret: () => 'test-runtime-only',
+      timeoutMs: 10,
+      reportTransportFailure,
+      fetchImpl: async (_url, request) => {
+        rpcId = JSON.parse(String(request?.body)).id;
+        return new Promise((_resolve, reject) => {
+          request?.signal?.addEventListener('abort', () => reject(new Error('sensitive data')));
+        });
+      },
+    });
+    await expect(client.getUserAccess('user-secret', 'group-secret')).rejects.toThrow(
+      'ACCESS_TRANSPORT_FAILED',
+    );
+    expect(reportTransportFailure).toHaveBeenCalledWith({ requestId: rpcId, kind: 'timeout' });
+    expect(JSON.stringify(reportTransportFailure.mock.calls)).not.toMatch(/secret|group|user/);
+  });
+  test('reports only the HTTP status and correlation id for upstream failure', async () => {
+    const reportTransportFailure = jest.fn();
+    const client = new AccessRightClient({
+      endpoint: secureEndpoint,
+      getSecret: () => 'test-runtime-only',
+      reportTransportFailure,
+      fetchImpl: async () => new Response('private upstream content', { status: 503 }),
+    });
+    await expect(client.getUserAccess('1', '1')).rejects.toThrow('ACCESS_TRANSPORT_FAILED');
+    expect(reportTransportFailure).toHaveBeenCalledWith({
+      requestId: expect.any(String),
+      kind: 'http',
+      status: 503,
+    });
+    expect(JSON.stringify(reportTransportFailure.mock.calls)).not.toContain(
+      'private upstream content',
+    );
   });
   test('service authorization failure is not identity revocation', async () => {
     const client = new AccessRightClient({

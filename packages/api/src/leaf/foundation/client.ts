@@ -28,6 +28,11 @@ export class AccessRightClient implements AccessClient {
       endpoint?: string;
       fetchImpl?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
       timeoutMs?: number;
+      reportTransportFailure?: (diagnostic: {
+        requestId: string;
+        kind: 'network' | 'timeout' | 'http';
+        status?: number;
+      }) => void;
     },
   ) {
     let endpoint: URL | undefined;
@@ -65,6 +70,20 @@ export class AccessRightClient implements AccessClient {
     }
   }
 
+  private reportTransportFailure(diagnostic: {
+    requestId: string;
+    kind: 'network' | 'timeout' | 'http';
+    status?: number;
+  }): void {
+    try {
+      this.options.reportTransportFailure?.(diagnostic);
+    } catch {
+      process.emitWarning('Access transport diagnostic reporter failed', {
+        code: 'ACCESS_DIAGNOSTIC_REPORTER_FAILED',
+      });
+    }
+  }
+
   async getUserAccess(userId: string, groupId: string): Promise<AccessPayload> {
     requireId(userId);
     requireId(groupId);
@@ -76,12 +95,13 @@ export class AccessRightClient implements AccessClient {
       throw new FoundationError('ACCESS_SECRET_UNAVAILABLE');
     }
     const requestId = randomUUID();
+    const signal = AbortSignal.timeout(this.options.timeoutMs ?? 15000);
     let response: Response;
     try {
       response = await (this.options.fetchImpl ?? fetch)(this.endpoint, {
         method: 'POST',
         redirect: 'error',
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? 15000),
+        signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${secret}`,
@@ -95,9 +115,11 @@ export class AccessRightClient implements AccessClient {
         }),
       });
     } catch {
+      this.reportTransportFailure({ requestId, kind: signal.aborted ? 'timeout' : 'network' });
       throw new FoundationError('ACCESS_TRANSPORT_FAILED');
     }
     if (!response.ok) {
+      this.reportTransportFailure({ requestId, kind: 'http', status: response.status });
       throw new FoundationError(
         response.status === 401 || response.status === 403
           ? 'ACCESS_SERVICE_AUTH_FAILED'

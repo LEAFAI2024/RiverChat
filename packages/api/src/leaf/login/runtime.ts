@@ -858,6 +858,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     accessClient: new AccessRightClient({
       getSecret: () => requiredLeafAccessSecret(options.env),
       endpoint: options.env.LEAF_ACCESS_MCP_URL,
+      reportTransportFailure: ({ requestId, kind, status }) =>
+        options.reportFailure('ACCESS_TRANSPORT_DIAGNOSTIC', {
+          subsystem: 'access_right',
+          phase: 'get_user_access',
+          request_id: requestId,
+          error_type: kind,
+          ...(status === undefined ? {} : { upstream_status: status }),
+        }),
     }),
   });
   const rcWriter = createRcAssignmentWriter(rcPool);
