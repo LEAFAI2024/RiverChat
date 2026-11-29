@@ -57,10 +57,6 @@ const { logger } = require('@librechat/data-schemas');
 const {
   CacheKeys,
   EModelEndpoint,
-  PermissionTypes,
-  Permissions,
-  PermissionBits,
-  ResourceType,
 } = require('librechat-data-provider');
 const {
   createImportLimiters,
@@ -85,7 +81,7 @@ const db = require('~/models');
 const leaf = require('~/server/services/leaf');
 const { history: leafHistory } = leaf;
 const workspace = require('~/server/controllers/workspace');
-const { checkPermission } = require('~/server/services/PermissionService');
+const { createAgentAccessCheck } = require('~/server/controllers/agents/steer');
 
 const assistantClients = {
   [EModelEndpoint.azureAssistants]: require('~/server/services/Endpoints/azureAssistants'),
@@ -299,17 +295,12 @@ const leafConversationBootstrapOptions = {
   getModelSpecs: (req) => req.config?.modelSpecs,
   canUseOpenAIModel: leaf.canUseOpenAIModel,
   resolveAuthorizedAgentModel: async (req, agentId) => {
-    const role = await db.getRoleByName(req.user.role);
-    if (role?.permissions?.[PermissionTypes.AGENTS]?.[Permissions.USE] !== true) return null;
-    const agent = await db.getAgent({ id: agentId });
+    const tenantId = req.user?.tenantId;
+    if (typeof tenantId !== 'string' || tenantId.length === 0) return null;
+    const agent = await db.getAgent({ id: agentId, tenantId });
     if (!agent?._id || !agent.model) return null;
-    const allowed = await checkPermission({
-      userId: req.user.id,
-      role: req.user.role,
-      resourceType: ResourceType.AGENT,
-      resourceId: agent._id,
-      requiredPermission: PermissionBits.VIEW,
-    });
+    // Use the same role + capability + resource ACL policy as Agent chat and fixed-Agent resolution.
+    const allowed = await createAgentAccessCheck(req)({ agentId, endpoint: 'agents' });
     return allowed ? agent.model : null;
   },
   captureConversation: leaf.captureConversation,

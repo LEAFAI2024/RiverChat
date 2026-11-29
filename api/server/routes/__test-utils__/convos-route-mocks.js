@@ -274,6 +274,7 @@ module.exports = {
   appConfig: () => ({ getAppConfig: jest.fn().mockResolvedValue({}) }),
 
   sharedModels: () => ({
+    getAgent: jest.fn(),
     getConvosByCursor: jest.fn(),
     getConvo: jest.fn(),
     deleteConvos: jest.fn(),

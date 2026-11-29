@@ -10,6 +10,8 @@ const mockLeafExistingConversation = jest.fn((_req, _res, next) => next());
 const mockSubagentTranscriptRead = jest.fn((_req, res) =>
   res.status(200).json({ transcript: 'private child transcript' }),
 );
+const mockCreateAgentAccessCheck = jest.fn();
+let mockMasterBootstrapOptions;
 
 jest.mock('~/server/services/leaf', () => ({
   history: {
@@ -25,6 +27,9 @@ jest.mock('~/server/services/leaf', () => ({
   existingConversation: (...args) => mockLeafExistingConversation(...args),
 }));
 jest.mock('~/server/services/PermissionService', () => ({ checkPermission: jest.fn() }));
+jest.mock('~/server/controllers/agents/steer', () => ({
+  createAgentAccessCheck: (...args) => mockCreateAgentAccessCheck(...args),
+}));
 jest.mock('~/server/controllers/workspace', () => ({
   protectMaster: (_req, _res, next) => next(),
 }));
@@ -74,6 +79,10 @@ jest.mock('@librechat/api', () =>
     contentFilterBlockResponse: jest.fn(),
     isContentFilterError: jest.fn((error) => error?.code === 'content_filter_block'),
     resolveNativeRequestTenantId: jest.fn((req) => req.user?.tenantId),
+    createMasterConversationBootstrapHandler: (options) => {
+      mockMasterBootstrapOptions = options;
+      return (_req, res) => res.status(501).end();
+    },
   }),
 );
 jest.mock('@librechat/data-schemas', () => require(MOCKS).dataSchemas());
@@ -103,6 +112,7 @@ describe('Convos Routes', () => {
     deleteToolCalls,
     deleteConvos,
     deleteMessages,
+    getAgent,
     getConvo,
     saveConvo,
     markConvoSeen,
@@ -783,6 +793,61 @@ describe('Convos Routes', () => {
 
     expect(response.status).toBe(501);
     expect(configMiddleware).toHaveBeenCalledTimes(1);
+  });
+
+  describe('Master bootstrap Agent authorization', () => {
+    const req = { user: { id: 'admin-1', role: 'ADMIN', tenantId: 'tenant-1' } };
+
+    it('uses the shared Agent access policy, including MANAGE_AGENTS capability access', async () => {
+      const accessCheck = jest.fn().mockResolvedValue(true);
+      mockCreateAgentAccessCheck.mockReturnValue(accessCheck);
+      getAgent.mockResolvedValue({ _id: 'agent-object-id', model: 'gpt-4o' });
+
+      await expect(
+        mockMasterBootstrapOptions.resolveAuthorizedAgentModel(req, 'master-agent'),
+      ).resolves.toBe('gpt-4o');
+      expect(getAgent).toHaveBeenCalledWith({ id: 'master-agent', tenantId: 'tenant-1' });
+      expect(mockCreateAgentAccessCheck).toHaveBeenCalledWith(req);
+      expect(accessCheck).toHaveBeenCalledWith({
+        agentId: 'master-agent',
+        endpoint: 'agents',
+      });
+    });
+
+    it('still denies an Agent when the shared access policy denies it', async () => {
+      const accessCheck = jest.fn().mockResolvedValue(false);
+      mockCreateAgentAccessCheck.mockReturnValue(accessCheck);
+      getAgent.mockResolvedValue({ _id: 'agent-object-id', model: 'gpt-4o' });
+
+      await expect(
+        mockMasterBootstrapOptions.resolveAuthorizedAgentModel(req, 'master-agent'),
+      ).resolves.toBeNull();
+      expect(accessCheck).toHaveBeenCalledWith({
+        agentId: 'master-agent',
+        endpoint: 'agents',
+      });
+    });
+
+    it('fails closed when the Agent is outside the authenticated tenant', async () => {
+      mockCreateAgentAccessCheck.mockReturnValue(jest.fn().mockResolvedValue(true));
+      getAgent.mockResolvedValue(null);
+
+      await expect(
+        mockMasterBootstrapOptions.resolveAuthorizedAgentModel(req, 'foreign-agent'),
+      ).resolves.toBeNull();
+      expect(getAgent).toHaveBeenCalledWith({ id: 'foreign-agent', tenantId: 'tenant-1' });
+      expect(mockCreateAgentAccessCheck).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when the authenticated tenant is missing', async () => {
+      const tenantlessReq = { user: { id: 'admin-1', role: 'ADMIN' } };
+
+      await expect(
+        mockMasterBootstrapOptions.resolveAuthorizedAgentModel(tenantlessReq, 'master-agent'),
+      ).resolves.toBeNull();
+      expect(getAgent).not.toHaveBeenCalled();
+      expect(mockCreateAgentAccessCheck).not.toHaveBeenCalled();
+    });
   });
 
   describe('DELETE /all', () => {
