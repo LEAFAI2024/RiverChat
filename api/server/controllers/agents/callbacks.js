@@ -628,9 +628,9 @@ function getDefaultHandlers({
        * @param {string} event - The event name.
        * @param {RunStepClosedEvent} data - The event data.
        */
-      handle: async (event, data) => {
+      handle: async (event, data, metadata) => {
         const stepId = data?.id;
-        const flushData = matterObservationStream.finish(stepId);
+        const flushData = matterObservationStream.finish(stepId, metadata?.run_id);
         if (flushData) {
           aggregateContent({ event: GraphEvents.ON_RUN_STEP_DELTA, data: flushData });
           await emitForJob({ event: GraphEvents.ON_RUN_STEP_DELTA, data: flushData });
@@ -674,7 +674,7 @@ function getDefaultHandlers({
        * @param {GraphRunnableConfig['configurable']} [metadata] The runnable metadata.
        */
       handle: async (event, data, metadata) => {
-        const eventData = matterObservationStream.transform(data);
+        const eventData = matterObservationStream.transform(data, metadata, 'step');
         aggregateContent({ event, data: eventData });
         await toolTiming.delta(eventData);
         if (data?.delta.type === StepTypes.TOOL_CALLS) {
@@ -743,7 +743,7 @@ function getDefaultHandlers({
        * @param {GraphRunnableConfig['configurable']} [metadata] The runnable metadata.
        */
       handle: async (event, data, metadata) => {
-        const eventData = matterObservationStream.transform(data);
+        const eventData = matterObservationStream.transform(data, metadata, 'message');
         if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
           aggregateContent({ event, data: eventData });
           await emitForJob({ event, data: eventData });

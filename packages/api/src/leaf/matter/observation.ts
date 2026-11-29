@@ -28,7 +28,7 @@ const intentSchema: z.ZodType<IntentObservation> = z
 export type MatterObservation = NoIntentObservation | IntentObservation;
 
 export function parseMatterObservation(value: unknown): MatterObservation | null {
-  const parsed = z.discriminatedUnion('kind', [noIntentSchema, intentSchema]).safeParse(value);
+  const parsed = z.union([noIntentSchema, intentSchema]).safeParse(value);
   if (!parsed.success) return null;
   if (parsed.data.kind === 'no_intent') return parsed.data;
   if (

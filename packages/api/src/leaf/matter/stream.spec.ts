@@ -8,7 +8,9 @@ function adapter(sink: jest.Mock) {
     messageCreationType: 'message_creation',
     commentaryPhase: 'commentary',
     textType: 'text',
-    isPrimaryAgent: (metadata) => metadata === 'primary',
+    isPrimaryAgent: (metadata) =>
+      metadata === 'primary' ||
+      (typeof metadata === 'object' && metadata !== null && 'primary' in metadata && metadata.primary === true),
     sink,
   });
 }
@@ -87,4 +89,108 @@ it('preserves an incomplete marker prefix at step end without exposing partial m
     stream.transform({ id: 'step-2', delta: { content: 'Safe text [[LEAF_MATTER' } }),
   ).toMatchObject({ delta: { content: 'Safe text ' } });
   expect(stream.finish('step-2')).toBeUndefined();
+});
+
+it('filters message deltas when their message id differs from the run-step id', () => {
+  const sink = jest.fn();
+  const stream = adapter(sink);
+  const metadata = { run_id: 'run-3', primary: true };
+  stream.begin(
+    {
+      id: 'step-3',
+      stepDetails: { type: 'message_creation', message_creation: { phase: 'final' } },
+    },
+    metadata,
+  );
+
+  const pieces = ['Answer. ', ...Array.from(annotation, (character) => character), ' Tail.'];
+  const visible = pieces
+    .map((text) =>
+      stream.transform(
+        { id: 'message-3', delta: { content: { type: 'text', text } } },
+        metadata,
+        'message',
+      ),
+    )
+    .map((event) => event.delta?.content)
+    .map((content) => {
+      if (typeof content === 'string') return content;
+      if (Array.isArray(content)) {
+        return content
+          .map((part) => (typeof part === 'object' && part && 'text' in part ? part.text : ''))
+          .join('');
+      }
+      return typeof content === 'object' && content && 'text' in content ? content.text : '';
+    })
+    .join('');
+
+  expect(visible).toBe('Answer.  Tail.');
+  expect(visible).not.toContain('LEAF_MATTER_OBSERVATION');
+  expect(sink).toHaveBeenCalledTimes(1);
+  expect(sink).toHaveBeenCalledWith({
+    kind: 'intent',
+    title: 'Find a business partner',
+    intentSummary: 'Seek partnership opportunities',
+    score: 4,
+    boundary: 'continue',
+  });
+  expect(stream.finish('step-3', 'run-3')).toBeUndefined();
+});
+
+it('keeps one filter across step and message delta channels', () => {
+  const sink = jest.fn();
+  const stream = adapter(sink);
+  const metadata = { run_id: 'run-5', primary: true };
+  stream.begin(
+    {
+      id: 'step-5',
+      stepDetails: { type: 'message_creation', message_creation: { phase: 'final' } },
+    },
+    metadata,
+  );
+
+  const first = stream.transform(
+    { id: 'step-5', delta: { content: { type: 'text', text: annotation.slice(0, 52) } } },
+    metadata,
+    'step',
+  );
+  const second = stream.transform(
+    { id: 'message-5', delta: { content: { type: 'text', text: annotation.slice(52) + ' Tail.' } } },
+    metadata,
+    'message',
+  );
+
+  expect(first.delta?.content).toBeUndefined();
+  expect(second.delta?.content).toMatchObject({ text: ' Tail.' });
+  expect(JSON.stringify([first, second])).not.toContain('LEAF_MATTER_OBSERVATION');
+  expect(sink).toHaveBeenCalledTimes(1);
+  expect(stream.finish('step-5', 'run-5')).toBeUndefined();
+});
+
+it('uses the sole active primary step when a message delta has no run id', () => {
+  const sink = jest.fn();
+  const stream = adapter(sink);
+  stream.begin(
+    {
+      id: 'step-4',
+      stepDetails: { type: 'message_creation', message_creation: { phase: 'final' } },
+    },
+    'primary',
+  );
+
+  const result = stream.transform(
+    { id: 'message-4', delta: { content: { type: 'text', text: annotation } } },
+    undefined,
+    'message',
+  );
+
+  expect(result.delta?.content).toBeUndefined();
+  expect(sink).toHaveBeenCalledWith({
+    kind: 'intent',
+    title: 'Find a business partner',
+    intentSummary: 'Seek partnership opportunities',
+    score: 4,
+    boundary: 'continue',
+  });
+  expect(stream.finish('step-4')).toBeUndefined();
 });
