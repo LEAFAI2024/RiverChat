@@ -17,14 +17,19 @@ const item = z
 const candidate = item
   .extend({
     intentSummary: z.string().min(1).max(255),
-    source: z
-      .object({
-        sourceInstance: z.string().min(1).max(256),
-        conversationId: z.string().min(1).max(256),
-        messageId: z.string().min(1).max(256),
-        revision: z.string().regex(/^[a-f0-9]{64}$/),
-      })
-      .strict(),
+    sources: z
+      .array(
+        z
+          .object({
+            sourceInstance: z.string().min(1).max(256),
+            conversationId: z.string().min(1).max(256),
+            messageId: z.string().min(1).max(256),
+            revision: z.string().regex(/^[a-f0-9]{64}$/),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(2),
   })
   .strict();
 type Candidate = z.infer<typeof candidate>;
@@ -80,27 +85,30 @@ export async function projectMatterCandidates(
   const sources = new Map<string, Promise<MatterSourceRow | null>>();
   const visible: Array<{ item: Item; intentSummary: string }> = [];
   for (const c of candidates) {
-    if (seen.has(c.id) || c.source.sourceInstance !== options.sourceInstance)
+    if (
+      seen.has(c.id) ||
+      c.sources.some((source) => source.sourceInstance !== options.sourceInstance)
+    )
       throw new Error('MATTER_CANDIDATE_INVALID');
     seen.add(c.id);
   }
-  const check = async (c: Candidate) => {
-    let permission = authorization.get(c.source.conversationId);
+  const checkSource = async (sourceLocator: Candidate['sources'][number]) => {
+    let permission = authorization.get(sourceLocator.conversationId);
     if (!permission) {
-      permission = options.authorizeSource(c.source.conversationId);
-      authorization.set(c.source.conversationId, permission);
+      permission = options.authorizeSource(sourceLocator.conversationId);
+      authorization.set(sourceLocator.conversationId, permission);
     }
     const authorized = await permission;
     if (authorized === 'denied') return null;
     if (authorized !== 'allowed') throw new Error('MATTER_AUTHORIZATION_INVALID');
-    const sourceKey = JSON.stringify([c.source.conversationId, c.source.messageId]);
+    const sourceKey = JSON.stringify([sourceLocator.conversationId, sourceLocator.messageId]);
     let source = sources.get(sourceKey);
     if (!source) {
       source = options.getMatterSource({
         tenantId: options.tenantId,
         actorId: options.actorId,
-        conversationId: c.source.conversationId,
-        messageId: c.source.messageId,
+        conversationId: sourceLocator.conversationId,
+        messageId: sourceLocator.messageId,
       });
       sources.set(sourceKey, source);
     }
@@ -109,17 +117,22 @@ export async function projectMatterCandidates(
       !row ||
       row.tenantId !== options.tenantId ||
       row.user !== options.actorId ||
-      row.conversationId !== c.source.conversationId ||
-      row.messageId !== c.source.messageId ||
+      row.conversationId !== sourceLocator.conversationId ||
+      row.messageId !== sourceLocator.messageId ||
       row.isCreatedByUser !== true ||
       row.isTemporary === true ||
       row.privacyRevision != null ||
       row.unfinished === true ||
       row.error === true ||
       typeof row.text !== 'string' ||
-      createHash('sha256').update(row.text, 'utf8').digest('hex') !== c.source.revision
+      createHash('sha256').update(row.text, 'utf8').digest('hex') !== sourceLocator.revision
     )
       return null;
+    return true;
+  };
+  const check = async (c: Candidate) => {
+    const checks = await Promise.all(c.sources.map(checkSource));
+    if (checks.some((allowed) => allowed !== true)) return null;
     return {
       item: {
         id: c.id,

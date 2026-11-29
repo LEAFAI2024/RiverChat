@@ -32,7 +32,7 @@ it('projects and counts only AI matters whose source remains authorized', async 
               status: 'open',
               version: 1,
               intentSummary: 'Follow up',
-              source,
+              sources: [source],
             },
             {
               id: second,
@@ -40,7 +40,7 @@ it('projects and counts only AI matters whose source remains authorized', async 
               status: 'open',
               version: 1,
               intentSummary: 'Private',
-              source: { ...source, conversationId: 'denied' },
+              sources: [{ ...source, conversationId: 'denied' }],
             },
           ],
           {
@@ -100,6 +100,18 @@ it('reads a scored observation timeline from the Matter service detail', async (
       requireAuth: (_req, _res, next) => next(),
       authorize: async () => {},
       resolve: async () => ({ owner, scope }),
+      projectCandidates: async () => [
+        {
+          item: {
+            id: first,
+            displayNumber: 'M-000001',
+            title: 'Seek a business partnership',
+            status: 'open',
+            version: 1,
+          },
+          intentSummary: observed.intentSummary,
+        },
+      ],
       call: async () => ({
         status: 200,
         body: {
@@ -123,6 +135,34 @@ it('reads a scored observation timeline from the Matter service detail', async (
     intentSummary: observed.intentSummary,
     timeline: [observed],
   });
+});
+
+it('does not expose an AI detail unless its source passed projection', async () => {
+  const app = express();
+  app.use(
+    createMatterReadRouter({
+      requireAuth: (_req, _res, next) => next(),
+      authorize: async () => {},
+      resolve: async () => ({ owner, scope }),
+      call: async () => ({
+        status: 200,
+        body: {
+          id: first,
+          title: 'Private',
+          status: 'open',
+          version: 1,
+          origin: 'ai_inferred',
+          summary: null,
+          intentSummary: 'Private',
+          sourceRef: null,
+          timeline: [],
+        },
+      }),
+      projectCandidates: async () => [],
+    }),
+  );
+  const response = await request(app).get(`/personal/${first}`).expect(404);
+  expect(JSON.stringify(response.body)).not.toContain('Private');
 });
 
 it('returns a fixed conflict when source authorization changes during a read', async () => {

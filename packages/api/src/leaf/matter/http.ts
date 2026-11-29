@@ -41,7 +41,7 @@ const detail = z
     title: z.string(),
     status: z.enum(['open', 'closed']),
     version: z.number().int().positive(),
-    origin: z.enum(['ai', 'ai_inferred']).optional(),
+    origin: z.enum(['manual', 'ai', 'ai_inferred']).optional(),
     summary: z.string().nullable(),
     intentSummary: z.string().nullable(),
     sourceRef: z.string().nullable(),
@@ -181,6 +181,16 @@ export function createMatterReadRouter(options: {
         ? detail.safeParse(response.body)
         : list.safeParse(response.body);
       if (!parsed.success) throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+      if (
+        req.params.matterId &&
+        projected &&
+        'origin' in parsed.data &&
+        (parsed.data.origin === 'ai' || parsed.data.origin === 'ai_inferred') &&
+        !detailMatterCandidate(projected, req.params.matterId)
+      ) {
+        res.status(404).json({ error_code: 'MATTER_NOT_FOUND' });
+        return;
+      }
       const scope =
         context.scope.type === 'personal'
           ? { type: 'personal' }

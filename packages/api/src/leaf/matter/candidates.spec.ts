@@ -8,12 +8,14 @@ const candidate = (n: string) => ({
   status: 'open' as const,
   version: 1,
   intentSummary: `Intent ${n}`,
-  source: {
-    sourceInstance: 'instance',
-    conversationId: `conversation${n}`,
-    messageId: `message${n}`,
-    revision,
-  },
+  sources: [
+    {
+      sourceInstance: 'instance',
+      conversationId: `conversation${n}`,
+      messageId: `message${n}`,
+      revision,
+    },
+  ],
 });
 const opts = {
   tenantId: 'tenant',
@@ -69,6 +71,27 @@ test('privacy or missing source is hidden while service failure aborts', async (
     }),
   ).rejects.toThrow('SESSION_INVALID');
 });
+test('all Center source locators must be authorized and unchanged', async () => {
+  const first = candidate('1');
+  const second = candidate('2');
+  const multi = { ...first, sources: [...first.sources, ...second.sources] };
+  expect(await projectMatterCandidates([multi], opts)).toHaveLength(1);
+  expect(
+    await projectMatterCandidates([multi], {
+      ...opts,
+      authorizeSource: async (id) => (id === 'conversation2' ? 'denied' : 'allowed'),
+    }),
+  ).toEqual([]);
+  expect(
+    await projectMatterCandidates([multi], {
+      ...opts,
+      getMatterSource: async (input) => ({
+        ...(await opts.getMatterSource(input)),
+        text: input.messageId === 'message2' ? 'changed' : text,
+      }),
+    }),
+  ).toEqual([]);
+});
 test('manual records remain available with authorized counts and stable paging', async () => {
   const visible = await projectMatterCandidates([candidate('2')], opts);
   const manual = { id: candidate('1').id, title: 'Manual', status: 'closed', version: 1 };
@@ -94,7 +117,7 @@ test('invalid authority and cross instance fail closed', async () => {
 
 test('reuses source access and source read within one request only', async () => {
   const first = candidate('1');
-  const second = { ...candidate('2'), source: first.source };
+  const second = { ...candidate('2'), sources: first.sources };
   const authorize = jest.fn(opts.authorizeSource);
   const source = jest.fn(opts.getMatterSource);
   await projectMatterCandidates([first, second], {
