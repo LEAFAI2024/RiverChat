@@ -72,6 +72,8 @@ import type { ResolveLinkedInstructions, LinkedInstructionsFacts } from './instr
 import type { LCAvailableTools, RequestScopedMCPConnectionStore } from '../mcp/types';
 import type { WhatsAppCompanyLineReadPort } from '../leaf/whatsapp/assistant-tools';
 import type { ContentTraversalLimitError } from '../protection/adapters/nested';
+import type { PrivateEmailCrsInvocationContext } from '../leaf/email/sendRisk';
+import type { MatterSignalExecutionProof } from '../leaf/matter/capabilities';
 import type { CalendarCapabilityAction } from '../leaf/capabilities/catalog';
 import type { SkillContentInput } from '../protection/adapters/submissions';
 import type { PersonalContactAssistantPort } from './personalContactTools';
@@ -82,6 +84,7 @@ import type { CommunityToolPort } from '../leaf/work/community-tools';
 import type { ResolvedChatProjectContext } from '../projects/context';
 import type { TencentMemoryRuntime } from '../memory/tencent/runtime';
 import type { LeafWorkToolPort } from '../leaf/work/assistant-tools';
+import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { TextContentFragment } from '../protection/types';
 import type { CheckAccessParams } from '../middleware/access';
 import type { GetProjectFiles } from '../projects/resources';
@@ -161,6 +164,7 @@ import {
   bindLeafExecutionTools,
   createLeafExecutionUsageSources,
 } from '../leaf/work/execution-tools';
+import { createPrivateEmailRiskAssessor, recordPrivateEmailCrsUsage } from '../leaf/email/sendRisk';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
 import { createWorkCatalogTool, createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
 import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
@@ -180,7 +184,6 @@ import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { hasConsumedActionApproval } from '../actionGovernance/approval';
 import { ASK_USER_QUESTION_TOOL_NAME } from './hitl/askUserQuestionTool';
-import { createPrivateEmailRiskAssessor, recordPrivateEmailCrsUsage } from '../leaf/email/sendRisk';
 import { getLeafFeatureAuthorizer } from '../leaf/features/permissions';
 import { remoteDefinitions, remoteWriteNames } from '../leaf/mcp/tools';
 import { privateEmailRiskModelOptions } from '../leaf/email/riskModel';
@@ -194,6 +197,7 @@ import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { resolveNativeOwnerTenantId } from '~/middleware/tenant';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
+import { createMatterSignalTool } from '../leaf/matter/signal';
 import { createAgentMessageTool } from '../social/messageTool';
 import { hasFilexWriteApproval } from '../leaf/filex/approval';
 import { createRequestAgentExecutionContext } from './runtime';
@@ -1083,6 +1087,11 @@ export interface InitializeAgentParams {
    * generation is being replayed, not repeated.
    */
   recordLinkedPromptUsage?: boolean;
+  /** Records a server-side secondary model call without folding it into the visible reply usage. */
+  recordSupplementalModelUsage?: (
+    usage: UsageMetadata,
+    context: PrivateEmailCrsInvocationContext,
+  ) => Promise<void>;
   /**
    * Whether the `run_in_background` capability is enabled for this run. When
    * true, tools the agent opted in via `tool_options[name].run_in_background`
@@ -2560,11 +2569,24 @@ export async function initializeAgent(
                 assessContent: createPrivateEmailRiskAssessor({
                   // Keep attribution server-side for the usage adapter; never copy it into
                   // messages sent to the provider.
-                  invoke: (messages, signal, _attributionContext) =>
-                    initializeModel({
+                  invoke: async (messages, signal, attributionContext) => {
+                    const response = await initializeModel({
                       provider: agent.provider,
                       clientOptions: privateEmailRiskModelOptions(options.llmConfig),
-                    }).invoke(messages, { signal }),
+                    }).invoke(messages, { signal });
+                    try {
+                      await recordPrivateEmailCrsUsage(response, attributionContext, {
+                        provider: agent.provider,
+                        model: agent.model,
+                        recordUsage: params.recordSupplementalModelUsage,
+                      });
+                    } catch (error) {
+                      logger.warn('[initializeAgent] Failed to record Email CRS model usage', {
+                        error: error instanceof Error ? error.message : String(error),
+                      });
+                    }
+                    return response;
+                  },
                 }),
               })
             : undefined;

@@ -23,6 +23,9 @@ const {
   getProviderConfig,
   discoverConnectedAgents,
   resolveAgentTokenConfig,
+  getBalanceConfig,
+  getTransactionsConfig,
+  recordCollectedUsage,
   isFilexCapabilityToolName,
   recordModelUsageToolResult,
   recordModelUsageWorkload,
@@ -907,6 +910,37 @@ const initializeClientWithProvider = async ({
       fileSearchAvailable,
       resolveLinkedInstructions,
       recordLinkedPromptUsage,
+      recordSupplementalModelUsage: async (usage, context) => {
+        const tokenConfig = usageCost.endpointTokenConfig;
+        await recordCollectedUsage(
+          {
+            spendTokens: db.spendTokens,
+            spendStructuredTokens: db.spendStructuredTokens,
+            pricing: usageCost.pricing,
+            bulkWriteOps: {
+              insertMany: db.bulkInsertTransactions,
+              updateBalance: db.updateBalance,
+            },
+          },
+          {
+            user: context.userId,
+            conversationId,
+            collectedUsage: [usage],
+            moduleCode: context.moduleCode,
+            actionCode: context.actionCode,
+            model: usage.model,
+            context: 'message',
+            messageId: context.assistantMessageId,
+            capabilityHubRunId,
+            clientRequestId: req.validatedClientRequestId,
+            capabilityId: context.capabilityId,
+            operationId: context.toolCallId,
+            balance: getBalanceConfig(appConfig),
+            transactions: getTransactionsConfig(appConfig),
+            endpointTokenConfig: tokenConfig,
+          },
+        );
+      },
       backgroundToolsAvailable,
       toolIntentsAvailable,
       statefulSessionsAvailable,

@@ -1,5 +1,5 @@
+import { createPrivateEmailRiskAssessor, recordPrivateEmailCrsUsage } from './sendRisk';
 import { parsePrivateEmailSendContent } from './sendApproval';
-import { createPrivateEmailRiskAssessor } from './sendRisk';
 
 const content = parsePrivateEmailSendContent({
   tenantId: 'tenant',
@@ -100,6 +100,53 @@ it('propagates classifier outage and cancellation instead of authorizing a send'
   await expect(createPrivateEmailRiskAssessor({ invoke })(content, invocationContext)).rejects.toBe(
     failure,
   );
+});
+
+it('records provider-reported CRS usage as a separate model call with server identity', async () => {
+  const recordUsage = jest.fn().mockResolvedValue(undefined);
+  const response = {
+    content: JSON.stringify(assessment),
+    usage_metadata: {
+      input_tokens: 125,
+      output_tokens: 28,
+      total_tokens: 153,
+      input_token_details: { cache_read: 10 },
+    },
+  };
+
+  await recordPrivateEmailCrsUsage(response, invocationContext, {
+    provider: 'openai',
+    model: 'risk-model',
+    recordUsage,
+  });
+
+  expect(recordUsage).toHaveBeenCalledTimes(1);
+  const [usage, context] = recordUsage.mock.calls[0];
+  expect(usage).toMatchObject({
+    input_tokens: 125,
+    output_tokens: 28,
+    total_tokens: 153,
+    input_token_details: { cache_read: 10 },
+    provider: 'openai',
+    model: 'risk-model',
+    usage_type: 'sequential',
+    seq: 0,
+  });
+  expect(usage.runId).toEqual(expect.any(String));
+  expect(usage.runId).not.toBe(invocationContext.assistantMessageId);
+  expect(usage.runId).not.toBe(invocationContext.toolCallId);
+  expect(context).toBe(invocationContext);
+  expect(JSON.stringify(usage)).not.toContain('Christmas greetings');
+});
+
+it('does not invent a usage row when the provider omits usage metadata', async () => {
+  const recordUsage = jest.fn();
+  await recordPrivateEmailCrsUsage({ content: JSON.stringify(assessment) }, invocationContext, {
+    provider: 'openai',
+    model: 'risk-model',
+    recordUsage,
+  });
+  expect(recordUsage).not.toHaveBeenCalled();
 });
 
 it.each(['Quotation for maintenance', '維修報價單', '维修报价单', 'Sebutharga: sebut harga'])(

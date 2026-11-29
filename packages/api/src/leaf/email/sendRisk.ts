@@ -1,6 +1,8 @@
 import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
 import { SystemMessage, HumanMessage } from '@librechat/agents/langchain/messages';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { CrsFactors } from '../../actionGovernance/crs';
 import { crsFactorsSchema } from '../../actionGovernance/crs';
@@ -24,6 +26,37 @@ export type PrivateEmailCrsInvocationContext = Readonly<{
   runEpoch: number;
   toolCallId: string;
 }>;
+
+/** Persists only provider-reported usage for the separate CRS model call. */
+export async function recordPrivateEmailCrsUsage(
+  response: unknown,
+  context: PrivateEmailCrsInvocationContext,
+  deps: {
+    provider: string;
+    model?: string;
+    recordUsage?: (
+      usage: UsageMetadata,
+      context: PrivateEmailCrsInvocationContext,
+    ) => Promise<void>;
+  },
+): Promise<void> {
+  if (deps.recordUsage == null || response == null || typeof response !== 'object') return;
+  const rawUsage = (response as { usage_metadata?: unknown }).usage_metadata;
+  if (rawUsage == null || typeof rawUsage !== 'object' || Array.isArray(rawUsage)) return;
+
+  const usage: UsageMetadata = {
+    ...(rawUsage as UsageMetadata),
+    provider: (rawUsage as UsageMetadata).provider ?? deps.provider,
+    model: (rawUsage as UsageMetadata).model ?? deps.model,
+    /** A CRS call is billed separately and is not part of the visible response. */
+    usage_type: 'sequential',
+    /** A unique server identity; never reuse the parent response or Hub run ID. */
+    runId: randomUUID(),
+    seq: 0,
+  };
+  await deps.recordUsage(usage, context);
+}
+
 type RiskAssessment = { factors: CrsFactors };
 type RiskAssessor = <T extends PrivateEmailRiskContent>(
   content: T,
