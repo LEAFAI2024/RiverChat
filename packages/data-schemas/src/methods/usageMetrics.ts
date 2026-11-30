@@ -1120,6 +1120,7 @@ export function createUsageMetricsMethods(
                 {
                   $project: {
                     _id: 0,
+                    toolCallId: '$content.tool_call.id',
                     toolName: {
                       $cond: [
                         { $eq: [{ $type: '$content.tool_call.name' }, 'string'] },
@@ -1158,6 +1159,13 @@ export function createUsageMetricsMethods(
           },
           {
             $set: {
+              __matchedToolCallIds: {
+                $map: {
+                  input: '$__exactToolCallSources',
+                  as: 'source',
+                  in: '$$source.toolCallId',
+                },
+              },
               __toolCallSourceModules: {
                 $setUnion: [
                   {
@@ -1170,6 +1178,10 @@ export function createUsageMetricsMethods(
                   [],
                 ],
               },
+            },
+          },
+          {
+            $set: {
               __toolCallSourceComplete: {
                 $cond: [
                   { $isArray: '$modelCallToolCallIds' },
@@ -1184,9 +1196,12 @@ export function createUsageMetricsMethods(
                       },
                       {
                         $eq: [
-                          { $size: '$modelCallToolCallIds' },
-                          { $size: '$__exactToolCallSources' },
+                          { $size: '$__matchedToolCallIds' },
+                          { $size: { $setUnion: ['$__matchedToolCallIds', []] } },
                         ],
+                      },
+                      {
+                        $setEquals: ['$modelCallToolCallIds', '$__matchedToolCallIds'],
                       },
                     ],
                   },
