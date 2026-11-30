@@ -719,6 +719,7 @@ export function createUsageMetricsMethods(
       reportFilters.push({ key, expression: { $eq: [`$${field}`, value] } });
     };
     if (query.model) addExactReportFilter('model', 'model', query.model);
+    const isDerivedModuleCapability = query.capabilityId?.startsWith('module:') === true;
     if (query.capabilityId === 'unclassified') {
       reportFilters.push({
         key: 'capabilityId',
@@ -729,7 +730,7 @@ export function createUsageMetricsMethods(
           ],
         },
       });
-    } else if (query.capabilityId) {
+    } else if (query.capabilityId && !isDerivedModuleCapability) {
       addExactReportFilter('capabilityId', 'capabilityId', query.capabilityId);
     }
     if (query.capabilityExecutionId) {
@@ -1673,6 +1674,17 @@ export function createUsageMetricsMethods(
           },
         },
       },
+      ...(isDerivedModuleCapability
+        ? [
+            {
+              $match: {
+                $expr: {
+                  $eq: [sourceBackedCapabilityIdExpr, query.capabilityId],
+                },
+              },
+            } as PipelineStage,
+          ]
+        : []),
       {
         $set: {
           __canonicalEstimatedCostUsd: {

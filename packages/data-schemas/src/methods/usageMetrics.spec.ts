@@ -2076,6 +2076,28 @@ it('resolves missing module and action identifiers from capabilityId and reconci
       }),
     ]),
   );
+
+  const sourceFiltered = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({
+      scope: tenantAScope,
+      from,
+      to,
+      capabilityId: 'module:other_integration.source_not_persisted',
+    }),
+  );
+  expect(sourceFiltered).toMatchObject({
+    transactionRows: 1,
+    partialEstimatedCostUsd: 0.25,
+    breakdowns: {
+      capabilities: [
+        expect.objectContaining({
+          capabilityId: 'module:other_integration.source_not_persisted',
+          estimatedCostUsd: 0.25,
+          transactionRows: 1,
+        }),
+      ],
+    },
+  });
 });
 
 it('applies user/model filters and rejects an unscoped or system read', async () => {
