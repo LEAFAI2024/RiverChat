@@ -1,10 +1,37 @@
 <?php
 
 /** Import a user-selected FileX file into the active Roundcube compose session. */
-class riverchat_filex_attachment
+class riverchat_filex_attachment extends rcube_plugin
 {
     const MAX_FILE_BYTES = 26214400;
     const MAX_REQUEST_BYTES = 36000000;
+
+    public function init()
+    {
+        $this->add_texts('localization/', true);
+        $rcmail = rcmail::get_instance();
+        if ($rcmail->task !== 'mail') {
+            return;
+        }
+
+        $rcmail->output->set_env('riverchat_session_csrf_token', $rcmail->get_request_token());
+        $this->include_script('riverchat_filex_attachment.js');
+        if (in_array($rcmail->action, ['compose', 'reply', 'forward'], true)) {
+            $this->add_button([
+                'command' => 'riverchat-filex-attachment',
+                'type' => 'link',
+                'class' => 'filex-attachment',
+                'label' => 'attachfromfilex',
+                'title' => 'attachfromfilex',
+                'innerclass' => 'inner',
+                'tabindex' => 2,
+            ], 'toolbar');
+        }
+        $this->register_action(
+            'riverchat_filex_attachment',
+            [$this, 'attach']
+        );
+    }
 
     public function attach()
     {

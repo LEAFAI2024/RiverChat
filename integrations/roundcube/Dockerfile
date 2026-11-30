@@ -5,6 +5,7 @@ RUN php /tmp/apply-session-policy.php /usr/src/roundcubemail \
   && rm /tmp/apply-session-policy.php
 COPY session-persistence/riverchat-session.php /var/roundcube/config/riverchat-session.php
 COPY riverchat_session /var/www/html/plugins/riverchat_session
+COPY riverchat_filex_attachment /var/www/html/plugins/riverchat_filex_attachment
 COPY riverchat_signin/riverchat_signin.php /var/www/html/plugins/riverchat_signin/riverchat_signin.php
 COPY riverchat_draft/riverchat_draft.php /var/www/html/plugins/riverchat_draft/riverchat_draft.php
 COPY riverchat_send/riverchat_send.php /var/www/html/plugins/riverchat_send/riverchat_send.php

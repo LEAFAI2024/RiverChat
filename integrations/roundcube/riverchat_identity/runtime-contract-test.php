@@ -28,8 +28,8 @@ try {
         }
         file_put_contents($directory . '/' . $plugin . '.php', "<?php\n");
     }
-    file_put_contents($root . '/plugins/riverchat_session/riverchat_filex_attachment.js', "// test\n");
-    file_put_contents($root . '/plugins/riverchat_session/riverchat_filex_attachment.php', "<?php\n");
+    file_put_contents($root . '/plugins/riverchat_filex_attachment/riverchat_filex_attachment.js', "// test\n");
+    file_put_contents($root . '/plugins/riverchat_filex_attachment/riverchat_filex_attachment.php', "<?php\n");
 
     $config = [
         'plugins' => ['archive', 'zipdownload', 'riverchat_session', 'riverchat_filex_attachment', 'riverchat_signin', 'riverchat_identity'],
@@ -42,15 +42,13 @@ try {
         'three-year default and required plugins',
     );
 
-    unlink($root . '/plugins/riverchat_session/riverchat_filex_attachment.js');
-    unlink($root . '/plugins/riverchat_session/riverchat_filex_attachment.php');
+    unlink($root . '/plugins/riverchat_filex_attachment/riverchat_filex_attachment.js');
     expectEmailRuntimeError(
         riverchatRoundcubeEmailContractError($config, false, $root, $bridgeKey),
         'ROUNDCUBE_EMAIL_FILEX_ATTACHMENT_FILES_MISSING',
         'FileX attachment bridge file missing',
     );
-    file_put_contents($root . '/plugins/riverchat_session/riverchat_filex_attachment.js', "// test\n");
-    file_put_contents($root . '/plugins/riverchat_session/riverchat_filex_attachment.php', "<?php\n");
+    file_put_contents($root . '/plugins/riverchat_filex_attachment/riverchat_filex_attachment.js', "// test\n");
 
     $missingIdentity = $config;
     $missingIdentity['plugins'] = ['archive', 'zipdownload', 'riverchat_session'];
@@ -107,12 +105,10 @@ try {
         if (is_file($file)) {
             unlink($file);
         }
-        if ($plugin === 'riverchat_session') {
-            foreach (['riverchat_filex_attachment.js', 'riverchat_filex_attachment.php'] as $bridgeFile) {
-                $path = $root . '/plugins/riverchat_session/' . $bridgeFile;
-                if (is_file($path)) {
-                    unlink($path);
-                }
+        if ($plugin === 'riverchat_filex_attachment') {
+            $bridge = $root . '/plugins/riverchat_filex_attachment/riverchat_filex_attachment.js';
+            if (is_file($bridge)) {
+                unlink($bridge);
             }
         }
         $directory = $root . '/plugins/' . $plugin;

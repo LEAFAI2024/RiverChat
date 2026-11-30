@@ -39,6 +39,22 @@ test('FileX attachment endpoint binds the request to authenticated Roundcube com
   assert.doesNotMatch(bridge, /form\.append\('_action'/);
 });
 
+test('Roundcube FileX plugin is installed, registers its route, exposes CSRF, and adds compose actions', async () => {
+  const plugin = await readFile(join(__dirname, 'riverchat_filex_attachment.php'), 'utf8');
+  assert.match(plugin, /class riverchat_filex_attachment extends rcube_plugin/);
+  assert.match(plugin, /\$this->register_action\(\s*'riverchat_filex_attachment'/);
+  assert.match(plugin, /set_env\('riverchat_session_csrf_token', \$rcmail->get_request_token\(\)\)/);
+  assert.match(plugin, /in_array\(\$rcmail->action, \['compose', 'reply', 'forward'\], true\)/);
+  assert.match(plugin, /'command'\s*=>\s*'riverchat-filex-attachment'/);
+  assert.match(plugin, /add_texts\('localization\/', true\)/);
+  const english = await readFile(join(__dirname, 'localization/en_US.inc'), 'utf8');
+  const simplifiedChinese = await readFile(join(__dirname, 'localization/zh_CN.inc'), 'utf8');
+  const traditionalChinese = await readFile(join(__dirname, 'localization/zh_TW.inc'), 'utf8');
+  assert.match(english, /attachfromfilex.*FileX/i);
+  assert.match(simplifiedChinese, /attachfromfilex.*FileX/i);
+  assert.match(traditionalChinese, /attachfromfilex.*FileX/i);
+});
+
 test('Roundcube compose bridge revalidates the origin and reports its current compose state', async () => {
   const source = await readFile(join(__dirname, 'riverchat_filex_attachment.js'), 'utf8');
   const windowHandlers = new Map();
@@ -242,7 +258,8 @@ test('Roundcube compose bridge posts attachment bytes with CSRF and compose id t
 test('Roundcube image packages the attachment plugin and its browser bridge', async () => {
   const dockerfile = await readFile(join(__dirname, '..', 'Dockerfile'), 'utf8');
   assert.match(dockerfile, /COPY riverchat_session \/var\/www\/html\/plugins\/riverchat_session/);
-  const plugin = await readFile(join(__dirname, 'riverchat_session.php'), 'utf8');
+  assert.match(dockerfile, /COPY riverchat_filex_attachment \/var\/www\/html\/plugins\/riverchat_filex_attachment/);
+  const plugin = await readFile(join(__dirname, 'riverchat_filex_attachment.php'), 'utf8');
   assert.match(plugin, /register_action\(/);
   assert.match(plugin, /riverchat_filex_attachment/);
   const bootCheck = await readFile(join(__dirname, '..', 'riverchat_identity', 'boot-check.php'), 'utf8');

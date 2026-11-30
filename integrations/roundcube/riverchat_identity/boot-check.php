@@ -25,8 +25,8 @@ function riverchatRoundcubeEmailContractError(
         }
     }
 
-    if (!is_file($roundcubeRoot . '/plugins/riverchat_session/riverchat_filex_attachment.js')
-        || !is_file($roundcubeRoot . '/plugins/riverchat_session/riverchat_filex_attachment.php')) {
+    if (!is_file($roundcubeRoot . '/plugins/riverchat_filex_attachment/riverchat_filex_attachment.js')
+        || !is_file($roundcubeRoot . '/plugins/riverchat_filex_attachment/riverchat_filex_attachment.php')) {
         return 'ROUNDCUBE_EMAIL_FILEX_ATTACHMENT_FILES_MISSING';
     }
 
