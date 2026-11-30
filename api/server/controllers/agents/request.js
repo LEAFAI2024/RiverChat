@@ -2160,6 +2160,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     // (pause CAS, checkpoint prune) can tell whether a newer request has since replaced
     // this job on the same conversationId before acting on it.
     client.jobCreatedAt = jobCreatedAt;
+    client.providerExecutionId = providerExecutionId;
 
     const agentsConfig = req.config?.endpoints?.[EModelEndpoint.agents];
     const eventActorAgents = [
