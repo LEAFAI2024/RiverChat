@@ -57,6 +57,37 @@ export interface CapabilityDescriptor {
   authorization?: CapabilityAuthorization;
 }
 
+/** A request-scoped capability that owns both discovery and execution. */
+export interface RequestCapabilityRegistration {
+  readonly id: string;
+  readonly revision: number;
+  readonly source: string;
+  readonly authorization: {
+    readonly feature: string;
+    readonly permissions: readonly string[];
+  };
+  readonly schema: {
+    readonly jsonSchema: Record<string, unknown>;
+    parse(value: unknown): unknown;
+  };
+  resolve(context: {
+    readonly groupId: string;
+    readonly authorization?: CapabilityResolutionContext;
+  }): Promise<
+    Omit<CapabilityDescriptor, 'id' | 'revision' | 'source' | 'parameters' | 'authorization'>
+  >;
+  /** Recheck current identity, Group, feature and resource access before any side effect. */
+  invoke(context: { readonly groupId: string }, input: unknown): Promise<unknown>;
+}
+
+export type CapabilityInvokePort = (
+  groupId: string,
+  capabilityId: string,
+  revision: number,
+  input: unknown,
+  context?: CapabilityResolutionContext,
+) => Promise<unknown>;
+
 export type CapabilityResolver = (
   groupId: string,
   context?: CapabilityResolutionContext,
@@ -64,6 +95,7 @@ export type CapabilityResolver = (
 export type LeafCapabilityHubPort = (
   groupId: string,
   capabilityId?: string,
+  context?: CapabilityResolutionContext,
 ) => Promise<
   CapabilityDescriptor | { capabilities: Pick<CapabilityDescriptor, 'id' | 'revision'>[] }
 >;
@@ -88,7 +120,7 @@ export function createCapabilityHub(
   resolvers: ReadonlyMap<string, CapabilityResolver>,
   validateGroup: (groupId: string) => void,
 ): LeafCapabilityHubPort {
-  return async (groupId, capabilityId = workOrderQueryCapabilityId) => {
+  return async (groupId, capabilityId = workOrderQueryCapabilityId, context) => {
     validateGroup(groupId);
     if (capabilityId === 'list') {
       const capabilities: Pick<CapabilityDescriptor, 'id' | 'revision'>[] = [];
@@ -99,6 +131,7 @@ export function createCapabilityHub(
             resolvers,
             groupId,
             registeredId,
+            context,
           );
           capabilities.push({ id, revision });
         } catch (error) {
@@ -120,6 +153,6 @@ export function createCapabilityHub(
       }
       return { capabilities };
     }
-    return resolveRegisteredCapability(resolvers, groupId, capabilityId);
+    return resolveRegisteredCapability(resolvers, groupId, capabilityId, context);
   };
 }

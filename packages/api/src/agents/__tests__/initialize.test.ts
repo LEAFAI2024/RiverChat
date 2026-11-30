@@ -305,6 +305,10 @@ function countUrlContextTools(tools: unknown[] | undefined): number {
   );
 }
 
+function genericToolNames(tools: readonly GenericTool[]): string[] {
+  return tools.flatMap((entry) => (typeof entry === 'string' ? [] : [entry.name]));
+}
+
 describe('initializeAgent — scoped LEAF work tool registration', () => {
   test.each([
     [true, false, true, false, true, undefined],
@@ -345,10 +349,11 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
             resources: [],
           }
         : null;
+      const canUseContext = jest.fn().mockResolvedValue(true);
       const port: PrivateEmailAssistantPort = {
         maxResponseBytes: 4096,
         authorizeRead: () => getLeafFeatureAuthorizer(res)(PermissionTypes.LEAF_EMAIL, 'READ'),
-        canUseContext: jest.fn().mockResolvedValue(true),
+        canUseContext,
         protectConversation: jest.fn().mockResolvedValue(true),
         resolveAuthContext: jest.fn().mockResolvedValue({
           tenantId: 'tenant-1',
@@ -434,15 +439,9 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       ]);
       if (deferred) {
         const exposedTools: readonly GenericTool[] = result.tools;
-        expect(exposedTools.some((item) => item.name === 'tool_search')).toBe(true);
-        expect(result.toolRegistry?.has('leaf_private_email_search')).toBe(true);
-        const discovery = exposedTools.find((item) => item.name === 'tool_search');
-        if (!discovery || typeof discovery.invoke !== 'function') {
-          throw new Error('Missing discovery tool');
-        }
-        expect(
-          JSON.stringify(await discovery.invoke({ query: 'private mailbox search' })),
-        ).toContain('leaf_private_email_search');
+        expect(exposedTools.some((item) => item.name === 'leaf_private_email_search')).toBe(true);
+        expect(exposedTools.some((item) => item.name === 'tool_search')).toBe(false);
+        expect(result.toolRegistry?.has('leaf_private_email_search')).not.toBe(true);
         expect(port.read).not.toHaveBeenCalled();
         const actor = {
           tenantId: 'tenant-1',
@@ -497,8 +496,13 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
         assessContent: expect.any(Function),
       });
       expect(draftPort.authorizeCreate).toHaveBeenCalled();
-      expect(port.canUseContext).toHaveBeenCalledTimes(2);
-      expect(port.canUseContext).toHaveBeenCalledWith(selectedProjectId, 'conversation-1');
+      expect(canUseContext).toHaveBeenCalledWith(selectedProjectId, 'conversation-1');
+      expect(
+        canUseContext.mock.calls.every(
+          ([projectId, conversationId]) =>
+            projectId === selectedProjectId && conversationId === 'conversation-1',
+        ),
+      ).toBe(true);
       expect(getRoleByName).toHaveBeenCalledWith('EMAIL_USER');
       expect(res.locals.leafCapabilityResolvers).toBeInstanceOf(Map);
       expect(res.locals.leafCapabilityResolvers.has('rc.email.message.search')).toBe(true);
@@ -1143,7 +1147,7 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
       primary: false,
       enabled: true,
       capabilities: [AgentCapabilities.deferred_tools],
-      registered: false,
+      registered: true,
       deferred: false,
     },
     {
@@ -1200,11 +1204,20 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
         },
       } as ServerRequest['config'];
       const workPort = jest.fn().mockResolvedValue({ rows: [] });
-      const catalogPort = jest.fn().mockResolvedValue({ id: 'rc.work.work-order.query' });
+      let capabilityResolver: jest.Mock | undefined;
       res.locals = {
         leafWorkToolPort: workPort,
-        leafCapabilityHubPort: catalogPort,
+        leafScope: { type: 'single', groupIds: ['764'] },
       };
+      if (provider === 'leaf') {
+        const capabilityScope = installRequestCapabilityScope(res.locals, () => undefined);
+        capabilityResolver = jest.fn(async () => ({
+          id: 'rc.work.work-order.query',
+          revision: 1,
+          source: 'test',
+        }));
+        capabilityScope.resolvers.set('rc.work.work-order.query', capabilityResolver);
+      }
       const existingDefinition = {
         name: 'ordinary_tool',
         description: 'An already loaded provider tool',
@@ -1238,17 +1251,18 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
 
       const deferredNames = ['leaf_query_local_work_sql', 'leaf_save_note', 'leaf_search_notes'];
       const catalogName = 'leaf_capability_hub';
-      const names = [...deferredNames, catalogName];
+      const invokeName = 'leaf_capability_invoke';
+      const names = [...deferredNames, catalogName, invokeName];
       const installed: readonly GenericTool[] = result.tools;
       expect(result.toolRegistry).toBe(existingRegistry);
       expect(result.toolRegistry?.get(existingDefinition.name)).toEqual(existingDefinition);
       expect(result.hasDeferredTools).toBe(deferred);
       expect(installed.filter((entry) => deferredNames.includes(entry.name))).toHaveLength(
-        registered && !deferred ? deferredNames.length : 0,
+        registered && primary && !deferred ? deferredNames.length : 0,
       );
-      expect(installed.filter((entry) => entry.name === catalogName)).toHaveLength(
-        registered ? 1 : 0,
-      );
+      expect(
+        installed.filter((entry) => [catalogName, invokeName].includes(entry.name)),
+      ).toHaveLength(registered ? 2 : 0);
       expect(installed.filter((entry) => entry.name === 'tool_search')).toHaveLength(
         deferred ? 1 : 0,
       );
@@ -1268,9 +1282,11 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
         }
       }
       const executors = resolveLeafExecutionTools(res, provider, agent.id, names);
-      expect(executors).toHaveLength(registered ? names.length : 0);
+      expect(
+        executors.filter((entry) => [catalogName, invokeName].includes(entry.name)),
+      ).toHaveLength(registered ? 2 : 0);
       expect(workPort).not.toHaveBeenCalled();
-      expect(catalogPort).not.toHaveBeenCalled();
+      if (capabilityResolver) expect(capabilityResolver).not.toHaveBeenCalled();
       if (deferred) {
         const search = installed.find((entry) => entry.name === 'tool_search')!;
         expect(
@@ -1288,8 +1304,20 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
       }
       if (registered) {
         const catalog = installed.find((entry) => entry.name === catalogName)!;
-        expect(await catalog.invoke({ groupId: '764' })).toContain('rc.work.work-order.query');
-        expect(catalogPort).toHaveBeenCalledWith('764', undefined);
+        expect(await catalog.invoke({})).toContain('rc.work.work-order.query');
+        expect(capabilityResolver).toHaveBeenCalledWith('764', undefined);
+        expect((catalog.schema as z.ZodTypeAny).safeParse({ groupId: '999' }).success).toBe(false);
+        const invokeSchema = installed.find((entry) => entry.name === invokeName)?.schema as
+          | z.ZodTypeAny
+          | undefined;
+        expect(
+          invokeSchema?.safeParse({
+            capabilityId: 'rc.work.work-order.query',
+            revision: 1,
+            groupId: '999',
+            arguments: {},
+          }).success,
+        ).toBe(false);
       }
     },
   );
@@ -1302,8 +1330,13 @@ it('gives a saved Master the shared LEAF capability hub', async () => {
     id: '507f1f77bcf86cd799439011',
     provider: 'leaf',
   } as ServerRequest['user'];
-  const catalogPort = jest.fn().mockResolvedValue({ id: 'rc.work.work-order.query' });
-  res.locals = { leafCapabilityHubPort: catalogPort };
+  res.locals = { leafScope: { type: 'single', groupIds: ['764'] } };
+  const capabilityScope = installRequestCapabilityScope(res.locals, () => undefined);
+  capabilityScope.resolvers.set('rc.work.work-order.query', async () => ({
+    id: 'rc.work.work-order.query',
+    revision: 1,
+    source: 'test',
+  }));
   const master = await resolveLeafMasterAgent(agent, {
     isMaster: true,
     configuredAgentId: 'agent_master',
@@ -1325,9 +1358,98 @@ it('gives a saved Master the shared LEAF capability hub', async () => {
   );
   const installed: readonly GenericTool[] = result.tools;
   const catalog = installed.find((tool) => tool.name === 'leaf_capability_hub');
+  const invoke = installed.find((tool) => tool.name === 'leaf_capability_invoke');
   expect(catalog).toBeDefined();
-  expect(await catalog!.invoke({ groupId: '764' })).toContain('rc.work.work-order.query');
-  expect(catalogPort).toHaveBeenCalledWith('764', undefined);
+  expect(invoke).toBeDefined();
+  expect(await catalog!.invoke({})).toContain('rc.work.work-order.query');
+  expect((catalog!.schema as z.ZodTypeAny).safeParse({ groupId: '764' }).success).toBe(false);
+});
+
+test.each(['Ordinary Agent', 'Master Agent', 'Special Agent'])(
+  '%s receives the same request-bound Hub discovery and invoke tools',
+  async (name) => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.name = name;
+    req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
+    res.locals = { leafScope: { type: 'single', groupIds: ['764'] } };
+    installRequestCapabilityScope(res.locals, () => undefined);
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: true,
+        conversationId: `hub-entry-${name}`,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+    expect(genericToolNames(result.tools)).toEqual(
+      expect.arrayContaining(['leaf_capability_hub', 'leaf_capability_invoke']),
+    );
+    expect(
+      resolveLeafExecutionTools(res, 'leaf', agent.id, [
+        'leaf_capability_hub',
+        'leaf_capability_invoke',
+      ]),
+    ).toHaveLength(2);
+  },
+);
+
+it('fails closed for multi-Group context and does not expose generic Hub execution to background agents', async () => {
+  const initialize = async (
+    backgroundToolsAvailable: boolean,
+    leafScope: { type: string; groupIds: string[] },
+  ) => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
+    res.locals = { leafScope };
+    installRequestCapabilityScope(res.locals, () => undefined);
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: false,
+        backgroundToolsAvailable,
+        conversationId: `hub-deny-${String(backgroundToolsAvailable)}`,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+    return { agent, res, result };
+  };
+
+  const multiGroup = await initialize(false, { type: 'all-group', groupIds: ['764', '901'] });
+  expect(
+    genericToolNames(multiGroup.result.tools).some((name) => name.startsWith('leaf_capability_')),
+  ).toBe(false);
+  expect(
+    resolveLeafExecutionTools(multiGroup.res, 'leaf', multiGroup.agent.id, [
+      'leaf_capability_hub',
+      'leaf_capability_invoke',
+    ]),
+  ).toEqual([]);
+
+  const delegated = await initialize(false, { type: 'single', groupIds: ['764'] });
+  expect(genericToolNames(delegated.result.tools)).toEqual(
+    expect.arrayContaining(['leaf_capability_hub', 'leaf_capability_invoke']),
+  );
+  expect(
+    resolveLeafExecutionTools(delegated.res, 'leaf', delegated.agent.id, [
+      'leaf_capability_hub',
+      'leaf_capability_invoke',
+    ]),
+  ).toHaveLength(2);
+
+  const background = await initialize(true, { type: 'single', groupIds: ['764'] });
+  expect(
+    genericToolNames(background.result.tools).some((name) => name.startsWith('leaf_capability_')),
+  ).toBe(false);
 });
 
 it('does not expose the removed Matter intent tool even when stale request locals are present', async () => {

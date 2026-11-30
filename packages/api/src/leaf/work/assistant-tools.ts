@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { tool } from '@librechat/agents/langchain/tools';
 import { leafWorkDraftSchema } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
-import type { LeafCapabilityHubPort } from '../capabilities/catalog';
+import type { CapabilityInvokePort, LeafCapabilityHubPort } from '../capabilities/catalog';
 import { FoundationError } from '../foundation/types';
 
 const groupIdSchema = z.string().regex(/^[1-9][0-9]*$/);
@@ -38,26 +38,41 @@ const minimumToolResult = JSON.stringify({
   success: false,
   code: 'WORK_SQL_RESULT_BUDGET_TOO_SMALL',
 });
+const minimumCapabilityHubResult = JSON.stringify({
+  success: false,
+  code: 'CAPABILITY_HUB_RESULT_BUDGET_TOO_SMALL',
+});
 
 function boundedResult(value: unknown, maxResultChars: number): string {
   const output = JSON.stringify(value) ?? minimumToolResult;
   return output.length <= maxResultChars ? output : minimumToolResult;
 }
 
-export function createWorkCatalogTool(describe: LeafCapabilityHubPort, maxResultChars: number) {
+function boundedCapabilityHubResult(value: unknown, maxResultChars: number): string {
+  const output = JSON.stringify(value) ?? minimumCapabilityHubResult;
+  return output.length <= maxResultChars ? output : minimumCapabilityHubResult;
+}
+
+export function createWorkCatalogTool(
+  describe: (capabilityId?: string) => ReturnType<LeafCapabilityHubPort>,
+  maxResultChars: number,
+) {
+  if (!Number.isFinite(maxResultChars) || maxResultChars < minimumCapabilityHubResult.length) {
+    throw new RangeError('Capability Hub requires a result budget large enough for a typed error');
+  }
   return tool(
-    async ({ groupId, capabilityId }) => {
+    async ({ capabilityId }) => {
       try {
-        const data = await describe(groupId, capabilityId);
+        const data = await describe(capabilityId ?? 'list');
         const output = JSON.stringify({ success: true, data });
         return output.length <= maxResultChars
           ? output
-          : boundedResult(
+          : boundedCapabilityHubResult(
               { success: false, code: 'CAPABILITY_HUB_RESULT_TOO_LARGE' },
               maxResultChars,
             );
       } catch (error) {
-        return boundedResult(
+        return boundedCapabilityHubResult(
           {
             success: false,
             code: error instanceof FoundationError ? error.code : 'CAPABILITY_HUB_UNAVAILABLE',
@@ -69,19 +84,74 @@ export function createWorkCatalogTool(describe: LeafCapabilityHubPort, maxResult
     {
       name: 'leaf_capability_hub',
       description:
-        'Discover authorized capabilities for the selected Group. Set capabilityId to "list" for available IDs and revisions, or use a returned ID for its contract. Omit capabilityId for the Work Order query schema. Discovery does not run tools.',
+        'Discover capabilities authorized for this conversation. Omit capabilityId or set it to "list" for available IDs and revisions, or use a returned ID for its contract. Discovery does not run tools.',
       schema: z
         .object({
-          groupId: groupIdSchema,
           capabilityId: z
             .union([
               z.literal('list'),
               z
                 .string()
-                .regex(/^rc(?:\.[a-z0-9-]+){3}$/)
+                .regex(/^rc(?:\.[a-z0-9-]+){2,5}$/)
                 .max(120),
             ])
             .optional(),
+        })
+        .strict(),
+    },
+  );
+}
+
+export function createCapabilityInvokeTool(
+  invoke: (
+    capabilityId: string,
+    revision: number,
+    arguments_: Record<string, unknown>,
+  ) => ReturnType<CapabilityInvokePort>,
+  maxResultChars: number,
+) {
+  if (!Number.isFinite(maxResultChars) || maxResultChars < minimumCapabilityHubResult.length) {
+    throw new RangeError('Capability Hub requires a result budget large enough for a typed error');
+  }
+  return tool(
+    async ({ capabilityId, revision, arguments: arguments_ }) => {
+      try {
+        const data = await invoke(capabilityId, revision, arguments_);
+        if (data === undefined) {
+          return boundedCapabilityHubResult(
+            { success: false, code: 'CAPABILITY_EMPTY_RESULT' },
+            maxResultChars,
+          );
+        }
+        const output = JSON.stringify({ success: true, data });
+        return output.length <= maxResultChars
+          ? output
+          : boundedCapabilityHubResult(
+              { success: false, code: 'CAPABILITY_HUB_RESULT_TOO_LARGE' },
+              maxResultChars,
+            );
+      } catch (error) {
+        return boundedCapabilityHubResult(
+          {
+            success: false,
+            code: error instanceof FoundationError ? error.code : 'CAPABILITY_HUB_UNAVAILABLE',
+          },
+          maxResultChars,
+        );
+      }
+    },
+    {
+      name: 'leaf_capability_invoke',
+      description:
+        'Execute one authorized capability returned by leaf_capability_hub. Pass its exact capabilityId and revision, and only that capability contract’s arguments. Current user, conversation, and Group are supplied by the server and must never be included.',
+      schema: z
+        .object({
+          capabilityId: z
+            .string()
+            .regex(/^rc(?:\.[a-z0-9-]+){2,5}$/)
+            .max(120),
+          revision: z.number().int().positive(),
+          arguments: z.record(z.string(), z.unknown()),
         })
         .strict(),
     },

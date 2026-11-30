@@ -177,14 +177,24 @@ it('does not expose an AI detail unless its source passed projection', async () 
 it('returns a fixed conflict when source authorization changes during a read', async () => {
   const app = express();
   let reads = 0;
-  const item = { id: first, title: 'Private', status: 'open' as const, version: 1 };
+  const item = {
+    id: first,
+    title: 'Private',
+    status: 'open' as const,
+    version: 1,
+    metaScore: 4,
+    importanceScore: null,
+  };
   app.use(
     createMatterReadRouter({
       requireAuth: (_req, _res, next) => next(),
       authorize: async () => {},
       resolve: async () => ({ owner, scope }),
       call: async () => ({ status: 200, body: { items: [], total: 0, open: 0, nextCursor: null } }),
-      projectCandidates: async () => (++reads === 1 ? [{ item, intentSummary: 'Private' }] : []),
+      projectCandidates: async () =>
+        ++reads === 1
+          ? [{ item, intentSummary: 'Private', metaScore: 4, importanceScore: null }]
+          : [],
     }),
   );
   const response = await request(app).get('/personal').expect(409);

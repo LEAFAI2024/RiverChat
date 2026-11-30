@@ -57,6 +57,7 @@ import type { WorkspaceSessionResolver } from '../../workspace/session';
 import type { WhatsAppPhotoEvidence } from '../whatsapp/photoEvidence';
 import type { LeafFeatureDependencies } from '../features/permissions';
 import type { BrowserProjectScope } from '../../browser/projectAccess';
+import type { CapabilityRequestLocals } from '../capabilities/request';
 import type { PrivateEmailSenderDependencies } from '../email/sender';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
 import type { PrivateEmailInitialAssistant } from '../email/initial';
@@ -148,6 +149,10 @@ import {
   createCompanyDataCapabilityResolver,
 } from '../company-data/capability';
 import {
+  installRequestCapabilityScope,
+  requireRequestCapabilityScope,
+} from '../capabilities/request';
+import {
   createSocialGroupScopeResolver,
   createSocialSourceConversationCheck,
 } from '../social/scope';
@@ -176,11 +181,12 @@ import { createTodoReminderCapabilityResolver } from '../../todo/assistant-tools
 import { createWhatsAppActionGovernance } from '../../actionGovernance/whatsapp';
 import { createCalendarCapabilityResolvers } from '../calendar/assistant-tools';
 import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
+import { createMatterCapabilityRegistrations } from '../matter/assistantTools';
+import { createMatterAssistantRuntimePort } from '../matter/assistantRuntime';
 import { createPrivateEmailReadOnlySession } from '../email/readOnlySession';
 import { bindWhatsAppActionRequest } from '../../actionGovernance/request';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { createPersonalContactsRouter } from '../contacts/personal-http';
-import { installRequestCapabilityScope } from '../capabilities/request';
 import { whatsappActionPhotoFilename } from '../whatsapp/photoEvidence';
 import { createPrivateEmailProjectGrant } from '../email/projectAccess';
 import { LeafMasterSettingsStore, matchesMasterTenant } from './master';
@@ -2225,6 +2231,46 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       reportFailureSafely(options.reportFailure, 'MATTER_CAPTURE_CONFIG_INVALID');
     }
   }
+  const projectVisibleMatterCandidates = async (
+    request: Request,
+    context: import('../matter/context').MatterContext,
+    sourceInstance: string,
+  ) => {
+    if (!matterCaptureCall || !matterSourceAccess || !options.matterPending)
+      throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+    const candidateResponse = await matterCaptureCall({ method: 'CANDIDATES', context });
+    const body = candidateResponse.body;
+    if (
+      candidateResponse.status !== 200 ||
+      !body ||
+      typeof body !== 'object' ||
+      !('items' in body) ||
+      !Array.isArray(body.items)
+    )
+      throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+    return projectMatterCandidates(body.items, {
+      tenantId: context.owner.tenantId,
+      actorId: context.owner.riverUserId,
+      sourceInstance,
+      getMatterSource: options.matterPending.getMatterSource,
+      authorizeSource: async (conversationId) => {
+        try {
+          const source = await matterSourceAccess(request, conversationId);
+          if (
+            source.owner.tenantId !== context.owner.tenantId ||
+            source.owner.riverUserId !== context.owner.riverUserId ||
+            (context.scope.type === 'community' && context.scope.id !== source.projectId)
+          )
+            return 'denied';
+          return 'allowed';
+        } catch (error) {
+          if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS')
+            return 'denied';
+          throw error;
+        }
+      },
+    });
+  };
   const captureConversation = async (
     req: Request,
     res: Response,
@@ -2567,6 +2613,30 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       !!options.env.MATTER_SERVICE_URL &&
       !!options.env.MATTER_SERVICE_KEY &&
       !!options.env.MATTER_SOURCE_INSTANCE;
+    const matterHubConfigured =
+      options.env.MATTER_ENABLE_READ === 'true' &&
+      options.env.MATTER_ENABLE_CAPTURE === 'true' &&
+      !!sourceGroupId &&
+      !!matterCaptureCall &&
+      !!matterSourceAccess &&
+      !!options.matterPending &&
+      !!options.env.MATTER_SOURCE_INSTANCE;
+    const matterHubAllowed = { read: false, create: false, update: false };
+    if (matterHubConfigured) {
+      for (const [action, permission] of [
+        ['read', Permissions.READ],
+        ['create', Permissions.CREATE],
+        ['update', Permissions.UPDATE],
+      ] as const) {
+        try {
+          await authorizeFeature(PermissionTypes.LEAF_MATTER, permission);
+          matterHubAllowed[action] = true;
+        } catch (error) {
+          if (!(error instanceof FoundationError && error.code === 'LEAF_FEATURE_DENIED'))
+            throw error;
+        }
+      }
+    }
     if (sourceGroupId && matterConfigured) {
       try {
         await authorizeMatterIntentSourceProject(sourceGroupId);
@@ -2633,7 +2703,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       workToolsEnabled ||
       res.locals.leafPrivateEmailMcpPort ||
       calendarAllowedOperations.length > 0 ||
-      todoReminderCreateAllowed
+      todoReminderCreateAllowed ||
+      matterHubAllowed.read
         ? installRequestCapabilityScope(res.locals, getWorkSessionId)
         : undefined;
     const capabilityResolvers = capabilityScope?.resolvers ?? new Map<string, CapabilityResolver>();
@@ -2648,6 +2719,67 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     );
     if (todoReminderCreateAllowed)
       capabilityResolvers.set(todoReminderCreateCapabilityId, todoReminderResolver);
+    if (matterHubAllowed.read) {
+      const sourceInstance = options.env.MATTER_SOURCE_INSTANCE!;
+      const resolveContext = createMatterContextResolver({
+        bridge,
+        foundation,
+        getNativeUserId: options.getNativeUserId,
+        sourceInstance,
+      });
+      const matterPort = createMatterAssistantRuntimePort({
+        authorize: async (action, scope) => {
+          let permission: Permissions;
+          switch (action) {
+            case 'read':
+              permission = Permissions.READ;
+              break;
+            case 'create':
+              permission = Permissions.CREATE;
+              break;
+            case 'update':
+              permission = Permissions.UPDATE;
+              break;
+          }
+          await authorizeFeature(PermissionTypes.LEAF_MATTER, permission);
+          if (scope === 'project') {
+            const currentScope = res.locals.leafScope as
+              | { type?: unknown; groupIds?: unknown }
+              | undefined;
+            if (
+              currentScope?.type !== 'single' ||
+              !Array.isArray(currentScope.groupIds) ||
+              currentScope.groupIds.length !== 1 ||
+              currentScope.groupIds[0] !== sourceGroupId
+            )
+              throw new FoundationError('GROUP_NOT_AUTHORIZED');
+          }
+          try {
+            await resolveContext(req, scope, scope === 'project' ? sourceGroupId : undefined);
+          } catch (error) {
+            if (
+              scope === 'project' &&
+              error instanceof FoundationError &&
+              [
+                'MATTER_PROJECT_ACCESS_DENIED',
+                'MATTER_PROJECT_CONTEXT_UNAVAILABLE',
+                'MATTER_PROJECT_CONTEXT_CHANGED',
+              ].includes(error.code)
+            )
+              throw new FoundationError('GROUP_NOT_AUTHORIZED');
+            throw error;
+          }
+        },
+        resolve: async (scope) =>
+          resolveContext(req, scope, scope === 'project' ? sourceGroupId : undefined),
+        call: matterCaptureCall!,
+        projectCandidates: (context) =>
+          projectVisibleMatterCandidates(req, context, sourceInstance),
+      });
+      const registrations = createMatterCapabilityRegistrations(matterPort, matterHubAllowed);
+      const requestScope = requireRequestCapabilityScope(res.locals as CapabilityRequestLocals);
+      for (const registration of registrations) requestScope.register(registration);
+    }
     if (workToolsEnabled) {
       if (options.env.LEAF_ALL_MCP_TOOLS === 'true' && options.env.LEAF_WORK_MCP_URL) {
         const remoteClient = new LeafRemoteClient(
@@ -3690,50 +3822,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           call,
           ...(matterCaptureCall && matterSourceAccess && options.matterPending
             ? {
-                projectCandidates: async (
-                  request: Request,
-                  context: import('../matter/context').MatterContext,
-                ) => {
-                  const candidateResponse = await matterCaptureCall!({
-                    method: 'CANDIDATES',
-                    context,
-                  });
-                  const body = candidateResponse.body;
-                  if (
-                    candidateResponse.status !== 200 ||
-                    !body ||
-                    typeof body !== 'object' ||
-                    !('items' in body) ||
-                    !Array.isArray(body.items)
-                  )
-                    throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
-                  return projectMatterCandidates(body.items, {
-                    tenantId: context.owner.tenantId,
-                    actorId: context.owner.riverUserId,
-                    sourceInstance,
-                    getMatterSource: options.matterPending!.getMatterSource,
-                    authorizeSource: async (conversationId) => {
-                      try {
-                        const source = await matterSourceAccess!(request, conversationId);
-                        if (
-                          source.owner.tenantId !== context.owner.tenantId ||
-                          source.owner.riverUserId !== context.owner.riverUserId ||
-                          (context.scope.type === 'community' &&
-                            context.scope.id !== source.projectId)
-                        )
-                          return 'denied';
-                        return 'allowed';
-                      } catch (error) {
-                        if (
-                          error instanceof FoundationError &&
-                          error.code === 'ACCESS_NO_GROUP_ACCESS'
-                        )
-                          return 'denied';
-                        throw error;
-                      }
-                    },
-                  });
-                },
+                projectCandidates: (request, context) =>
+                  projectVisibleMatterCandidates(request, context, sourceInstance),
               }
             : {}),
           authorize: (request) =>

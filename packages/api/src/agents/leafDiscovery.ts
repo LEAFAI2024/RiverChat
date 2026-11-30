@@ -2,6 +2,8 @@ import { createToolSearch, toJsonSchema } from '@librechat/agents';
 import type { GenericTool, LCToolRegistry, LCTool } from '@librechat/agents';
 
 const directlyAvailableRequestTools = new Set([
+  'leaf_capability_hub',
+  'leaf_capability_invoke',
   'leaf_personal_contact_from_business_card',
   'leaf_calendar_list_appointments',
   'leaf_calendar_set_appointment',
@@ -33,7 +35,6 @@ export function discoverLeafTools(
   let deferred = false;
   for (const candidate of tools) {
     if (
-      candidate.name === 'leaf_capability_hub' ||
       (directlyAvailableRequestTools.has(candidate.name) &&
         requestScopedDirectToolSet.has(candidate)) ||
       !candidate.name.startsWith('leaf_') ||

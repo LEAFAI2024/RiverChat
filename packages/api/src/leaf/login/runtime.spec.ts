@@ -309,6 +309,17 @@ async function createWorkRuntimeFixture(
         return options.matterProjectAccessAllowed ?? true;
       }),
     );
+    track(
+      jest.spyOn(LeafFoundation.prototype, 'readWorkspaceContext').mockResolvedValue({
+        groups: [],
+        room: {
+          type: 'single',
+          groupIds: ['901'],
+          state: 'READY',
+          updatedAt: new Date().toISOString(),
+        },
+      } as never),
+    );
   }
   track(jest.spyOn(LeafMasterSettingsStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(LeafConversationStore.prototype, 'resolveAgentBinding').mockResolvedValue(null));
@@ -2320,6 +2331,61 @@ it('installs the request Hub for read-only Calendar access without advertising w
   }
 });
 
+it('installs and registers Matter in a Matter-only request Hub', async () => {
+  const fixture = await createWorkRuntimeFixture(() => false, {
+    workToolsEnabled: false,
+    matterEnabled: true,
+  });
+  try {
+    const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+    await expect(port('901', 'list')).resolves.toEqual({
+      capabilities: [
+        { id: 'rc.matter.personal-record.list', revision: 1 },
+        { id: 'rc.matter.personal-record.read', revision: 1 },
+        { id: 'rc.matter.project-record.list', revision: 1 },
+        { id: 'rc.matter.project-record.read', revision: 1 },
+      ],
+    });
+    await expect(port('901', 'rc.matter.project-record.read')).resolves.toMatchObject({
+      id: 'rc.matter.project-record.read',
+      revision: 1,
+      source: 'riverchat_matter',
+    });
+    await expect(port('901', 'rc.matter.project-record.update')).rejects.toMatchObject({
+      code: 'CAPABILITY_HUB_NOT_AVAILABLE',
+    });
+  } finally {
+    await fixture.dispose();
+  }
+});
+
+it('does not discover a project Matter capability without current PMS access', async () => {
+  const fixture = await createWorkRuntimeFixture(() => false, {
+    workToolsEnabled: false,
+    matterEnabled: true,
+    matterProjectAccessAllowed: false,
+  });
+  try {
+    const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
+    await expect(port('901', 'rc.matter.project-record.read')).rejects.toMatchObject({
+      code: 'GROUP_NOT_AUTHORIZED',
+    });
+    await expect(port('901', 'list')).resolves.toEqual({
+      capabilities: [
+        { id: 'rc.matter.personal-record.list', revision: 1 },
+        { id: 'rc.matter.personal-record.read', revision: 1 },
+      ],
+    });
+    await expect(port('901', 'rc.matter.personal-record.read')).resolves.toMatchObject({
+      id: 'rc.matter.personal-record.read',
+      revision: 1,
+      source: 'riverchat_matter',
+    });
+  } finally {
+    await fixture.dispose();
+  }
+});
+
 it('authorizes a capture source without registering a Matter tool', async () => {
   const fixture = await createWorkRuntimeFixture(() => false, {
     workToolsEnabled: false,
@@ -2446,9 +2512,9 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     });
     try {
       const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
-      const tool = createWorkCatalogTool(port, 16_000);
+      const tool = createWorkCatalogTool((capabilityId) => port('901', capabilityId), 16_000);
       const capabilityId = 'rc.wiki.company-data.query';
-      expect(JSON.parse(await tool.invoke({ groupId: '901', capabilityId }))).toMatchObject({
+      expect(JSON.parse(await tool.invoke({ capabilityId }))).toMatchObject({
         success: true,
         data: {
           id: capabilityId,
@@ -2525,19 +2591,16 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     });
     try {
       const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
-      const tool = createWorkCatalogTool(port, 1000);
-      expect(JSON.parse(await tool.invoke({ groupId: '901' }))).toEqual({
+      const tool = createWorkCatalogTool((capabilityId) => port('901', capabilityId), 1000);
+      expect(JSON.parse(await tool.invoke({ capabilityId: 'rc.work.work-order.query' }))).toEqual({
         success: false,
         code: 'LEAF_FEATURE_DENIED',
       });
-      expect(JSON.parse(await tool.invoke({ groupId: '901', capabilityId: 'list' }))).toEqual({
+      expect(JSON.parse(await tool.invoke({}))).toEqual({
         success: true,
         data: { capabilities: [] },
       });
-      expect(JSON.parse(await tool.invoke({ groupId: '902', capabilityId: 'list' }))).toEqual({
-        success: false,
-        code: 'GROUP_NOT_AUTHORIZED',
-      });
+      expect(tool.schema.safeParse({ groupId: '902', capabilityId: 'list' }).success).toBe(false);
       expect(fixture.createScope).not.toHaveBeenCalled();
       expect(fixture.executeSql).not.toHaveBeenCalled();
       expect(fixture.syncGroup).not.toHaveBeenCalled();
@@ -2553,14 +2616,14 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     const fetch = jest.spyOn(globalThis, 'fetch');
     try {
       const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
-      const catalog = createWorkCatalogTool(port, 4_000);
-      const args = { groupId: '901', capabilityId: 'rc.work.report.generate' };
+      const catalog = createWorkCatalogTool((capabilityId) => port('901', capabilityId), 4_000);
+      const args = { capabilityId: 'rc.work.report.generate' };
       const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
       const reportTool = tools.find(({ name }) => name === 'leaf_generate_report');
       if (!reportTool) {
         throw new Error('REPORT_TOOL_NOT_REGISTERED');
       }
-      expect(JSON.parse(await catalog.invoke({ groupId: '901', capabilityId: 'list' }))).toEqual({
+      expect(JSON.parse(await catalog.invoke({ capabilityId: 'list' }))).toEqual({
         success: true,
         data: {
           capabilities: [
@@ -2570,10 +2633,9 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
           ],
         },
       });
-      expect(JSON.parse(await catalog.invoke({ groupId: '902', capabilityId: 'list' }))).toEqual({
-        success: false,
-        code: 'GROUP_NOT_AUTHORIZED',
-      });
+      expect(catalog.schema.safeParse({ groupId: '902', capabilityId: 'list' }).success).toBe(
+        false,
+      );
       expect(JSON.parse(await catalog.invoke(args))).toMatchObject({
         success: true,
         data: {
@@ -2581,10 +2643,6 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
           tool: reportTool.name,
           parameters: toJsonSchema(reportTool.schema),
         },
-      });
-      expect(JSON.parse(await catalog.invoke({ ...args, groupId: '902' }))).toEqual({
-        success: false,
-        code: 'GROUP_NOT_AUTHORIZED',
       });
       expect(fetch).not.toHaveBeenCalled();
       expect(fixture.executeSql).not.toHaveBeenCalled();
@@ -2601,14 +2659,12 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     const sourceCall = jest.spyOn(LeafRemoteClient.prototype, 'call');
     try {
       const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
-      const catalog = createWorkCatalogTool(port, 4_000);
+      const catalog = createWorkCatalogTool((capabilityId) => port('901', capabilityId), 4_000);
       const tools = fixture.response.locals.leafRemoteTools as StructuredToolInterface[];
       const categoryTool = tools.find(({ name }) => name === 'leaf_search_work_categories');
       if (!categoryTool) throw new Error('WORK_CATEGORY_TOOL_NOT_REGISTERED');
 
-      expect(
-        JSON.parse(await catalog.invoke({ groupId: '901', capabilityId: 'list' })),
-      ).toMatchObject({
+      expect(JSON.parse(await catalog.invoke({ capabilityId: 'list' }))).toMatchObject({
         success: true,
         data: {
           capabilities: [
@@ -2618,9 +2674,7 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
         },
       });
       expect(
-        JSON.parse(
-          await catalog.invoke({ groupId: '901', capabilityId: 'rc.pms.category.search' }),
-        ),
+        JSON.parse(await catalog.invoke({ capabilityId: 'rc.pms.category.search' })),
       ).toMatchObject({
         success: true,
         data: {
@@ -2664,16 +2718,15 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
     });
     try {
       const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
-      const catalog = createWorkCatalogTool(port, 4_000);
-      expect(JSON.parse(await catalog.invoke({ groupId: '901', capabilityId: 'list' }))).toEqual({
+      const catalog = createWorkCatalogTool((capabilityId) => port('901', capabilityId), 4_000);
+      expect(JSON.parse(await catalog.invoke({ capabilityId: 'list' }))).toEqual({
         success: true,
         data: { capabilities: [{ id: 'rc.work.work-order.query', revision: 1 }] },
       });
-      expect(
-        JSON.parse(
-          await catalog.invoke({ groupId: '901', capabilityId: 'rc.pms.category.search' }),
-        ),
-      ).toEqual({ success: false, code: 'PERMISSION_DENIED' });
+      expect(JSON.parse(await catalog.invoke({ capabilityId: 'rc.pms.category.search' }))).toEqual({
+        success: false,
+        code: 'PERMISSION_DENIED',
+      });
     } finally {
       await fixture.dispose();
     }
@@ -2770,19 +2823,15 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
       });
       try {
         const port = fixture.response.locals.leafCapabilityHubPort as LeafCapabilityHubPort;
-        const catalog = createWorkCatalogTool(port, 4_000);
+        const catalog = createWorkCatalogTool((capabilityId) => port('901', capabilityId), 4_000);
         expect(
-          JSON.parse(
-            await catalog.invoke({ groupId: '901', capabilityId: 'rc.work.report.generate' }),
-          ),
+          JSON.parse(await catalog.invoke({ capabilityId: 'rc.work.report.generate' })),
         ).toEqual({
           success: false,
           code,
         });
         if (!configured) {
-          expect(
-            JSON.parse(await catalog.invoke({ groupId: '901', capabilityId: 'list' })),
-          ).toEqual({
+          expect(JSON.parse(await catalog.invoke({ capabilityId: 'list' }))).toEqual({
             success: true,
             data: { capabilities: [{ id: 'rc.work.work-order.query', revision: 1 }] },
           });

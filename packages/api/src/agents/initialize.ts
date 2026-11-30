@@ -76,7 +76,6 @@ import type { PrivateEmailCrsInvocationContext } from '../leaf/email/sendRisk';
 import type { CalendarCapabilityAction } from '../leaf/capabilities/catalog';
 import type { SkillContentInput } from '../protection/adapters/submissions';
 import type { PersonalContactAssistantPort } from './personalContactTools';
-import type { LeafCapabilityHubPort } from '../leaf/capabilities/catalog';
 import type { WhatsAppActionPort } from '../leaf/whatsapp/action-tools';
 import type { RepositoryInstructionSource } from '../code/instructions';
 import type { CommunityToolPort } from '../leaf/work/community-tools';
@@ -130,6 +129,11 @@ import {
   isFileAuthoringToolDefinition,
 } from './tools';
 import {
+  createWorkCatalogTool,
+  createCapabilityInvokeTool,
+  createLeafWorkAssistantTools,
+} from '../leaf/work/assistant-tools';
+import {
   normalizeServerName,
   requiresEphemeralUserConnection,
   splitMCPToolKey,
@@ -165,7 +169,6 @@ import {
 } from '../leaf/work/execution-tools';
 import { createPrivateEmailRiskAssessor, recordPrivateEmailCrsUsage } from '../leaf/email/sendRisk';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
-import { createWorkCatalogTool, createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
 import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
@@ -1253,6 +1256,20 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
  * @returns Promise resolving to initialized agent with tools and configuration
  * @throws Error if agent provider is not allowed or if required dependencies are missing
  */
+function resolveSingleCapabilityGroupId(scope: unknown): string | undefined {
+  if (scope == null || typeof scope !== 'object') return undefined;
+  const candidate = scope as { type?: unknown; groupIds?: unknown };
+  if (
+    candidate.type !== 'single' ||
+    !Array.isArray(candidate.groupIds) ||
+    candidate.groupIds.length !== 1
+  ) {
+    return undefined;
+  }
+  const [groupId] = candidate.groupIds;
+  return typeof groupId === 'string' && /^[1-9][0-9]*$/.test(groupId) ? groupId : undefined;
+}
+
 export async function initializeAgent(
   params: InitializeAgentParams,
   db?: InitializeAgentDbMethods,
@@ -2439,6 +2456,7 @@ export async function initializeAgent(
   const privateEmailExecutionTools: StructuredToolInterface[] = [];
   const personalContactExecutionTools: StructuredToolInterface[] = [];
   const calendarExecutionTools: StructuredToolInterface[] = [];
+  const capabilityHubTools: StructuredToolInterface[] = [];
   const trustedCodeExecutionContext = loadedCodeExecutionContext ?? codeExecutionContext;
   const attachedWorkspaceOperations =
     trustedCodeExecutionContext.environmentType === 'attached'
@@ -2802,18 +2820,26 @@ export async function initializeAgent(
       workTools.push(...personalContactExecutionTools);
       appendAdditionalInstructions(agent, personalContactCardInstructions);
     }
-    if (typeof res.locals.leafCapabilityHubPort === 'function') {
+    const capabilityGroupId = resolveSingleCapabilityGroupId(res.locals.leafScope);
+    if (capabilityGroupId && res.locals.leafCapabilityScope != null) {
+      const capabilityScope = requireRequestCapabilityScope(res.locals);
+      const boundHub = (capabilityId?: string) =>
+        capabilityScope.hub(capabilityGroupId, capabilityId);
+      const boundInvoke = (
+        capabilityId: string,
+        revision: number,
+        input: Record<string, unknown>,
+      ) => capabilityScope.invoke(capabilityGroupId, capabilityId, revision, input);
+      capabilityHubTools.push(
+        createWorkCatalogTool(boundHub, maxToolResultCharsResolved),
+        createCapabilityInvokeTool(boundInvoke, maxToolResultCharsResolved),
+      );
+      workTools.push(...capabilityHubTools);
       const hasFilexTools =
         Array.isArray(res.locals.leafRemoteTools) &&
         res.locals.leafRemoteTools.some((availableTool: StructuredToolInterface) =>
           availableTool.name.startsWith('leaf_filex_'),
         );
-      workTools.push(
-        createWorkCatalogTool(
-          res.locals.leafCapabilityHubPort as LeafCapabilityHubPort,
-          maxToolResultCharsResolved,
-        ),
-      );
       if (privateEmailExecutionTools.length > 0) {
         appendAdditionalInstructions(
           agent,
@@ -2822,7 +2848,7 @@ export async function initializeAgent(
       } else if (!agentCommunicationAvailable) {
         appendAdditionalInstructions(
           agent,
-          'For LEAF service tools, leaf_capability_hub discovers authorized capability contracts. Use an exact Group ID from the current authorized LEAF conversation scope and capabilityId "list" for available capabilities, then a returned capability ID for its contract. Invoke the matching available LEAF tool; tool_search discovers deferred tools. Discovery does not execute an action or grant permission. Report execution outcomes from the executing service.',
+          'Use leaf_capability_hub without a Group argument, or with capabilityId "list", to list capabilities authorized for this conversation. Call it again with a returned capabilityId to read that contract. If the contract names leaf_capability_invoke as its tool, invoke it with the exact capabilityId, revision, and contract arguments. If it names another surfaced request tool, use that exact tool with its documented arguments. The server supplies the authenticated user and current Group to Hub discovery and generic invocation; never include user, tenant, project, or Group IDs in those calls. Discovery grants no permission, and each execution checks current authorization. Report the execution result returned by the capability.',
         );
       }
       if (hasFilexTools) {
@@ -2950,6 +2976,10 @@ export async function initializeAgent(
         { moduleCode: 'capability_hub', actionCode: 'capability_discovery' },
       ] as const,
       [
+        'leaf_capability_invoke',
+        { moduleCode: 'capability_hub', actionCode: 'capability_invoke' },
+      ] as const,
+      [
         'leaf_search_work_categories',
         { moduleCode: 'work_categories', actionCode: 'category_search' },
       ] as const,
@@ -2968,6 +2998,30 @@ export async function initializeAgent(
         ),
     ]);
     bindLeafExecutionTools(res, agent.id, workTools, toolUsageSources);
+  }
+
+  if (isLeafRequest && !isInitialAgent && params.backgroundToolsAvailable !== true && res != null) {
+    const capabilityGroupId = resolveSingleCapabilityGroupId(res.locals.leafScope);
+    if (capabilityGroupId && res.locals.leafCapabilityScope != null) {
+      const capabilityScope = requireRequestCapabilityScope(res.locals);
+      const tools: StructuredToolInterface[] = [
+        createWorkCatalogTool(
+          (capabilityId) => capabilityScope.hub(capabilityGroupId, capabilityId),
+          maxToolResultCharsResolved,
+        ),
+        createCapabilityInvokeTool(
+          (capabilityId, revision, input) =>
+            capabilityScope.invoke(capabilityGroupId, capabilityId, revision, input),
+          maxToolResultCharsResolved,
+        ),
+      ];
+      structuredTools.push(...tools);
+      bindLeafExecutionTools(res, agent.id, tools);
+      appendAdditionalInstructions(
+        agent,
+        'Use leaf_capability_hub to discover authorized capabilities for this conversation. If a returned contract names leaf_capability_invoke as its tool, invoke it with the exact capabilityId, revision, and contract arguments. If it names another surfaced request tool, use that exact tool with its documented arguments. The server supplies the authenticated user and current Group to Hub discovery and generic invocation; never provide user, tenant, project, or Group IDs in those calls. Discovery grants no permission, and each execution checks current authorization.',
+      );
+    }
   }
 
   /**
@@ -3136,6 +3190,7 @@ export async function initializeAgent(
       ...privateEmailExecutionTools,
       ...personalContactExecutionTools,
       ...calendarExecutionTools,
+      ...capabilityHubTools,
     ]);
     toolRegistry = discovery.registry;
     toolDefinitions = discovery.definitions;

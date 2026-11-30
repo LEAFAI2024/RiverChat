@@ -24,14 +24,12 @@ export function createLeafExecutionUsageSources(
 }
 
 // Request-owned capabilities, never serialized into client/model arguments.
-const bindings = new WeakMap<
-  object,
-  {
-    agentId: string;
-    tools: StructuredToolInterface[];
-    usageSources: ReadonlyMap<string, LeafExecutionUsageSource>;
-  }
->();
+interface AgentExecutionBinding {
+  tools: StructuredToolInterface[];
+  usageSources: ReadonlyMap<string, LeafExecutionUsageSource>;
+}
+
+const bindings = new WeakMap<object, Map<string, AgentExecutionBinding>>();
 
 export function bindLeafExecutionTools(
   response: object,
@@ -39,7 +37,12 @@ export function bindLeafExecutionTools(
   tools: StructuredToolInterface[],
   usageSources: ReadonlyMap<string, LeafExecutionUsageSource> = new Map(),
 ): void {
-  bindings.set(response, { agentId, tools, usageSources });
+  let byAgent = bindings.get(response);
+  if (!byAgent) {
+    byAgent = new Map();
+    bindings.set(response, byAgent);
+  }
+  byAgent.set(agentId, { tools, usageSources });
 }
 
 export function resolveLeafExecutionTools(
@@ -48,8 +51,8 @@ export function resolveLeafExecutionTools(
   agentId: string | undefined,
   names: string[],
 ): StructuredToolInterface[] {
-  const binding = bindings.get(response);
-  if (provider !== 'leaf' || !binding || binding.agentId !== agentId) {
+  const binding = agentId ? bindings.get(response)?.get(agentId) : undefined;
+  if (provider !== 'leaf' || !binding) {
     return [];
   }
   return binding.tools.filter((tool) => names.includes(tool.name));
@@ -62,8 +65,8 @@ export function resolveLeafExecutionUsageSources(
   agentId: string | undefined,
   names: string[],
 ): LeafExecutionUsageSource[] {
-  const binding = bindings.get(response);
-  if (provider !== 'leaf' || !binding || binding.agentId !== agentId) return [];
+  const binding = agentId ? bindings.get(response)?.get(agentId) : undefined;
+  if (provider !== 'leaf' || !binding) return [];
   return [...new Set(names)].flatMap((name) => {
     const source = binding.usageSources.get(name);
     return source == null ? [] : [source];

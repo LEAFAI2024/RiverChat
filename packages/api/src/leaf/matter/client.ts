@@ -9,6 +9,7 @@ export interface MatterClientOptions {
 }
 export type MatterClientCall =
   | { method: 'GET'; context: MatterContext; matterId?: string; cursor?: string }
+  | { method: 'PATCH'; context: MatterContext; matterId: string; body: unknown }
   | { method: 'POST'; context: MatterContext; idempotencyKey: string; body: unknown }
   | { method: 'CAPTURE'; context: MatterContext; body: unknown }
   | { method: 'CANDIDATES'; context: MatterContext };
@@ -52,6 +53,8 @@ export function createMatterClient(options: MatterClientOptions): MatterClient {
         (call.matterId && call.cursor))
     )
       throw new Error('MATTER_INPUT_INVALID');
+    if (call.method === 'PATCH' && !uuid.test(call.matterId))
+      throw new Error('MATTER_INPUT_INVALID');
     if (call.method === 'POST' && !/^[\x21-\x2b\x2d-\x7e]{1,256}$/u.test(call.idempotencyKey))
       throw new Error('MATTER_INPUT_INVALID');
     if (
@@ -66,7 +69,7 @@ export function createMatterClient(options: MatterClientOptions): MatterClient {
     const url = new URL(
       call.method === 'CAPTURE' || call.method === 'CANDIDATES'
         ? `/v1/captures/chat${call.method === 'CANDIDATES' ? '/candidates' : ''}`
-        : `/v1/matters${call.method === 'GET' && call.matterId ? `/${call.matterId}` : ''}`,
+        : `/v1/matters${(call.method === 'GET' || call.method === 'PATCH') && call.matterId ? `/${call.matterId}` : ''}`,
       base,
     );
     if (call.method === 'GET' && call.cursor) url.searchParams.set('cursor', call.cursor);
@@ -79,21 +82,25 @@ export function createMatterClient(options: MatterClientOptions): MatterClient {
     ).toString('base64url');
     if (context.length > 8192) throw new Error('MATTER_CONTEXT_INVALID');
     let response: Response;
+    let method: RequestInit['method'] = 'GET';
+    if (call.method === 'POST' || call.method === 'CAPTURE') method = 'POST';
+    else if (call.method === 'PATCH') method = 'PATCH';
     try {
       response = await options.fetch(url, {
-        method: call.method === 'POST' || call.method === 'CAPTURE' ? 'POST' : 'GET',
+        method,
         headers: {
           authorization: `Bearer ${options.serviceKey}`,
           'x-matter-context': context,
           ...(call.method === 'POST'
             ? { 'content-type': 'application/json', 'idempotency-key': call.idempotencyKey }
             : {}),
+          ...(call.method === 'PATCH' ? { 'content-type': 'application/json' } : {}),
           ...(call.method === 'CAPTURE'
             ? { 'content-type': 'application/json', 'x-matter-capture-key': options.captureKey! }
             : {}),
           ...(call.method === 'CANDIDATES' ? { 'x-matter-capture-key': options.captureKey! } : {}),
         },
-        ...(call.method === 'POST' || call.method === 'CAPTURE'
+        ...(call.method === 'POST' || call.method === 'CAPTURE' || call.method === 'PATCH'
           ? { body: JSON.stringify(call.body) }
           : {}),
         redirect: 'error',

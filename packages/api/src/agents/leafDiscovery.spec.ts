@@ -2,7 +2,11 @@ import { z } from 'zod';
 import { tool } from '@librechat/agents/langchain/tools';
 import { MultiAgentGraph, Providers, toJsonSchema } from '@librechat/agents';
 import type { GenericTool } from '@librechat/agents';
-import { createLeafWorkAssistantTools, createWorkCatalogTool } from '../leaf/work/assistant-tools';
+import {
+  createCapabilityInvokeTool,
+  createLeafWorkAssistantTools,
+  createWorkCatalogTool,
+} from '../leaf/work/assistant-tools';
 import { bindLeafExecutionTools, resolveLeafExecutionTools } from '../leaf/work/execution-tools';
 import { describeWorkOrderCapability } from '../leaf/work/catalog';
 import { discoverLeafTools } from './leafDiscovery';
@@ -21,6 +25,17 @@ function contextFor(result: ReturnType<typeof discoverLeafTools>, discoveredTool
     ],
     edges: [],
   }).agentContexts.get('test')!;
+}
+
+function toolNamesForBinding(context: ReturnType<typeof contextFor>): string[] {
+  const entries = context.getToolsForBinding() as unknown[] | undefined;
+  return (
+    entries?.flatMap((entry: unknown) => {
+      if (entry === null || typeof entry !== 'object' || !('name' in entry)) return [];
+      const name = (entry as { name?: unknown }).name;
+      return typeof name === 'string' ? [name] : [];
+    }) ?? []
+  );
 }
 
 it('exposes the business-card tool directly only when it is the authorized request-scoped instance', () => {
@@ -86,17 +101,25 @@ it('discovers authorized tools without executing them or changing their schemas'
 });
 
 it('binds the catalog immediately while keeping Work SQL deferred', async () => {
-  const describe = jest.fn(async (groupId: string) => describeWorkOrderCapability(groupId, false));
+  const describe = jest.fn(async (groupId: string, capabilityId?: string) =>
+    capabilityId === 'list'
+      ? { capabilities: [{ id: 'rc.work.work-order.query', revision: 1 }] }
+      : describeWorkOrderCapability(groupId, false),
+  );
   const query = jest.fn();
-  const catalog = createWorkCatalogTool(describe, 4_000);
-  const result = discoverLeafTools([catalog, ...createLeafWorkAssistantTools(query, 4_000)]);
+  const catalog = createWorkCatalogTool((capabilityId) => describe('764', capabilityId), 4_000);
+  const result = discoverLeafTools(
+    [catalog, ...createLeafWorkAssistantTools(query, 4_000)],
+    undefined,
+    [],
+    [catalog],
+  );
   const context = contextFor(result);
-  const names = () =>
-    context.getToolsForBinding()?.flatMap((entry) => ('name' in entry ? [entry.name] : []));
+  const names = () => toolNamesForBinding(context);
   expect(names()).toEqual(['leaf_capability_hub', 'tool_search']);
   expect(describe).not.toHaveBeenCalled();
-  expect(await catalog.invoke({ groupId: '764' })).toContain('entry_date');
-  expect(describe).toHaveBeenCalledWith('764', undefined);
+  expect(await catalog.invoke({})).toContain('rc.work.work-order.query');
+  expect(describe).toHaveBeenCalledWith('764', 'list');
   expect(result.registry.get('leaf_query_local_work_sql')?.defer_loading).toBe(true);
   expect(query).not.toHaveBeenCalled();
 });
@@ -150,8 +173,7 @@ it('binds the original executor only after discovery and restores that binding i
     },
   ]);
   const context = contextFor(result);
-  const names = () =>
-    context.getToolsForBinding()?.map((entry) => ('name' in entry ? entry.name : undefined));
+  const names = () => toolNamesForBinding(context);
   expect(names()).toEqual(['ordinary_definition', 'tool_search']);
   context.markToolsAsDiscovered([note.name]);
   expect(names()?.filter((name) => name === note.name)).toHaveLength(1);
@@ -160,15 +182,9 @@ it('binds the original executor only after discovery and restores that binding i
   expect(await executor.invoke({ content: 'acceptance fixture' })).toBe('saved:acceptance fixture');
   expect(execute).toHaveBeenCalledTimes(1);
   const resumed = contextFor(result, context.getDiscoveredTools());
-  expect(
-    resumed.getToolsForBinding()?.filter((entry) => 'name' in entry && entry.name === note.name),
-  ).toHaveLength(1);
+  expect(toolNamesForBinding(resumed).filter((name) => name === note.name)).toHaveLength(1);
   const afterCheckpoint = contextFor(result);
-  expect(
-    afterCheckpoint
-      .getToolsForBinding()
-      ?.some((entry) => 'name' in entry && entry.name === note.name),
-  ).toBe(false);
+  expect(toolNamesForBinding(afterCheckpoint)).not.toContain(note.name);
   expect(
     JSON.stringify(
       await result.tools
@@ -176,6 +192,82 @@ it('binds the original executor only after discovery and restores that binding i
         .invoke({ query: 'save Notebook note' }),
     ),
   ).toContain(note.name);
+});
+
+it('exposes only request-bound Hub discovery and invoke instances directly', async () => {
+  const describe = jest.fn(async (capabilityId?: string) => ({
+    capabilities: capabilityId === 'list' ? [{ id: 'rc.matter.record.read', revision: 1 }] : [],
+  }));
+  const invoke = jest.fn(async () => ({ matterId: 'matter-1', version: 1 }));
+  const catalog = createWorkCatalogTool(describe, 4_000);
+  const dispatcher = createCapabilityInvokeTool(invoke, 4_000);
+  const result = discoverLeafTools([catalog, dispatcher], undefined, [], [catalog, dispatcher]);
+  expect(result.tools).toEqual([catalog, dispatcher]);
+  expect(result.registry.size).toBe(0);
+  expect(JSON.stringify(await catalog.invoke({}))).toContain('rc.matter.record.read');
+  expect(describe).toHaveBeenCalledWith('list');
+  expect(
+    dispatcher.schema.safeParse({
+      capabilityId: 'rc.matter.project.record.read',
+      revision: 1,
+      arguments: { matterId: 'matter-1' },
+    }).success,
+  ).toBe(true);
+  expect(
+    dispatcher.schema.safeParse({
+      capabilityId: 'rc.matter.record.read',
+      revision: 1,
+      groupId: '764',
+      arguments: {},
+    }).success,
+  ).toBe(false);
+  expect(
+    dispatcher.schema.safeParse({
+      capabilityId: 'rc.matter.record.read',
+      revision: 1,
+      userId: 'model-controlled',
+      arguments: {},
+    }).success,
+  ).toBe(false);
+  expect(
+    await dispatcher.invoke({
+      capabilityId: 'rc.matter.record.read',
+      revision: 1,
+      arguments: { matterId: 'matter-1' },
+    }),
+  ).toContain('"success":true');
+  expect(invoke).toHaveBeenCalledWith('rc.matter.record.read', 1, { matterId: 'matter-1' });
+
+  const untrusted = discoverLeafTools([catalog, dispatcher]);
+  expect(untrusted.tools).toContainEqual(expect.objectContaining({ name: 'tool_search' }));
+  expect(untrusted.tools).not.toContain(catalog);
+  expect(untrusted.tools).not.toContain(dispatcher);
+});
+
+it('keeps request-bound executors isolated by response and agent identity', async () => {
+  const rootTool = tool(async () => 'root', {
+    name: 'leaf_capability_invoke',
+    description: 'Root dispatcher',
+    schema: z.object({}),
+  });
+  const delegatedTool = tool(async () => 'delegated', {
+    name: 'leaf_capability_invoke',
+    description: 'Delegated dispatcher',
+    schema: z.object({}),
+  });
+  const response = {};
+  bindLeafExecutionTools(response, 'root-agent', [rootTool]);
+  bindLeafExecutionTools(response, 'delegated-agent', [delegatedTool]);
+  expect(resolveLeafExecutionTools(response, 'leaf', 'root-agent', [rootTool.name])).toEqual([
+    rootTool,
+  ]);
+  expect(
+    resolveLeafExecutionTools(response, 'leaf', 'delegated-agent', [delegatedTool.name]),
+  ).toEqual([delegatedTool]);
+  expect(resolveLeafExecutionTools(response, 'leaf', 'root-agent', ['leaf_unregistered'])).toEqual(
+    [],
+  );
+  expect(resolveLeafExecutionTools({}, 'leaf', 'root-agent', [rootTool.name])).toEqual([]);
 });
 
 it('does not expand an existing non-direct caller policy after discovery', () => {
@@ -189,9 +281,7 @@ it('does not expand an existing non-direct caller policy after discovery', () =>
   registry.get(note.name)!.allowed_callers = ['code_execution'];
   const result = discoverLeafTools(tools, registry);
   const context = contextFor(result, [note.name]);
-  expect(
-    context.getToolsForBinding()?.some((entry) => 'name' in entry && entry.name === note.name),
-  ).toBe(false);
+  expect(toolNamesForBinding(context)).not.toContain(note.name);
 });
 
 it('discovers and restores the work proposal tool without calling a source port', async () => {
@@ -199,9 +289,7 @@ it('discovers and restores the work proposal tool without calling a source port'
   const [, draft] = createLeafWorkAssistantTools(invoke, 200_000);
   const result = discoverLeafTools([draft]);
   const restored = contextFor(result, [draft.name]);
-  expect(
-    restored.getToolsForBinding()?.some((entry) => 'name' in entry && entry.name === draft.name),
-  ).toBe(true);
+  expect(toolNamesForBinding(restored)).toContain(draft.name);
   expect(result.registry.get(draft.name)?.parameters).toEqual(toJsonSchema(draft.schema));
   const response = {};
   bindLeafExecutionTools(response, 'test', [draft]);
@@ -226,9 +314,7 @@ it('keeps the BB SQL schema and request-scoped executor restrictions unchanged',
   expect(work.schema.safeParse({ ...baseInput, refresh: true }).success).toBe(true);
   expect(work.schema.safeParse({ ...baseInput, refresh: 'true' }).success).toBe(false);
   const restored = contextFor(result, [work.name]);
-  expect(
-    restored.getToolsForBinding()?.filter((entry) => 'name' in entry && entry.name === work.name),
-  ).toHaveLength(1);
+  expect(toolNamesForBinding(restored).filter((name) => name === work.name)).toHaveLength(1);
   expect(resolveLeafExecutionTools({}, 'leaf', 'test', [work.name])).toEqual([]);
   expect(resolveLeafExecutionTools(response, 'openid', 'test', [work.name])).toEqual([]);
   expect(resolveLeafExecutionTools(response, 'leaf', 'other-agent', [work.name])).toEqual([]);
