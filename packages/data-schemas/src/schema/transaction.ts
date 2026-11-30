@@ -19,6 +19,8 @@ export interface ITransaction extends Document {
   clientRequestId?: string;
   modelCallRunId?: string;
   modelCallSeq?: number;
+  /** Tool-call IDs declared by the same provider response. */
+  modelCallToolCallIds?: string[];
   provider?: string;
   /** Server-owned model-call source; absent on historical rows. */
   moduleCode?: string;
@@ -82,6 +84,7 @@ const transactionSchema: Schema<ITransaction> = new Schema(
     clientRequestId: { type: String },
     modelCallRunId: { type: String },
     modelCallSeq: { type: Number },
+    modelCallToolCallIds: { type: [String], default: undefined },
     provider: { type: String },
     moduleCode: { type: String, maxlength: 32, match: /^[a-z0-9][a-z0-9._-]{0,31}$/ },
     actionCode: { type: String, maxlength: 32, match: /^[a-z0-9][a-z0-9._-]{0,31}$/ },

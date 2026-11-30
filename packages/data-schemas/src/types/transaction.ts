@@ -16,6 +16,7 @@ export interface TransactionData {
   clientRequestId?: string;
   modelCallRunId?: string;
   modelCallSeq?: number;
+  modelCallToolCallIds?: string[];
   provider?: string;
   moduleCode?: string;
   actionCode?: string;

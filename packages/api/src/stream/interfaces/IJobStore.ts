@@ -841,6 +841,8 @@ export interface UsageMetadata {
   runId?: string;
   /** Per-run usage event sequence, used to distinguish identical model calls. */
   seq?: number;
+  /** Tool-call IDs emitted by this same model response; absent when identity is incomplete. */
+  modelCallToolCallIds?: string[];
   /** Agent that produced this usage (graph agent id / subagent agent id). Lets
    *  multi-endpoint graphs price each call with its own endpoint token config. */
   agentId?: string;

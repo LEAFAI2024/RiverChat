@@ -38,6 +38,8 @@ interface BaseTxData {
   modelCallRunId?: string;
   /** Per-run model usage event sequence. */
   modelCallSeq?: number;
+  /** Exact tool-call IDs declared by this model response, when every ID is valid and unique. */
+  modelCallToolCallIds?: string[];
   /** Provider that reported this model call. */
   provider?: string;
   /** Stable server-owned source module for this model call. */
@@ -143,6 +145,8 @@ export interface TxMetadata {
   modelCallRunId?: string;
   /** Per-run model usage event sequence. */
   modelCallSeq?: number;
+  /** Exact tool-call IDs declared by this model response, when every ID is valid and unique. */
+  modelCallToolCallIds?: string[];
   /** Provider that reported this model call. */
   provider?: string;
   /** Usage category for reporting. */

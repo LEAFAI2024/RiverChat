@@ -774,13 +774,16 @@ describe('createToolEndCallback', () => {
       const { recordModelUsageToolResult } = require('@librechat/api');
       const source = { moduleCode: 'tasks', actionCode: 'task_related_turn' };
       const toolName = 'leaf_custom_work_lookup';
+      req.leafUsageSources = undefined;
       const callback = require('../callbacks')[factoryName]({
         req,
         res,
         artifactPromises,
         tracker: { nextSequence: jest.fn() },
-        leafUsageSources: { [toolName]: source },
       });
+      // ToolService populates this on the request when it resolves tools, after
+      // the route has already created its tool-end callback.
+      req.leafUsageSources = { [toolName]: source };
 
       await callback(
         { input: { query: 'work orders' }, output: { name: toolName, tool_call_id: 'call-1' } },

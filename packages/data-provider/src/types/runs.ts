@@ -352,6 +352,8 @@ export type TTokenUsageEvent = {
   runId?: string;
   /** Per-run emission sequence; keeps identical payloads from distinct model calls unique */
   seq?: number;
+  /** Tool-call IDs declared by this same model response; absent when the mapping is incomplete. */
+  modelCallToolCallIds?: string[];
   /** Configured-rate USD estimate of this call from the backend (premium tiers, cache
    *  rates); present only when `interface.contextCost` is enabled. Clients sum
    *  this rather than re-deriving cost from base rates. */

@@ -1464,6 +1464,7 @@ it('finds saved tool actions when source details normalize missing transaction s
       messageId: 'legacy-source-assistant-message',
       modelCallRunId: 'legacy-source-provider-run',
       modelCallSeq: 0,
+      modelCallToolCallIds: ['legacy-source-tool-call'],
       tokenType: 'prompt',
       model: 'gpt-6-luna',
       rawAmount: -12,
@@ -1472,6 +1473,10 @@ it('finds saved tool actions when source details normalize missing transaction s
       estimatedCallCostUsd: 0.0012,
       createdAt,
     });
+    expect(Transaction.schema.path('modelCallToolCallIds')).toBeDefined();
+    await expect(
+      Transaction.findOne({ modelCallRunId: 'legacy-source-provider-run' }).lean(),
+    ).resolves.toMatchObject({ modelCallToolCallIds: ['legacy-source-tool-call'] });
   });
 
   const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
@@ -1491,6 +1496,13 @@ it('finds saved tool actions when source details normalize missing transaction s
       toolCallId: 'legacy-source-tool-call',
       name: 'leaf_private_email_search',
       status: 'completed',
+    }),
+  ]);
+  expect(result.breakdowns.modelCalls).toEqual([
+    expect.objectContaining({
+      modelCallToolCallIds: ['legacy-source-tool-call'],
+      matchedToolCallIds: ['legacy-source-tool-call'],
+      toolCallAttributionStatus: 'matched',
     }),
   ]);
 });

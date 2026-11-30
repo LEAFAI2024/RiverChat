@@ -2638,6 +2638,10 @@ export function createUsageMetricsMethods(
                 },
                 clientRequestId: { $first: '$clientRequestId' },
                 capabilityHubRunId: { $first: '$capabilityHubRunId' },
+                modelCallToolCallIdSets: {
+                  $addToSet: { $ifNull: ['$modelCallToolCallIds', null] },
+                },
+                messageIds: { $addToSet: { $ifNull: ['$messageId', null] } },
                 jobAttributionConflict: { $max: '$__callHasJobConflict' },
                 attributionConflict: { $max: '$__callHasAttributionConflict' },
                 sourceConflict: { $max: '$__callHasSourceConflict' },
@@ -2727,6 +2731,8 @@ export function createUsageMetricsMethods(
                 },
                 modelCallRunId: '$_id.runId',
                 modelCallSeq: '$_id.seq',
+                modelCallToolCallIdSets: 1,
+                messageIds: 1,
                 tenantId: {
                   $convert: {
                     input: '$_id.tenantId',
@@ -3181,6 +3187,10 @@ export function createUsageMetricsMethods(
               {
                 $project: {
                   _id: 0,
+                  tenantId: { $ifNull: ['$tenantId', null] },
+                  tenantIdMissing: { $eq: [{ $type: '$tenantId' }, 'missing'] },
+                  user: 1,
+                  conversationId: 1,
                   messageId: 1,
                   toolCallId: '$content.tool_call.id',
                   name: '$content.tool_call.name',

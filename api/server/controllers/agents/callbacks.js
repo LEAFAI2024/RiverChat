@@ -41,6 +41,7 @@ const {
   isFilexCapabilityToolName,
   recordModelUsageToolResult,
   recordModelUsageWorkload,
+  attachModelCallToolCallIds,
 } = require('@librechat/api');
 const { processFileCitations } = require('~/server/services/Files/Citations');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
@@ -164,6 +165,7 @@ class ModelEndHandler {
         return;
       }
       let taggedUsage = contextualizeModelUsage(usage, metadata, agentContext);
+      taggedUsage = attachModelCallToolCallIds(taggedUsage, data?.output);
       /** Persist the same trusted graph identity that is streamed to clients.
        *  recordCollectedUsage consumes collectedUsage, so attaching these only
        *  to emitUsage leaves the Mongo transaction without model-call IDs. */
@@ -223,6 +225,7 @@ class ModelEndHandler {
             /** Per-run sequence so identical payloads from distinct calls
              *  stay distinguishable during resume dedupe */
             seq: taggedUsage.seq,
+            modelCallToolCallIds: taggedUsage.modelCallToolCallIds,
           });
         } catch (err) {
           /** Best-effort telemetry: a failed emit (closed SSE, Redis publish
@@ -1039,7 +1042,7 @@ function createToolEndCallback({
     }
 
     // This callback receives server-side tool execution results, not proposed calls.
-    const leafUsageSource = leafUsageSources?.[output.name];
+    const leafUsageSource = leafUsageSources?.[output.name] ?? req.leafUsageSources?.[output.name];
     recordModelUsageToolResult(output.name, data?.input, false, leafUsageSource);
     if (isFilexCapabilityToolName(output.name)) {
       req._serverFilexToolExecuted = true;
@@ -1424,7 +1427,7 @@ function createResponsesToolEndCallback({ req, res, tracker, artifactPromises, l
       return;
     }
 
-    const leafUsageSource = leafUsageSources?.[output.name];
+    const leafUsageSource = leafUsageSources?.[output.name] ?? req.leafUsageSources?.[output.name];
     recordModelUsageToolResult(output.name, data?.input, false, leafUsageSource);
     if (isFilexCapabilityToolName(output.name)) {
       req._serverFilexToolExecuted = true;

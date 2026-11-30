@@ -8,6 +8,15 @@ jest.mock('@librechat/api', () => {
     createToolExecuteHandler: jest.fn(),
     markSummarizationUsage: (usage) => usage,
     getModelRefusalInfo: jest.fn(() => null),
+    attachModelCallToolCallIds: (usage, output) => {
+      if (!Array.isArray(output?.tool_calls)) {
+        return usage;
+      }
+      return {
+        ...usage,
+        modelCallToolCallIds: output.tool_calls.map((call) => call.id),
+      };
+    },
   };
 });
 jest.mock('~/server/services/Files/Citations', () => ({
@@ -233,6 +242,32 @@ describe('ModelEndHandler — Vertex thoughtSignature capture (issue #13006 foll
     expect(collectedUsage[0]).toMatchObject({ runId: 'trusted-run-id', seq: 1 });
     expect(emitUsage).toHaveBeenCalledWith(
       expect.objectContaining({ runId: 'trusted-run-id', seq: collectedUsage[0].seq }),
+    );
+  });
+
+  it('keeps tool-call IDs from the same model response on collected and emitted usage', async () => {
+    const collectedUsage = [];
+    const emitUsage = jest.fn();
+    const handler = new ModelEndHandler(collectedUsage, null, emitUsage);
+
+    await handler.handle(
+      'on_chat_model_end',
+      {
+        output: {
+          usage_metadata: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
+          tool_calls: [
+            { id: 'call-a', name: 'search' },
+            { id: 'call-b', name: 'read' },
+          ],
+        },
+      },
+      { ls_model_name: 'gpt-4', run_id: 'trusted-run-id', user_id: 'u1' },
+      buildGraph(),
+    );
+
+    expect(collectedUsage[0].modelCallToolCallIds).toEqual(['call-a', 'call-b']);
+    expect(emitUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ modelCallToolCallIds: ['call-a', 'call-b'] }),
     );
   });
 

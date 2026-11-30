@@ -1457,6 +1457,9 @@ export async function recordCollectedUsage(
         ...(clientRequestId != null && { clientRequestId }),
         ...(usage.runId != null && { modelCallRunId: usage.runId }),
         ...(usage.seq != null && { modelCallSeq: usage.seq }),
+        ...(usage.modelCallToolCallIds != null && {
+          modelCallToolCallIds: usage.modelCallToolCallIds,
+        }),
         ...(usage.provider != null && { provider: usage.provider }),
         moduleCode: modelUsageSource?.moduleCode,
         actionCode: modelUsageSource?.actionCode,

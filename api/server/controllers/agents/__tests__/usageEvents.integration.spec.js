@@ -197,10 +197,14 @@ describe('usage events through the real agents pipeline', () => {
     expect(usageEvents[0].data.provider).toBe(Providers.OPENAI);
     expect(usageEvents[0].data.model).toBeTruthy();
     expect(usageEvents[0].data.usage_type).toBeUndefined();
+    expect(usageEvents[0].data.modelCallToolCallIds).toEqual(['tc_1']);
+    expect(usageEvents[1].data.modelCallToolCallIds).toEqual([]);
 
     expect(collectedUsage).toHaveLength(2);
     expect(collectedUsage[0]).toMatchObject(FIRST_CALL_USAGE);
     expect(collectedUsage[1]).toMatchObject(SECOND_CALL_USAGE);
+    expect(collectedUsage[0].modelCallToolCallIds).toEqual(['tc_1']);
+    expect(collectedUsage[1].modelCallToolCallIds).toEqual([]);
 
     const text = contentParts
       .filter((part) => part?.type === 'text')

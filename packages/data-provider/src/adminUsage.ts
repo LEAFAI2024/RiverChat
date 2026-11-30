@@ -113,6 +113,15 @@ export interface AdminUsageModelCall {
   capabilityHubRunId: string | null;
   modelCallRunId: string;
   modelCallSeq: number;
+  modelCallToolCallIds: string[] | null;
+  matchedToolCallIds: string[];
+  toolCallAttributionStatus:
+    | 'matched'
+    | 'partially_matched'
+    | 'unmatched'
+    | 'unknown'
+    | 'conflict'
+    | 'no_tool_calls';
   provider: string | null;
   usageType: string | null;
   moduleCode: string;

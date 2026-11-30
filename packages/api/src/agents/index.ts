@@ -51,6 +51,7 @@ export * from './ptc';
 export * from './openai';
 export * from './transactions';
 export * from './modelUsageMetadata';
+export * from './modelCallToolCallIds';
 export * from './traversal';
 export * from './usage';
 export * from './resources';
