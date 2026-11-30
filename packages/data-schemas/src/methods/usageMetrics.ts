@@ -3110,40 +3110,8 @@ export function createUsageMetricsMethods(
                 : {
                     $expr: {
                       $and: [
-                        {
-                          $eq: [
-                            {
-                              $cond: [
-                                {
-                                  $and: [
-                                    { $eq: [{ $type: '$moduleCode' }, 'string'] },
-                                    { $ne: ['$moduleCode', ''] },
-                                  ],
-                                },
-                                { $toLower: '$moduleCode' },
-                                'unclassified',
-                              ],
-                            },
-                            query.sourceModuleCode?.toLowerCase(),
-                          ],
-                        },
-                        {
-                          $eq: [
-                            {
-                              $cond: [
-                                {
-                                  $and: [
-                                    { $eq: [{ $type: '$actionCode' }, 'string'] },
-                                    { $ne: ['$actionCode', ''] },
-                                  ],
-                                },
-                                { $toLower: '$actionCode' },
-                                'unclassified',
-                              ],
-                            },
-                            query.sourceActionCode?.toLowerCase(),
-                          ],
-                        },
+                        { $eq: ['$__resolvedModuleCode', query.sourceModuleCode?.toLowerCase()] },
+                        { $eq: ['$__resolvedActionCode', query.sourceActionCode?.toLowerCase()] },
                       ],
                     },
                   }),
