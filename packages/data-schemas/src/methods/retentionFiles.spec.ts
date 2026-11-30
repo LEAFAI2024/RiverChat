@@ -249,6 +249,75 @@ describe('releasing files kept by a permanent holder', () => {
     expect(await hold(file)).toEqual(new Date(now.getTime() + DAY));
   });
 
+  it('keeps an upload that a dated chat attached while it was being dated until that chat ends @scenario:dated-attach-during-release-extends-the-upload', async () => {
+    const { user, file, original, fork, deadline } = await shared();
+    await gone(original);
+    await methods.deleteConvos(user, { conversationId: fork });
+
+    const later = new Date(deadline.getTime() + 10 * DAY);
+    const write = File.updateMany.bind(File);
+    let attached: Promise<string> | undefined;
+    jest.spyOn(File, 'updateMany').mockImplementation(((...args: Parameters<typeof write>) =>
+      (async () => {
+        const result = await write(...args);
+        attached ??= chat(user, [file], { expiredAt: later, isTemporary: true });
+        await attached;
+        return result;
+      })()) as unknown as typeof File.updateMany);
+
+    const now = new Date(deadline.getTime() + 1000);
+    expect(await methods.releaseHeldFiles(100, { now })).toEqual({ examined: 1, released: 1 });
+    expect(await expiry(file)).toEqual(later);
+    expect(await hold(file)).toBeNull();
+  });
+
+  it('counts a conversation file list and a message attachment as holders', async () => {
+    const user = objectId();
+    const [listed, attached, free] = [randomUUID(), randomUUID(), randomUUID()];
+    const past = new Date(Date.now() - DAY);
+    for (const file of [listed, attached, free]) {
+      await upload(user, file, { retentionHold: past });
+    }
+    await Conversation.create({
+      user,
+      conversationId: randomUUID(),
+      title: 'Listed',
+      endpoint: 'openAI',
+      files: [listed],
+    });
+    const conversationId = await chat(user, []);
+    await Message.updateOne({ conversationId }, { $set: { attachments: [{ file_id: attached }] } });
+
+    expect(await methods.releaseHeldFiles(100)).toEqual({ examined: 3, released: 1 });
+    expect(await expiry(free)).toEqual(past);
+    expect(await expiry(listed)).toBeNull();
+    expect(await expiry(attached)).toBeNull();
+  });
+
+  it('releases more files than one holder lookup carries', async () => {
+    const user = objectId();
+    const marks = Array.from({ length: 300 }, (_, index) => new Date(Date.now() - DAY - index));
+    const files = marks.map(() => randomUUID());
+    await File.insertMany(
+      files.map((file_id, index) => ({
+        user,
+        file_id,
+        context: 'message_attachment',
+        filename: 'upload',
+        filepath: 'upload.txt',
+        type: 'text/plain',
+        bytes: 1,
+        retentionHold: marks[index],
+      })),
+    );
+    // The newest mark sits in the second batch of holder lookups.
+    await chat(user, [files[0]]);
+
+    expect(await methods.releaseHeldFiles(300)).toEqual({ examined: 300, released: 299 });
+    expect(await expiry(files[0])).toBeNull();
+    expect(await File.countDocuments({ expiredAt: { $ne: null } })).toBe(299);
+  });
+
   it('leaves a file alone that a conversion re-marked while it was being released', async () => {
     const { user, file, original, fork, deadline } = await shared();
     await gone(original);

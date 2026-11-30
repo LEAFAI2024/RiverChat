@@ -92,6 +92,10 @@ test.describe('uploads kept by a permanent fork', () => {
     expectPassed('attach-during-release-keeps-the-upload');
   });
 
+  test('an upload that a dated chat attaches while it is being dated lasts as long as that chat @scenario:dated-attach-during-release-extends-the-upload', () => {
+    expectPassed('dated-attach-during-release-extends-the-upload');
+  });
+
   test('an upload a later dated chat still references lasts as long as that chat @scenario:released-upload-lasts-for-a-later-dated-chat', () => {
     expectPassed('released-upload-lasts-for-a-later-dated-chat');
   });
