@@ -44,8 +44,6 @@ const {
   MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES,
   checkOpenAIStorage,
   PermissionTypes,
-  PermissionBits,
-  ResourceType,
 } = require('librechat-data-provider');
 const {
   findUser,
@@ -99,6 +97,7 @@ const middleware = require('~/server/middleware');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { Readable } = require('stream');
 const { getOpenAIClient } = require('~/server/controllers/assistants/helpers');
+const { resolveProjectAssistantPermissions } = require('./projectAssistantPermissions');
 
 const openPersonalContactCardImageFile = createNativeInstructionImageOpener(getStrategyFunctions);
 const resolvePersonalContactCardImage = createPersonalContactCardPhotoResolver({
@@ -342,18 +341,16 @@ module.exports = createLeafRuntime({
         resourceId: agent._id.toString(),
       };
     },
-    getProjectAssistantPermissions: async ({ tenantId, riverUserId, assistantId }) => {
-      const agent = await getAgent({ id: assistantId, tenantId }, { id: 1, tenantId: 1, _id: 1 });
-      if (!agent || agent.tenantId !== tenantId) {
-        return { view: false, use: false, assistantAvailable: false };
-      }
-      const principals = await getUserPrincipals({ userId: riverUserId });
-      const [view, use] = await Promise.all([
-        hasPermission(principals, ResourceType.AGENT, agent._id, PermissionBits.VIEW),
-        hasPermission(principals, ResourceType.AGENT, agent._id, PermissionBits.USE),
-      ]);
-      return { view, use, assistantAvailable: true };
-    },
+    getProjectAssistantPermissions: (input) =>
+      tenantStorage.run({ tenantId: input.tenantId }, () =>
+        resolveProjectAssistantPermissions(input, {
+          getAgent,
+          findVerifiedLeafNativeUser,
+          getUserPrincipals,
+          hasPermission,
+          getRoleByName,
+        }),
+      ),
   },
   isLeafUser: (req) => req.user?.provider === 'leaf',
   getOwnedConversation: async (userId, conversationId) =>

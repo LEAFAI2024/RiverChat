@@ -162,8 +162,14 @@ export interface WhatsAppCompanyLineAdminOptions {
   readonly getProjectAssistantPermissions?: (input: {
     tenantId: string;
     riverUserId: string;
+    leafUserId: string;
     assistantId: string;
-  }) => Promise<{ view: boolean; use: boolean; assistantAvailable: boolean }>;
+  }) => Promise<{
+    view: boolean;
+    use: boolean;
+    assistantAvailable: boolean;
+    identityResolved: boolean;
+  }>;
   readonly verifyProjectAssistantMembership?: (input: {
     tenantId: string;
     groupId: string;
@@ -583,6 +589,32 @@ function parseProjectId(value: unknown): string {
   return value;
 }
 
+function parseProjectAssistantMembers(value: unknown): ProjectAssistantMember[] {
+  if (!Array.isArray(value)) {
+    throw new AdminHttpError(503, 'PROJECT_ASSISTANT_ASSIGNMENTS_UNAVAILABLE');
+  }
+  const members = value as ProjectAssistantMember[];
+  const riverUserIds = new Set<string>();
+  const leafUserIds = new Set<string>();
+  for (const member of members) {
+    if (
+      !riverUserIdSchema.safeParse(member?.riverUserId).success ||
+      typeof member.leafUserId !== 'string' ||
+      !member.leafUserId.trim() ||
+      member.leafUserId.trim() !== member.leafUserId ||
+      typeof member.displayName !== 'string'
+    ) {
+      throw new AdminHttpError(503, 'PROJECT_ASSISTANT_IDENTITY_UNAVAILABLE');
+    }
+    if (riverUserIds.has(member.riverUserId) || leafUserIds.has(member.leafUserId)) {
+      throw new AdminHttpError(503, 'PROJECT_ASSISTANT_IDENTITY_AMBIGUOUS');
+    }
+    riverUserIds.add(member.riverUserId);
+    leafUserIds.add(member.leafUserId);
+  }
+  return members;
+}
+
 function requireProjectAssistantOptions(options: WhatsAppCompanyLineAdminOptions) {
   if (
     !options.projectAssistantAssignments ||
@@ -876,17 +908,24 @@ export function createWhatsAppCompanyLineAdminRouter(
         feature.assignments.listAssignments(context.tenantId, groupId),
         feature.listCandidates(context.tenantId),
       ]);
-      if (!Array.isArray(members) || !Array.isArray(assignments) || !Array.isArray(candidates))
+      const safeMembers = parseProjectAssistantMembers(members);
+      if (!Array.isArray(assignments) || !Array.isArray(candidates))
         throw new AdminHttpError(503, 'PROJECT_ASSISTANT_ASSIGNMENTS_UNAVAILABLE');
-      const activeUserIds = new Set(members.map(({ riverUserId }) => riverUserId));
+      const activeMemberByUserId = new Map(
+        safeMembers.map((member) => [member.riverUserId, member]),
+      );
+      const activeUserIds = new Set(activeMemberByUserId.keys());
       const visibleAssignments = assignments.filter(({ riverUserId }) =>
         activeUserIds.has(riverUserId),
       );
       const assistantRows = await Promise.all(
         visibleAssignments.map(async (assignment) => {
+          const member = activeMemberByUserId.get(assignment.riverUserId);
+          if (!member) throw new AdminHttpError(503, 'PROJECT_ASSISTANT_IDENTITY_UNAVAILABLE');
           const permission = await feature.getPermissions({
             tenantId: context.tenantId,
             riverUserId: assignment.riverUserId,
+            leafUserId: member.leafUserId,
             assistantId: assignment.assistantId,
           });
           return { ...assignment, permission };
@@ -898,17 +937,6 @@ export function createWhatsAppCompanyLineAdminRouter(
         rows.push(assistant);
         byUser.set(assistant.riverUserId, rows);
       }
-      const safeMembers: ProjectAssistantMember[] = members.map((member) => {
-        if (
-          !riverUserIdSchema.safeParse(member.riverUserId).success ||
-          typeof member.leafUserId !== 'string' ||
-          !member.leafUserId.trim() ||
-          typeof member.displayName !== 'string'
-        ) {
-          throw new AdminHttpError(503, 'PROJECT_ASSISTANT_ASSIGNMENTS_UNAVAILABLE');
-        }
-        return member;
-      });
       const safeCandidates = candidates.map((assistant) => {
         if (
           !assistantIdSchema.safeParse(assistant.assistantId).success ||
@@ -943,7 +971,9 @@ export function createWhatsAppCompanyLineAdminRouter(
         const assistantId = assistantIdSchema.safeParse(request.params.assistantId);
         if (!riverUserId.success || !assistantId.success) throw requestInvalid();
         const input = parseBody(projectAssistantAssignmentBodySchema, request.body);
-        const members = await feature.assignments.listMembers(context.tenantId, groupId);
+        const members = parseProjectAssistantMembers(
+          await feature.assignments.listMembers(context.tenantId, groupId),
+        );
         const member = members.find(({ riverUserId: id }) => id === riverUserId.data);
         if (!member) throw new ProjectAssistantAssignmentError('PROJECT_MEMBERSHIP_REQUIRED');
         const verified = await feature.verifyMembership({
@@ -961,10 +991,13 @@ export function createWhatsAppCompanyLineAdminRouter(
             const permission = await feature.getPermissions({
               tenantId: context.tenantId,
               riverUserId: riverUserId.data,
+              leafUserId: member.leafUserId,
               assistantId: assistantId.data,
             });
             if (!permission.assistantAvailable)
               throw new AdminHttpError(404, 'PROJECT_ASSISTANT_NOT_FOUND');
+            if (!permission.identityResolved)
+              throw new AdminHttpError(503, 'PROJECT_ASSISTANT_IDENTITY_UNAVAILABLE');
             if (!permission.view || !permission.use)
               throw new AdminHttpError(403, 'PROJECT_ASSISTANT_USER_PERMISSION_REQUIRED');
           }

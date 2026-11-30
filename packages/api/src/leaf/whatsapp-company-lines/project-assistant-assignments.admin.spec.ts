@@ -13,11 +13,62 @@ const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
 const assistantOne = 'assistant-one';
 const assistantTwo = 'assistant-two';
 const rejectedEnableCases: Array<
-  [string, { view: boolean; use: boolean; assistantAvailable: boolean }]
+  [
+    string,
+    {
+      view: boolean;
+      use: boolean;
+      assistantAvailable: boolean;
+      identityResolved: boolean;
+      status: number;
+      errorCode: string;
+    },
+  ]
 > = [
-  ['VIEW is missing', { view: false, use: true, assistantAvailable: true }],
-  ['USE is missing', { view: true, use: false, assistantAvailable: true }],
-  ['assistant is unavailable', { view: true, use: true, assistantAvailable: false }],
+  [
+    'VIEW is missing',
+    {
+      view: false,
+      use: true,
+      assistantAvailable: true,
+      identityResolved: true,
+      status: 403,
+      errorCode: 'PROJECT_ASSISTANT_USER_PERMISSION_REQUIRED',
+    },
+  ],
+  [
+    'USE is missing',
+    {
+      view: true,
+      use: false,
+      assistantAvailable: true,
+      identityResolved: true,
+      status: 403,
+      errorCode: 'PROJECT_ASSISTANT_USER_PERMISSION_REQUIRED',
+    },
+  ],
+  [
+    'assistant is unavailable',
+    {
+      view: true,
+      use: true,
+      assistantAvailable: false,
+      identityResolved: false,
+      status: 404,
+      errorCode: 'PROJECT_ASSISTANT_NOT_FOUND',
+    },
+  ],
+  [
+    'target identity is unresolved',
+    {
+      view: false,
+      use: false,
+      assistantAvailable: true,
+      identityResolved: false,
+      status: 503,
+      errorCode: 'PROJECT_ASSISTANT_IDENTITY_UNAVAILABLE',
+    },
+  ],
 ];
 
 const assignment = (input: {
@@ -38,7 +89,12 @@ function setup(
   input: {
     allowed?: boolean;
     tenantId?: string;
-    permissions?: { view: boolean; use: boolean; assistantAvailable: boolean };
+    permissions?: {
+      view: boolean;
+      use: boolean;
+      assistantAvailable: boolean;
+      identityResolved: boolean;
+    };
   } = {},
 ) {
   const tenantId = input.tenantId ?? tenantA;
@@ -122,12 +178,12 @@ function setup(
     async ({ assistantId }: { assistantId: string }) => {
       if (input.permissions) return input.permissions;
       if (assistantId === 'deleted-assistant') {
-        return { view: false, use: false, assistantAvailable: false };
+        return { view: false, use: false, assistantAvailable: false, identityResolved: false };
       }
       if (assistantId === assistantOne) {
-        return { view: false, use: false, assistantAvailable: true };
+        return { view: false, use: false, assistantAvailable: true, identityResolved: true };
       }
-      return { view: true, use: true, assistantAvailable: true };
+      return { view: true, use: true, assistantAvailable: true, identityResolved: true };
     },
   );
   const options = {
@@ -193,13 +249,23 @@ describe('Project × User × Assistant admin API', () => {
               assistantId: assistantOne,
               assigned: true,
               enabled: true,
-              permission: { view: false, use: false, assistantAvailable: true },
+              permission: {
+                view: false,
+                use: false,
+                assistantAvailable: true,
+                identityResolved: true,
+              },
             },
             {
               assistantId: assistantTwo,
               assigned: true,
               enabled: false,
-              permission: { view: true, use: true, assistantAvailable: true },
+              permission: {
+                view: true,
+                use: true,
+                assistantAvailable: true,
+                identityResolved: true,
+              },
             },
           ],
         },
@@ -251,7 +317,12 @@ describe('Project × User × Assistant admin API', () => {
         assistantId: 'deleted-assistant',
         assigned: true,
         enabled: true,
-        permission: { view: false, use: false, assistantAvailable: false },
+        permission: {
+          view: false,
+          use: false,
+          assistantAvailable: false,
+          identityResolved: false,
+        },
       }),
     ]);
   });
@@ -296,6 +367,7 @@ describe('Project × User × Assistant admin API', () => {
     expect(getProjectAssistantPermissions).toHaveBeenCalledWith({
       tenantId: tenantA,
       riverUserId: userId,
+      leafUserId,
       assistantId: assistantTwo,
     });
   });
@@ -303,7 +375,8 @@ describe('Project × User × Assistant admin API', () => {
   it.each(rejectedEnableCases)(
     'rejects enabled assignments when %s without writing assignment or audit',
     async (_case, permissions) => {
-      const { app, store } = setup({ permissions });
+      const { status, errorCode, ...targetPermissions } = permissions;
+      const { app, store } = setup({ permissions: targetPermissions });
 
       const response = await request(app)
         .put(`/projects/${projectA}/users/${userId}/assistants/${assistantOne}`)
@@ -313,17 +386,46 @@ describe('Project × User × Assistant admin API', () => {
           expectedRevision: 0,
           reason: 'Approved by project owner',
         })
-        .expect(permissions.assistantAvailable ? 403 : 404);
+        .expect(status);
 
       expect(response.body).toMatchObject({ success: false, write_allowed: false });
-      expect(response.body.error_code).toBe(
-        permissions.assistantAvailable
-          ? 'PROJECT_ASSISTANT_USER_PERMISSION_REQUIRED'
-          : 'PROJECT_ASSISTANT_NOT_FOUND',
-      );
+      expect(response.body.error_code).toBe(errorCode);
       expect(store.setAssignment).not.toHaveBeenCalled();
     },
   );
+
+  it('rejects missing membership identity before permission checks or assignment writes', async () => {
+    const { app, store, getProjectAssistantPermissions } = setup();
+    store.listMembers.mockResolvedValue([]);
+
+    const response = await request(app)
+      .put(`/projects/${projectA}/users/${userId}/assistants/${assistantTwo}`)
+      .send({ assigned: true, enabled: true, expectedRevision: 0, reason: 'Test' })
+      .expect(403);
+
+    expect(response.body.error_code).toBe('PROJECT_MEMBERSHIP_REQUIRED');
+    expect(getProjectAssistantPermissions).not.toHaveBeenCalled();
+    expect(store.setAssignment).not.toHaveBeenCalled();
+  });
+
+  it('rejects an ambiguous Project identity mapping instead of selecting the first row', async () => {
+    const { app, store, verifyProjectAssistantMembership, getProjectAssistantPermissions } =
+      setup();
+    store.listMembers.mockResolvedValue([
+      { riverUserId: userId, leafUserId, displayName: 'Alex' },
+      { riverUserId: userId, leafUserId: 'leaf-user-other', displayName: 'Alex alternate' },
+    ]);
+
+    const response = await request(app)
+      .put(`/projects/${projectA}/users/${userId}/assistants/${assistantTwo}`)
+      .send({ assigned: true, enabled: true, expectedRevision: 0, reason: 'Test' })
+      .expect(503);
+
+    expect(response.body.error_code).toBe('PROJECT_ASSISTANT_IDENTITY_AMBIGUOUS');
+    expect(verifyProjectAssistantMembership).not.toHaveBeenCalled();
+    expect(getProjectAssistantPermissions).not.toHaveBeenCalled();
+    expect(store.setAssignment).not.toHaveBeenCalled();
+  });
 
   it('allows assigned-but-disabled state while target-user assistant permissions are missing', async () => {
     const { app, store, getProjectAssistantPermissions } = setup();
