@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $RepositoryRoot = [System.IO.Path]::GetFullPath($RepositoryRoot)
 $override = Join-Path $RepositoryRoot 'integrations/roundcube/compose.filex-candidate.yaml'
-$expectedImage = 'leaf-roundcube:riverchat-email-filex-20fcdbd10c'
+$expectedImage = 'leaf-roundcube:riverchat-email-filex-d0809a3911'
 $expectedPlugins = 'archive,zipdownload,riverchat_session,riverchat_filex_attachment,riverchat_signin,riverchat_identity,riverchat_draft,riverchat_send'
 
 if (-not (Test-Path -LiteralPath $BaseComposePath -PathType Leaf)) { throw 'ROUNDCUBE_COMPOSE_BASE_MISSING' }

@@ -1,6 +1,6 @@
 services:
   roundcube:
-    image: leaf-roundcube:riverchat-email-filex-20fcdbd10c
+    image: leaf-roundcube:riverchat-email-filex-d0809a3911
     environment:
       ROUNDCUBEMAIL_PLUGINS: archive,zipdownload,riverchat_session,riverchat_filex_attachment,riverchat_signin,riverchat_identity,riverchat_draft,riverchat_send
     build:
