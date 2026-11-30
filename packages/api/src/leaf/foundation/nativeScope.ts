@@ -569,6 +569,9 @@ export class LeafNativeScopeStore {
     ) {
       return fail('NATIVE_SCOPE_EVIDENCE_INVALID');
     }
+    if (principal.hasTenantId && principal.tenantId !== identity.identityTenantId) {
+      return fail('NATIVE_SCOPE_IDENTITY_MISMATCH');
+    }
     if (JSON.stringify(scope) !== JSON.stringify(reviewedContentScope)) {
       return fail('NATIVE_SCOPE_EVIDENCE_INVALID');
     }
@@ -634,7 +637,9 @@ export class LeafNativeScopeStore {
           current.scope_tenant_id === (scope.kind === 'tenant' ? scope.tenantId : null) &&
           current.source_user_proof_sha256 === sourceUserProofSha256 &&
           current.receipt_sha256 === receiptSha256 &&
-          current.reviewed_by_user_id === reviewedByUserId
+          current.reviewed_by_user_id === reviewedByUserId &&
+          current.imported_by_user_id === importedByUserId &&
+          current.source_digest === evidenceDigest
         ) {
           return Object.freeze({ scope, revision: current.revision });
         }

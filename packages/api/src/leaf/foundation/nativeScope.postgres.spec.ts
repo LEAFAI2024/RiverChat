@@ -240,7 +240,7 @@ integration('durable Foundation native namespace scopes', () => {
       idOnTheSource: legacyLeafUserId,
       createdAt,
     };
-    const imported = await reviewedStore.importReviewedLegacyScope({
+    const importPlan = {
       businessTenantId,
       identity: {
         identityTenantId: legacyIdentityTenant,
@@ -248,16 +248,36 @@ integration('durable Foundation native namespace scopes', () => {
         leafUserId: legacyLeafUserId,
       },
       principal,
-      scope: { kind: 'absent' },
-      reviewedContentScope: { kind: 'absent' },
+      scope: { kind: 'absent' as const },
+      reviewedContentScope: { kind: 'absent' as const },
       sourceUserProofSha256: 'a'.repeat(64),
       receiptSha256: 'b'.repeat(64),
       reviewedByUserId: 'reviewer-1',
       importedByUserId: 'operator-2',
       reviewedAt: '2026-11-30T01:00:00.000Z',
       expectedRevision: null,
-    });
+    };
+    const imported = await reviewedStore.importReviewedLegacyScope(importPlan);
     expect(imported).toEqual({ scope: { kind: 'absent' }, revision: 1 });
+    await expect(reviewedStore.importReviewedLegacyScope(importPlan)).resolves.toEqual(imported);
+    const changedPlans = [
+      { ...importPlan, importedByUserId: 'operator-other' },
+      { ...importPlan, reviewedByUserId: 'reviewer-other' },
+      { ...importPlan, reviewedAt: '2026-11-30T01:00:01.000Z' },
+      { ...importPlan, sourceUserProofSha256: 'c'.repeat(64) },
+      { ...importPlan, receiptSha256: 'd'.repeat(64) },
+      { ...importPlan, principal: { ...principal, tenantId: legacyIdentityTenant } },
+    ];
+    for (const changed of changedPlans) {
+      await expect(reviewedStore.importReviewedLegacyScope(changed)).rejects.toMatchObject({
+        code: 'NATIVE_SCOPE_REVISION_CONFLICT',
+      });
+    }
+    const existingEvents = await pool.query<{ count: string }>(
+      'SELECT count(*) FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1 AND native_user_id=$2',
+      [businessTenantId, legacyNativeUserId],
+    );
+    expect(existingEvents.rows[0].count).toBe('1');
     await expect(store.resolveRegisteredNamespace(principal)).resolves.toEqual({ kind: 'absent' });
     await expect(
       store.assertRegisteredLoginScope({
@@ -310,6 +330,18 @@ integration('durable Foundation native namespace scopes', () => {
       expectedRevision: null,
     };
     const named = { kind: 'tenant' as const, tenantId: tenant };
+    await expect(
+      reviewedStore.importReviewedLegacyScope({
+        ...input,
+        principal: { ...input.principal, tenantId: `${tenant}-other` },
+      }),
+    ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_IDENTITY_MISMATCH' });
+    const before = await pool.query<{ bindings: string; events: string }>(
+      `SELECT (SELECT count(*) FROM leaf_foundation.native_scope_bindings WHERE business_tenant_id=$1 AND native_user_id=$2) AS bindings,
+              (SELECT count(*) FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1 AND native_user_id=$2) AS events`,
+      [businessTenantId, river],
+    );
+    expect(before.rows[0]).toEqual({ bindings: '0', events: '0' });
     const results = await Promise.allSettled([
       reviewedStore.importReviewedLegacyScope(input),
       reviewedStore.importReviewedLegacyScope({
@@ -324,6 +356,16 @@ integration('durable Foundation native namespace scopes', () => {
       status: 'rejected',
       reason: { code: 'NATIVE_SCOPE_REVISION_CONFLICT' },
     });
+    const winningPlan =
+      results[0].status === 'fulfilled'
+        ? input
+        : { ...input, scope: named, reviewedContentScope: named };
+    const retries = await Promise.all([
+      reviewedStore.importReviewedLegacyScope(winningPlan),
+      reviewedStore.importReviewedLegacyScope(winningPlan),
+    ]);
+    expect(retries).toHaveLength(2);
+    expect(retries[0]).toEqual(retries[1]);
     const counts = await pool.query<{ bindings: string; events: string }>(
       `SELECT (SELECT count(*) FROM leaf_foundation.native_scope_bindings WHERE business_tenant_id=$1 AND native_user_id=$2) AS bindings,
               (SELECT count(*) FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1 AND native_user_id=$2) AS events`,
