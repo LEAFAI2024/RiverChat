@@ -3,6 +3,21 @@ import type { ClientSession, Model } from 'mongoose';
 import type { IConversation, IMessage, IMongoFile } from '~/types';
 
 type References = { files?: { file_id?: string }[]; attachments?: { file_id?: string }[] };
+type Holder = { ids: string[]; expiredAt?: Date | null };
+type Reach = {
+  tenantId: string | null;
+  /** Only holders that end after this moment, or never, can keep a file. */
+  after: Date;
+  exclude?: { user: string; conversationId: string };
+};
+type Due = Pick<IMongoFile, '_id' | 'file_id' | 'tenantId' | 'expiredAt' | 'retentionHold'>;
+
+/** Most file IDs one holder lookup carries, which bounds the size of Mongo's `$in` predicate. */
+const BATCH = 256;
+/** How long a file a permanent holder still keeps waits before the next look. */
+const RECHECK_MS = 24 * 60 * 60 * 1000;
+
+export type ReleaseResult = { examined: number; released: number };
 
 function fileIds(message: References): string[] {
   return [...(message.files ?? []), ...(message.attachments ?? [])]
@@ -10,7 +25,48 @@ function fileIds(message: References): string[] {
     .filter((id): id is string => typeof id === 'string');
 }
 
-/** A fork reuses the original file IDs. Check permanent holders before expiring file bytes. */
+/** The conversations and messages that reference one of `ids` and outlast `after`, or never end. */
+async function* holders(
+  mongoose: typeof import('mongoose'),
+  ids: string[],
+  { tenantId, after, exclude }: Reach,
+  session?: ClientSession,
+): AsyncGenerator<Holder> {
+  const Conversation = mongoose.models.Conversation as Model<IConversation>;
+  const Message = mongoose.models.Message as Model<IMessage>;
+  const others = {
+    tenantId,
+    $and: [{ $or: [{ expiredAt: null }, { expiredAt: { $gt: after } }] }],
+    ...(exclude && { $nor: [exclude] }),
+  };
+  const found = { $in: ids };
+  const conversations = Conversation.find({ ...others, files: found })
+    .select('files expiredAt')
+    .session(session ?? null)
+    .lean<Pick<IConversation, 'files' | 'expiredAt'>[]>()
+    .cursor();
+  for await (const holder of conversations) {
+    yield { ids: holder.files ?? [], expiredAt: holder.expiredAt };
+  }
+  const rows = Message.find({
+    ...others,
+    $or: [{ 'files.file_id': found }, { 'attachments.file_id': found }],
+  })
+    .select('files.file_id attachments.file_id expiredAt')
+    .session(session ?? null)
+    .lean<(References & { expiredAt?: Date })[]>()
+    .cursor();
+  for await (const row of rows) {
+    yield { ids: fileIds(row), expiredAt: row.expiredAt };
+  }
+}
+
+/**
+ * A fork reuses the original file IDs. Check permanent holders before expiring file bytes.
+ *
+ * A file a permanent holder keeps loses its deadline and records the one retention selected for it
+ * in `retentionHold`, so `releaseHeldFiles` can apply it once no permanent holder remains.
+ */
 export async function retainConversationFiles(
   mongoose: typeof import('mongoose'),
   scope: { user: string; tenantId: string | null; conversationId: string },
@@ -22,10 +78,10 @@ export async function retainConversationFiles(
   const Message = mongoose.models.Message as Model<IMessage>;
   const File = mongoose.models.File as Model<IMongoFile>;
   const owner = { user: scope.user, tenantId: scope.tenantId };
-  const others = {
+  const reach = {
     tenantId: scope.tenantId,
-    $and: [{ $or: [{ expiredAt: null }, { expiredAt: { $gt: expiredAt } }] }],
-    $nor: [{ user: scope.user, conversationId: scope.conversationId }],
+    after: expiredAt,
+    exclude: { user: scope.user, conversationId: scope.conversationId },
   };
   const eligible = {
     ...owner,
@@ -41,43 +97,52 @@ export async function retainConversationFiles(
   const pending = new Set<string>();
   const flush = async () => {
     if (!pending.size) return;
-    const ids = { $in: [...pending] };
-    const deadlines = new Map(ids.$in.map((id) => [id, expiredAt.getTime()]));
-    const hold = (references: string[], deadline?: Date | null) => {
-      const until = deadline?.getTime() ?? Infinity;
-      for (const id of references) {
+    const ids = [...pending];
+    const deadlines = new Map(ids.map((id) => [id, expiredAt.getTime()]));
+    const kept = new Set<string>();
+    for await (const holder of holders(mongoose, ids, reach, session)) {
+      for (const id of holder.ids) {
         const current = deadlines.get(id);
-        if (current != null && until > current) deadlines.set(id, until);
+        if (current == null) continue;
+        if (holder.expiredAt == null) kept.add(id);
+        else deadlines.set(id, Math.max(current, holder.expiredAt.getTime()));
       }
-    };
-    const holders = Conversation.find({ ...others, files: ids })
-      .select('files expiredAt')
-      .session(session ?? null)
-      .lean<Pick<IConversation, 'files' | 'expiredAt'>[]>()
-      .cursor();
-    for await (const holder of holders) hold(holder.files ?? [], holder.expiredAt);
-
-    const rows = Message.find({
-      ...others,
-      $or: [{ 'files.file_id': ids }, { 'attachments.file_id': ids }],
-    })
-      .select('files.file_id attachments.file_id expiredAt')
-      .session(session ?? null)
-      .lean<(References & { expiredAt?: Date })[]>()
-      .cursor();
-    for await (const row of rows) hold(fileIds(row), row.expiredAt);
-    const groups = new Map<number, string[]>();
+    }
+    const dated = new Map<number, string[]>();
+    const held = new Map<number, string[]>();
     for (const [id, time] of deadlines) {
+      const groups = kept.has(id) ? held : dated;
       const group = groups.get(time);
       if (group) group.push(id);
       else groups.set(time, [id]);
     }
-    for (const [time, group] of groups) {
-      const deadline = Number.isFinite(time) ? new Date(time) : null;
+    const options = { timestamps: false as const, session };
+    for (const [time, group] of dated) {
+      const deadline = new Date(time);
       await File.updateMany(
-        { ...eligible, file_id: { $in: group }, expiredAt: { $ne: deadline } },
-        deadline ? { $set: { expiredAt: deadline } } : { $unset: { expiredAt: 1 } },
-        { timestamps: false, session },
+        {
+          ...eligible,
+          file_id: { $in: group },
+          $or: [{ expiredAt: { $ne: deadline } }, { retentionHold: { $ne: null } }],
+        },
+        { $set: { expiredAt: deadline }, $unset: { retentionHold: 1 } },
+        options,
+      );
+    }
+    for (const [time, group] of held) {
+      const hold = new Date(time);
+      await File.updateMany(
+        {
+          ...eligible,
+          file_id: { $in: group },
+          $or: [
+            { expiredAt: { $ne: null } },
+            { retentionHold: null },
+            { retentionHold: { $lt: hold } },
+          ],
+        },
+        { $unset: { expiredAt: 1 }, $max: { retentionHold: hold } },
+        options,
       );
     }
     pending.clear();
@@ -86,7 +151,7 @@ export async function retainConversationFiles(
   const add = async (ids: string[]) => {
     for (const id of ids) {
       pending.add(id);
-      if (pending.size === 256) await flush();
+      if (pending.size === BATCH) await flush();
     }
   };
   const parent = await Conversation.findOne(scope)
@@ -110,4 +175,129 @@ export async function retainConversationFiles(
     .cursor();
   for await (const file of owned) await add([file.file_id]);
   await flush();
+}
+
+/** What the live holders of `ids` say: which are kept by a permanent one, and how long the rest are held. */
+async function survey(
+  mongoose: typeof import('mongoose'),
+  ids: string[],
+  reach: Reach,
+): Promise<{ kept: Set<string>; until: Map<string, number> }> {
+  const wanted = new Set(ids);
+  const kept = new Set<string>();
+  const until = new Map<string, number>();
+  for await (const holder of holders(mongoose, ids, reach)) {
+    for (const id of holder.ids) {
+      if (!wanted.has(id)) continue;
+      if (holder.expiredAt == null) kept.add(id);
+      else until.set(id, Math.max(until.get(id) ?? 0, holder.expiredAt.getTime()));
+    }
+  }
+  return { kept, until };
+}
+
+/**
+ * Applies the deadline of every file a permanent holder was keeping once no permanent holder is
+ * left, so the file sweep removes it as it would have without that holder.
+ *
+ * Only files `retainConversationFiles` marked with `retentionHold` are looked at, never a plain
+ * upload, and at most `limit` per pass, oldest mark first. A mark is not looked at before the
+ * deadline it carries, since the file would still be live without its holder. A file whose
+ * permanent holder remains is looked at again a day later. Holders are searched in the file's own
+ * tenant, whoever owns them, so a reference never has to be proven to be the owner's.
+ *
+ * A write only applies to a file that is still marked and due, so a conversion that raised or
+ * cleared the mark in the meantime wins. Holders are read again after the deadline is written, and
+ * a file that a permanent attachment reached in between goes back to waiting for its holder.
+ */
+export async function releaseHeldFiles(
+  mongoose: typeof import('mongoose'),
+  { limit = 100, now = new Date() }: { limit?: number; now?: Date } = {},
+): Promise<ReleaseResult> {
+  const File = mongoose.models.File as Model<IMongoFile>;
+  const options = { timestamps: false as const };
+  const waiting = new Date(now.getTime() + RECHECK_MS);
+  const ids = (files: Due[]) => [...new Set(files.map((file) => file.file_id))];
+  const settle = async (batch: Due[], tenantId: string | null): Promise<number> => {
+    const reach = { tenantId, after: now };
+    const { kept, until } = await survey(mongoose, ids(batch), reach);
+    const waits = batch.filter((file) => kept.has(file.file_id));
+    if (waits.length) {
+      await File.updateMany(
+        {
+          _id: { $in: waits.map((file) => file._id) },
+          expiredAt: null,
+          retentionHold: { $lte: now },
+        },
+        { $set: { retentionHold: waiting } },
+        options,
+      );
+    }
+    const freed = new Map<number, Due[]>();
+    for (const file of batch) {
+      if (kept.has(file.file_id)) continue;
+      const time = Math.max(file.retentionHold?.getTime() ?? 0, until.get(file.file_id) ?? 0);
+      const group = freed.get(time);
+      if (group) group.push(file);
+      else freed.set(time, [file]);
+    }
+    let applied = 0;
+    for (const [time, group] of freed) {
+      const result = await File.updateMany(
+        {
+          _id: { $in: group.map((file) => file._id) },
+          expiredAt: null,
+          retentionHold: { $lte: now },
+        },
+        { $set: { expiredAt: new Date(time) }, $unset: { retentionHold: 1 } },
+        options,
+      );
+      applied += result.modifiedCount;
+    }
+    if (!applied) return 0;
+    // A permanent attachment can land between the read above and the write: look once more.
+    const again = await survey(mongoose, ids([...freed.values()].flat()), reach);
+    let reverted = 0;
+    for (const [time, group] of freed) {
+      const raced = group.filter((file) => again.kept.has(file.file_id));
+      if (!raced.length) continue;
+      const result = await File.updateMany(
+        { _id: { $in: raced.map((file) => file._id) }, expiredAt: new Date(time) },
+        { $unset: { expiredAt: 1 }, $set: { retentionHold: waiting } },
+        options,
+      );
+      reverted += result.modifiedCount;
+    }
+    return applied - reverted;
+  };
+
+  const due = await File.find({ retentionHold: { $lte: now }, trashedAt: null })
+    .select('+retentionHold file_id tenantId expiredAt')
+    .sort({ retentionHold: 1 })
+    .limit(Math.max(1, limit))
+    .lean<Due[]>();
+  const stale = due.filter((file) => file.expiredAt != null).map((file) => file._id);
+  if (stale.length) {
+    // Another writer dated the file after it was marked, so there is nothing left to apply.
+    await File.updateMany(
+      { _id: { $in: stale }, expiredAt: { $ne: null } },
+      { $unset: { retentionHold: 1 } },
+      options,
+    );
+  }
+  const tenants = new Map<string | null, Due[]>();
+  for (const file of due) {
+    if (file.expiredAt != null) continue;
+    const tenant = file.tenantId ?? null;
+    const files = tenants.get(tenant);
+    if (files) files.push(file);
+    else tenants.set(tenant, [file]);
+  }
+  let released = 0;
+  for (const [tenantId, files] of tenants) {
+    for (let start = 0; start < files.length; start += BATCH) {
+      released += await settle(files.slice(start, start + BATCH), tenantId);
+    }
+  }
+  return { examined: due.length, released };
 }

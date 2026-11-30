@@ -1,0 +1,358 @@
+import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
+import { RetentionMode } from 'librechat-data-provider';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import type { IConversation, IMessage, IMongoFile } from '~/types';
+import { createModels } from '~/models';
+import { createMethods } from './index';
+
+jest.mock('~/config/winston', () => ({
+  error: jest.fn(),
+  warn: jest.fn(),
+  info: jest.fn(),
+  debug: jest.fn(),
+}));
+
+const DAY = 24 * 60 * 60 * 1000;
+const ephemeral = { retentionMode: RetentionMode.EPHEMERAL };
+
+let server: InstanceType<typeof MongoMemoryServer>;
+let methods: ReturnType<typeof createMethods>;
+let Conversation: mongoose.Model<IConversation>;
+let Message: mongoose.Model<IMessage>;
+let File: mongoose.Model<IMongoFile>;
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  const models = createModels(mongoose);
+  Object.assign(mongoose.models, models);
+  Conversation = mongoose.models.Conversation as mongoose.Model<IConversation>;
+  Message = mongoose.models.Message as mongoose.Model<IMessage>;
+  File = mongoose.models.File as mongoose.Model<IMongoFile>;
+  methods = createMethods(mongoose);
+  await mongoose.connect(server.getUri());
+  await File.createIndexes();
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server?.stop();
+});
+
+beforeEach(async () => {
+  await Promise.all([Conversation.deleteMany({}), Message.deleteMany({}), File.deleteMany({})]);
+});
+
+const objectId = () => new mongoose.Types.ObjectId().toString();
+const expiry = async (file_id: string) =>
+  (await File.findOne({ file_id }).lean())?.expiredAt ?? null;
+const hold = async (file_id: string) =>
+  (await File.findOne({ file_id }).select('+retentionHold').lean())?.retentionHold ?? null;
+
+async function upload(user: string, file_id: string, extra: Partial<IMongoFile> = {}) {
+  await File.create({
+    user,
+    file_id,
+    context: 'message_attachment',
+    filename: 'upload',
+    filepath: 'upload.txt',
+    type: 'text/plain',
+    bytes: 1,
+    ...extra,
+  });
+}
+
+async function chat(
+  user: string,
+  files: string[],
+  extra: Partial<IConversation> & { tenantId?: string } = {},
+) {
+  const conversationId = randomUUID();
+  await Conversation.create({
+    user,
+    conversationId,
+    title: 'Chat',
+    endpoint: 'openAI',
+    ...extra,
+  });
+  await Message.create({
+    user,
+    conversationId,
+    messageId: randomUUID(),
+    text: 'Chat',
+    isCreatedByUser: true,
+    files: files.map((file_id) => ({ file_id })),
+    ...(extra.expiredAt && { expiredAt: extra.expiredAt, isTemporary: true }),
+    ...(extra.tenantId && { tenantId: extra.tenantId }),
+  });
+  return conversationId;
+}
+
+/**
+ * A legacy chat and a permanent fork share one upload, then the administrator forces ephemeral
+ * retention and the first write converts the original. The upload keeps no deadline for the fork.
+ * A `dated` chat that already holds the upload joins them first.
+ */
+async function shared(dated?: Date) {
+  const user = objectId();
+  const file = randomUUID();
+  const original = await chat(user, [file]);
+  const fork = await chat(user, [file]);
+  await upload(user, file, { conversationId: original });
+  if (dated) await chat(user, [file], { expiredAt: dated, isTemporary: true });
+  const deadline = await methods.stampForcedRetention(
+    { userId: user, interfaceConfig: ephemeral },
+    { conversationId: original },
+  );
+  if (!deadline) throw new Error('the original was not converted');
+  return { user, file, original, fork, deadline };
+}
+
+const gone = async (conversationId: string) => {
+  await Message.deleteMany({ conversationId });
+  await Conversation.deleteOne({ conversationId });
+};
+
+describe('files kept by a permanent holder', () => {
+  it('keeps no deadline for the upload and marks the one retention selected', async () => {
+    const { file, deadline } = await shared();
+    expect(await expiry(file)).toBeNull();
+    expect(await hold(file)).toEqual(deadline);
+  });
+
+  it('marks the latest deadline among the dated holders', async () => {
+    const later = new Date(Date.now() + 400 * DAY);
+    const { file } = await shared(later);
+    expect(await expiry(file)).toBeNull();
+    expect(await hold(file)).toEqual(later);
+  });
+
+  it('dates the upload and clears the mark when the last permanent holder converts', async () => {
+    const { user, file, fork } = await shared();
+    const deadline = await methods.stampForcedRetention(
+      { userId: user, interfaceConfig: ephemeral },
+      { conversationId: fork },
+    );
+    expect(deadline).toBeInstanceOf(Date);
+    expect(await expiry(file)).toEqual(deadline);
+    expect(await hold(file)).toBeNull();
+  });
+
+  it('reads only the marked files to find the ones that are due', async () => {
+    const user = objectId();
+    const past = new Date(Date.now() - DAY);
+    for (let index = 0; index < 30; index++) await upload(user, randomUUID());
+    for (let index = 0; index < 3; index++)
+      await upload(user, randomUUID(), { retentionHold: past });
+
+    const plan = await File.find({ retentionHold: { $lte: new Date() }, trashedAt: null })
+      .sort({ retentionHold: 1 })
+      .limit(10)
+      .explain('executionStats');
+    const stats = (plan as unknown as { executionStats: { totalDocsExamined: number } })
+      .executionStats;
+    expect(stats.totalDocsExamined).toBe(3);
+  });
+});
+
+describe('releasing files kept by a permanent holder', () => {
+  it('dates the upload at the original deadline once the fork is gone @scenario:shared-upload-expires-with-original-after-fork-deleted', async () => {
+    const { user, file, original, fork, deadline } = await shared();
+    await methods.deleteConvos(user, { conversationId: fork });
+
+    // The original and its upload are both still live, so there is nothing to decide yet.
+    const early = new Date(deadline.getTime() - 1000);
+    expect(await methods.releaseHeldFiles(100, { now: early })).toEqual({
+      examined: 0,
+      released: 0,
+    });
+    expect(await expiry(file)).toBeNull();
+    expect(await Conversation.countDocuments({ conversationId: original })).toBe(1);
+
+    // When the original expires, the upload expires with it instead of outliving it.
+    expect(await methods.releaseHeldFiles(100, { now: deadline })).toEqual({
+      examined: 1,
+      released: 1,
+    });
+    expect(await expiry(file)).toEqual(deadline);
+    expect(await hold(file)).toBeNull();
+  });
+
+  it('dates the upload at once when the original expired before the fork was deleted @scenario:shared-upload-expires-after-original-and-fork-are-gone', async () => {
+    const { user, file, original, fork, deadline } = await shared();
+    await gone(original);
+    await methods.deleteConvos(user, { conversationId: fork });
+
+    const now = new Date(deadline.getTime() + 1000);
+    expect(await methods.releaseHeldFiles(100, { now })).toEqual({ examined: 1, released: 1 });
+    expect(await expiry(file)).toEqual(deadline);
+    const expired = await methods.getExpiredFiles(10, { now });
+    expect(expired.map((record) => record.file_id)).toEqual([file]);
+    expect(await methods.releaseHeldFiles(100, { now })).toEqual({ examined: 0, released: 0 });
+  });
+
+  it('never dates a plain library upload @scenario:plain-library-upload-is-never-dated', async () => {
+    const user = objectId();
+    const file = randomUUID();
+    const conversationId = await chat(user, [file]);
+    await upload(user, file, { conversationId });
+    await methods.deleteConvos(user, { conversationId });
+
+    const now = new Date(Date.now() + 365 * DAY);
+    expect(await methods.releaseHeldFiles(100, { now })).toEqual({ examined: 0, released: 0 });
+    expect(await expiry(file)).toBeNull();
+    expect(await hold(file)).toBeNull();
+  });
+
+  it('keeps the upload while a permanent fork remains and looks again a day later @scenario:upload-stays-while-a-permanent-fork-exists', async () => {
+    const { user, file, fork, deadline } = await shared();
+    const now = new Date(deadline.getTime() + 1000);
+
+    expect(await methods.releaseHeldFiles(100, { now })).toEqual({ examined: 1, released: 0 });
+    expect(await expiry(file)).toBeNull();
+    expect(await hold(file)).toEqual(new Date(now.getTime() + DAY));
+
+    const sooner = new Date(now.getTime() + DAY - 1);
+    expect(await methods.releaseHeldFiles(100, { now: sooner })).toEqual({
+      examined: 0,
+      released: 0,
+    });
+
+    await methods.deleteConvos(user, { conversationId: fork });
+    const next = new Date(now.getTime() + DAY);
+    expect(await methods.releaseHeldFiles(100, { now: next })).toEqual({
+      examined: 1,
+      released: 1,
+    });
+    expect(await expiry(file)).toEqual(next);
+  });
+
+  it('keeps an upload that a permanent attachment reached while it was being dated @scenario:attach-during-release-keeps-the-upload', async () => {
+    const { user, file, original, fork, deadline } = await shared();
+    await gone(original);
+    await methods.deleteConvos(user, { conversationId: fork });
+
+    // The attachment lands after the holders were read and after the deadline was written.
+    const write = File.updateMany.bind(File);
+    let attached: Promise<string> | undefined;
+    jest.spyOn(File, 'updateMany').mockImplementation(((...args: Parameters<typeof write>) =>
+      (async () => {
+        const result = await write(...args);
+        attached ??= chat(user, [file]);
+        await attached;
+        return result;
+      })()) as unknown as typeof File.updateMany);
+
+    const now = new Date(deadline.getTime() + 1000);
+    expect(await methods.releaseHeldFiles(100, { now })).toEqual({ examined: 1, released: 0 });
+    expect(await expiry(file)).toBeNull();
+    expect(await hold(file)).toEqual(new Date(now.getTime() + DAY));
+  });
+
+  it('leaves a file alone that a conversion re-marked while it was being released', async () => {
+    const { user, file, original, fork, deadline } = await shared();
+    await gone(original);
+    await methods.deleteConvos(user, { conversationId: fork });
+
+    const raised = new Date(deadline.getTime() + 30 * DAY);
+    const write = File.updateMany.bind(File);
+    let marked = false;
+    jest.spyOn(File, 'updateMany').mockImplementation(((...args: Parameters<typeof write>) =>
+      (async () => {
+        if (!marked) {
+          marked = true;
+          await File.updateOne({ file_id: file }, { $set: { retentionHold: raised } });
+        }
+        return write(...args);
+      })()) as unknown as typeof File.updateMany);
+
+    const now = new Date(deadline.getTime() + 1000);
+    expect(await methods.releaseHeldFiles(100, { now })).toEqual({ examined: 1, released: 0 });
+    expect(await expiry(file)).toBeNull();
+    expect(await hold(file)).toEqual(raised);
+  });
+
+  it('lets a later dated chat extend the deadline @scenario:released-upload-lasts-for-a-later-dated-chat', async () => {
+    const { user, file, original, fork, deadline } = await shared();
+    await gone(original);
+    await methods.deleteConvos(user, { conversationId: fork });
+    const later = new Date(deadline.getTime() + 10 * DAY);
+    await chat(user, [file], { expiredAt: later, isTemporary: true });
+
+    const now = new Date(deadline.getTime() + 1000);
+    expect(await methods.releaseHeldFiles(100, { now })).toEqual({ examined: 1, released: 1 });
+    expect(await expiry(file)).toEqual(later);
+  });
+
+  it('searches for holders in the tenant of the file only @scenario:release-ignores-holders-of-other-tenants', async () => {
+    const user = objectId();
+    const mine = randomUUID();
+    const theirs = randomUUID();
+    const past = new Date(Date.now() - DAY);
+    await upload(user, mine, { tenantId: 'tenant-a', retentionHold: past });
+    await upload(user, theirs, { tenantId: 'tenant-a', retentionHold: past });
+    // The same ids are referenced by permanent chats in another tenant and, for one, in this one.
+    await chat(objectId(), [mine, theirs], { tenantId: 'tenant-b' });
+    await chat(objectId(), [theirs], { tenantId: 'tenant-a' });
+
+    expect(await methods.releaseHeldFiles(100)).toEqual({ examined: 2, released: 1 });
+    expect(await expiry(mine)).toEqual(past);
+    expect(await expiry(theirs)).toBeNull();
+  });
+
+  it('dates only the records that carry the mark, one tenant and owner at a time', async () => {
+    const owner = objectId();
+    const stranger = objectId();
+    const file = randomUUID();
+    const past = new Date(Date.now() - DAY);
+    await upload(owner, file, { retentionHold: past });
+    await upload(stranger, file);
+
+    expect(await methods.releaseHeldFiles(100)).toEqual({ examined: 1, released: 1 });
+    expect(await File.findOne({ user: owner, file_id: file }).lean()).toMatchObject({
+      expiredAt: past,
+    });
+    expect(
+      (await File.findOne({ user: stranger, file_id: file }).lean())?.expiredAt,
+    ).toBeUndefined();
+  });
+
+  it('looks at no more than the limit, oldest mark first', async () => {
+    const user = objectId();
+    const marks = [3, 1, 2].map((days) => new Date(Date.now() - days * DAY));
+    const files = marks.map(() => randomUUID());
+    for (const [index, file] of files.entries()) {
+      await upload(user, file, { retentionHold: marks[index] });
+    }
+
+    expect(await methods.releaseHeldFiles(2)).toEqual({ examined: 2, released: 2 });
+    expect(await expiry(files[0])).toEqual(marks[0]);
+    expect(await expiry(files[2])).toEqual(marks[2]);
+    expect(await expiry(files[1])).toBeNull();
+    expect(await methods.releaseHeldFiles(2)).toEqual({ examined: 1, released: 1 });
+    expect(await expiry(files[1])).toEqual(marks[1]);
+  });
+
+  it('drops a mark that another writer outdated and leaves the deadline alone', async () => {
+    const user = objectId();
+    const file = randomUUID();
+    const deadline = new Date(Date.now() + DAY);
+    await upload(user, file, { expiredAt: deadline, retentionHold: new Date(Date.now() - DAY) });
+
+    expect(await methods.releaseHeldFiles(100)).toEqual({ examined: 1, released: 0 });
+    expect(await expiry(file)).toEqual(deadline);
+    expect(await hold(file)).toBeNull();
+  });
+
+  it('skips a trashed file until it is restored', async () => {
+    const user = objectId();
+    const file = randomUUID();
+    await upload(user, file, {
+      trashedAt: new Date(),
+      retentionHold: new Date(Date.now() - DAY),
+    });
+
+    expect(await methods.releaseHeldFiles(100)).toEqual({ examined: 0, released: 0 });
+    expect(await expiry(file)).toBeNull();
+  });
+});

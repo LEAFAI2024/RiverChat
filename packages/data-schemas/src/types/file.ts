@@ -279,6 +279,13 @@ export interface IMongoFile extends Omit<Document, 'model'> {
    * failure; absent until the first one.
    */
   deletionRetryAt?: Date;
+  /**
+   * Set while a permanent holder keeps a file that retention selected a
+   * deadline for: the file has no `expiredAt`, and this is that deadline,
+   * then the next time the sweep checks whether a holder remains. Not
+   * selected by default; read it with `+retentionHold`.
+   */
+  retentionHold?: Date;
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;

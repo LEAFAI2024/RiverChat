@@ -263,6 +263,15 @@ const file: Schema<IMongoFile> = new Schema(
        * for different content can be delayed but not stranded. */
       type: Date,
     },
+    retentionHold: {
+      /* Set while a permanent holder keeps a file that retention would
+       * otherwise have expired: the file has no `expiredAt`, and this is
+       * the deadline retention selected for it, then the next time the
+       * sweep looks again. Absent on every other file, so a plain library
+       * upload is never touched. */
+      type: Date,
+      select: false,
+    },
   },
   {
     timestamps: true,
@@ -309,5 +318,6 @@ file.index(
   { partialFilterExpression: { trashedAt: { $exists: true } } },
 );
 file.index({ purgeAfter: 1 }, { partialFilterExpression: { purgeAfter: { $exists: true } } });
+file.index({ retentionHold: 1 }, { partialFilterExpression: { retentionHold: { $exists: true } } });
 
 export default file;
