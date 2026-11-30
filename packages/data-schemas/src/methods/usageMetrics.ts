@@ -1111,6 +1111,7 @@ export function createUsageMetricsMethods(
                     $expr: {
                       $and: [
                         { $eq: ['$content.type', 'tool_call'] },
+                        { $eq: ['$content.tool_call.runStepStatus', 'completed'] },
                         { $isArray: '$$toolIds' },
                         { $in: ['$content.tool_call.id', '$$toolIds'] },
                       ],

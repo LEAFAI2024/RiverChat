@@ -1633,6 +1633,67 @@ it('does not treat duplicate matched IDs as a complete source match', async () =
   ]);
 });
 
+it.each(['failed', 'cancelled', 'in_progress', undefined] as const)(
+  'does not recover historical module from a tool call with run-step status %s',
+  async (runStepStatus) => {
+    const userId = new mongoose.Types.ObjectId();
+    const createdAt = new Date('2026-10-02T10:00:00.000Z');
+    await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+      await Message.create({
+        messageId: 'non-completed-source-assistant-message',
+        conversationId: 'non-completed-source-conversation',
+        user: userId.toString(),
+        isCreatedByUser: false,
+        createdAt,
+        content: [
+          {
+            type: 'tool_call',
+            tool_call: {
+              id: 'non-completed-source-tool-call',
+              name: 'leaf_private_email_search',
+              ...(runStepStatus != null && { runStepStatus }),
+            },
+          },
+        ],
+      });
+      await Transaction.create({
+        user: userId,
+        conversationId: 'non-completed-source-conversation',
+        messageId: 'non-completed-source-assistant-message',
+        modelCallRunId: 'non-completed-source-provider-run',
+        modelCallSeq: 0,
+        modelCallToolCallIds: ['non-completed-source-tool-call'],
+        tokenType: 'prompt',
+        model: 'gpt-6-luna',
+        rawAmount: -12,
+        tokenValue: -1200,
+        costBasis: 'configured_rate_estimate',
+        estimatedCallCostUsd: 0.0012,
+        createdAt,
+      });
+    });
+
+    const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+      methods.getUsageMetrics({
+        scope: tenantAScope,
+        from,
+        to,
+        sourceModuleCode: 'other_integration',
+        sourceActionCode: 'source_not_persisted',
+        view: 'model_calls',
+      }),
+    );
+
+    expect(result.breakdowns.modelCalls).toEqual([
+      expect.objectContaining({
+        moduleCode: 'other_integration',
+        actionCode: 'source_not_persisted',
+        toolCallAttributionStatus: 'matched',
+      }),
+    ]);
+  },
+);
+
 it('matches tool-call IDs per generation when several generations share one assistant message', async () => {
   const userId = new mongoose.Types.ObjectId();
   const createdAt = new Date('2026-10-02T10:00:00.000Z');
