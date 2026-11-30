@@ -96,6 +96,14 @@ test.describe('uploads kept by a permanent fork', () => {
     expectPassed('dated-attach-during-release-extends-the-upload');
   });
 
+  test('a release that fails before the holders are confirmed keeps the upload out of the sweep @scenario:release-failure-keeps-the-upload-out-of-the-sweep', () => {
+    expectPassed('release-failure-keeps-the-upload-out-of-the-sweep');
+  });
+
+  test('an upload a chat project references is kept after the fork is deleted @scenario:project-attached-upload-is-kept-after-the-fork-is-deleted', () => {
+    expectPassed('project-attached-upload-is-kept-after-the-fork-is-deleted');
+  });
+
   test('an upload a later dated chat still references lasts as long as that chat @scenario:released-upload-lasts-for-a-later-dated-chat', () => {
     expectPassed('released-upload-lasts-for-a-later-dated-chat');
   });

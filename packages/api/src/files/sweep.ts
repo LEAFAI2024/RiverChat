@@ -57,7 +57,7 @@ type SweepDependencies = {
   }) => Promise<{ deletedFileIds: string[]; failedFileIds: string[] }>;
   incrementFileDeletionAttempts: (file_id: string) => Promise<number>;
   deferExpiredFile: (file_id: string, deletionRetryAt: Date) => Promise<void>;
-  /** Dates the files a permanent holder was keeping once none is left; a bounded pass of `limit`. */
+  /** Releases the files a permanent holder was keeping once none is left; a bounded pass of `limit`. */
   releaseHeldFiles?: (limit: number) => Promise<{ examined: number; released: number }>;
   logger: SweepLogger;
 };
@@ -284,7 +284,7 @@ export async function sweepExpiredFiles(
    * after the deletion I/O lands just past the next scheduled pass and the
    * file waits a whole extra interval. */
   const sweepStartedAt = Date.now();
-  /* Dating the files a departed permanent holder was keeping comes first, so
+  /* Releasing the files a departed permanent holder was keeping comes first, so
    * one whose deadline has passed leaves in this pass rather than the next.
    * A failure here must not hold back deletions that are already due. */
   if (releaseHeldFiles) {
@@ -292,7 +292,7 @@ export async function sweepExpiredFiles(
       const { released } = await releaseHeldFiles(limit);
       if (released > 0) {
         logger.info(
-          `[sweepExpiredFiles] Dated ${released} files whose last permanent holder is gone`,
+          `[sweepExpiredFiles] Released ${released} files kept by a permanent holder that is gone`,
         );
       }
     } catch (error) {

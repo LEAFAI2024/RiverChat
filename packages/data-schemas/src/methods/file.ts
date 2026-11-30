@@ -924,6 +924,9 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     const File = mongoose.models.File as Model<IMongoFile>;
     return await File.find({
       trashedAt: null,
+      /** A file still marked with `retentionHold` is held back, either by a permanent holder or
+       *  because its release has not been confirmed yet. */
+      retentionHold: null,
       expiredAt: { $ne: null, $lte: now },
       $or: [{ deletionRetryAt: null }, { deletionRetryAt: { $lte: now } }],
     })
