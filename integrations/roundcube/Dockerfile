@@ -1,4 +1,4 @@
-FROM roundcube/roundcubemail:1.7.5-apache
+FROM roundcube/roundcubemail:1.7.5-apache@sha256:c02e3741d79751648ee687413fb5bd52224cfc338bb708dbcfc80f62c9872481
 
 COPY session-persistence/apply-session-policy.php /tmp/apply-session-policy.php
 RUN php /tmp/apply-session-policy.php /usr/src/roundcubemail \
