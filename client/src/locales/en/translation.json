@@ -318,6 +318,7 @@
   "com_agents_integration_google_calendar_description": "Connect Google Calendar tools for agent workflows.",
   "com_agents_integration_onedrive": "Microsoft OneDrive",
   "com_agents_integration_onedrive_description": "Connect OneDrive files for agent workflows.",
+  "com_agents_integration_status_unknown": "Connection status is unknown",
   "com_agents_integration_setup_required": "No matching MCP server is available",
   "com_agents_integration_access_unavailable": "MCP access is unavailable",
   "com_agents_integration_admin_setup": "Requires administrator setup",

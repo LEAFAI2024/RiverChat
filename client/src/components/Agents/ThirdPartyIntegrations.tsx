@@ -88,6 +88,9 @@ function getStatusLabel(
   if (status?.connectionState === 'error') {
     return localize('com_nav_mcp_status_error');
   }
+  if (!status) {
+    return localize('com_agents_integration_status_unknown');
+  }
   if (status?.requiresOAuth) {
     return localize('com_nav_mcp_status_needs_auth');
   }
