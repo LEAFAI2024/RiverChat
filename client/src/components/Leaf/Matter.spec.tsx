@@ -302,6 +302,7 @@ describe('Matter workspace', () => {
   });
   it('shows the service-assigned number in the list and full detail', () => {
     const item = { id: 'a', displayNumber: 'M-000001', title: 'Matter', status: 'open' };
+    const prefetchMatter = jest.fn();
     const view = render(
       <MatterWorkspace
         scopes={[]}
@@ -311,9 +312,15 @@ describe('Matter workspace', () => {
         selectedId={null}
         detail={null}
         selectMatter={selectMatter}
+        prefetchMatter={prefetchMatter}
       />,
     );
-    expect(screen.getByText('M-000001')).toBeInTheDocument();
+    const number = screen.getByText('M-000001');
+    expect(number).toBeInTheDocument();
+    expect(number).toHaveClass('text-sm', 'font-normal');
+    expect(screen.getByRole('button', { name: /M-000001 Matter/ })).toHaveClass('font-normal');
+    fireEvent.mouseEnter(screen.getByRole('button', { name: /M-000001 Matter/ }));
+    expect(prefetchMatter).toHaveBeenCalledWith('a');
     view.rerender(
       <MatterWorkspace
         scopes={[]}

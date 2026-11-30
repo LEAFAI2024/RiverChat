@@ -18,10 +18,10 @@ import {
 import { captureLeafSession, isLeafSessionCurrent } from '~/data-provider/Leaf/session';
 import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import { currentContext } from '~/data-provider/Leaf/context';
-import { useAuthContext, useLocalize } from '~/hooks';
-import { useChatContext } from '~/Providers/ChatContext';
-import MatterWorkspace from './Matter';
 import { showPersonalMatterAtom } from './Matter/preferences';
+import { useChatContext } from '~/Providers/ChatContext';
+import { useAuthContext, useLocalize } from '~/hooks';
+import MatterWorkspace from './Matter';
 
 const captureStatusLabelKeys = {
   pending: 'com_ui_matter_capture_pending',
@@ -95,28 +95,24 @@ export default function MatterPage({ onClose }: { onClose?: () => void }): React
     if (!captureId || !user?.id || !session || !isLeafSessionCurrent(session)) return;
     const status = captureQuery.data?.status;
     if (status !== 'complete' && status !== 'signal_invalid' && status !== 'failed') return;
-    setCaptureStatus((current) =>
-      current?.accountId === user.id && current.captureId === captureId
-        ? status === 'complete'
-          ? null
-          : { ...current, status }
-        : current,
-    );
+    setCaptureStatus((current) => {
+      if (current?.accountId !== user.id || current.captureId !== captureId) return current;
+      return status === 'complete' ? null : { ...current, status };
+    });
     if (status === 'complete')
       void queryClient.invalidateQueries([QueryKeys.leafMatters, user.id, session.generation]);
-  }, [
-    captureId,
-    captureQuery.data?.status,
-    user?.id,
-    session?.generation,
-    queryClient,
-    setCaptureStatus,
-  ]);
-  const captureStatusLabel = captureStatus
-    ? captureStatus.status === 'pending' && (!captureId || captureQuery.isError)
+  }, [captureId, captureQuery.data?.status, user?.id, session, queryClient, setCaptureStatus]);
+  let captureStatusLabel:
+    | (typeof captureStatusLabelKeys)[keyof typeof captureStatusLabelKeys]
+    | 'com_ui_matter_capture_unknown'
+    | null = null;
+  if (captureStatus) {
+    const captureUnknown =
+      captureStatus.status === 'pending' && (!captureId || captureQuery.isError);
+    captureStatusLabel = captureUnknown
       ? 'com_ui_matter_capture_unknown'
-      : captureStatusLabelKeys[captureStatus.status]
-    : null;
+      : captureStatusLabelKeys[captureStatus.status];
+  }
   const setMode = (target: 'project' | 'personal') => {
     if (session && isLeafSessionCurrent(session)) setSelection({ ...session, target });
   };
@@ -237,7 +233,8 @@ function MatterPageScope({
     {
       enabled: !accessLost,
       retry: false,
-      cacheTime: 0,
+      staleTime: 5000,
+      cacheTime: 30000,
       getNextPageParam: (page) => page.nextCursor ?? undefined,
     },
   );
@@ -249,8 +246,21 @@ function MatterPageScope({
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
       return result;
     },
-    { enabled: !!selectedId && !accessLost, retry: false, cacheTime: 0 },
+    { enabled: !!selectedId && !accessLost, retry: false, staleTime: 10000, cacheTime: 30000 },
   );
+  const prefetchMatter = (matterId: string) => {
+    if (!isLeafSessionCurrent(session) || accessLost) return;
+    void queryClient.prefetchQuery(
+      [...queryKey, matterId],
+      async ({ signal }) => {
+        if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+        const result = await getMatterDetail(selection, matterId, signal);
+        if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+        return result;
+      },
+      { staleTime: 10000, cacheTime: 30000 },
+    );
+  };
   const accessDenied = (error: unknown) => {
     const status = (error as { response?: { status?: number } } | null)?.response?.status;
     return status === 401 || status === 403 || status === 404 || status === 409;
@@ -288,6 +298,19 @@ function MatterPageScope({
       retry: accessLost || denied ? retryAfterDenial : () => void detail.refetch(),
     };
   } else if (item) {
+    const sourceIntent: Pick<
+      MatterDetail,
+      'aiIntent' | 'aiSource' | 'manualIntent' | 'manualSourceRef' | 'genericIntent'
+    > = {};
+    if (item.origin === 'ai') {
+      sourceIntent.aiIntent = item.intentSummary;
+      sourceIntent.aiSource = true;
+    } else if (item.origin === 'manual') {
+      sourceIntent.manualIntent = item.intentSummary;
+      sourceIntent.manualSourceRef = item.sourceRef;
+    } else {
+      sourceIntent.genericIntent = item.intentSummary;
+    }
     detailState = {
       status: 'ready',
       scopeId,
@@ -298,11 +321,7 @@ function MatterPageScope({
         title: item.title,
         status: item.status,
         summary: item.summary,
-        ...(item.origin === 'ai'
-          ? { aiIntent: item.intentSummary, aiSource: true }
-          : item.origin === 'manual'
-            ? { manualIntent: item.intentSummary, manualSourceRef: item.sourceRef }
-            : { genericIntent: item.intentSummary }),
+        ...sourceIntent,
         timeline: item.timeline,
       },
     };
@@ -322,6 +341,7 @@ function MatterPageScope({
       selectedId={selectedId}
       detail={selectedId ? detailState : null}
       selectMatter={(id) => setSelectedId(id || null)}
+      prefetchMatter={prefetchMatter}
       loadMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined}
       loadingMore={list.isFetchingNextPage}
     />

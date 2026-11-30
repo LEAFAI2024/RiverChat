@@ -78,6 +78,8 @@ export interface MatterWorkspaceProps {
   selectedId: string | null;
   detail: MatterLoad<MatterDetail> | null;
   selectMatter: (id: string) => void;
+  /** Prefetches a scoped detail when a row receives pointer or keyboard focus. */
+  prefetchMatter?: (id: string) => void;
   loadMore?: () => void;
   loadingMore?: boolean;
   /** Host performs authorized mutation, scoped idempotency, and query invalidation. */
@@ -198,6 +200,7 @@ export default function MatterWorkspace({
   selectedId,
   detail,
   selectMatter,
+  prefetchMatter,
   loadMore,
   loadingMore,
   createMatter,
@@ -288,10 +291,16 @@ export default function MatterWorkspace({
                   }}
                   aria-current={selectedId === item.id ? 'true' : undefined}
                   onClick={() => selectMatter(item.id)}
-                  className="border-border-light hover:bg-surface-hover flex w-full items-center justify-between gap-3 border-b px-2 py-2 text-left focus-visible:outline focus-visible:outline-2"
+                  onMouseEnter={() => prefetchMatter?.(item.id)}
+                  onFocus={() => prefetchMatter?.(item.id)}
+                  className="border-border-light hover:bg-surface-hover flex w-full items-center justify-between gap-3 border-b px-2 py-2 text-left font-normal focus-visible:outline focus-visible:outline-2"
                 >
-                  <span className="min-w-0 truncate font-medium">
-                    {item.displayNumber && <span className="mr-2">{item.displayNumber}</span>}
+                  <span className="min-w-0 truncate font-normal">
+                    {item.displayNumber && (
+                      <span className="text-text-secondary mr-2 text-sm font-normal">
+                        {item.displayNumber}
+                      </span>
+                    )}
                     {item.title}
                   </span>
                   <span className="text-text-secondary text-sm">{item.status}</span>
@@ -350,7 +359,7 @@ export default function MatterWorkspace({
           detail.data.id === selectedId && (
             <>
               <header>
-                <h2 ref={detailHeadingRef} tabIndex={-1} className="text-xl font-semibold">
+                <h2 ref={detailHeadingRef} tabIndex={-1} className="text-base font-normal">
                   {detail.data.displayNumber && (
                     <span className="mr-2">{detail.data.displayNumber}</span>
                   )}

@@ -1,11 +1,11 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ComponentProps, ReactNode } from 'react';
-import { getMatterList, getMatterDetail, getMatterCaptureStatus } from 'librechat-data-provider';
 import { getDefaultStore } from 'jotai';
-import MatterPage from './MatterPage';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { getMatterList, getMatterDetail, getMatterCaptureStatus } from 'librechat-data-provider';
+import type { ComponentProps, ReactNode } from 'react';
 import { matterCaptureTargetAtom, matterCaptureStatusAtom } from './Matter/target';
 import { showPersonalMatterAtom } from './Matter/preferences';
+import MatterPage from './MatterPage';
 
 let mockActiveGroup = '766';
 beforeEach(() => getDefaultStore().set(showPersonalMatterAtom('user-a'), true));
@@ -107,6 +107,45 @@ it('loads the active Project without another selector and reloads after Project 
   expect(screen.queryByText('Matter 767')).not.toBeInTheDocument();
   await screen.findByText('Personal matter');
   expect(get).toHaveBeenLastCalledWith({ mode: 'personal' }, undefined, expect.any(AbortSignal));
+});
+
+it('prefetches a detail in the active project when its list row is approached', async () => {
+  mockActiveGroup = '766';
+  (getMatterList as jest.Mock).mockResolvedValue({
+    scope: { type: 'community', id: '766' },
+    items: [{ id: 'matter-766', title: 'Matter 766', status: 'open', version: 1 }],
+    nextCursor: null,
+    total: 1,
+    open: 1,
+  });
+  (getMatterDetail as jest.Mock).mockResolvedValue({
+    scope: { type: 'community', id: '766' },
+    item: {
+      id: 'matter-766',
+      title: 'Matter 766',
+      status: 'open',
+      version: 1,
+      summary: null,
+      intentSummary: null,
+      sourceRef: null,
+      timeline: [],
+    },
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  const row = await screen.findByRole('button', { name: /Matter 766/ });
+  fireEvent.mouseEnter(row);
+  await waitFor(() =>
+    expect(getMatterDetail).toHaveBeenCalledWith(
+      { mode: 'project', expectedProject: '766' },
+      'matter-766',
+      expect.anything(),
+    ),
+  );
 });
 
 it('keeps earlier results visible while the same scope is refreshing', async () => {
