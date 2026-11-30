@@ -1041,6 +1041,13 @@ export interface ScheduleCleanupScope {
 }
 
 export interface IJobStore {
+  /** Only an active exact generation can enable, accept, or claim this one-shot request. */
+  updateQueuedCompaction?(
+    streamId: string,
+    createdAt: number,
+    action: QueuedCompactionAction,
+    providerExecutionId: string,
+  ): Promise<boolean>;
   readonly detachedAgentEventActionStoreMode?: DetachedAgentEventActionStoreMode;
   /** Receipt evidence survives loss of the generation worker; absent is volatile. */
   readonly durableScheduleReceipts?: boolean;
@@ -1211,13 +1218,6 @@ export interface IJobStore {
  * generation startup.
  */
 export interface IJobStoreV2 extends IJobStore {
-  /** Only an active exact generation can enable, accept, or claim this one-shot request. */
-  updateQueuedCompaction?(
-    streamId: string,
-    createdAt: number,
-    action: QueuedCompactionAction,
-    providerExecutionId: string,
-  ): Promise<boolean>;
   /** Opt-in contract: status transitions atomically enforce expectProviderExecutionId. */
   readonly providerGuardedStatusTransitions?: true;
   readonly providerStartOwnership?: true;
