@@ -6,11 +6,13 @@ const { CacheKeys } = require('librechat-data-provider');
 const {
   logger,
   DEFAULT_SESSION_EXPIRY,
+  DEFAULT_REFRESH_TOKEN_EXPIRY,
   SystemCapabilities,
   getTenantId,
   tenantStorage,
 } = require('@librechat/data-schemas');
 const {
+  math,
   isEnabled,
   TENANT_CONTEXT_REQUIRED,
   createPreAuthTenantGuard,
@@ -25,6 +27,7 @@ const {
   applyAdminRefresh,
   applyGoogleAdminRefresh,
   mapAdminRefreshError,
+  mapAdminAuthError,
   AdminRefreshError,
   buildOpenIDRefreshParams,
   isEmailDomainAllowed,
@@ -32,6 +35,7 @@ const {
 const { loginController } = require('~/server/controllers/auth/LoginController');
 const { hasCapability, requireCapability } = require('~/server/middleware/roles/capabilities');
 const { createOAuthHandler } = require('~/server/controllers/auth/oauth');
+const { getProviderSessionAuthorizer } = require('~/server/services/ProviderSession');
 const {
   findBalanceByUser,
   findUsers,
@@ -46,6 +50,11 @@ const { getOpenIdConfig } = require('~/strategies');
 const middleware = require('~/server/middleware');
 
 const requireAdminAccess = requireCapability(SystemCapabilities.ACCESS_ADMIN);
+
+/** Same `REFRESH_TOKEN_EXPIRY` env read `~/server/services/OpenIDRefreshRecovery` injects for
+ *  the main refresh path, evaluated per call so a config reload is picked up without a restart. */
+const getRefreshTokenExpiryMs = () =>
+  math(process.env.REFRESH_TOKEN_EXPIRY, DEFAULT_REFRESH_TOKEN_EXPIRY);
 
 const setBalanceConfig = createSetBalanceConfig({
   getAppConfig,
@@ -642,7 +651,10 @@ router.post('/oauth/exchange', middleware.loginLimiter, async (req, res) => {
 
     const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
     const requestOrigin = resolveRequestOrigin(req);
-    const result = await exchangeAdminCode(cache, code, requestOrigin, codeVerifier);
+    const result = await exchangeAdminCode(cache, code, requestOrigin, codeVerifier, {
+      authorizeProviderSession: getProviderSessionAuthorizer().authorize,
+      getRefreshTokenExpiryMs,
+    });
 
     if (!result) {
       return res.status(401).json({
@@ -653,6 +665,10 @@ router.post('/oauth/exchange', middleware.loginLimiter, async (req, res) => {
 
     res.json(result);
   } catch (error) {
+    const mapped = mapAdminAuthError(error);
+    if (mapped) {
+      return res.status(mapped.status).json(mapped.body);
+    }
     logger.error('[admin/oauth/exchange] Error:', error);
     res.status(500).json({
       error: 'Internal server error',
