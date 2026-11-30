@@ -1265,15 +1265,11 @@ async function createMCPTool({
     }
     capabilityHubBinding = capabilityTool.binding;
     capabilityHubBindings = capabilityTool.bindings;
-    const existingSession = capabilityHubRuntime.getActiveViewerSession();
     toolEntry = {
       ...toolEntry,
       function: {
         ...toolEntry.function,
         parameters: capabilityTool.parameters,
-        ...(existingSession && {
-          description: `${toolEntry.function?.description ?? ''}\nAn existing browser session is already open. Use session_id ${existingSession.sessionId} with the Browser tools; do not open another session.`,
-        }),
       },
     };
   }

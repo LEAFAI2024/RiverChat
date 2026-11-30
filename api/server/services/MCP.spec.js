@@ -1,6 +1,6 @@
 // Mock all dependencies - define mocks before imports
 const mockGetTenantId = jest.fn();
-const mockBrowserHub = { enabled: false, rawResults: [] };
+const mockBrowserHub = { enabled: false, allowed: true, rawResults: [] };
 const mockRecordBrowserPayloadUsage = jest.fn();
 const mockRecordBrowserToolResult = jest.fn();
 
@@ -43,11 +43,15 @@ jest.mock('@librechat/api', () => {
     sendEvent: jest.fn(),
     resolveCapabilityHubMCPTool: (...args) =>
       mockBrowserHub.enabled
-        ? Promise.resolve({
-            binding: { sourceRef: 'browser-source' },
-            bindings: [],
-            parameters: { type: 'object', properties: {} },
-          })
+        ? Promise.resolve(
+            mockBrowserHub.allowed
+              ? {
+                  binding: { sourceRef: 'browser-source' },
+                  bindings: [],
+                  parameters: { type: 'object', properties: {} },
+                }
+              : undefined,
+          )
         : actual.resolveCapabilityHubMCPTool(...args),
     createCapabilityHubBrowserDispatch: (input) =>
       mockBrowserHub.enabled
@@ -591,6 +595,7 @@ describe('tests for the new helper functions used by the MCP connection status e
 
     beforeEach(() => {
       require('~/models').findToken.mockReset();
+      mockGetFlowStateManager.mockReturnValue({ getFlowState: jest.fn().mockResolvedValue(null) });
     });
 
     it('should return app connection state when available', async () => {
@@ -1694,6 +1699,83 @@ describe('User parameter passing tests', () => {
   });
 
   describe('createMCPTool', () => {
+    it.each([true, false])(
+      'preserves the catalog Browser description and Hub schema with an active session: %s',
+      async (active) => {
+        mockBrowserHub.enabled = true;
+        const sessionId = 'current-owned-session';
+        const description = active
+          ? `Read browser snapshot.\nCurrent authenticated browser session_id: ${sessionId}.`
+          : 'Read browser snapshot.';
+        const toolKey = `browser_snapshot${D}browser`;
+        const catalogParameters = {
+          type: 'object',
+          properties: { unapproved: { type: 'string' } },
+        };
+
+        try {
+          const tool = await createMCPTool({
+            user: { id: 'browser-owner', role: 'USER', tenantId: 'tenant' },
+            config: { type: 'streamable-http', url: 'https://browser.example.com/mcp' },
+            toolKey,
+            provider: 'openai',
+            userMCPAuthMap: {},
+            capabilityHubRuntime: {
+              runId: 'browser-session-run',
+              getActiveViewerSession: () =>
+                active ? { sessionId, sourceRef: 'browser-source' } : undefined,
+            },
+            availableTools: {
+              [toolKey]: { function: { description, parameters: catalogParameters } },
+            },
+          });
+
+          expect(tool.description).toBe(description);
+          expect(tool.description.split(sessionId)).toHaveLength(active ? 2 : 1);
+          expect(tool.mcpJsonSchema).toEqual({ type: 'object', properties: {} });
+          expect(catalogParameters.properties).toHaveProperty('unapproved');
+        } finally {
+          mockBrowserHub.enabled = false;
+        }
+      },
+    );
+
+    it('does not expose a catalog Browser tool when the Hub denies discovery', async () => {
+      mockBrowserHub.enabled = true;
+      mockBrowserHub.allowed = false;
+      const toolKey = `browser_snapshot${D}browser`;
+
+      try {
+        await expect(
+          createMCPTool({
+            user: { id: 'browser-owner', role: 'USER', tenantId: 'tenant' },
+            config: { type: 'streamable-http', url: 'https://browser.example.com/mcp' },
+            toolKey,
+            provider: 'openai',
+            userMCPAuthMap: {},
+            capabilityHubRuntime: {
+              runId: 'browser-session-run',
+              getActiveViewerSession: () => ({
+                sessionId: 'current-owned-session',
+                sourceRef: 'browser-source',
+              }),
+            },
+            availableTools: {
+              [toolKey]: {
+                function: {
+                  description: 'Read the current-owned-session Browser snapshot.',
+                  parameters: { type: 'object', properties: {} },
+                },
+              },
+            },
+          }),
+        ).resolves.toBeUndefined();
+      } finally {
+        mockBrowserHub.enabled = false;
+        mockBrowserHub.allowed = true;
+      }
+    });
+
     it('records Browser payload metadata through the MCP service adapter', async () => {
       mockBrowserHub.enabled = true;
       const { getRoleByName } = require('~/models');
