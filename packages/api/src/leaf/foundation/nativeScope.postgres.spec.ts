@@ -207,6 +207,51 @@ integration('durable Foundation native namespace scopes', () => {
     ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_IDENTITY_MISMATCH' });
   });
 
+  test('uses the supplied transaction connection without acquiring or releasing another', async () => {
+    const localId = randomUUID().replaceAll('-', '').slice(0, 24);
+    const localLeafId = `connection-${randomUUID()}`;
+    const localIdentity = { ...identity, riverUserId: localId, leafUserId: localLeafId };
+    const localPrincipal = { ...basePrincipal, nativeUserId: localId, idOnTheSource: localLeafId };
+    await pool.query(
+      'INSERT INTO leaf_foundation.login_bindings (tenant_id,leaf_user_id,river_user_id) VALUES ($1,$2,$3)',
+      [identityTenantId, localLeafId, localId],
+    );
+    await store.registerVerifiedLoginScope({
+      businessTenantId,
+      identity: localIdentity,
+      principal: localPrincipal,
+      registration: 'newly-provisioned',
+    });
+    await pool.query(
+      `INSERT INTO leaf_foundation.identities (tenant_id,river_user_id,leaf_user_id,email,name,verified_at)
+       VALUES ($1,$2,$3,$4,'Test identity',clock_timestamp())`,
+      [identityTenantId, localId, localLeafId, `${randomUUID()}@example.test`],
+    );
+    const singlePool = new Pool({ connectionString: databaseUrl, max: 1, connectionTimeoutMillis: 1000 });
+    const client = await singlePool.connect();
+    try {
+      await client.query('BEGIN');
+      const singleStore = new LeafNativeScopeStore(singlePool);
+      await expect(singleStore.lookupRegisteredNamespace(localPrincipal, client)).resolves.toEqual({
+        state: 'registered',
+        scope: { kind: 'tenant', tenantId: identityTenantId },
+      });
+      await expect(
+        singleStore.lookupRegisteredNamespace({ ...localPrincipal, idOnTheSource: 'wrong' }, client),
+      ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_IDENTITY_MISMATCH' });
+      await expect(client.query('SELECT 1')).resolves.toMatchObject({ rowCount: 1 });
+      await expect(client.query('SELECT 1 / 0')).rejects.toMatchObject({ code: '22012' });
+      await expect(singleStore.lookupRegisteredNamespace(localPrincipal, client)).rejects.toMatchObject({
+        code: '25P02',
+      });
+      await client.query('ROLLBACK');
+      await expect(client.query('SELECT 1')).resolves.toMatchObject({ rowCount: 1 });
+    } finally {
+      client.release();
+      await singlePool.end();
+    }
+  });
+
   test('rejects new provisioning when the native user has no tenant', async () => {
     await expect(
       store.registerVerifiedLoginScope({

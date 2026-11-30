@@ -210,9 +210,12 @@ export class LeafNativeScopeStore {
     return result.state === 'registered' ? result.scope : undefined;
   }
 
-  async lookupRegisteredNamespace(input: NativeScopePrincipal): Promise<NativeScopeLookup> {
+  async lookupRegisteredNamespace(
+    input: NativeScopePrincipal,
+    client?: SqlConnection,
+  ): Promise<NativeScopeLookup> {
     const principal = capturedPrincipal(input);
-    const connection = await this.pool.connect();
+    const connection = client ?? (await this.pool.connect());
     try {
       const result = await connection.query<NativeScopeReadRow>(
         `SELECT b.*,
@@ -258,7 +261,7 @@ export class LeafNativeScopeStore {
       }
       return Object.freeze({ state: 'registered', scope: scopeFromRow(row) });
     } finally {
-      connection.release();
+      if (!client) connection.release();
     }
   }
 
