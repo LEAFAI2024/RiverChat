@@ -179,6 +179,7 @@ export enum MutationKeys {
   subagentControl = 'subagentControl',
   cancelBackgroundTasks = 'cancelBackgroundTasks',
   setFileExclusion = 'setFileExclusion',
+  queueLiveCompaction = 'queueLiveCompaction',
   enqueueAgentQueuedTurn = 'enqueueAgentQueuedTurn',
   cancelAgentQueuedTurn = 'cancelAgentQueuedTurn',
   /** Whole-array favorites write, keyed so every hook instance's write is
