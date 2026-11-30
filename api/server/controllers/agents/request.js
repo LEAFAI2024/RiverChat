@@ -1703,6 +1703,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             ),
           ),
         );
+    await attachConversationCreatedAt(req, conversationId, conversationAnchorPromise).then(() =>
+      startupTelemetry?.mark('conversation_resolved'),
+    );
     req.observedHistory = { revision: req.resolvedConversation?.messageHistoryRevision };
     const job = await GenerationJobManager.createJob(streamId, userId, conversationId, {
       startupTelemetry,
@@ -1916,10 +1919,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     if (!hasQueuedTurnAdmissionSource) {
       sendGenerationStarted();
     }
-
-    await attachConversationCreatedAt(req, conversationId, conversationAnchorPromise).then(() =>
-      startupTelemetry?.mark('conversation_resolved'),
-    );
 
     // Note: We no longer use res.on('close') to abort since we send JSON immediately.
     // The response closes normally after res.json(), which is not an abort condition.
