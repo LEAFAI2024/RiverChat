@@ -53,6 +53,12 @@ export const SystemCapabilities = {
   READ_AUDIT_LOG: 'read:audit_log',
 } as const;
 
+/** Explicit migration-only grants. Deliberately excluded from automatic ADMIN seeding. */
+export const NativeScopeImportCapabilities = {
+  REVIEW: 'review:native_scope_import',
+  EXECUTE: 'execute:native_scope_import',
+} as const;
+
 /** Base capabilities derived from the SystemCapabilities constant. */
 export type BaseSystemCapability = (typeof SystemCapabilities)[keyof typeof SystemCapabilities];
 
@@ -76,6 +82,7 @@ type ConfigAssignCapability = `assign:configs:${ConfigAssignTarget}`;
  */
 export type SystemCapability =
   | BaseSystemCapability
+  | (typeof NativeScopeImportCapabilities)[keyof typeof NativeScopeImportCapabilities]
   | ConfigSectionCapability
   | ConfigAssignCapability;
 
@@ -109,6 +116,9 @@ export const CapabilityImplications: Partial<Record<BaseSystemCapability, BaseSy
 // ---------------------------------------------------------------------------
 
 const baseCapabilitySet = new Set<string>(Object.values(SystemCapabilities));
+const nativeScopeImportCapabilitySet = new Set<string>(
+  Object.values(NativeScopeImportCapabilities),
+);
 const sectionCapPattern = /^(?:manage|read):configs:\w+$/;
 const assignCapPattern = /^assign:configs:(?:user|group|role)$/;
 
@@ -118,7 +128,10 @@ const assignCapPattern = /^assign:configs:(?:user|group|role)$/;
  */
 export function isValidCapability(value: string): boolean {
   return (
-    baseCapabilitySet.has(value) || sectionCapPattern.test(value) || assignCapPattern.test(value)
+    baseCapabilitySet.has(value) ||
+    nativeScopeImportCapabilitySet.has(value) ||
+    sectionCapPattern.test(value) ||
+    assignCapPattern.test(value)
   );
 }
 
