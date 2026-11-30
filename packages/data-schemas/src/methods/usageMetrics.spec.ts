@@ -1507,6 +1507,91 @@ it('finds saved tool actions when source details normalize missing transaction s
   ]);
 });
 
+it('matches tool-call IDs per generation when several generations share one assistant message', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  const createdAt = new Date('2026-10-02T10:00:00.000Z');
+  const messageId = 'multi-generation-assistant-message';
+  const conversationId = 'multi-generation-conversation';
+  const capabilityHubRunId = 'multi-generation-job';
+  const modelCallRunId = 'multi-generation-provider-run';
+
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Message.create({
+      messageId,
+      conversationId,
+      user: userId.toString(),
+      isCreatedByUser: false,
+      createdAt,
+      content: [
+        ...['generation-a-tool', 'generation-b-tool', 'conflict-tool-a', 'conflict-tool-b'].map(
+          (id) => ({
+            type: 'tool_call' as const,
+            tool_call: {
+              id,
+              name: 'leaf_search_work_categories',
+              runStepStatus: 'completed',
+            },
+          }),
+        ),
+      ],
+    });
+
+    const makeRows = (seq: number, toolCallIds: string[], rowCreatedAt: Date) =>
+      (['prompt', 'completion'] as const).map((tokenType) => ({
+        user: userId,
+        conversationId,
+        messageId,
+        capabilityHubRunId,
+        modelCallRunId,
+        modelCallSeq: seq,
+        modelCallToolCallIds: toolCallIds,
+        moduleCode: 'work_categories',
+        actionCode: 'category_search',
+        tokenType,
+        model: 'gpt-6-luna',
+        rawAmount: tokenType === 'prompt' ? -12 : -3,
+        tokenValue: tokenType === 'prompt' ? -1200 : -300,
+        costBasis: 'configured_rate_estimate',
+        estimatedCallCostUsd: 0.0015,
+        createdAt: rowCreatedAt,
+      }));
+
+    await Transaction.create([
+      ...makeRows(0, ['generation-a-tool'], createdAt),
+      ...makeRows(1, ['generation-b-tool'], new Date(createdAt.getTime() + 1000)),
+      makeRows(2, ['conflict-tool-a'], new Date(createdAt.getTime() + 2000))[0],
+      makeRows(2, ['conflict-tool-b'], new Date(createdAt.getTime() + 2000))[1],
+    ]);
+  });
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({
+      scope: tenantAScope,
+      from,
+      to,
+      capabilityHubRunId,
+      view: 'model_calls',
+    }),
+  );
+
+  const callsBySeq = new Map(result.breakdowns.modelCalls.map((call) => [call.modelCallSeq, call]));
+  expect(callsBySeq.get(0)).toMatchObject({
+    modelCallToolCallIds: ['generation-a-tool'],
+    matchedToolCallIds: ['generation-a-tool'],
+    toolCallAttributionStatus: 'matched',
+  });
+  expect(callsBySeq.get(1)).toMatchObject({
+    modelCallToolCallIds: ['generation-b-tool'],
+    matchedToolCallIds: ['generation-b-tool'],
+    toolCallAttributionStatus: 'matched',
+  });
+  expect(callsBySeq.get(2)).toMatchObject({
+    modelCallToolCallIds: null,
+    matchedToolCallIds: [],
+    toolCallAttributionStatus: 'conflict',
+  });
+});
+
 it('runs only the model-call-job facet for a selected job-list page', async () => {
   const userId = new mongoose.Types.ObjectId();
   await tenantStorage.run({ tenantId: TENANT_A }, async () => {
