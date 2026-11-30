@@ -450,6 +450,12 @@ export class LeafNativeScopeStore {
         }
         return fail('NATIVE_SCOPE_CONFLICT');
       }
+      const history = await connection.query(
+        `SELECT 1 FROM leaf_foundation.native_scope_events
+         WHERE business_tenant_id=$1 AND native_user_id=$2 LIMIT 1`,
+        [principal.businessTenantId, principal.nativeUserId],
+      );
+      if (history.rows.length !== 0) return fail('NATIVE_SCOPE_CONFLICT');
       await connection.query(
         `INSERT INTO leaf_foundation.native_scope_bindings
           (business_tenant_id,identity_tenant_id,river_user_id,leaf_user_id,native_user_id,

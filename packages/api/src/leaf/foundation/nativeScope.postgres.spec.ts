@@ -266,5 +266,31 @@ integration('durable Foundation native namespace scopes', () => {
     await expect(store.lookupRegisteredNamespace(localPrincipal)).rejects.toMatchObject({
       code: 'NATIVE_SCOPE_UNREGISTERED',
     });
+    await expect(
+      store.registerVerifiedLoginScope({
+        businessTenantId,
+        identity: localIdentity,
+        principal: localPrincipal,
+        registration: 'existing-named',
+      }),
+    ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_CONFLICT' });
+    await expect(
+      store.registerVerifiedLoginScope({
+        businessTenantId,
+        identity: localIdentity,
+        principal: localPrincipal,
+        registration: 'newly-provisioned',
+      }),
+    ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_CONFLICT' });
+    const remaining = await pool.query(
+      'SELECT 1 FROM leaf_foundation.native_scope_bindings WHERE business_tenant_id=$1 AND native_user_id=$2',
+      [businessTenantId, id],
+    );
+    expect(remaining.rows).toHaveLength(0);
+    const events = await pool.query(
+      'SELECT 1 FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1 AND native_user_id=$2',
+      [businessTenantId, id],
+    );
+    expect(events.rows).toHaveLength(1);
   });
 });
