@@ -8,7 +8,9 @@ import type {
   IMongoFile,
   IChatProjectDocument,
   IScheduleDocument,
+  IAgent,
 } from '~/types';
+import { createConversationRetention } from './retention';
 import { createModels } from '~/models';
 import { createMethods } from './index';
 
@@ -29,6 +31,7 @@ let Message: mongoose.Model<IMessage>;
 let File: mongoose.Model<IMongoFile>;
 let ChatProject: mongoose.Model<IChatProjectDocument>;
 let Schedule: mongoose.Model<IScheduleDocument>;
+let Agent: mongoose.Model<IAgent>;
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
@@ -39,6 +42,7 @@ beforeAll(async () => {
   File = mongoose.models.File as mongoose.Model<IMongoFile>;
   ChatProject = mongoose.models.ChatProject as mongoose.Model<IChatProjectDocument>;
   Schedule = mongoose.models.Schedule as mongoose.Model<IScheduleDocument>;
+  Agent = mongoose.models.Agent as mongoose.Model<IAgent>;
   methods = createMethods(mongoose);
   await mongoose.connect(server.getUri());
   await File.createIndexes();
@@ -56,6 +60,7 @@ beforeEach(async () => {
     File.deleteMany({}),
     ChatProject.deleteMany({}),
     Schedule.deleteMany({}),
+    Agent.deleteMany({}),
   ]);
 });
 
@@ -122,6 +127,40 @@ async function shared(dated?: Date) {
   );
   if (!deadline) throw new Error('the original was not converted');
   return { user, file, original, fork, deadline };
+}
+
+/** Records when each holder lookup starts and ends, in order. */
+function traceLookups(): string[] {
+  const events: string[] = [];
+  const models = { Conversation, Message, ChatProject, Schedule, Agent } as unknown as Record<
+    string,
+    mongoose.Model<never>
+  >;
+  for (const [name, model] of Object.entries(models)) {
+    const find = model.find.bind(model);
+    jest.spyOn(model, 'find').mockImplementation(((...args: Parameters<typeof find>) => {
+      const query = find(...args);
+      const cursor = query.cursor.bind(query);
+      query.cursor = ((...options: Parameters<typeof cursor>) => {
+        const real = cursor(...options);
+        return {
+          [Symbol.asyncIterator]() {
+            const iterator = real[Symbol.asyncIterator]();
+            events.push(`start ${name}`);
+            return {
+              async next() {
+                const result = await iterator.next();
+                if (result.done) events.push(`end ${name}`);
+                return result;
+              },
+            };
+          },
+        };
+      }) as unknown as typeof query.cursor;
+      return query;
+    }) as unknown as typeof model.find);
+  }
+  return events;
 }
 
 const gone = async (conversationId: string) => {
@@ -416,6 +455,102 @@ describe('releasing files kept by a permanent holder', () => {
     const now = new Date(deadline.getTime() + 1000);
     expect(await methods.releaseHeldFiles(100, { now })).toEqual({ examined: 1, released: 0 });
     expect(await expiry(file)).toBeNull();
+  });
+
+  it.each([
+    ['a steer', (file_id: string) => ({ type: 'steer', steer: 'use this', files: [{ file_id }] })],
+    ['a provider file part', (file_id: string) => ({ type: 'file', file: { file_id } })],
+    ['a generated image', (file_id: string) => ({ type: 'image_file', image_file: { file_id } })],
+    ['a bare file id', (file_id: string) => ({ type: 'file', file_id })],
+  ])('counts %s in a message as a holder', async (_name, part) => {
+    const user = objectId();
+    const [held, free] = [randomUUID(), randomUUID()];
+    const past = new Date(Date.now() - DAY);
+    for (const file of [held, free]) await upload(user, file, { retentionHold: past });
+    const conversationId = await chat(user, []);
+    await Message.updateOne(
+      { conversationId },
+      { $set: { content: [{ type: 'text' }, part(held)] } },
+    );
+
+    expect(await methods.releaseHeldFiles(100)).toEqual({ examined: 2, released: 1 });
+    expect(await expiry(held)).toBeNull();
+    expect(await expiry(free)).toEqual(past);
+  });
+
+  it('keeps an upload that a permanent chat reuses in a steer after the fork is deleted @scenario:steer-attached-upload-is-kept-after-the-fork-is-deleted', async () => {
+    const { user, file, original, fork, deadline } = await shared();
+    await gone(original);
+    const reuse = await chat(user, []);
+    await Message.updateOne(
+      { conversationId: reuse },
+      { $set: { content: [{ type: 'steer', steer: 'use this', files: [{ file_id: file }] }] } },
+    );
+    await methods.deleteConvos(user, { conversationId: fork });
+
+    const now = new Date(deadline.getTime() + 1000);
+    expect(await methods.releaseHeldFiles(100, { now })).toEqual({ examined: 1, released: 0 });
+    expect(await expiry(file)).toBeNull();
+    expect(await hold(file)).toEqual(new Date(now.getTime() + DAY));
+  });
+
+  it('keeps an upload that an agent holds as a tool resource @scenario:agent-attached-upload-is-kept-after-the-fork-is-deleted', async () => {
+    const { user, file, original, fork, deadline } = await shared();
+    await gone(original);
+    await Agent.collection.insertOne({
+      id: `agent_${randomUUID()}`,
+      author: user,
+      tool_resources: { file_search: { file_ids: [file] } },
+    });
+    await methods.deleteConvos(user, { conversationId: fork });
+
+    const now = new Date(deadline.getTime() + 1000);
+    expect(await methods.releaseHeldFiles(100, { now })).toEqual({ examined: 1, released: 0 });
+    expect(await expiry(file)).toBeNull();
+  });
+
+  it('starts every holder lookup before any of them finishes', async () => {
+    const { user, file, original, fork, deadline } = await shared();
+    await gone(original);
+    await methods.deleteConvos(user, { conversationId: fork });
+    const events = traceLookups();
+
+    const now = new Date(deadline.getTime() + 1000);
+    expect(await methods.releaseHeldFiles(100, { now })).toEqual({ examined: 1, released: 1 });
+    expect(await expiry(file)).toEqual(deadline);
+    const first = events.findIndex((event) => event.startsWith('end'));
+    expect(events.slice(0, first).sort()).toEqual([
+      'start Agent',
+      'start ChatProject',
+      'start Conversation',
+      'start Message',
+      'start Schedule',
+    ]);
+  });
+
+  it('runs the holder lookups one at a time inside a transaction session', async () => {
+    const user = objectId();
+    const file = randomUUID();
+    const original = await chat(user, [file]);
+    await upload(user, file, { conversationId: original });
+    const events = traceLookups();
+
+    const session = await mongoose.startSession();
+    try {
+      const { stampForcedRetention } = createConversationRetention(mongoose, session);
+      await stampForcedRetention(
+        { userId: user, interfaceConfig: ephemeral },
+        { conversationId: original },
+      );
+    } finally {
+      await session.endSession();
+    }
+
+    // The chat's own messages are read first, then the five holder lookups.
+    expect(events.length).toBeGreaterThanOrEqual(10);
+    events.forEach((event, index) => {
+      expect(event.startsWith(index % 2 === 0 ? 'start' : 'end')).toBe(true);
+    });
   });
 
   it('keeps an upload a chat project references undated when a chat converts', async () => {

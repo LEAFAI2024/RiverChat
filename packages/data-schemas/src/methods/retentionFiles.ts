@@ -1,15 +1,23 @@
 import { FileContext } from 'librechat-data-provider';
 import type { ClientSession, Model } from 'mongoose';
 import type {
-  IConversation,
+  IAgent,
   IMessage,
   IMongoFile,
-  IChatProjectDocument,
+  IConversation,
   IScheduleDocument,
+  IChatProjectDocument,
 } from '~/types';
+import { TOOL_RESOURCE_KEYS } from './agent';
 
-type References = { files?: { file_id?: string }[]; attachments?: { file_id?: string }[] };
-type Holder = { ids: string[]; expiredAt?: Date | null };
+type Ref = { file_id?: string } | null | undefined;
+/** The file references a message carries: its uploads and attachments, and content parts such as a
+ *  provider file, a generated image or the files of a steer. */
+type References = {
+  files?: Ref[];
+  attachments?: Ref[];
+  content?: { file?: Ref; image_file?: Ref; file_id?: string; files?: Ref[] }[] | string;
+};
 type Reach = {
   tenantId: string | null;
   /** Only holders that end after this moment, or never, can keep a file. */
@@ -31,7 +39,17 @@ const RECHECK_MS = 24 * 60 * 60 * 1000;
 export type ReleaseResult = { examined: number; released: number };
 
 function fileIds(message: References): string[] {
-  return [...(message.files ?? []), ...(message.attachments ?? [])]
+  const parts = Array.isArray(message.content) ? message.content : [];
+  return [
+    ...(message.files ?? []),
+    ...(message.attachments ?? []),
+    ...parts.flatMap((part) => [
+      part?.file,
+      part?.image_file,
+      { file_id: part?.file_id },
+      ...(Array.isArray(part?.files) ? part.files : []),
+    ]),
+  ]
     .map((file) => file?.file_id)
     .filter((id): id is string => typeof id === 'string');
 }
@@ -49,61 +67,91 @@ function bucket<T>(items: T[], instant: (item: T) => number): Map<number, T[]> {
 }
 
 /**
- * What still references one of `ids`: the conversations and messages that outlast `after` or never
- * end, and the chat projects and schedules, which never end.
+ * Calls `visit` for everything that still references one of `ids`: the conversations and messages
+ * that outlast `after` or never end, and the chat projects, schedules and agents, which never end.
+ * The lookups are independent, so they start together unless a transaction session is supplied,
+ * which runs one operation at a time.
  */
-async function* holders(
+async function scan(
   mongoose: typeof import('mongoose'),
   ids: string[],
   { tenantId, after, exclude }: Reach,
+  visit: (ids: string[], expiredAt?: Date | null) => void,
   session?: ClientSession,
-): AsyncGenerator<Holder> {
+): Promise<void> {
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   const Message = mongoose.models.Message as Model<IMessage>;
+  const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument> | undefined;
+  const Schedule = mongoose.models.Schedule as Model<IScheduleDocument> | undefined;
+  const Agent = mongoose.models.Agent as Model<IAgent> | undefined;
   const others = {
     tenantId,
     $and: [{ $or: [{ expiredAt: null }, { expiredAt: { $gt: after } }] }],
     ...(exclude && { $nor: [exclude] }),
   };
   const found = { $in: ids };
-  const conversations = Conversation.find({ ...others, files: found })
-    .select('files expiredAt')
-    .session(session ?? null)
-    .lean<Pick<IConversation, 'files' | 'expiredAt'>[]>()
-    .cursor();
-  for await (const holder of conversations) {
-    yield { ids: holder.files ?? [], expiredAt: holder.expiredAt };
-  }
-  const rows = Message.find({
-    ...others,
-    $or: [{ 'files.file_id': found }, { 'attachments.file_id': found }],
-  })
-    .select('files.file_id attachments.file_id expiredAt')
-    .session(session ?? null)
-    .lean<(References & { expiredAt?: Date })[]>()
-    .cursor();
-  for await (const row of rows) {
-    yield { ids: fileIds(row), expiredAt: row.expiredAt };
-  }
-  const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-  const Schedule = mongoose.models.Schedule as Model<IScheduleDocument>;
-  const resources = [
-    ChatProject.find({ tenantId, file_ids: found })
-      .select('file_ids')
-      .session(session ?? null)
-      .lean<Pick<IChatProjectDocument, 'file_ids'>[]>()
-      .cursor(),
-    Schedule.find({ tenantId, file_ids: found })
-      .select('file_ids')
-      .session(session ?? null)
-      .lean<Pick<IScheduleDocument, 'file_ids'>[]>()
-      .cursor(),
+  const paths = ['files', 'attachments', 'content.file', 'content.image_file', 'content.files'];
+  const reads = [
+    async () => {
+      const cursor = Conversation.find({ ...others, files: found })
+        .select('files expiredAt')
+        .session(session ?? null)
+        .lean<Pick<IConversation, 'files' | 'expiredAt'>[]>()
+        .cursor();
+      for await (const row of cursor) visit(row.files ?? [], row.expiredAt);
+    },
+    async () => {
+      const cursor = Message.find({
+        ...others,
+        $or: [
+          ...paths.map((path) => ({ [`${path}.file_id`]: found })),
+          { 'content.file_id': found },
+        ],
+      })
+        .select(
+          [...paths.map((path) => `${path}.file_id`), 'content.file_id', 'expiredAt'].join(' '),
+        )
+        .session(session ?? null)
+        .lean<(References & { expiredAt?: Date })[]>()
+        .cursor();
+      for await (const row of cursor) visit(fileIds(row), row.expiredAt);
+    },
+    async () => {
+      const cursor = ChatProject?.find({ tenantId, file_ids: found })
+        .select('file_ids')
+        .session(session ?? null)
+        .lean<Pick<IChatProjectDocument, 'file_ids'>[]>()
+        .cursor();
+      for await (const row of cursor ?? []) visit(row.file_ids ?? []);
+    },
+    async () => {
+      const cursor = Schedule?.find({ tenantId, file_ids: found })
+        .select('file_ids')
+        .session(session ?? null)
+        .lean<Pick<IScheduleDocument, 'file_ids'>[]>()
+        .cursor();
+      for await (const row of cursor ?? []) visit(row.file_ids ?? []);
+    },
+    async () => {
+      const resources = TOOL_RESOURCE_KEYS.map((key) => `tool_resources.${key}.file_ids`);
+      const cursor = Agent?.find({
+        tenantId,
+        $or: resources.map((path) => ({ [path]: found })),
+      })
+        .select(resources.join(' '))
+        .session(session ?? null)
+        .lean<Pick<IAgent, 'tool_resources'>[]>()
+        .cursor();
+      for await (const row of cursor ?? []) {
+        for (const key of TOOL_RESOURCE_KEYS) visit(row.tool_resources?.[key]?.file_ids ?? []);
+      }
+    },
   ];
-  for (const cursor of resources) {
-    for await (const resource of cursor) {
-      yield { ids: resource.file_ids ?? [], expiredAt: null };
-    }
+  if (session) {
+    for (const read of reads) await read();
+    return;
   }
+  await Promise.all(reads.map((read) => read()));
 }
 
 /**
@@ -145,14 +193,20 @@ export async function retainConversationFiles(
     const ids = [...pending];
     const deadlines = new Map(ids.map((id) => [id, expiredAt.getTime()]));
     const kept = new Set<string>();
-    for await (const holder of holders(mongoose, ids, reach, session)) {
-      for (const id of holder.ids) {
-        const current = deadlines.get(id);
-        if (current == null) continue;
-        if (holder.expiredAt == null) kept.add(id);
-        else deadlines.set(id, Math.max(current, holder.expiredAt.getTime()));
-      }
-    }
+    await scan(
+      mongoose,
+      ids,
+      reach,
+      (found, until) => {
+        for (const id of found) {
+          const current = deadlines.get(id);
+          if (current == null) continue;
+          if (until == null) kept.add(id);
+          else deadlines.set(id, Math.max(current, until.getTime()));
+        }
+      },
+      session,
+    );
     const deadline = (id: string) => deadlines.get(id) ?? 0;
     const dated = bucket(
       ids.filter((id) => !kept.has(id)),
@@ -232,13 +286,13 @@ async function survey(
   const wanted = new Set(ids);
   const kept = new Set<string>();
   const until = new Map<string, number>();
-  for await (const holder of holders(mongoose, ids, reach)) {
-    for (const id of holder.ids) {
+  await scan(mongoose, ids, reach, (found, expiredAt) => {
+    for (const id of found) {
       if (!wanted.has(id)) continue;
-      if (holder.expiredAt == null) kept.add(id);
-      else until.set(id, Math.max(until.get(id) ?? 0, holder.expiredAt.getTime()));
+      if (expiredAt == null) kept.add(id);
+      else until.set(id, Math.max(until.get(id) ?? 0, expiredAt.getTime()));
     }
-  }
+  });
   return { kept, until };
 }
 

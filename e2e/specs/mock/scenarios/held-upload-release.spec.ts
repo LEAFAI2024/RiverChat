@@ -104,6 +104,14 @@ test.describe('uploads kept by a permanent fork', () => {
     expectPassed('project-attached-upload-is-kept-after-the-fork-is-deleted');
   });
 
+  test('an upload a permanent chat reuses in a steer is kept after the fork is deleted @scenario:steer-attached-upload-is-kept-after-the-fork-is-deleted', () => {
+    expectPassed('steer-attached-upload-is-kept-after-the-fork-is-deleted');
+  });
+
+  test('an upload an agent holds as a tool resource is kept after the fork is deleted @scenario:agent-attached-upload-is-kept-after-the-fork-is-deleted', () => {
+    expectPassed('agent-attached-upload-is-kept-after-the-fork-is-deleted');
+  });
+
   test('an upload a later dated chat still references lasts as long as that chat @scenario:released-upload-lasts-for-a-later-dated-chat', () => {
     expectPassed('released-upload-lasts-for-a-later-dated-chat');
   });
