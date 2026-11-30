@@ -1040,6 +1040,10 @@ export function BrowserViewerPanel({
       setFormError(localize('com_ui_browser_viewer_invalid_url'));
       return;
     }
+    if (closeRequested.current) {
+      if (serverLifecycle !== 'ended') return;
+      closeRequested.current = false;
+    }
     if (controlStatus === 'human') {
       if (
         !viewer ||
@@ -1069,7 +1073,7 @@ export function BrowserViewerPanel({
     setStartInFlight(true);
     try {
       const opened = await requestStart(() =>
-        status === 'ended' || replaceEndedRunOnRetry.current
+        status === 'ended' || serverLifecycle === 'ended' || replaceEndedRunOnRetry.current
           ? onStartBrowser(target, true)
           : onStartBrowser(target),
       );

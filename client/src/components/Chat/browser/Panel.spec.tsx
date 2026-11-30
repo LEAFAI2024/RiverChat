@@ -857,6 +857,142 @@ describe('BrowserViewerPanel', () => {
     expect(screen.getByTestId('browser-viewer-frame')).toBeInTheDocument();
   });
 
+  it('reopens only on explicit address submission after a failed close is confirmed ended', async () => {
+    let confirmStatus!: (value: { status: 'ended' }) => void;
+    const statusAfterClose = new Promise<{ status: 'ended' }>((resolve) => {
+      confirmStatus = resolve;
+    });
+    jest
+      .mocked(dataService.getBrowserRunStatus)
+      .mockResolvedValueOnce({ status: 'session-open' })
+      .mockImplementation(() => statusAfterClose);
+    const onStartBrowser = jest.fn(() => true);
+    const onClose = jest.fn();
+    const onEnd = jest.fn().mockRejectedValue(new Error('cleanup failed'));
+    const { queryClient } = renderPanel(
+      null,
+      onStartBrowser,
+      undefined,
+      'browser-run-1',
+      onClose,
+      onEnd,
+    );
+    const runStatusKey = [QueryKeys.browserRunStatus, 'test-user', 'conversation-1'];
+    await waitFor(() =>
+      expect(queryClient.getQueryData(runStatusKey)).toEqual({ status: 'session-open' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
+    await screen.findByText('com_ui_browser_viewer_end_error');
+    await waitFor(() => expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(2));
+
+    const address = screen.getByTestId('browser-viewer-start-url');
+    fireEvent.change(address, { target: { value: 'https://example.com/' } });
+    fireEvent.submit(address.closest('form')!);
+    expect(onStartBrowser).not.toHaveBeenCalled();
+    expect(onEnd).toHaveBeenCalledTimes(1);
+
+    await act(async () => confirmStatus({ status: 'ended' }));
+    await waitFor(() =>
+      expect(queryClient.getQueryData(runStatusKey)).toEqual({ status: 'ended' }),
+    );
+    expect(onStartBrowser).not.toHaveBeenCalled();
+    expect(screen.queryByText('com_ui_browser_ended_title')).not.toBeInTheDocument();
+
+    fireEvent.submit(address.closest('form')!);
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/', true));
+    expect(onStartBrowser).toHaveBeenCalledTimes(1);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each(['session-open', 'ending', 'idle', 'error'] as const)(
+    'does not reopen after failed close when authoritative status is %s',
+    async (nextStatus) => {
+      jest
+        .mocked(dataService.getBrowserRunStatus)
+        .mockResolvedValueOnce({ status: 'session-open' })
+        .mockImplementation(async () => {
+          if (nextStatus === 'error') throw new Error('status unavailable');
+          return { status: nextStatus };
+        });
+      const onStartBrowser = jest.fn(() => true);
+      const onClose = jest.fn();
+      const onEnd = jest.fn().mockRejectedValue(new Error('cleanup failed'));
+      const { queryClient } = renderPanel(
+        null,
+        onStartBrowser,
+        undefined,
+        'browser-run-1',
+        onClose,
+        onEnd,
+      );
+      const runStatusKey = [QueryKeys.browserRunStatus, 'test-user', 'conversation-1'];
+      await waitFor(() =>
+        expect(queryClient.getQueryData(runStatusKey)).toEqual({ status: 'session-open' }),
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
+      await screen.findByText('com_ui_browser_viewer_end_error');
+      await waitFor(() => {
+        expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(2);
+        expect(queryClient.getQueryState(runStatusKey)?.fetchStatus).toBe('idle');
+        if (nextStatus === 'error') {
+          expect(queryClient.getQueryState(runStatusKey)?.status).toBe('error');
+        } else {
+          expect(queryClient.getQueryData(runStatusKey)).toEqual({ status: nextStatus });
+        }
+      });
+
+      const address = screen.getByTestId('browser-viewer-start-url');
+      fireEvent.change(address, { target: { value: 'https://example.com/' } });
+      await act(async () => {
+        fireEvent.submit(address.closest('form')!);
+      });
+      expect(onStartBrowser).not.toHaveBeenCalled();
+      expect(onEnd).toHaveBeenCalledTimes(1);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.queryByText('com_ui_browser_ended_title')).not.toBeInTheDocument();
+    },
+  );
+
+  it('does not reopen while close is pending even if run status becomes ended', async () => {
+    let finishClose!: () => void;
+    const onEnd = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishClose = resolve;
+        }),
+    );
+    jest.mocked(dataService.getBrowserRunStatus).mockResolvedValue({ status: 'session-open' });
+    const onStartBrowser = jest.fn(() => true);
+    const { queryClient } = renderPanel(
+      null,
+      onStartBrowser,
+      undefined,
+      'browser-run-1',
+      undefined,
+      onEnd,
+    );
+    const runStatusKey = [QueryKeys.browserRunStatus, 'test-user', 'conversation-1'];
+    await waitFor(() =>
+      expect(queryClient.getQueryData(runStatusKey)).toEqual({ status: 'session-open' }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
+    await waitFor(() => expect(onEnd).toHaveBeenCalledTimes(1));
+    act(() => queryClient.setQueryData(runStatusKey, { status: 'ended' }));
+    const address = screen.getByTestId('browser-viewer-start-url');
+    fireEvent.change(address, { target: { value: 'https://example.com/' } });
+    await act(async () => {
+      fireEvent.submit(address.closest('form')!);
+    });
+    expect(onStartBrowser).not.toHaveBeenCalled();
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    await act(async () => finishClose());
+    expect(onStartBrowser).not.toHaveBeenCalled();
+  });
+
   it('requires confirmation for Close and never for Hide', async () => {
     const onClose = jest.fn();
     const onEnd = jest.fn().mockResolvedValue(undefined);
