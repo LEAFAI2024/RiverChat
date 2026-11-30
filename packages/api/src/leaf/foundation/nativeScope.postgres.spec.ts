@@ -275,6 +275,63 @@ integration('durable Foundation native namespace scopes', () => {
     ).resolves.toEqual({ kind: 'absent' });
   });
 
+  test('concurrent contradictory reviewed imports leave exactly one registration and event', async () => {
+    const tenant = `${identityTenantId}-race-${randomUUID()}`;
+    generatedIdentityTenantIds.add(tenant);
+    const river = randomUUID().replaceAll('-', '').slice(0, 24);
+    const leaf = `race-${randomUUID()}`;
+    await pool.query(
+      'INSERT INTO leaf_foundation.login_bindings (tenant_id,leaf_user_id,river_user_id) VALUES ($1,$2,$3)',
+      [tenant, leaf, river],
+    );
+    await pool.query(
+      `INSERT INTO leaf_foundation.identities
+        (tenant_id,river_user_id,leaf_user_id,email,name,verified_at)
+       VALUES ($1,$2,$3,$4,'Race identity',$5)`,
+      [tenant, river, leaf, `${randomUUID()}@example.test`, new Date()],
+    );
+    const input = {
+      businessTenantId,
+      identity: { identityTenantId: tenant, riverUserId: river, leafUserId: leaf },
+      principal: {
+        nativeUserId: river,
+        provider: 'leaf' as const,
+        idOnTheSource: leaf,
+        createdAt,
+        tenantId: tenant,
+      },
+      scope: { kind: 'absent' as const },
+      reviewedContentScope: { kind: 'absent' as const },
+      sourceUserProofSha256: 'c'.repeat(64),
+      receiptSha256: 'd'.repeat(64),
+      reviewedByUserId: 'reviewer',
+      importedByUserId: 'importer',
+      reviewedAt: '2026-11-30T02:00:00.000Z',
+      expectedRevision: null,
+    };
+    const named = { kind: 'tenant' as const, tenantId: tenant };
+    const results = await Promise.allSettled([
+      reviewedStore.importReviewedLegacyScope(input),
+      reviewedStore.importReviewedLegacyScope({
+        ...input,
+        scope: named,
+        reviewedContentScope: named,
+      }),
+    ]);
+    expect(results.filter((item) => item.status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.find((item) => item.status === 'rejected');
+    expect(rejected).toMatchObject({
+      status: 'rejected',
+      reason: { code: 'NATIVE_SCOPE_REVISION_CONFLICT' },
+    });
+    const counts = await pool.query<{ bindings: string; events: string }>(
+      `SELECT (SELECT count(*) FROM leaf_foundation.native_scope_bindings WHERE business_tenant_id=$1 AND native_user_id=$2) AS bindings,
+              (SELECT count(*) FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1 AND native_user_id=$2) AS events`,
+      [businessTenantId, river],
+    );
+    expect(counts.rows[0]).toEqual({ bindings: '1', events: '1' });
+  });
+
   test('rejects changed identity tenant and source principal and scopes by business tenant', async () => {
     await expect(
       store.resolveRegisteredNamespace({ ...basePrincipal, tenantId: `${identityTenantId}-other` }),

@@ -43,6 +43,11 @@ export interface LegacyNativeScopeImportAuthorizationInput {
   readonly businessTenantId: string;
   readonly identity: NativeScopeIdentity;
   readonly nativeUserId: string;
+  readonly principal: Readonly<NativeScopePrincipal>;
+  readonly scope: NativeDataScope;
+  readonly reviewedContentScope: NativeDataScope;
+  readonly expectedRevision: number | null;
+  readonly reviewedAt: string;
   readonly reviewedByUserId: string;
   readonly importedByUserId: string;
   readonly sourceUserProofSha256: string;
@@ -556,6 +561,7 @@ export class LeafNativeScopeStore {
     const receiptSha256 = validateDigest(input.receiptSha256);
     const reviewedByUserId = exactText(input.reviewedByUserId, 'NATIVE_SCOPE_EVIDENCE_INVALID');
     const importedByUserId = exactText(input.importedByUserId, 'NATIVE_SCOPE_EVIDENCE_INVALID');
+    const expectedRevision = input.expectedRevision;
     if (
       reviewedByUserId === importedByUserId ||
       identity.riverUserId !== principal.nativeUserId ||
@@ -567,8 +573,8 @@ export class LeafNativeScopeStore {
       return fail('NATIVE_SCOPE_EVIDENCE_INVALID');
     }
     if (
-      input.expectedRevision !== null &&
-      (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1)
+      expectedRevision !== null &&
+      (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
     ) {
       return fail('NATIVE_SCOPE_REVISION_CONFLICT');
     }
@@ -576,16 +582,23 @@ export class LeafNativeScopeStore {
     if (!this.options.authorizeLegacyImport) {
       return fail('NATIVE_SCOPE_IMPORT_NOT_AUTHORIZED');
     }
-    const authorized = await this.options.authorizeLegacyImport({
-      businessTenantId: principal.businessTenantId,
-      identity,
-      nativeUserId: principal.nativeUserId,
-      reviewedByUserId,
-      importedByUserId,
-      sourceUserProofSha256,
-      receiptSha256,
-    });
-    if (!authorized) return fail('NATIVE_SCOPE_IMPORT_NOT_AUTHORIZED');
+    const authorized = await this.options.authorizeLegacyImport(
+      Object.freeze({
+        businessTenantId: principal.businessTenantId,
+        identity,
+        nativeUserId: principal.nativeUserId,
+        principal,
+        scope,
+        reviewedContentScope,
+        expectedRevision,
+        reviewedAt,
+        reviewedByUserId,
+        importedByUserId,
+        sourceUserProofSha256,
+        receiptSha256,
+      }),
+    );
+    if (authorized !== true) return fail('NATIVE_SCOPE_IMPORT_NOT_AUTHORIZED');
     const evidenceDigest = sourceDigest({
       businessTenantId: principal.businessTenantId,
       identityTenantId: identity.identityTenantId,
@@ -614,7 +627,7 @@ export class LeafNativeScopeStore {
           return fail('NATIVE_SCOPE_IDENTITY_MISMATCH');
         }
         if (
-          input.expectedRevision === null &&
+          expectedRevision === null &&
           current.registration_source === 'reviewed_legacy' &&
           current.revision === 1 &&
           current.scope_kind === scope.kind &&
@@ -625,16 +638,16 @@ export class LeafNativeScopeStore {
         ) {
           return Object.freeze({ scope, revision: current.revision });
         }
-        if (input.expectedRevision === null || current.revision !== input.expectedRevision) {
+        if (expectedRevision === null || current.revision !== expectedRevision) {
           return fail('NATIVE_SCOPE_REVISION_CONFLICT');
         }
-      } else if (input.expectedRevision !== null) {
+      } else if (expectedRevision !== null) {
         return fail('NATIVE_SCOPE_REVISION_CONFLICT');
       }
 
       const revision = current ? current.revision + 1 : 1;
       if (current) {
-        await connection.query(
+        const updated = await connection.query(
           `UPDATE leaf_foundation.native_scope_bindings SET
              identity_tenant_id=$3,river_user_id=$4,leaf_user_id=$5,provider=$6,
              id_on_the_source=$7,native_user_created_at=$8,native_user_tenant_present=$9,
@@ -663,9 +676,10 @@ export class LeafNativeScopeStore {
             importedByUserId,
             reviewedAt,
             revision,
-            input.expectedRevision,
+            expectedRevision,
           ],
         );
+        if (updated.rowCount !== 1) return fail('NATIVE_SCOPE_REVISION_CONFLICT');
       } else {
         await connection.query(
           `INSERT INTO leaf_foundation.native_scope_bindings
