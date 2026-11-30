@@ -2298,9 +2298,12 @@ async function loadToolsForExecution({
 }) {
   const appConfig = req.config;
   const runtimeRequestBody = requestBody ?? req.body;
-  const leafBrowserScope = req?.user?.provider === 'leaf' ? res?.locals?.leafBrowserScope : undefined;
+  const leafBrowserScope =
+    req?.user?.provider === 'leaf' ? res?.locals?.leafBrowserScope : undefined;
   const browserConversationId =
-    req?.resolvedConversation?.conversationId ?? conversationId ?? runtimeRequestBody?.conversationId;
+    req?.resolvedConversation?.conversationId ??
+    conversationId ??
+    runtimeRequestBody?.conversationId;
   const leafBrowserScopeMatches =
     leafBrowserScope?.conversationId === browserConversationId &&
     typeof leafBrowserScope?.tenantId === 'string' &&
@@ -2322,7 +2325,7 @@ async function loadToolsForExecution({
         ? leafBrowserScopeMatches
           ? leafBrowserScope.tenantId
           : undefined
-        : req?.user?.tenantId ?? getTenantId(),
+        : (req?.user?.tenantId ?? getTenantId()),
     actorId: req?.user?.id,
     conversationId: browserConversationId,
   };
@@ -2330,7 +2333,7 @@ async function loadToolsForExecution({
   let browserUiRunId = runtimeRequestBody?.browserRunId;
   const composition = req.app?.locals?.capabilityHubMCPComposition;
   const browserServers = browserScope.tenantId
-    ? composition?.listBrowserServers?.(browserScope.tenantId) ?? []
+    ? (composition?.listBrowserServers?.(browserScope.tenantId) ?? [])
     : [];
   const wantsManagedBrowser =
     capabilityHubSource === 'chat' &&
@@ -2372,10 +2375,7 @@ async function loadToolsForExecution({
         (!browserScope.tenantId || !browserScope.conversationId)) ||
       (appConfig?.config?.capabilityHub?.localPoc?.enabled === true &&
         !browserUiRunId &&
-        (!browserScope.tenantId ||
-          !browserScope.conversationId ||
-          !capabilityHubRunId ||
-          !signal))
+        (!browserScope.tenantId || !browserScope.conversationId || !capabilityHubRunId || !signal))
     ) {
       throw new Error('CAPABILITY_CONTEXT_REQUIRED');
     }
@@ -2398,9 +2398,10 @@ async function loadToolsForExecution({
     ? resolveBrowserUiRun({
         ...browserScope,
         runId: browserUiRunId,
-        ...(req?.user?.provider === 'leaf' && leafBrowserScopeMatches && {
-          projectId: leafBrowserScope.groupIds[0],
-        }),
+        ...(req?.user?.provider === 'leaf' &&
+          leafBrowserScopeMatches && {
+            projectId: leafBrowserScope.groupIds[0],
+          }),
       })
     : getOrCreateCapabilityHubMCPRuntime({
         locals: res?.locals,
@@ -2415,9 +2416,10 @@ async function loadToolsForExecution({
         signal: capabilityHubJobSignal ?? signal,
         conversationId: req?.resolvedConversation?._id?.toString?.() ?? req?.body?.conversationId,
         agentId: agent?.id,
-        ...(req?.user?.provider === 'leaf' && authorizeBrowserProject && {
-          authorizeBrowserProject,
-        }),
+        ...(req?.user?.provider === 'leaf' &&
+          authorizeBrowserProject && {
+            authorizeBrowserProject,
+          }),
         onCleanupError: (code) => logger.error(`[MCP Capability Hub] Run cleanup failed: ${code}`),
       });
   if (browserUiRunId && (!conversationId || !capabilityHubRuntime)) {

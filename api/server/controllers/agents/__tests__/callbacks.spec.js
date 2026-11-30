@@ -8,6 +8,10 @@ jest.mock('nanoid', () => ({
 jest.mock('@librechat/api', () => ({
   sendEvent: jest.fn(),
   writeAttachmentEvent: jest.fn(),
+  createMatterObservationStreamAdapter:
+    jest.requireActual('@librechat/api').createMatterObservationStreamAdapter,
+  isFilexCapabilityToolName: jest.requireActual('@librechat/api').isFilexCapabilityToolName,
+  recordModelUsageToolResult: jest.fn(),
   createOwnedToolEndHandler: jest.fn((callback) => ({ handle: callback })),
   getAttachmentOwnership: jest.fn((metadata) => {
     const agentId = metadata?.executingAgentId ?? metadata?.agentId ?? metadata?.agent_id;
@@ -763,6 +767,34 @@ describe('createToolEndCallback', () => {
     };
     artifactPromises = [];
   });
+
+  it.each(['createToolEndCallback', 'createResponsesToolEndCallback'])(
+    '%s records the server-bound LEAF module source for an executed tool',
+    async (factoryName) => {
+      const { recordModelUsageToolResult } = require('@librechat/api');
+      const source = { moduleCode: 'tasks', actionCode: 'task_related_turn' };
+      const toolName = 'leaf_custom_work_lookup';
+      const callback = require('../callbacks')[factoryName]({
+        req,
+        res,
+        artifactPromises,
+        tracker: { nextSequence: jest.fn() },
+        leafUsageSources: { [toolName]: source },
+      });
+
+      await callback(
+        { input: { query: 'work orders' }, output: { name: toolName, tool_call_id: 'call-1' } },
+        { run_id: 'run-1', thread_id: 'conversation-1' },
+      );
+
+      expect(recordModelUsageToolResult).toHaveBeenCalledWith(
+        toolName,
+        { query: 'work orders' },
+        false,
+        source,
+      );
+    },
+  );
 
   it('preserves separate owners for final search artifacts with repeated tool-call IDs', async () => {
     const toolEndCallback = createToolEndCallback({ req, res, artifactPromises });

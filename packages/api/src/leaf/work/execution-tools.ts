@@ -7,7 +7,7 @@ export interface LeafExecutionUsageSource {
 }
 
 export function createLeafExecutionUsageSources(
-  entries: Array<[string, Omit<LeafExecutionUsageSource, 'toolName'>]>,
+  entries: ReadonlyArray<readonly [string, Omit<LeafExecutionUsageSource, 'toolName'>]>,
 ): ReadonlyMap<string, LeafExecutionUsageSource> {
   const result = new Map<string, LeafExecutionUsageSource>();
   for (const [name, source] of entries) {

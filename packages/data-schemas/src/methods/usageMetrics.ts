@@ -167,6 +167,15 @@ export interface UsageMetricsModelCall {
   capabilityHubRunId: string | null;
   modelCallRunId: string;
   modelCallSeq: number;
+  modelCallToolCallIds: string[] | null;
+  matchedToolCallIds: string[];
+  toolCallAttributionStatus:
+    | 'matched'
+    | 'partially_matched'
+    | 'unmatched'
+    | 'unknown'
+    | 'conflict'
+    | 'no_tool_calls';
   provider: string | null;
   usageType: string | null;
   moduleCode: string;
@@ -384,6 +393,10 @@ interface AggregateToolCallMessageRef {
 }
 
 interface AggregateToolCall {
+  tenantId?: unknown;
+  tenantIdMissing?: unknown;
+  user?: unknown;
+  conversationId?: unknown;
   messageId?: unknown;
   toolCallId?: unknown;
   name?: unknown;
@@ -427,6 +440,8 @@ interface UsageMetricsFacets {
     capabilityHubRunId: string | null;
     modelCallRunId: string;
     modelCallSeq: number;
+    modelCallToolCallIdSets?: unknown[];
+    messageIds?: unknown[];
     tenantId: string | null;
     tenantIdMissing: boolean;
     userId: string | null;

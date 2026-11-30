@@ -73,7 +73,6 @@ import type { LCAvailableTools, RequestScopedMCPConnectionStore } from '../mcp/t
 import type { WhatsAppCompanyLineReadPort } from '../leaf/whatsapp/assistant-tools';
 import type { ContentTraversalLimitError } from '../protection/adapters/nested';
 import type { PrivateEmailCrsInvocationContext } from '../leaf/email/sendRisk';
-import type { MatterSignalExecutionProof } from '../leaf/matter/capabilities';
 import type { CalendarCapabilityAction } from '../leaf/capabilities/catalog';
 import type { SkillContentInput } from '../protection/adapters/submissions';
 import type { PersonalContactAssistantPort } from './personalContactTools';
@@ -197,7 +196,6 @@ import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { resolveNativeOwnerTenantId } from '~/middleware/tenant';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
-import { createMatterSignalTool } from '../leaf/matter/signal';
 import { createAgentMessageTool } from '../social/messageTool';
 import { hasFilexWriteApproval } from '../leaf/filex/approval';
 import { createRequestAgentExecutionContext } from './runtime';
