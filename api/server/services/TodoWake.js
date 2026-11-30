@@ -8,13 +8,12 @@ const {
 } = require('@librechat/data-schemas');
 const {
   createTodoWakeHost,
-  createLeafNativeNamespaceAuthority,
-  readLeafNativeNamespaceAuthorityFile,
   GenerationJobManager,
   registerShutdownTask,
 } = require('@librechat/api');
 const { ResourceType, PermissionBits } = require('librechat-data-provider');
 const methods = require('~/models');
+const { createConfiguredNativeNamespaceAuthority } = require('./nativeNamespaceAuthority');
 const { getAppConfig } = require('~/server/services/Config');
 const { checkPermission } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
@@ -22,11 +21,7 @@ const { hasCapability } = require('~/server/middleware/roles/capabilities');
 module.exports = createTodoWakeHost({
   store: createTodoWakeMethods(mongoose),
   workspaceStore: createWorkspaceMethods(mongoose),
-  namespaceAuthority: createLeafNativeNamespaceAuthority({
-    businessTenantId: process.env.LEAF_TENANT_ID,
-    loadConfig: getAppConfig,
-    readAuthority: readLeafNativeNamespaceAuthorityFile,
-  }),
+  namespaceAuthority: createConfiguredNativeNamespaceAuthority(),
   getRoleByName: methods.getRoleByName,
   getAgentResourceId: createTodoWakeAgentLookup(mongoose),
   isPrincipalActive: methods.isAgentTriggerPrincipalActive,

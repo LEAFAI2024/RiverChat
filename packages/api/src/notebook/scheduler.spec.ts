@@ -1,5 +1,7 @@
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { getTenantId, getUserId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import { createLeafNativeScopeResolver } from '../leaf/login/scopeResolution';
+import { getNativeDataScope } from '@librechat/data-schemas';
 import type { DailyLogInput } from './daily';
 import {
   captureNotebookDailyLogs,
@@ -182,4 +184,69 @@ describe('Notebook automatic daily logs', () => {
     expect(runDay).not.toHaveBeenCalled();
     await scheduler.stop();
   });
+});
+
+describe('shared DB rollout resolver in Notebook background work', () => {
+  it.each(['registered', 'unregistered', 'pending-identity', 'failure'] as const)(
+    'uses the same authority and fail-closed result as requests (%s)',
+    async (state) => {
+      const legacy = { resolve: jest.fn(async () => undefined) };
+      const authority = createLeafNativeScopeResolver({
+        mode: 'registered-first',
+        legacy,
+        lookup: async () => {
+          if (state === 'failure') throw new Error('DB_UNAVAILABLE');
+          if (state === 'registered') return { state, scope: { kind: 'absent' } };
+          return { state };
+        },
+      });
+      const generate = jest.fn(async (input: DailyLogInput) => {
+        expect(getTenantId()).toBe(TENANT_A);
+        expect(getUserId()).toBe(OWNER_A);
+        expect(getNativeDataScope()).toEqual(
+          state === 'registered' ? { kind: 'absent' } : { kind: 'tenant', tenantId: TENANT_A },
+        );
+        return {
+          status: 'empty' as const,
+          day: input.day,
+          timezone: input.timezone,
+          capturedAt: '2026-10-19T00:05:00.000Z',
+        };
+      });
+      const result = await captureNotebookDailyLogs(
+        { day: '2026-10-18', timezone: 'UTC', batchSize: 2 },
+        {
+          listOwners: async (after) =>
+            after
+              ? []
+              : [
+                  {
+                    id: OWNER_A,
+                    role: 'EDITOR',
+                    tenantId: TENANT_A,
+                    provider: 'leaf',
+                    idOnTheSource: 'verified-source',
+                    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+                  },
+                ],
+          getRole: async () => ({
+            permissions: {
+              [PermissionTypes.LEAF_NOTEBOOK]: {
+                USE: true,
+                READ: true,
+                CREATE: true,
+              },
+            },
+          }),
+          resolveNativeDataScope: authority.resolve,
+          generate,
+        },
+      );
+      const allowed = state === 'registered' || state === 'unregistered';
+      expect(result.complete).toBe(allowed);
+      expect(result.failedOwners).toBe(allowed ? 0 : 1);
+      expect(generate).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(legacy.resolve).toHaveBeenCalledTimes(state === 'unregistered' ? 1 : 0);
+    },
+  );
 });

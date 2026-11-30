@@ -267,13 +267,14 @@ describe('Startup readiness wiring', () => {
     expect(source.match(/startNotebookDailyLogScheduler\(\s*appConfig,/g)).toHaveLength(1);
   });
 
-  it('injects the secure native namespace authority in both Notebook scheduler entries', () => {
+  it('injects the shared native namespace authority in both Notebook scheduler entries', () => {
     const experimental = fs.readFileSync(path.join(__dirname, 'experimental.js'), 'utf8');
     for (const contents of [source, experimental]) {
+      expect(contents).toContain("require('./services/nativeNamespaceAuthority')");
       expect(contents).toMatch(
-        /startNotebookDailyLogScheduler\(\s*(?:workerAppConfig|appConfig),\s*createLeafNativeNamespaceAuthority\(\{\s*businessTenantId: process\.env\.LEAF_TENANT_ID,\s*loadConfig: getAppConfig,\s*readAuthority: readLeafNativeNamespaceAuthorityFile,/,
+        /startNotebookDailyLogScheduler\(\s*(?:workerAppConfig|appConfig),\s*createConfiguredNativeNamespaceAuthority\(\)/,
       );
-      expect(contents).not.toMatch(/startNotebookDailyLogScheduler\(\s*\w+\s*\);/);
+      expect(contents).not.toContain('createLeafNativeNamespaceAuthority');
     }
   });
 

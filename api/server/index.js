@@ -69,8 +69,6 @@ const {
   waitForKeyvRedisClient,
   warnOnUnreachableDeliveryPaths,
   createCodeApiUploadRegistry,
-  createLeafNativeNamespaceAuthority,
-  readLeafNativeNamespaceAuthorityFile,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -96,6 +94,7 @@ const { initializeScheduleEngine, recordExpiredScheduleApproval } = require('./s
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { startExpiredFileSweep } = require('./services/Files/process');
 const { startNotebookDailyLogScheduler } = require('./services/notebookDaily');
+const { createConfiguredNativeNamespaceAuthority } = require('./services/nativeNamespaceAuthority');
 const { startSocialRoomRevocationWorker } = require('./services/socialRoomRevocations');
 const { checkMigrations } = require('./services/start/migration');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
@@ -642,14 +641,7 @@ const startServer = async () => {
             'Resolve the cause logged above and restart.',
         );
       }
-      startNotebookDailyLogScheduler(
-        appConfig,
-        createLeafNativeNamespaceAuthority({
-          businessTenantId: process.env.LEAF_TENANT_ID,
-          loadConfig: getAppConfig,
-          readAuthority: readLeafNativeNamespaceAuthorityFile,
-        }),
-      );
+      startNotebookDailyLogScheduler(appConfig, createConfiguredNativeNamespaceAuthority());
       if (process.env.LEAF_LOGIN_ENABLED === 'true') {
         startSocialRoomRevocationWorker(appConfig, require('./services/leaf'));
       }

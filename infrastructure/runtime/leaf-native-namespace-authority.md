@@ -1,5 +1,38 @@
 # LEAF native namespace authority
 
+## Database authority and transition
+
+LEAF authenticated requests use `LeafNativeScopeStore` through the runtime's shared
+Foundation PostgreSQL pool. `leaf_foundation.native_scope_bindings` is the canonical
+native content scope relationship; `native_scope_events` records provenance and
+changes. The reader verifies the loaded native principal against the registered
+Foundation identity and Login Bridge binding. Identity tenant and native content
+scope are distinct. A missing row is a denial, and a database failure is unavailable;
+neither condition falls back to the JSON authority described below.
+
+The provisioning adapter registers only newly created verified named accounts before login completes.
+Existing accounts require an already resolved DB registration; their current User tenant
+does not prove their historical content namespace and cannot trigger automatic registration.
+An interrupted first login may resume only through a provisioning-only read assertion of
+the exact persisted newly-provisioned registration, current verified principal and login
+binding. This assertion returns no data scope and performs no registration or audit writes;
+the JWT reader remains closed until Foundation identity persistence completes.
+Existing tenantless content requires a reviewed legacy import, not inference from a
+failed conversation lookup. Registration must complete before an existing User's
+identity tenant is bound. This preserves the original content scope across re-login.
+
+Before activating DB-only resolution, the operator must dry-run and populate mappings
+for existing active identities, including reviewed legacy content scopes. Creating an
+empty registry and activating strict reads would deny their current JWT sessions.
+Unresolved identities must be listed explicitly; do not guess their scope. Deployment
+and migration receipts must record the source version, affected row counts, evidence,
+operator authorization, and rollback. Source code or a passing test is not proof that
+the live migration has occurred.
+
+The file authority below remains a bounded parser for previously issued evidence and
+migration review. It is not the formal Project, Company, User, Contact or authorization
+registry. Do not issue new per-user JSON exceptions as the production repair path.
+
 This server-only authority determines a native **data** namespace for an already
 verified and loaded JWT principal. It does not verify JWTs, change the User or
 Session identity tenant, rewrite users/messages, query historical results, or

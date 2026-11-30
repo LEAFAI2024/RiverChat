@@ -139,6 +139,76 @@ CREATE TABLE IF NOT EXISTS leaf_foundation.social_room_revocations (
   UNIQUE (tenant_id, river_user_id, group_id, revoked_at),
   CHECK ((status = 'complete') = (completed_at IS NOT NULL))
 );
+CREATE TABLE IF NOT EXISTS leaf_foundation.native_scope_bindings (
+  business_tenant_id text NOT NULL,
+  identity_tenant_id text NOT NULL,
+  river_user_id text NOT NULL,
+  leaf_user_id text NOT NULL,
+  native_user_id text NOT NULL,
+  provider text NOT NULL CHECK (provider = 'leaf'),
+  id_on_the_source text NOT NULL,
+  native_user_created_at timestamptz NOT NULL,
+  native_user_tenant_present boolean NOT NULL,
+  native_user_tenant_id text,
+  scope_kind text NOT NULL CHECK (scope_kind IN ('tenant','absent')),
+  scope_tenant_id text,
+  registration_source text NOT NULL CHECK (registration_source IN ('verified_login','reviewed_legacy')),
+  source_digest text NOT NULL CHECK (source_digest ~ '^[a-f0-9]{64}$'),
+  source_user_proof_sha256 text CHECK (source_user_proof_sha256 ~ '^[a-f0-9]{64}$'),
+  receipt_sha256 text CHECK (receipt_sha256 ~ '^[a-f0-9]{64}$'),
+  reviewed_by_user_id text,
+  imported_by_user_id text,
+  reviewed_at timestamptz,
+  revision integer NOT NULL CHECK (revision > 0),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (business_tenant_id, native_user_id),
+  CHECK (native_user_id = river_user_id),
+  CHECK (native_user_tenant_present = (native_user_tenant_id IS NOT NULL)),
+  UNIQUE (business_tenant_id, provider, id_on_the_source),
+  UNIQUE (business_tenant_id, identity_tenant_id, river_user_id),
+  UNIQUE (business_tenant_id, identity_tenant_id, leaf_user_id),
+  CHECK ((scope_kind = 'tenant') = (scope_tenant_id IS NOT NULL)),
+  CHECK (
+    (registration_source = 'verified_login'
+      AND source_user_proof_sha256 IS NULL AND receipt_sha256 IS NULL
+      AND reviewed_by_user_id IS NULL AND imported_by_user_id IS NULL AND reviewed_at IS NULL)
+    OR
+    (registration_source = 'reviewed_legacy'
+      AND source_user_proof_sha256 IS NOT NULL AND receipt_sha256 IS NOT NULL
+      AND reviewed_by_user_id IS NOT NULL AND imported_by_user_id IS NOT NULL
+      AND reviewed_by_user_id <> imported_by_user_id AND reviewed_at IS NOT NULL)
+  )
+);
+CREATE TABLE IF NOT EXISTS leaf_foundation.native_scope_events (
+  event_id uuid PRIMARY KEY,
+  business_tenant_id text NOT NULL,
+  identity_tenant_id text NOT NULL,
+  river_user_id text NOT NULL,
+  leaf_user_id text NOT NULL,
+  native_user_id text NOT NULL,
+  native_user_tenant_present boolean NOT NULL,
+  native_user_tenant_id text,
+  revision integer NOT NULL CHECK (revision > 0),
+  previous_scope_kind text CHECK (previous_scope_kind IN ('tenant','absent')),
+  previous_scope_tenant_id text,
+  scope_kind text NOT NULL CHECK (scope_kind IN ('tenant','absent')),
+  scope_tenant_id text,
+  registration_source text NOT NULL CHECK (registration_source IN ('verified_login','reviewed_legacy')),
+  source_digest text NOT NULL CHECK (source_digest ~ '^[a-f0-9]{64}$'),
+  source_user_proof_sha256 text CHECK (source_user_proof_sha256 ~ '^[a-f0-9]{64}$'),
+  receipt_sha256 text CHECK (receipt_sha256 ~ '^[a-f0-9]{64}$'),
+  reviewed_by_user_id text,
+  imported_by_user_id text,
+  occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  UNIQUE (business_tenant_id, native_user_id, revision),
+  CHECK (native_user_id = river_user_id),
+  CHECK (native_user_tenant_present = (native_user_tenant_id IS NOT NULL)),
+  CHECK ((scope_kind = 'tenant') = (scope_tenant_id IS NOT NULL)),
+  CHECK ((previous_scope_kind = 'tenant') = (previous_scope_tenant_id IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS native_scope_events_owner
+  ON leaf_foundation.native_scope_events (business_tenant_id, native_user_id, revision DESC);
 CREATE INDEX IF NOT EXISTS leaf_foundation_sessions_expiry ON leaf_foundation.sessions (expires_at);
 CREATE INDEX IF NOT EXISTS leaf_foundation_audit_owner ON leaf_foundation.audits (tenant_id, river_user_id, occurred_at);
 CREATE INDEX IF NOT EXISTS leaf_foundation_social_room_revocations_due
@@ -162,6 +232,7 @@ INSERT INTO leaf_foundation.migrations (version) VALUES (7) ON CONFLICT DO NOTHI
 INSERT INTO leaf_foundation.migrations (version) VALUES (8) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (9) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (11) ON CONFLICT DO NOTHING;
+INSERT INTO leaf_foundation.migrations (version) VALUES (12) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.social_room_revocations (tenant_id, river_user_id, group_id, revoked_at)
 SELECT tenant_id, river_user_id, group_id, revoked_at
 FROM leaf_foundation.memberships

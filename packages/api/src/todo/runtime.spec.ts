@@ -1,3 +1,4 @@
+import { createLeafNativeScopeResolver } from '../leaf/login/scopeResolution';
 import { workspaceConfigSchema } from 'librechat-data-provider';
 import type { TodoWakeRecord } from '@librechat/data-schemas';
 import type { TodoWakeProducerDependencies } from './producer';
@@ -225,3 +226,39 @@ it('does not attribute a later generation in the same chat to the To-Do', async 
   );
   await runtime.stop();
 });
+
+it.each(['strict', 'registered-first'] as const)(
+  'Todo wake uses registered scope and denies DB failures in %s',
+  async (mode) => {
+    const { deps, todo, runtime } = setup();
+    const lookup = jest.fn().mockResolvedValue({ state: 'registered', scope: { kind: 'absent' } });
+    const legacy = { resolve: jest.fn(async () => undefined) };
+    deps.namespaceAuthority = createLeafNativeScopeResolver({ mode, lookup, legacy });
+    await runtime.initialize();
+    await mockProducer.runScoped(todo, async () => undefined);
+    lookup.mockRejectedValue(new Error('DB_UNAVAILABLE'));
+    await expect(mockProducer.runScoped(todo, async () => mockQueue.enqueue())).rejects.toThrow(
+      'DB_UNAVAILABLE',
+    );
+    expect(mockQueue.enqueue).not.toHaveBeenCalled();
+    expect(legacy.resolve).not.toHaveBeenCalled();
+    await runtime.stop();
+  },
+);
+it.each(['strict', 'registered-first'] as const)(
+  'Todo wake retains saved scope guard for unregistered principals in %s',
+  async (mode) => {
+    const { deps, todo, runtime } = setup();
+    deps.namespaceAuthority = createLeafNativeScopeResolver({
+      mode,
+      lookup: async () => ({ state: 'unregistered' }),
+      legacy: { resolve: async () => undefined },
+    });
+    await runtime.initialize();
+    await expect(mockProducer.runScoped(todo, async () => mockQueue.enqueue())).rejects.toThrow(
+      mode === 'strict' ? 'NATIVE_SCOPE_UNREGISTERED' : 'TODO_WAKE_NAMESPACE_CHANGED',
+    );
+    expect(mockQueue.enqueue).not.toHaveBeenCalled();
+    await runtime.stop();
+  },
+);

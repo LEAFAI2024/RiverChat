@@ -29,6 +29,11 @@ interface NativeUserProvisioningOptions {
     identity: VerifiedIdentity,
     tenantId: string,
   ) => Promise<void>;
+  registerNativeNamespace?: (
+    user: NativeLeafUser,
+    identity: VerifiedIdentity,
+    registration: 'newly-provisioned' | 'existing',
+  ) => Promise<void>;
   invalidateNativeUser: (id: string) => Promise<void>;
   reportFailure: (code: string) => void;
 }
@@ -98,6 +103,8 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
     identity: VerifiedIdentity,
   ): Promise<void> => {
     verifyIdentity(id, user, identity);
+    // Persist the original content namespace before a legacy identity receives a named tenant.
+    await options.registerNativeNamespace?.(user, identity, 'existing');
     if (user.tenantId === undefined && options.bindNativeUserTenant) {
       await options.bindNativeUserTenant(id, identity, options.tenantId);
       await options.invalidateNativeUser(id);
@@ -132,6 +139,12 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
         if (!concurrent) throw error;
         await refreshExistingUser(id, concurrent, identity);
         return;
+      }
+      if (options.registerNativeNamespace) {
+        const created = await options.findNativeUser(id);
+        if (!created) throw new FoundationError('NATIVE_USER_NOT_FOUND');
+        verifyIdentity(id, created, identity);
+        await options.registerNativeNamespace(created, identity, 'newly-provisioned');
       }
       await options.invalidateNativeUser(id);
     } finally {

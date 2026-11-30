@@ -32,12 +32,7 @@ describe('LEAF native user provisioning', () => {
 
     await provision('new-leaf-user', identity);
 
-    expect(createNativeUser).toHaveBeenCalledWith(
-      'new-leaf-user',
-      identity,
-      tenantId,
-      'required',
-    );
+    expect(createNativeUser).toHaveBeenCalledWith('new-leaf-user', identity, tenantId, 'required');
     expect(invalidateNativeUser).toHaveBeenCalledWith('new-leaf-user');
   });
 
@@ -338,6 +333,163 @@ describe('LEAF native user provisioning', () => {
     expect(invalidateNativeUser).toHaveBeenCalled();
   });
 
+  it('awaits durable registration of the original legacy namespace before binding the identity tenant', async () => {
+    const legacy = nativeUser({ createdAt: new Date('2026-01-01T00:00:00.000Z') });
+    delete legacy.tenantId;
+    let signalRegistrationStarted!: () => void;
+    const registrationStarted = new Promise<void>((resolve) => {
+      signalRegistrationStarted = resolve;
+    });
+    let commitRegistration!: () => void;
+    const registrationCommit = new Promise<void>((resolve) => {
+      commitRegistration = resolve;
+    });
+    const registeredScopes = new Map<string, { kind: 'absent' }>();
+    const registerNativeNamespace = jest.fn(async (user: NativeLeafUser) => {
+      expect(user).toBe(legacy);
+      expect(user).not.toHaveProperty('tenantId');
+      signalRegistrationStarted();
+      await registrationCommit;
+      registeredScopes.set(user._id.toString(), { kind: 'absent' });
+    });
+    const bindNativeUserTenant = jest.fn(async () => {
+      expect(registeredScopes.get('native-user')).toEqual({ kind: 'absent' });
+      legacy.tenantId = tenantId;
+    });
+    const updateNativeUser = jest.fn(async () => {});
+    const provision = createLeafNativeUserProvisioner({
+      tenantId,
+      findNativeUser: async () => legacy,
+      createNativeUser: async () => {},
+      registerNativeNamespace,
+      bindNativeUserTenant,
+      updateNativeUser,
+      invalidateNativeUser: async () => {},
+      reportFailure: jest.fn(),
+    });
+
+    const pendingLogin = provision('native-user', identity);
+    await registrationStarted;
+    expect(bindNativeUserTenant).not.toHaveBeenCalled();
+    expect(updateNativeUser).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveProperty('tenantId');
+    commitRegistration();
+    await pendingLogin;
+
+    expect(registerNativeNamespace).toHaveBeenCalledWith(legacy, identity, 'existing');
+    expect(bindNativeUserTenant).toHaveBeenCalledWith('native-user', identity, tenantId);
+    expect(legacy.tenantId).toBe(tenantId);
+    expect(registeredScopes.get('native-user')).toEqual({ kind: 'absent' });
+  });
+
+  it('does not bind or refresh a legacy user when namespace registration fails', async () => {
+    const legacy = nativeUser();
+    delete legacy.tenantId;
+    const bindNativeUserTenant = jest.fn(async () => {
+      legacy.tenantId = tenantId;
+    });
+    const updateNativeUser = jest.fn(async () => {});
+    const invalidateNativeUser = jest.fn(async () => {});
+    const provision = createLeafNativeUserProvisioner({
+      tenantId,
+      findNativeUser: async () => legacy,
+      createNativeUser: async () => {},
+      registerNativeNamespace: async () => {
+        throw new Error('NAMESPACE_REGISTRATION_UNAVAILABLE');
+      },
+      bindNativeUserTenant,
+      updateNativeUser,
+      invalidateNativeUser,
+      reportFailure: jest.fn(),
+    });
+
+    await expect(provision('native-user', identity)).rejects.toThrow(
+      'NAMESPACE_REGISTRATION_UNAVAILABLE',
+    );
+    expect(bindNativeUserTenant).not.toHaveBeenCalled();
+    expect(updateNativeUser).not.toHaveBeenCalled();
+    expect(invalidateNativeUser).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveProperty('tenantId');
+  });
+
+  it('reloads and registers the actually created named user before invalidating its auth cache', async () => {
+    let persisted: NativeLeafUser | null = null;
+    const events: string[] = [];
+    const originalCreatedAt = new Date('2026-01-01T00:00:00.000Z');
+    const findNativeUser = jest.fn(async () => {
+      events.push(persisted ? 'reload' : 'missing');
+      return persisted;
+    });
+    const registerNativeNamespace = jest.fn(async (user: NativeLeafUser) => {
+      expect(user).toBe(persisted);
+      expect(user).toMatchObject({
+        tenantId,
+        provider: 'leaf',
+        idOnTheSource: identity.leafUserId,
+        createdAt: originalCreatedAt,
+        leafWorkspaceSetupStatus: 'required',
+      });
+      events.push('registered');
+    });
+    const provision = createLeafNativeUserProvisioner({
+      tenantId,
+      findNativeUser,
+      createNativeUser: async (_id, verified, namedTenant, setupStatus) => {
+        events.push('created');
+        persisted = nativeUser({
+          idOnTheSource: verified.leafUserId,
+          tenantId: namedTenant,
+          createdAt: originalCreatedAt,
+          leafWorkspaceSetupStatus: setupStatus,
+        });
+      },
+      registerNativeNamespace,
+      updateNativeUser: async () => {},
+      invalidateNativeUser: async () => {
+        events.push('invalidated');
+      },
+      reportFailure: jest.fn(),
+    });
+
+    await provision('native-user', identity);
+
+    expect(findNativeUser).toHaveBeenCalledTimes(2);
+    expect(registerNativeNamespace).toHaveBeenCalledWith(persisted, identity, 'newly-provisioned');
+    expect(events).toEqual(['missing', 'created', 'reload', 'registered', 'invalidated']);
+  });
+
+  it.each(['existing', 'new'] as const)(
+    'rejects a source mismatch in the %s user before registering its namespace',
+    async (stage) => {
+      const mismatched = nativeUser({ idOnTheSource: 'another-source-subject' });
+      let persisted: NativeLeafUser | null = stage === 'existing' ? mismatched : null;
+      const registerNativeNamespace = jest.fn(async () => {});
+      const bindNativeUserTenant = jest.fn(async () => {});
+      const invalidateNativeUser = jest.fn(async () => {});
+      const updateNativeUser = jest.fn(async () => {});
+      const provision = createLeafNativeUserProvisioner({
+        tenantId,
+        findNativeUser: async () => persisted,
+        createNativeUser: async () => {
+          persisted = mismatched;
+        },
+        registerNativeNamespace,
+        bindNativeUserTenant,
+        updateNativeUser,
+        invalidateNativeUser,
+        reportFailure: jest.fn(),
+      });
+
+      await expect(provision('native-user', identity)).rejects.toMatchObject({
+        code: 'NATIVE_IDENTITY_CONFLICT',
+      });
+      expect(registerNativeNamespace).not.toHaveBeenCalled();
+      expect(bindNativeUserTenant).not.toHaveBeenCalled();
+      expect(updateNativeUser).not.toHaveBeenCalled();
+      expect(invalidateNativeUser).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([null, '', undefined])(
     'rejects an explicitly present invalid namespace (%s)',
     async (value) => {
@@ -389,12 +541,7 @@ describe('LEAF native user provisioning', () => {
     });
 
     await provision('native-user', identity);
-    expect(createNativeUser).toHaveBeenCalledWith(
-      'native-user',
-      identity,
-      tenantId,
-      'required',
-    );
+    expect(createNativeUser).toHaveBeenCalledWith('native-user', identity, tenantId, 'required');
     expect(invalidateNativeUser).toHaveBeenCalledWith('native-user');
   });
 

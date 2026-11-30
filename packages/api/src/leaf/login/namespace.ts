@@ -59,7 +59,7 @@ const loadedConfigSchema = z
   .passthrough();
 
 type AuthorityDocument = z.infer<typeof authoritySchema>;
-type NativeDataScope =
+export type NativeDataScope =
   | { readonly kind: 'absent' }
   | { readonly kind: 'tenant'; readonly tenantId: string };
 export interface LeafNativeNamespacePrincipal {

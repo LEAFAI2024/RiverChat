@@ -215,6 +215,10 @@ import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
 import { LeafCompanyFormClient } from '../company-data/client';
 import { getSocialContinuationClaim } from '../../crypto/jwt';
 import { createLeafNativeUserProvisioner } from './provision';
+import { createLeafScopeProvisioning } from './scopeProvision';
+import { LeafNativeScopeStore } from '../foundation/nativeScope';
+import type { LeafNativeNamespaceAuthority } from './namespace';
+import { createLeafNativeScopeResolver, parseNativeScopeRolloutMode } from './scopeResolution';
 import { VoiceAdmissionsStore } from '../../voice/admissions';
 import { WorkOrderSearchService } from '../workorders/search';
 import { describeWorkOrderCapability } from '../work/catalog';
@@ -367,6 +371,8 @@ export interface LeafRuntimeOptions
       | 'reportFailure'
     > {
   env: NodeJS.ProcessEnv;
+  legacyNativeNamespaceAuthority?: LeafNativeNamespaceAuthority;
+  baseOnlyLegacyNativeNamespaceAuthority?: LeafNativeNamespaceAuthority;
   matterPending?: MatterPendingMethods;
   getWhatsAppRuntimeConfig?: () => Promise<{
     config?: { leafWhatsApp?: { receiverStaleThresholdMs?: number } };
@@ -475,6 +481,10 @@ type SocialPinnedChatSelection = {
 };
 
 export function createLeafRuntime(options: LeafRuntimeOptions): {
+  resolveRegisteredNativeNamespace: (
+    principal: Parameters<LeafNativeNamespaceAuthority['resolve']>[0],
+    legacySource?: 'base-only',
+  ) => ReturnType<LeafNativeNamespaceAuthority['resolve']>;
   getFilexConfigForRequest: FilexDependencies['getConfig'];
   findLeafNativeUserForTenant?: LeafRuntimeOptions['findLeafNativeUserForTenant'];
   resolveSocialGroupScope: ReturnType<typeof createSocialGroupScopeResolver<Request>>;
@@ -621,6 +631,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   let filexOperations: FilexOperations | undefined;
   if (options.env.LEAF_LOGIN_ENABLED !== 'true') {
     return {
+      resolveRegisteredNativeNamespace: async () => {
+        throw new FoundationError('LEAF_LOGIN_DISABLED');
+      },
       getFilexConfigForRequest: async () => {
         throw new FoundationError('SESSION_INVALID');
       },
@@ -764,6 +777,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 30000,
   });
+  const nativeScopes = new LeafNativeScopeStore(pool);
+  const nativeScopeMode = parseNativeScopeRolloutMode(options.env.LEAF_NATIVE_SCOPE_ROLLOUT);
+  if (nativeScopeMode === 'registered-first' && !options.legacyNativeNamespaceAuthority)
+    throw new FoundationError('NATIVE_SCOPE_ROLLOUT_INVALID');
   const personalContacts = new PersonalContactsService(new LeafPersonalContactsStore(pool));
   let personalContactsReady: Promise<void> | undefined;
   const ensurePersonalContactsReady = () => {
@@ -954,6 +971,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       ...options,
       tenantId,
       findNativeUser: findNativeUserInSystem,
+      registerNativeNamespace: createLeafScopeProvisioning(
+        nativeScopes,
+        {
+          businessTenantId: tenantId,
+          identityTenantId: tenantId,
+        },
+        nativeScopeMode,
+      ),
     }),
   });
   const resolveIntegrationContext = createVerifiedLeafIntegrationContextResolver(bridge);
@@ -4219,6 +4244,29 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   );
   return {
     router,
+    resolveRegisteredNativeNamespace: (principal, legacySource) => {
+      return createLeafNativeScopeResolver({
+        mode: nativeScopeMode,
+        legacy: options.legacyNativeNamespaceAuthority,
+        baseOnlyLegacy: options.baseOnlyLegacyNativeNamespaceAuthority,
+        legacySource,
+        lookup: async (principal) => {
+          await loginReady;
+          if (principal.provider !== 'leaf' || !principal.idOnTheSource || !principal.createdAt)
+            throw new FoundationError('NATIVE_SCOPE_INVALID_PRINCIPAL');
+          return nativeScopes.lookupRegisteredNamespace({
+            businessTenantId: tenantId,
+            nativeUserId: principal.nativeUserId,
+            provider: 'leaf',
+            idOnTheSource: principal.idOnTheSource,
+            createdAt: principal.createdAt,
+            ...(Object.prototype.hasOwnProperty.call(principal, 'tenantId')
+              ? { tenantId: principal.tenantId }
+              : {}),
+          });
+        },
+      }).resolve(principal);
+    },
     getFilexConfigForRequest: async (request, principal) => {
       const resolvedPrincipal = principal ?? (await resolveFilexPrincipal(request));
       return getEffectiveFilexConfig(resolvedPrincipal.tenantId);
