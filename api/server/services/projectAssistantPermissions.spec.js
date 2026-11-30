@@ -24,7 +24,7 @@ const input = {
 };
 
 function setup({ view = false, use = false, userRole = 'USER', nativeUser = undefined } = {}) {
-  const user = nativeUser ?? { role: userRole };
+  const user = nativeUser === null ? null : nativeUser ?? { role: userRole };
   const role = {
     permissions: { [PermissionTypes.AGENTS]: { [Permissions.USE]: use } },
   };
