@@ -83,7 +83,11 @@ describe('resolveProjectAssistantPermissions', () => {
 
       const result = await resolveProjectAssistantPermissions(input, deps);
 
-      expect(deps.findVerifiedLeafNativeUser).toHaveBeenCalledWith(input);
+      expect(deps.findVerifiedLeafNativeUser).toHaveBeenCalledWith({
+        tenantId: input.tenantId,
+        riverUserId: input.riverUserId,
+        leafUserId: input.leafUserId,
+      });
       expect(deps.getRoleByName).toHaveBeenCalledWith(userRole);
       expect(result.use).toBe(true);
     },
@@ -100,7 +104,11 @@ describe('resolveProjectAssistantPermissions', () => {
       assistantAvailable: true,
       identityResolved: false,
     });
-    expect(deps.findVerifiedLeafNativeUser).toHaveBeenCalledWith(input);
+    expect(deps.findVerifiedLeafNativeUser).toHaveBeenCalledWith({
+      tenantId: input.tenantId,
+      riverUserId: input.riverUserId,
+      leafUserId: input.leafUserId,
+    });
     expect(deps.getUserPrincipals).not.toHaveBeenCalled();
     expect(deps.hasPermission).not.toHaveBeenCalled();
     expect(deps.getRoleByName).not.toHaveBeenCalled();
