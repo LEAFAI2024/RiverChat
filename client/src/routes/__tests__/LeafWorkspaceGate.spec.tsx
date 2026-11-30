@@ -89,7 +89,13 @@ describe('LeafWorkspaceGate', () => {
     expect(window.localStorage.length).toBe(0);
   });
 
-  it('keeps a completed LEAF user in setup when the workspace is no longer ready', async () => {
+  it.each([
+    ['missing workspace room', null],
+    ['PENDING workspace', 'PENDING'],
+    ['STALE workspace', 'STALE'],
+    ['REVOKED workspace', 'REVOKED'],
+    ['SYNC_REQUIRED workspace', 'SYNC_REQUIRED'],
+  ])('keeps a completed LEAF user on chat with a %s', (_description, state) => {
     mockAuth.mockReturnValue({
       user: {
         id: 'first-time-gate-user',
@@ -97,7 +103,17 @@ describe('LeafWorkspaceGate', () => {
         leafWorkspaceSetupStatus: 'complete',
       },
     });
+    mockLifecycle.mockReturnValue({
+      context: { data: state === null ? {} : { room: { state } } },
+    });
 
+    renderGate();
+
+    expect(screen.getByTestId('assistant')).toBeInTheDocument();
+    expect(screen.queryByTestId('setup')).not.toBeInTheDocument();
+  });
+
+  it('keeps the existing READY gate for a legacy account without server setup status', async () => {
     renderGate();
 
     expect(await screen.findByTestId('setup')).toBeInTheDocument();

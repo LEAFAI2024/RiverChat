@@ -15,6 +15,7 @@ export default function LeafWorkspaceGate({ children }: { children: ReactNode })
   ) {
     return <Navigate to="/setup" replace />;
   }
+  if (user.leafWorkspaceSetupStatus === 'complete') return children;
   if (!lifecycle.context.data) return children;
 
   const room = currentContext(lifecycle.context.data).room;
