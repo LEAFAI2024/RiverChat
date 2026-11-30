@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Button, Spinner } from '@librechat/client';
-import { CalendarDays, Cloud, HardDrive, PlugZap } from 'lucide-react';
+import { PlugZap } from 'lucide-react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { MCPServerStatus } from 'librechat-data-provider';
 import type { MCPServerDefinition, TranslationKeys } from '~/hooks';
@@ -20,8 +20,43 @@ interface IntegrationDefinition {
   id: IntegrationId;
   titleKey: TranslationKeys;
   descriptionKey: TranslationKeys;
-  icon: typeof HardDrive;
+  brand: 'google' | 'microsoft';
   matches: (server: MCPServerDefinition) => boolean;
+}
+
+function BrandIcon({ brand }: { brand: IntegrationDefinition['brand'] }) {
+  if (brand === 'google') {
+    return (
+      // Brand colors are intrinsic to these vendor marks; card surfaces remain theme-driven.
+      <svg viewBox="0 0 24 24" className="size-6" aria-hidden="true">
+        <path
+          fill="#4285F4"
+          d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.27-4.75 3.27-8.1Z"
+        />
+        <path
+          fill="#34A853"
+          d="M12 23c2.97 0 5.46-.98 7.29-2.65l-3.57-2.77c-.99.66-2.25 1.06-3.72 1.06-2.86 0-5.29-1.93-6.16-4.53H2.15v2.84A11 11 0 0 0 12 23Z"
+        />
+        <path
+          fill="#FBBC05"
+          d="M5.84 14.11a6.6 6.6 0 0 1 0-4.22V7.05H2.15a11 11 0 0 0 0 9.9l3.69-2.84Z"
+        />
+        <path
+          fill="#EA4335"
+          d="M12 4.36c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 1.09 14.97 0 12 0a11 11 0 0 0-9.85 7.05l3.69 2.84C6.71 7.29 9.14 4.36 12 4.36Z"
+        />
+      </svg>
+    );
+  }
+
+  return (
+    <svg viewBox="0 0 24 24" className="size-6" aria-hidden="true">
+      <path fill="#F25022" d="M1 1h10.5v10.5H1z" />
+      <path fill="#7FBA00" d="M12.5 1H23v10.5H12.5z" />
+      <path fill="#00A4EF" d="M1 12.5h10.5V23H1z" />
+      <path fill="#FFB900" d="M12.5 12.5H23V23H12.5z" />
+    </svg>
+  );
 }
 
 function getUrl(server: MCPServerDefinition): string | undefined {
@@ -53,7 +88,7 @@ const integrations: IntegrationDefinition[] = [
     id: 'googleDrive',
     titleKey: 'com_agents_integration_google_drive',
     descriptionKey: 'com_agents_integration_google_drive_description',
-    icon: HardDrive,
+    brand: 'google',
     matches: (server) =>
       hasGoogleEndpoint(server, 'drive') || hasLabel(server, /google[\s._-]*drive/i),
   },
@@ -61,7 +96,7 @@ const integrations: IntegrationDefinition[] = [
     id: 'googleCalendar',
     titleKey: 'com_agents_integration_google_calendar',
     descriptionKey: 'com_agents_integration_google_calendar_description',
-    icon: CalendarDays,
+    brand: 'google',
     matches: (server) =>
       hasGoogleEndpoint(server, 'calendar') || hasLabel(server, /google[\s._-]*calendar/i),
   },
@@ -69,7 +104,7 @@ const integrations: IntegrationDefinition[] = [
     id: 'oneDrive',
     titleKey: 'com_agents_integration_onedrive',
     descriptionKey: 'com_agents_integration_onedrive_description',
-    icon: Cloud,
+    brand: 'microsoft',
     matches: (server) =>
       getUrl(server) != null && hasLabel(server, /(?:microsoft[\s._-]*)?one[\s._-]*drive/i),
   },
@@ -154,7 +189,6 @@ export default function ThirdPartyIntegrations() {
 
       <div className="grid grid-cols-1 gap-4 pb-4 md:grid-cols-2 xl:grid-cols-3">
         {cards.map(({ integration, server }) => {
-          const Icon = integration.icon;
           const status = server ? connectionStatus?.[server.serverName] : undefined;
           const initializing = server ? isInitializing(server.serverName) : false;
           const configured = server != null;
@@ -170,7 +204,7 @@ export default function ThirdPartyIntegrations() {
             >
               <div className="flex items-start gap-3">
                 <div className="bg-surface-tertiary text-text-secondary flex size-11 shrink-0 items-center justify-center rounded-xl">
-                  <Icon className="size-5" aria-hidden="true" />
+                  <BrandIcon brand={integration.brand} />
                 </div>
                 <div className="min-w-0 flex-1">
                   <h3 id={`${integration.id}-title`} className="text-text-primary font-medium">
