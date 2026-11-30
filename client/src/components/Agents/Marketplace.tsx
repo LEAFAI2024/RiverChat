@@ -8,6 +8,7 @@ import { useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
 import MarketplaceAdminSettings from './MarketplaceAdminSettings';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import ThirdPartyIntegrations from './ThirdPartyIntegrations';
 import { SidePanelGroup } from '~/components/SidePanel';
 import MineFilterToggle from './MineFilterToggle';
 import CategoryTabs from './CategoryTabs';
@@ -177,6 +178,7 @@ const AgentMarketplace: React.FC<AgentMarketplaceProps> = ({ className = '' }) =
               sort={sort}
               mine={mine}
             />
+            <ThirdPartyIntegrations />
           </div>
         </main>
       </SidePanelGroup>
