@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { constants, promises as fs } from 'node:fs';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
+import type { NativeDataScope } from '@librechat/data-schemas';
 
 const maximumBytes = 1024 * 1024;
 const maximumEntries = 1000;
@@ -59,9 +60,7 @@ const loadedConfigSchema = z
   .passthrough();
 
 type AuthorityDocument = z.infer<typeof authoritySchema>;
-export type NativeDataScope =
-  | { readonly kind: 'absent' }
-  | { readonly kind: 'tenant'; readonly tenantId: string };
+export type { NativeDataScope } from '@librechat/data-schemas';
 export interface LeafNativeNamespacePrincipal {
   readonly nativeUserId: string;
   readonly provider?: string | null;

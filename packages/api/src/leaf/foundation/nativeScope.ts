@@ -1,10 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { NativeDataScope } from '@librechat/data-schemas';
 import type { SqlConnection, SqlPool } from './types';
 import { FoundationError } from './types';
 
-export type NativeDataScope =
-  | { readonly kind: 'absent' }
-  | { readonly kind: 'tenant'; readonly tenantId: string };
+export type { NativeDataScope } from '@librechat/data-schemas';
 
 /** Values projected from the current, server-loaded native User and runtime tenant config. */
 export interface NativeScopePrincipal {
@@ -182,7 +181,7 @@ function sourceDigest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex');
 }
 
-export function newlyProvisionedNativeScopeDigest(input: {
+function newlyProvisionedNativeScopeDigest(input: {
   businessTenantId: string;
   identity: NativeScopeIdentity;
   principal: Omit<NativeScopePrincipal, 'businessTenantId'>;
