@@ -134,6 +134,24 @@ it('browses folders and inserts a project-scoped link for the selected file', as
   );
 });
 
+it('indents nested folders through the folder tree structure', async () => {
+  jest.spyOn(dataService, 'getFilexNativeSession').mockResolvedValue(readySession());
+  jest.spyOn(dataService, 'listFilexFiles').mockImplementation(async (_project, path) =>
+    path === ''
+      ? filePage('', [{ name: 'Reports', path: 'Reports', directory: true, unsupported: false }])
+      : filePage('Reports', [
+          { name: '2026', path: 'Reports/2026', directory: true, unsupported: false },
+        ]),
+  );
+  setup();
+
+  fireEvent.click(await screen.findByRole('button', { name: 'com_ui_filex_picker_expand Reports' }));
+  const nestedFolder = await screen.findByRole('button', { name: '2026' });
+
+  expect(nestedFolder.closest('ul')).toHaveClass('ps-3');
+  expect(nestedFolder.closest('ul')?.parentElement?.tagName).toBe('LI');
+});
+
 it('searches the selected folder and its descendants, showing the verified FileX results', async () => {
   jest.spyOn(dataService, 'getFilexNativeSession').mockResolvedValue(readySession());
   jest

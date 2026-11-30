@@ -82,7 +82,6 @@ function FilexFolderBranch({
   entry,
   selectedPath,
   onSelect,
-  depth,
 }: {
   groupId: string;
   userId: string;
@@ -90,7 +89,6 @@ function FilexFolderBranch({
   entry: FilexFileEntry;
   selectedPath: string;
   onSelect: (path: string) => void;
-  depth: number;
 }) {
   const localize = useLocalize();
   const [expanded, setExpanded] = useState(() => selectedPath.startsWith(`${entry.path}/`));
@@ -139,7 +137,6 @@ function FilexFolderBranch({
           type="button"
           variant={selectedPath === entry.path ? 'secondary' : 'ghost'}
           className="min-w-0 flex-1 justify-start gap-2"
-          style={{ paddingInlineStart: `${8 + depth * 12}px` }}
           aria-current={selectedPath === entry.path ? 'location' : undefined}
           onClick={() => onSelect(entry.path)}
         >
@@ -162,7 +159,7 @@ function FilexFolderBranch({
         </div>
       )}
       {expanded && childFolders.length > 0 && (
-        <ul>
+        <ul className="ps-3">
           {childFolders.map((child) => (
             <FilexFolderBranch
               key={child.path}
@@ -172,7 +169,6 @@ function FilexFolderBranch({
               entry={child}
               selectedPath={selectedPath}
               onSelect={onSelect}
-              depth={depth + 1}
             />
           ))}
         </ul>
@@ -485,7 +481,6 @@ export default function FilexFilePicker({
                   entry={folder}
                   selectedPath={path}
                   onSelect={chooseFolder}
-                  depth={0}
                 />
               ))}
             </ul>
