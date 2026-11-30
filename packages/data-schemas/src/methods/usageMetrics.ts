@@ -1036,6 +1036,264 @@ export function createUsageMetricsMethods(
         },
       ],
     };
+    const messageModel = mongoose.models.Message;
+    const exactToolNameModules = [
+      ['leaf_search_work_categories', 'work_categories'],
+      ['leaf_generate_report', 'report_generation'],
+      ['leaf_capability_hub', 'capability_hub'],
+      ['tool_search', 'tool_discovery'],
+      ['web_search', 'web_search'],
+      ['file_search', 'filex'],
+    ];
+    const toolNameModuleBranches = [
+      ...exactToolNameModules.map(([toolName, moduleCode]) => ({
+        case: { $eq: ['$toolName', toolName] },
+        then: moduleCode,
+      })),
+      ...CAPABILITY_USAGE_MODULE_RULES.map(({ prefix, moduleCode }) => ({
+        case: { $eq: [{ $substrCP: ['$toolName', 0, prefix.length] }, prefix] },
+        then: moduleCode,
+      })),
+    ];
+    const toolCallSourceLookupStages: PipelineStage[] = messageModel
+      ? [
+          {
+            $lookup: {
+              // MongoDB requires the collection name for $lookup; this reads model metadata only.
+              // eslint-disable-next-line no-restricted-syntax
+              from: messageModel.collection.name,
+              let: {
+                messageId: '$messageId',
+                conversationId: '$conversationId',
+                user: '$user',
+                tenantId: { $ifNull: ['$tenantId', null] },
+                toolIds: '$modelCallToolCallIds',
+                needsSourceRecovery: {
+                  $or: [
+                    {
+                      $in: [
+                        { $ifNull: ['$moduleCode', null] },
+                        [null, '', 'unclassified', 'legacy_usage', 'source_not_recorded'],
+                      ],
+                    },
+                    {
+                      $and: [
+                        { $eq: ['$moduleCode', 'other_integration'] },
+                        { $eq: ['$actionCode', 'source_not_persisted'] },
+                      ],
+                    },
+                    {
+                      $and: [
+                        { $in: ['$moduleCode', ['agent', 'conversation']] },
+                        { $in: ['$actionCode', ['general', 'conversation_turn']] },
+                      ],
+                    },
+                  ],
+                },
+              },
+              pipeline: [
+                {
+                  $match: {
+                    $expr: {
+                      $and: [
+                        '$$needsSourceRecovery',
+                        { $eq: ['$messageId', '$$messageId'] },
+                        { $eq: ['$conversationId', '$$conversationId'] },
+                        { $eq: [{ $toString: '$user' }, { $toString: '$$user' }] },
+                        { $eq: [{ $ifNull: ['$tenantId', null] }, '$$tenantId'] },
+                      ],
+                    },
+                  },
+                },
+                { $unwind: '$content' },
+                {
+                  $match: {
+                    $expr: {
+                      $and: [
+                        { $eq: ['$content.type', 'tool_call'] },
+                        { $isArray: '$$toolIds' },
+                        { $in: ['$content.tool_call.id', '$$toolIds'] },
+                      ],
+                    },
+                  },
+                },
+                {
+                  $project: {
+                    _id: 0,
+                    toolName: {
+                      $cond: [
+                        { $eq: [{ $type: '$content.tool_call.name' }, 'string'] },
+                        { $toLower: '$content.tool_call.name' },
+                        '',
+                      ],
+                    },
+                    mcpServerName: '$content.tool_call.mcpServerName',
+                  },
+                },
+                {
+                  $set: {
+                    moduleCode: {
+                      $cond: [
+                        {
+                          $and: [
+                            { $eq: [{ $type: '$mcpServerName' }, 'string'] },
+                            { $ne: ['$mcpServerName', ''] },
+                          ],
+                        },
+                        'mcp',
+                        {
+                          $switch: {
+                            branches: toolNameModuleBranches,
+                            default: null,
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+                { $match: { moduleCode: { $type: 'string' } } },
+              ],
+              as: '__exactToolCallSources',
+            },
+          },
+          {
+            $set: {
+              __toolCallSourceModules: {
+                $setUnion: [
+                  {
+                    $map: {
+                      input: '$__exactToolCallSources',
+                      as: 'source',
+                      in: '$$source.moduleCode',
+                    },
+                  },
+                  [],
+                ],
+              },
+              __toolCallSourceComplete: {
+                $cond: [
+                  { $isArray: '$modelCallToolCallIds' },
+                  {
+                    $and: [
+                      { $gt: [{ $size: '$modelCallToolCallIds' }, 0] },
+                      {
+                        $eq: [
+                          { $size: '$modelCallToolCallIds' },
+                          { $size: { $setUnion: ['$modelCallToolCallIds', []] } },
+                        ],
+                      },
+                      {
+                        $eq: [
+                          { $size: '$modelCallToolCallIds' },
+                          { $size: '$__exactToolCallSources' },
+                        ],
+                      },
+                    ],
+                  },
+                  false,
+                ],
+              },
+            },
+          },
+          {
+            $set: {
+              __toolCallDerivedSource: {
+                $cond: [
+                  '$__toolCallSourceComplete',
+                  {
+                    $cond: [
+                      { $gt: [{ $size: '$__toolCallSourceModules' }, 1] },
+                      { moduleCode: 'multi_tool', actionCode: 'mixed_task_round' },
+                      {
+                        moduleCode: { $arrayElemAt: ['$__toolCallSourceModules', 0] },
+                        actionCode: {
+                          $concat: [
+                            { $arrayElemAt: ['$__toolCallSourceModules', 0] },
+                            '_related_turn',
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                  null,
+                ],
+              },
+            },
+          },
+        ]
+      : [];
+    const persistedCallSourceIsValidExpr = {
+      $and: [
+        { $eq: [{ $type: '$moduleCode' }, 'string'] },
+        { $ne: ['$moduleCode', ''] },
+        { $ne: ['$moduleCode', 'unclassified'] },
+        { $ne: ['$moduleCode', 'legacy_usage'] },
+        {
+          $not: [
+            {
+              $and: [
+                { $eq: ['$moduleCode', 'other_integration'] },
+                { $eq: ['$actionCode', 'source_not_persisted'] },
+              ],
+            },
+          ],
+        },
+        { $eq: [{ $type: '$actionCode' }, 'string'] },
+        { $ne: ['$actionCode', ''] },
+        { $ne: ['$actionCode', 'unclassified'] },
+        { $ne: ['$actionCode', 'source_not_persisted'] },
+        {
+          $not: [
+            {
+              $and: [
+                { $eq: ['$moduleCode', '$actionCode'] },
+                { $regexMatch: { input: '$moduleCode', regex: '\\.' } },
+                { $ne: [capabilitySourceModuleExpr, null] },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const persistedCallSourceExpr = {
+      $cond: [
+        persistedCallSourceIsValidExpr,
+        { moduleCode: '$moduleCode', actionCode: '$actionCode' },
+        capabilitySourceSignatureExpr,
+      ],
+    };
+    const callSourceRecoveryNeededExpr = {
+      $or: [
+        {
+          $in: [
+            { $ifNull: ['$moduleCode', null] },
+            [
+              null,
+              '',
+              'agent',
+              'chat',
+              'conversation',
+              'legacy_usage',
+              'source_not_recorded',
+              'unclassified',
+            ],
+          ],
+        },
+        {
+          $and: [
+            { $eq: ['$moduleCode', 'other_integration'] },
+            { $eq: ['$actionCode', 'source_not_persisted'] },
+          ],
+        },
+      ],
+    };
+    const useExactToolCallSourceExpr = {
+      $and: [
+        { $ne: ['$__toolCallDerivedSource', null] },
+        { $in: [capabilitySourceModuleExpr, [null, 'conversation']] },
+        callSourceRecoveryNeededExpr,
+      ],
+    };
     // Provider run/sequence pairs can repeat across server requests; clientRequestId is part of
     // every aggregation key so those calls keep their own source and cost records.
     const pipeline: PipelineStage[] = [
@@ -1094,6 +1352,7 @@ export function createUsageMetricsMethods(
           },
         },
       },
+      ...toolCallSourceLookupStages,
       ...(reportFilters.length > 0
         ? [
             {
@@ -1156,41 +1415,9 @@ export function createUsageMetricsMethods(
             __callSourceSignatures: {
               $addToSet: {
                 $cond: [
-                  {
-                    $and: [
-                      { $eq: [{ $type: '$moduleCode' }, 'string'] },
-                      { $ne: ['$moduleCode', ''] },
-                      { $ne: ['$moduleCode', 'unclassified'] },
-                      { $ne: ['$moduleCode', 'legacy_usage'] },
-                      {
-                        $not: [
-                          {
-                            $and: [
-                              { $eq: ['$moduleCode', 'other_integration'] },
-                              { $eq: ['$actionCode', 'source_not_persisted'] },
-                            ],
-                          },
-                        ],
-                      },
-                      { $eq: [{ $type: '$actionCode' }, 'string'] },
-                      { $ne: ['$actionCode', ''] },
-                      { $ne: ['$actionCode', 'unclassified'] },
-                      { $ne: ['$actionCode', 'source_not_persisted'] },
-                      {
-                        $not: [
-                          {
-                            $and: [
-                              { $eq: ['$moduleCode', '$actionCode'] },
-                              { $regexMatch: { input: '$moduleCode', regex: '\\.' } },
-                              { $ne: [capabilitySourceModuleExpr, null] },
-                            ],
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                  { moduleCode: '$moduleCode', actionCode: '$actionCode' },
-                  capabilitySourceSignatureExpr,
+                  useExactToolCallSourceExpr,
+                  '$__toolCallDerivedSource',
+                  persistedCallSourceExpr,
                 ],
               },
               window: { documents: ['unbounded', 'unbounded'] },

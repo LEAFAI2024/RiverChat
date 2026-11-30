@@ -1437,7 +1437,7 @@ it('reports persisted top-level tool actions for one job without exposing argume
   expect(result.breakdowns.toolCallsHasMore).toBe(false);
 });
 
-it('finds saved tool actions when source details normalize missing transaction source fields', async () => {
+it('recovers a missing historical module from its exact generation tool-call ID', async () => {
   const userId = new mongoose.Types.ObjectId();
   const createdAt = new Date('2026-10-02T10:00:00.000Z');
   await tenantStorage.run({ tenantId: TENANT_A }, async () => {
@@ -1462,6 +1462,7 @@ it('finds saved tool actions when source details normalize missing transaction s
       user: userId,
       conversationId: 'legacy-source-conversation',
       messageId: 'legacy-source-assistant-message',
+      capabilityHubRunId: 'legacy-source-job',
       modelCallRunId: 'legacy-source-provider-run',
       modelCallSeq: 0,
       modelCallToolCallIds: ['legacy-source-tool-call'],
@@ -1484,8 +1485,7 @@ it('finds saved tool actions when source details normalize missing transaction s
       scope: tenantAScope,
       from,
       to,
-      sourceModuleCode: 'other_integration',
-      sourceActionCode: 'source_not_persisted',
+      capabilityHubRunId: 'legacy-source-job',
       view: 'model_calls',
     }),
   );
@@ -1500,9 +1500,69 @@ it('finds saved tool actions when source details normalize missing transaction s
   ]);
   expect(result.breakdowns.modelCalls).toEqual([
     expect.objectContaining({
+      moduleCode: 'email',
+      actionCode: 'email_related_turn',
       modelCallToolCallIds: ['legacy-source-tool-call'],
       matchedToolCallIds: ['legacy-source-tool-call'],
       toolCallAttributionStatus: 'matched',
+    }),
+  ]);
+});
+
+it('keeps historical module unresolved when an exact tool-call ID cannot be fully matched', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  const createdAt = new Date('2026-10-02T10:00:00.000Z');
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Message.create({
+      messageId: 'partial-source-assistant-message',
+      conversationId: 'partial-source-conversation',
+      user: userId.toString(),
+      isCreatedByUser: false,
+      createdAt,
+      content: [
+        {
+          type: 'tool_call',
+          tool_call: {
+            id: 'partial-source-known-tool',
+            name: 'leaf_private_email_search',
+            runStepStatus: 'completed',
+          },
+        },
+      ],
+    });
+    await Transaction.create({
+      user: userId,
+      conversationId: 'partial-source-conversation',
+      messageId: 'partial-source-assistant-message',
+      modelCallRunId: 'partial-source-provider-run',
+      modelCallSeq: 0,
+      modelCallToolCallIds: ['partial-source-known-tool', 'missing-tool-id'],
+      tokenType: 'prompt',
+      model: 'gpt-6-luna',
+      rawAmount: -12,
+      tokenValue: -1200,
+      costBasis: 'configured_rate_estimate',
+      estimatedCallCostUsd: 0.0012,
+      createdAt,
+    });
+  });
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({
+      scope: tenantAScope,
+      from,
+      to,
+      sourceModuleCode: 'other_integration',
+      sourceActionCode: 'source_not_persisted',
+      view: 'model_calls',
+    }),
+  );
+
+  expect(result.breakdowns.modelCalls).toEqual([
+    expect.objectContaining({
+      moduleCode: 'other_integration',
+      actionCode: 'source_not_persisted',
+      toolCallAttributionStatus: 'partially_matched',
     }),
   ]);
 });
