@@ -43,7 +43,7 @@ After an authorized test account is connected, capture the server's actual `tool
 2. Verify Google `/mcp/v1self` in this LibreChat build first because the full endpoint uses interactive approval elicitation that this build does not implement. Decide whether the reduced endpoint is sufficient for the first, least-privilege release.
 3. Choose and verify Microsoft's Work IQ integration path before promising OneDrive login in RiverChat. The OneDrive connector is Preview; its documented Power Platform connection uses PFX credentials, while Work IQ API remote MCP describes delegated user authentication. Confirm the actual endpoint and required tenant/admin setup for the chosen path.
 4. This module updates this file with exact per-operation schemas and proposed IDs, then submits it to BB2. K handles shared Hub wiring; the module owner keeps the source contract and authorization evidence.
-4. BB2 records integration/deployment separately. Each applicable chat entry point is marked accepted only after same-version authorization, successful call, and denial checks.
+5. BB2 records integration/deployment separately. Each applicable chat entry point is marked accepted only after same-version authorization, successful call, and denial checks.
 
 ## Entry-point status
 
