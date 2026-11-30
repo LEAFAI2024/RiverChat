@@ -29,30 +29,6 @@ export interface NativeScopeRegistrationResult {
   readonly revision: number;
 }
 
-export type ReviewedNativeScopeEvidence =
-  | { readonly kind: 'absent' }
-  | { readonly kind: 'tenant'; readonly tenantId: string };
-
-export interface ReviewedNativeScopeRegistrationResult {
-  readonly scope: NativeDataScope;
-  readonly revision: number;
-}
-
-export interface LegacyNativeScopeImportAuthorizationInput {
-  readonly businessTenantId: string;
-  readonly identity: NativeScopeIdentity;
-  readonly nativeUserId: string;
-  readonly principal: Readonly<NativeScopePrincipal>;
-  readonly scope: NativeDataScope;
-  readonly reviewedContentScope: NativeDataScope;
-  readonly expectedRevision: number | null;
-  readonly reviewedAt: string;
-  readonly reviewedByUserId: string;
-  readonly importedByUserId: string;
-  readonly sourceUserProofSha256: string;
-  readonly receiptSha256: string;
-}
-
 export type NativeScopeLookup =
   | { readonly state: 'unregistered' }
   | { readonly state: 'pending-identity' }
@@ -89,7 +65,6 @@ interface NativeScopeReadRow extends Omit<NativeScopeBindingRow, 'native_user_id
 }
 
 const nativeUserIdPattern = /^[a-f0-9]{24}$/;
-const digestPattern = /^[a-f0-9]{64}$/;
 
 function fail(code: string): never {
   throw new FoundationError(code);
@@ -215,34 +190,13 @@ function newlyProvisionedNativeScopeDigest(input: {
   });
 }
 
-function validateDigest(value: string): string {
-  if (!digestPattern.test(value)) return fail('NATIVE_SCOPE_EVIDENCE_INVALID');
-  return value;
-}
-
-function captureReviewedScope(scope: ReviewedNativeScopeEvidence): NativeDataScope {
-  if (scope?.kind === 'absent') return Object.freeze({ kind: 'absent' });
-  if (scope?.kind === 'tenant') {
-    return Object.freeze({ kind: 'tenant', tenantId: exactText(scope.tenantId) });
-  }
-  return fail('NATIVE_SCOPE_EVIDENCE_INVALID');
-}
-
 /**
  * PostgreSQL is the canonical native-content namespace registry. This store is deliberately
  * separate from request identity resolution: the reader joins its row to the verified Foundation
  * identity and Login Bridge binding before returning a native scope.
  */
 export class LeafNativeScopeStore {
-  constructor(
-    private readonly pool: SqlPool,
-    private readonly options: {
-      /** Controlled migration runner only; production request stores should omit this callback. */
-      authorizeLegacyImport?: (
-        input: LegacyNativeScopeImportAuthorizationInput,
-      ) => Promise<boolean>;
-    } = {},
-  ) {}
+  constructor(private readonly pool: SqlPool) {}
 
   /**
    * Resolves only a persisted scope for the exact current native principal. The current native
@@ -528,207 +482,6 @@ export class LeafNativeScopeStore {
         sourceDigest: provenanceDigest,
       });
       return Object.freeze({ scope, revision: 1 });
-    });
-  }
-
-  /**
-   * Imports a reviewed, source-backed legacy mapping. This method is not an HTTP surface; callers
-   * must provide an independently reviewed receipt, explicit native-content scope, and CAS.
-   * This scope is not a claim about the historical value of User.tenantId.
-   */
-  async importReviewedLegacyScope(input: {
-    businessTenantId: string;
-    identity: NativeScopeIdentity;
-    principal: Omit<NativeScopePrincipal, 'businessTenantId'>;
-    scope: ReviewedNativeScopeEvidence;
-    reviewedContentScope: ReviewedNativeScopeEvidence;
-    sourceUserProofSha256: string;
-    receiptSha256: string;
-    reviewedByUserId: string;
-    importedByUserId: string;
-    reviewedAt: Date | string;
-    expectedRevision: number | null;
-  }): Promise<ReviewedNativeScopeRegistrationResult> {
-    const principal = capturedPrincipal({
-      ...input.principal,
-      businessTenantId: input.businessTenantId,
-    });
-    const identity = capturedIdentity(input.identity);
-    const scope = captureReviewedScope(input.scope);
-    const reviewedContentScope = captureReviewedScope(input.reviewedContentScope);
-    const sourceUserProofSha256 = validateDigest(input.sourceUserProofSha256);
-    const receiptSha256 = validateDigest(input.receiptSha256);
-    const reviewedByUserId = exactText(input.reviewedByUserId, 'NATIVE_SCOPE_EVIDENCE_INVALID');
-    const importedByUserId = exactText(input.importedByUserId, 'NATIVE_SCOPE_EVIDENCE_INVALID');
-    const expectedRevision = input.expectedRevision;
-    if (
-      reviewedByUserId === importedByUserId ||
-      identity.riverUserId !== principal.nativeUserId ||
-      identity.leafUserId !== principal.idOnTheSource
-    ) {
-      return fail('NATIVE_SCOPE_EVIDENCE_INVALID');
-    }
-    if (principal.hasTenantId && principal.tenantId !== identity.identityTenantId) {
-      return fail('NATIVE_SCOPE_IDENTITY_MISMATCH');
-    }
-    if (JSON.stringify(scope) !== JSON.stringify(reviewedContentScope)) {
-      return fail('NATIVE_SCOPE_EVIDENCE_INVALID');
-    }
-    if (
-      expectedRevision !== null &&
-      (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
-    ) {
-      return fail('NATIVE_SCOPE_REVISION_CONFLICT');
-    }
-    const reviewedAt = canonicalTimestamp(input.reviewedAt);
-    if (!this.options.authorizeLegacyImport) {
-      return fail('NATIVE_SCOPE_IMPORT_NOT_AUTHORIZED');
-    }
-    const authorized = await this.options.authorizeLegacyImport(
-      Object.freeze({
-        businessTenantId: principal.businessTenantId,
-        identity,
-        nativeUserId: principal.nativeUserId,
-        principal,
-        scope,
-        reviewedContentScope,
-        expectedRevision,
-        reviewedAt,
-        reviewedByUserId,
-        importedByUserId,
-        sourceUserProofSha256,
-        receiptSha256,
-      }),
-    );
-    if (authorized !== true) return fail('NATIVE_SCOPE_IMPORT_NOT_AUTHORIZED');
-    const evidenceDigest = sourceDigest({
-      businessTenantId: principal.businessTenantId,
-      identityTenantId: identity.identityTenantId,
-      riverUserId: identity.riverUserId,
-      leafUserId: identity.leafUserId,
-      nativeUserId: principal.nativeUserId,
-      provider: principal.provider,
-      idOnTheSource: principal.idOnTheSource,
-      createdAt: principal.createdAt,
-      nativeTenantPresent: principal.hasTenantId,
-      nativeTenantId: principal.tenantId ?? null,
-      scope,
-      reviewedContentScope,
-      sourceUserProofSha256,
-      receiptSha256,
-      reviewedByUserId,
-      reviewedAt,
-    });
-
-    return this.transaction(async (connection) => {
-      await this.lock(connection, principal, identity);
-      await this.verifyLoginBinding(connection, identity, true);
-      const current = await this.currentBinding(connection, principal);
-      if (current) {
-        if (!this.samePrincipal(current, principal, identity)) {
-          return fail('NATIVE_SCOPE_IDENTITY_MISMATCH');
-        }
-        if (
-          expectedRevision === null &&
-          current.registration_source === 'reviewed_legacy' &&
-          current.revision === 1 &&
-          current.scope_kind === scope.kind &&
-          current.scope_tenant_id === (scope.kind === 'tenant' ? scope.tenantId : null) &&
-          current.source_user_proof_sha256 === sourceUserProofSha256 &&
-          current.receipt_sha256 === receiptSha256 &&
-          current.reviewed_by_user_id === reviewedByUserId &&
-          current.imported_by_user_id === importedByUserId &&
-          current.source_digest === evidenceDigest
-        ) {
-          return Object.freeze({ scope, revision: current.revision });
-        }
-        if (expectedRevision === null || current.revision !== expectedRevision) {
-          return fail('NATIVE_SCOPE_REVISION_CONFLICT');
-        }
-      } else if (expectedRevision !== null) {
-        return fail('NATIVE_SCOPE_REVISION_CONFLICT');
-      }
-
-      const revision = current ? current.revision + 1 : 1;
-      if (current) {
-        const updated = await connection.query(
-          `UPDATE leaf_foundation.native_scope_bindings SET
-             identity_tenant_id=$3,river_user_id=$4,leaf_user_id=$5,provider=$6,
-             id_on_the_source=$7,native_user_created_at=$8,native_user_tenant_present=$9,
-             native_user_tenant_id=$10,scope_kind=$11,scope_tenant_id=$12,
-             registration_source='reviewed_legacy',source_digest=$13,
-             source_user_proof_sha256=$14,receipt_sha256=$15,reviewed_by_user_id=$16,
-             imported_by_user_id=$17,reviewed_at=$18,revision=$19,updated_at=clock_timestamp()
-           WHERE business_tenant_id=$1 AND native_user_id=$2 AND revision=$20`,
-          [
-            principal.businessTenantId,
-            principal.nativeUserId,
-            identity.identityTenantId,
-            identity.riverUserId,
-            identity.leafUserId,
-            principal.provider,
-            principal.idOnTheSource,
-            principal.createdAt,
-            principal.hasTenantId,
-            principal.tenantId ?? null,
-            scope.kind,
-            scope.kind === 'tenant' ? scope.tenantId : null,
-            evidenceDigest,
-            sourceUserProofSha256,
-            receiptSha256,
-            reviewedByUserId,
-            importedByUserId,
-            reviewedAt,
-            revision,
-            expectedRevision,
-          ],
-        );
-        if (updated.rowCount !== 1) return fail('NATIVE_SCOPE_REVISION_CONFLICT');
-      } else {
-        await connection.query(
-          `INSERT INTO leaf_foundation.native_scope_bindings
-            (business_tenant_id,identity_tenant_id,river_user_id,leaf_user_id,native_user_id,
-             provider,id_on_the_source,native_user_created_at,native_user_tenant_present,
-             native_user_tenant_id,scope_kind,scope_tenant_id,
-             registration_source,source_digest,source_user_proof_sha256,receipt_sha256,
-             reviewed_by_user_id,imported_by_user_id,reviewed_at,revision)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'reviewed_legacy',$13,$14,$15,$16,$17,$18,1)`,
-          [
-            principal.businessTenantId,
-            identity.identityTenantId,
-            identity.riverUserId,
-            identity.leafUserId,
-            principal.nativeUserId,
-            principal.provider,
-            principal.idOnTheSource,
-            principal.createdAt,
-            principal.hasTenantId,
-            principal.tenantId ?? null,
-            scope.kind,
-            scope.kind === 'tenant' ? scope.tenantId : null,
-            evidenceDigest,
-            sourceUserProofSha256,
-            receiptSha256,
-            reviewedByUserId,
-            importedByUserId,
-            reviewedAt,
-          ],
-        );
-      }
-      await this.insertEvent(connection, {
-        principal,
-        identity,
-        revision,
-        previousScope: current ? scopeFromRow(current) : null,
-        scope,
-        source: 'reviewed_legacy',
-        sourceDigest: evidenceDigest,
-        sourceUserProofSha256,
-        receiptSha256,
-        reviewedByUserId,
-        importedByUserId,
-      });
-      return Object.freeze({ scope, revision });
     });
   }
 

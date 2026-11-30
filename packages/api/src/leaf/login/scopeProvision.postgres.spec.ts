@@ -1,5 +1,5 @@
 import { Pool } from 'pg';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { VerifiedIdentity } from '../foundation/types';
 import type { NativeScopePrincipal } from '../foundation/nativeScope';
 import type { NativeLeafUser } from './provision';
@@ -201,44 +201,37 @@ integration('PostgreSQL scope registration through the production provisioning a
     async (alreadyStamped) => {
       await addVerifiedFoundationIdentity();
       const legacy = user(alreadyStamped);
-      const reviewedByUserId = `synthetic-reviewer-${randomUUID()}`;
-      const importedByUserId = `synthetic-operator-${randomUUID()}`;
-      const sourceUserProofSha256 = createHash('sha256')
-        .update(JSON.stringify({ kind: 'isolated-synthetic-proof', nativeUserId }))
-        .digest('hex');
-      const receiptSha256 = createHash('sha256')
-        .update(JSON.stringify({ kind: 'isolated-synthetic-receipt', nativeUserId }))
-        .digest('hex');
-      const importer = new LeafNativeScopeStore(pool, {
-        authorizeLegacyImport: async (input) =>
-          input.businessTenantId === businessTenantId &&
-          input.nativeUserId === nativeUserId &&
-          input.identity.identityTenantId === identityTenantId &&
-          input.identity.riverUserId === nativeUserId &&
-          input.identity.leafUserId === identity.leafUserId &&
-          input.reviewedByUserId === reviewedByUserId &&
-          input.importedByUserId === importedByUserId &&
-          input.sourceUserProofSha256 === sourceUserProofSha256 &&
-          input.receiptSha256 === receiptSha256,
-      });
-      const reviewed = {
-        businessTenantId,
-        identity: { identityTenantId, riverUserId: nativeUserId, leafUserId: identity.leafUserId },
-        principal: principal(legacy),
-        scope: { kind: 'absent' as const },
-        reviewedContentScope: { kind: 'absent' as const },
-        sourceUserProofSha256,
-        receiptSha256,
-        reviewedByUserId,
-        importedByUserId,
-        reviewedAt: new Date(),
-        expectedRevision: null,
-      };
-      await expect(importer.importReviewedLegacyScope(reviewed)).resolves.toEqual({
-        scope: { kind: 'absent' },
-        revision: 1,
-      });
-      await importer.importReviewedLegacyScope(reviewed);
+      // Seed an already-registered absent scope in the isolated test DB. This verifies the
+      // reader contract independently of the retired import writer.
+      await pool.query(
+        `INSERT INTO leaf_foundation.native_scope_bindings
+          (business_tenant_id, identity_tenant_id, river_user_id, leaf_user_id, native_user_id,
+           provider, id_on_the_source, native_user_created_at, native_user_tenant_present,
+           native_user_tenant_id, scope_kind, registration_source, source_digest,
+           source_user_proof_sha256, receipt_sha256, reviewed_by_user_id, imported_by_user_id,
+           reviewed_at, revision)
+         VALUES ($1,$2,$3,$4,$3,'leaf',$4,$5,$6,$7,'absent','reviewed_legacy',
+                 $8,$8,$8,'fixture-reviewer','fixture-operator',clock_timestamp(),1)`,
+        [businessTenantId, identityTenantId, nativeUserId, identity.leafUserId, legacy.createdAt,
+         alreadyStamped, alreadyStamped ? identityTenantId : null, 'a'.repeat(64)],
+      );
+      await pool.query(
+        `INSERT INTO leaf_foundation.native_scope_events
+          (event_id,business_tenant_id,identity_tenant_id,river_user_id,leaf_user_id,
+           native_user_id,native_user_tenant_present,native_user_tenant_id,revision,scope_kind,
+           registration_source,source_digest)
+         VALUES ($1,$2,$3,$4,$5,$4,$6,$7,1,'absent','reviewed_legacy',$8)`,
+        [randomUUID(), businessTenantId, identityTenantId, nativeUserId, identity.leafUserId,
+         alreadyStamped, alreadyStamped ? identityTenantId : null, 'a'.repeat(64)],
+      );
+
+      await expect(
+        store.assertRegisteredLoginScope({
+          businessTenantId,
+          identity: { identityTenantId, riverUserId: nativeUserId, leafUserId: identity.leafUserId },
+          principal: principal(legacy),
+        }),
+      ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_UNREGISTERED' });
 
       const fixture = provisionFixture(legacy);
       await fixture.provision(nativeUserId, identity);

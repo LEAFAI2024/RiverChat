@@ -33,9 +33,6 @@ integration('durable Foundation native namespace scopes', () => {
     tenantId: identityTenantId,
   };
   const store = new LeafNativeScopeStore(pool);
-  const reviewedStore = new LeafNativeScopeStore(pool, {
-    authorizeLegacyImport: async () => true,
-  });
   const foundation = new LeafFoundation({
     pool,
     accessClient: { getUserAccess: async (userId, groupId) => accessFixture(userId, groupId) },
@@ -210,168 +207,15 @@ integration('durable Foundation native namespace scopes', () => {
     ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_IDENTITY_MISMATCH' });
   });
 
-  test('imports a reviewed tenantless legacy scope and keeps it absent after User tenant binding', async () => {
-    const legacyIdentityTenant = `${identityTenantId}-legacy`;
-    generatedIdentityTenantIds.add(legacyIdentityTenant);
-    const legacyRiverUserId = randomUUID().replaceAll('-', '').slice(0, 24);
-    const legacyLeafUserId = `${leafUserId}-legacy`;
-    const legacyNativeUserId = legacyRiverUserId;
-    await pool.query(
-      `INSERT INTO leaf_foundation.login_bindings (tenant_id,leaf_user_id,river_user_id)
-       VALUES ($1,$2,$3)`,
-      [legacyIdentityTenant, legacyLeafUserId, legacyRiverUserId],
-    );
-    await pool.query(
-      `INSERT INTO leaf_foundation.identities
-         (tenant_id,river_user_id,leaf_user_id,email,name,verified_at)
-       VALUES ($1,$2,$3,$4,'Legacy identity',$5)`,
-      [
-        legacyIdentityTenant,
-        legacyRiverUserId,
-        legacyLeafUserId,
-        `${randomUUID()}@example.test`,
-        new Date(),
-      ],
-    );
-    const principal = {
-      businessTenantId,
-      nativeUserId: legacyNativeUserId,
-      provider: 'leaf' as const,
-      idOnTheSource: legacyLeafUserId,
-      createdAt,
-    };
-    const importPlan = {
-      businessTenantId,
-      identity: {
-        identityTenantId: legacyIdentityTenant,
-        riverUserId: legacyRiverUserId,
-        leafUserId: legacyLeafUserId,
-      },
-      principal,
-      scope: { kind: 'absent' as const },
-      reviewedContentScope: { kind: 'absent' as const },
-      sourceUserProofSha256: 'a'.repeat(64),
-      receiptSha256: 'b'.repeat(64),
-      reviewedByUserId: 'reviewer-1',
-      importedByUserId: 'operator-2',
-      reviewedAt: '2026-11-30T01:00:00.000Z',
-      expectedRevision: null,
-    };
-    const imported = await reviewedStore.importReviewedLegacyScope(importPlan);
-    expect(imported).toEqual({ scope: { kind: 'absent' }, revision: 1 });
-    await expect(reviewedStore.importReviewedLegacyScope(importPlan)).resolves.toEqual(imported);
-    const changedPlans = [
-      { ...importPlan, importedByUserId: 'operator-other' },
-      { ...importPlan, reviewedByUserId: 'reviewer-other' },
-      { ...importPlan, reviewedAt: '2026-11-30T01:00:01.000Z' },
-      { ...importPlan, sourceUserProofSha256: 'c'.repeat(64) },
-      { ...importPlan, receiptSha256: 'd'.repeat(64) },
-      { ...importPlan, principal: { ...principal, tenantId: legacyIdentityTenant } },
-    ];
-    for (const changed of changedPlans) {
-      await expect(reviewedStore.importReviewedLegacyScope(changed)).rejects.toMatchObject({
-        code: 'NATIVE_SCOPE_REVISION_CONFLICT',
-      });
-    }
-    const existingEvents = await pool.query<{ count: string }>(
-      'SELECT count(*) FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1 AND native_user_id=$2',
-      [businessTenantId, legacyNativeUserId],
-    );
-    expect(existingEvents.rows[0].count).toBe('1');
-    await expect(store.resolveRegisteredNamespace(principal)).resolves.toEqual({ kind: 'absent' });
+  test('rejects new provisioning when the native user has no tenant', async () => {
     await expect(
-      store.assertRegisteredLoginScope({
+      store.registerVerifiedLoginScope({
         businessTenantId,
-        identity: {
-          identityTenantId: legacyIdentityTenant,
-          riverUserId: legacyRiverUserId,
-          leafUserId: legacyLeafUserId,
-        },
-        principal,
-      }),
-    ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_UNREGISTERED' });
-    await expect(
-      store.resolveRegisteredNamespace({ ...principal, tenantId: legacyIdentityTenant }),
-    ).resolves.toEqual({ kind: 'absent' });
-  });
-
-  test('concurrent contradictory reviewed imports leave exactly one registration and event', async () => {
-    const tenant = `${identityTenantId}-race-${randomUUID()}`;
-    generatedIdentityTenantIds.add(tenant);
-    const river = randomUUID().replaceAll('-', '').slice(0, 24);
-    const leaf = `race-${randomUUID()}`;
-    await pool.query(
-      'INSERT INTO leaf_foundation.login_bindings (tenant_id,leaf_user_id,river_user_id) VALUES ($1,$2,$3)',
-      [tenant, leaf, river],
-    );
-    await pool.query(
-      `INSERT INTO leaf_foundation.identities
-        (tenant_id,river_user_id,leaf_user_id,email,name,verified_at)
-       VALUES ($1,$2,$3,$4,'Race identity',$5)`,
-      [tenant, river, leaf, `${randomUUID()}@example.test`, new Date()],
-    );
-    const input = {
-      businessTenantId,
-      identity: { identityTenantId: tenant, riverUserId: river, leafUserId: leaf },
-      principal: {
-        nativeUserId: river,
-        provider: 'leaf' as const,
-        idOnTheSource: leaf,
-        createdAt,
-        tenantId: tenant,
-      },
-      scope: { kind: 'absent' as const },
-      reviewedContentScope: { kind: 'absent' as const },
-      sourceUserProofSha256: 'c'.repeat(64),
-      receiptSha256: 'd'.repeat(64),
-      reviewedByUserId: 'reviewer',
-      importedByUserId: 'importer',
-      reviewedAt: '2026-11-30T02:00:00.000Z',
-      expectedRevision: null,
-    };
-    const named = { kind: 'tenant' as const, tenantId: tenant };
-    await expect(
-      reviewedStore.importReviewedLegacyScope({
-        ...input,
-        principal: { ...input.principal, tenantId: `${tenant}-other` },
+        identity,
+        principal: { nativeUserId, provider: 'leaf', idOnTheSource: leafUserId, createdAt },
+        registration: 'newly-provisioned',
       }),
     ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_IDENTITY_MISMATCH' });
-    const before = await pool.query<{ bindings: string; events: string }>(
-      `SELECT (SELECT count(*) FROM leaf_foundation.native_scope_bindings WHERE business_tenant_id=$1 AND native_user_id=$2) AS bindings,
-              (SELECT count(*) FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1 AND native_user_id=$2) AS events`,
-      [businessTenantId, river],
-    );
-    expect(before.rows[0]).toEqual({ bindings: '0', events: '0' });
-    const results = await Promise.allSettled([
-      reviewedStore.importReviewedLegacyScope(input),
-      reviewedStore.importReviewedLegacyScope({
-        ...input,
-        scope: named,
-        reviewedContentScope: named,
-      }),
-    ]);
-    expect(results.filter((item) => item.status === 'fulfilled')).toHaveLength(1);
-    const rejected = results.find((item) => item.status === 'rejected');
-    expect(rejected).toMatchObject({
-      status: 'rejected',
-      reason: { code: 'NATIVE_SCOPE_REVISION_CONFLICT' },
-    });
-    const winningPlan =
-      results[0].status === 'fulfilled'
-        ? input
-        : { ...input, scope: named, reviewedContentScope: named };
-    const retries = await Promise.all([
-      reviewedStore.importReviewedLegacyScope(winningPlan),
-      reviewedStore.importReviewedLegacyScope(winningPlan),
-    ]);
-    expect(retries).toHaveLength(2);
-    expect(retries[0]).toEqual(retries[1]);
-    const counts = await pool.query<{ bindings: string; events: string }>(
-      `SELECT (SELECT count(*) FROM leaf_foundation.native_scope_bindings WHERE business_tenant_id=$1 AND native_user_id=$2) AS bindings,
-              (SELECT count(*) FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1 AND native_user_id=$2) AS events`,
-      [businessTenantId, river],
-    );
-    expect(counts.rows[0]).toEqual({ bindings: '1', events: '1' });
   });
 
   test('rejects changed identity tenant and source principal and scopes by business tenant', async () => {
@@ -397,86 +241,6 @@ integration('durable Foundation native namespace scopes', () => {
     ).resolves.toBeUndefined();
   });
 
-  test('rejects unreviewed or stale legacy imports', async () => {
-    const absentIdentityTenant = `${identityTenantId}-unreviewed`;
-    generatedIdentityTenantIds.add(absentIdentityTenant);
-    const absentRiverUserId = randomUUID().replaceAll('-', '').slice(0, 24);
-    const absentLeafUserId = `${leafUserId}-unreviewed`;
-    const absentNativeUserId = absentRiverUserId;
-    await pool.query(
-      `INSERT INTO leaf_foundation.login_bindings (tenant_id,leaf_user_id,river_user_id)
-       VALUES ($1,$2,$3)`,
-      [absentIdentityTenant, absentLeafUserId, absentRiverUserId],
-    );
-    await pool.query(
-      `INSERT INTO leaf_foundation.identities
-         (tenant_id,river_user_id,leaf_user_id,email,name,verified_at)
-       VALUES ($1,$2,$3,$4,'Unreviewed identity',$5)`,
-      [
-        absentIdentityTenant,
-        absentRiverUserId,
-        absentLeafUserId,
-        `${randomUUID()}@example.test`,
-        new Date(),
-      ],
-    );
-    const principal = {
-      businessTenantId,
-      nativeUserId: absentNativeUserId,
-      provider: 'leaf' as const,
-      idOnTheSource: absentLeafUserId,
-      createdAt,
-    };
-    const input = {
-      businessTenantId,
-      identity: {
-        identityTenantId: absentIdentityTenant,
-        riverUserId: absentRiverUserId,
-        leafUserId: absentLeafUserId,
-      },
-      principal,
-      scope: { kind: 'absent' as const },
-      reviewedContentScope: { kind: 'absent' as const },
-      sourceUserProofSha256: 'c'.repeat(64),
-      receiptSha256: 'd'.repeat(64),
-      reviewedByUserId: 'reviewer-3',
-      importedByUserId: 'operator-4',
-      reviewedAt: '2026-11-30T02:00:00.000Z',
-    };
-    await expect(
-      reviewedStore.importReviewedLegacyScope({ ...input, expectedRevision: 5 }),
-    ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_REVISION_CONFLICT' });
-    await expect(
-      reviewedStore.importReviewedLegacyScope({
-        ...input,
-        reviewedByUserId: input.importedByUserId,
-        expectedRevision: null,
-      }),
-    ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_EVIDENCE_INVALID' });
-    await expect(
-      reviewedStore.importReviewedLegacyScope({
-        ...input,
-        reviewedContentScope: { kind: 'tenant', tenantId: absentIdentityTenant },
-        expectedRevision: null,
-      }),
-    ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_EVIDENCE_INVALID' });
-    await expect(
-      store.importReviewedLegacyScope({ ...input, expectedRevision: null }),
-    ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_IMPORT_NOT_AUTHORIZED' });
-    await expect(
-      store.registerVerifiedLoginScope({
-        businessTenantId,
-        identity,
-        principal: {
-          nativeUserId,
-          provider: 'leaf',
-          idOnTheSource: leafUserId,
-          createdAt,
-        },
-        registration: 'newly-provisioned',
-      }),
-    ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_IDENTITY_MISMATCH' });
-  });
   test('does not reclassify a removed binding with retained provenance as unregistered', async () => {
     const id = randomUUID().replaceAll('-', '').slice(0, 24);
     const localIdentity = { ...identity, riverUserId: id, leafUserId: `deleted-${randomUUID()}` };

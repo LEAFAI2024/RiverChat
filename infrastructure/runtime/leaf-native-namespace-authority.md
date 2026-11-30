@@ -17,12 +17,11 @@ An interrupted first login may resume only through a provisioning-only read asse
 the exact persisted newly-provisioned registration, current verified principal and login
 binding. This assertion returns no data scope and performs no registration or audit writes;
 the JWT reader remains closed until Foundation identity persistence completes.
-Existing tenantless content requires a reviewed legacy import, not inference from a
-failed conversation lookup. Registration must complete before an existing User's
-identity tenant is bound. This preserves the original content scope across re-login.
+Historical content scope must not be inferred from a failed conversation lookup.
+This candidate does not provide a legacy-content import writer.
 
 Before activating DB-only resolution, the operator must dry-run and populate mappings
-for existing active identities, including reviewed legacy content scopes. Creating an
+for existing active identities using an authorized registration process. Creating an
 empty registry and activating strict reads would deny their current JWT sessions.
 Unresolved identities must be listed explicitly; do not guess their scope. Deployment
 and migration receipts must record the source version, affected row counts, evidence,

@@ -35,8 +35,8 @@ DB registrations. No claim is made that normal and base-only config are equivale
 Both modes propagate DB failures. Identity conflicts and incomplete identity/login joins never
 fall back. Legacy authority is checked only for genuinely unregistered principals, then DB lookup
 is repeated after authority I/O so an intervening registration supersedes the legacy result.
-No new JSON exception should be introduced: reviewed legacy scope belongs in the DB through the
-reviewed-import contract. This candidate does not authorize that import or enable a live mode.
+No new JSON exception should be introduced. This candidate provides no legacy-content import
+writer and does not enable a live mode.
 
 Existing-user provisioning in `registered-first` preserves prior behavior for genuine nonregistration;
 it does not infer a content mapping from the identity tenant. A pending DB registration must pass
