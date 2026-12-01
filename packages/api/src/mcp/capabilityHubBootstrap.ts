@@ -1,6 +1,9 @@
 import { configSchema } from 'librechat-data-provider';
+import type {
+  CapabilityHubJwksResponse,
+  CapabilityHubLocalSourceRegistration,
+} from './capabilityHubLocalProvider';
 import type { BrowserTransportSchedulerOptions } from './browserTransportScheduler';
-import type { CapabilityHubJwksResponse } from './capabilityHubLocalProvider';
 import type { CapabilityHubBrowserManifest } from './capabilityHubRuntime';
 import type { ParsedServerConfig } from '~/mcp/types';
 import {
@@ -14,6 +17,7 @@ import {
   isCapabilityHubBrowserConfig,
 } from './capabilityHubRuntime';
 import { createCapabilitySourceIdentity } from './capabilityHub';
+import { createBrowserRunRecovery } from './browserRunRecovery';
 
 type Source = {
   tenantId: string;
@@ -58,6 +62,7 @@ export function createCapabilityHubLocalBootstrap({
   };
   appConfig:
     | {
+        mcpSettings?: { allowedDomains?: string[] | null; allowedAddresses?: string[] | null };
         config?: {
           capabilityHub?: {
             localTest?: Settings;
@@ -115,15 +120,34 @@ export function createCapabilityHubLocalBootstrap({
   app.get(provider.jwksPath, createCapabilityHubJwksHandler(provider));
   return {
     async initialize(getServerConfig: ResolveServer): Promise<void> {
-      for (const source of settings.sources) {
-        if (!source.enabled) {
-          continue;
-        }
+      const registrations: Array<CapabilityHubLocalSourceRegistration & { serverName: string }> =
+        [];
+      // Resolve independent sources together. A disabled optional source must not break startup,
+      // but its close-only registration remains available when its configuration still resolves.
+      const resolved = await Promise.all(
+        settings.sources.map(async (source) => {
+          try {
+            return {
+              source,
+              available: true as const,
+              config: await getServerConfig(source.serverName),
+            };
+          } catch (error) {
+            if (source.enabled) throw error;
+            return { source, available: false as const };
+          }
+        }),
+      );
+      for (const item of resolved) {
+        const { source } = item;
+        if (!item.available) continue;
         if (source.manifest && source.manifest.sourceRevision !== source.sourceRevision) {
+          if (!source.enabled) continue;
           throw new Error('Capability Hub Browser manifest revision mismatch');
         }
-        const config = await getServerConfig(source.serverName);
+        const config = item.config;
         if (!config || !isCapabilityHubBrowserConfig(config)) {
+          if (!source.enabled) continue;
           throw new Error('Capability Hub local source configuration unavailable');
         }
         const identity = createCapabilitySourceIdentity({
@@ -136,9 +160,11 @@ export function createCapabilityHubLocalBootstrap({
           sourceRevision: source.sourceRevision,
           sourceIdentity: identity,
         });
-        provider.registerSource({ ...source, sourceIdentity: identity, bindings });
+        const registration = { ...source, sourceIdentity: identity, bindings };
+        provider.registerSource(registration);
+        registrations.push(registration);
       }
-      app.locals.capabilityHubMCPComposition = createCapabilityHubMCPComposition({
+      const composition = createCapabilityHubMCPComposition({
         port: provider.port,
         resolveSourceRevision: provider.resolveSourceRevision,
         createCleanupSignal: () => AbortSignal.timeout(settings.cleanupTimeoutMs),
@@ -159,6 +185,16 @@ export function createCapabilityHubLocalBootstrap({
               (source) => source.tenantId === tenantId && source.enabled && source.manifest != null,
             )
             .map((source) => source.serverName),
+      });
+      app.locals.capabilityHubMCPComposition = createCapabilityHubMCPComposition({
+        ...composition,
+        recoverBrowserRunCleanup: createBrowserRunRecovery({
+          composition,
+          sources: registrations,
+          resolveServerConfig: getServerConfig,
+          allowedDomains: appConfig?.mcpSettings?.allowedDomains,
+          allowedAddresses: appConfig?.mcpSettings?.allowedAddresses,
+        }),
       });
     },
   };
