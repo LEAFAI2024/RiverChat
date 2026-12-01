@@ -108,6 +108,7 @@ describe('ThirdPartyIntegrations', () => {
 
   it('connects Google Contacts independently through the People API MCP endpoint', async () => {
     mockInitializeServer.mockImplementation(async () => {
+      initializing = true;
       activeOAuthUrl = 'https://accounts.google.com/authorize?state=contacts';
       return {
         success: true,
@@ -120,7 +121,7 @@ describe('ThirdPartyIntegrations', () => {
       isLoading: false,
       connectionStatus: {},
       initializeServer: mockInitializeServer,
-      isInitializing: () => false,
+      isInitializing: () => initializing,
       getOAuthUrl: () => activeOAuthUrl,
     });
 
