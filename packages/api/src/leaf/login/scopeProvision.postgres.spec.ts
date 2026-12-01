@@ -212,8 +212,16 @@ integration('PostgreSQL scope registration through the production provisioning a
            reviewed_at, revision)
          VALUES ($1,$2,$3,$4,$3,'leaf',$4,$5,$6,$7,'absent','reviewed_legacy',
                  $8,$8,$8,'fixture-reviewer','fixture-operator',clock_timestamp(),1)`,
-        [businessTenantId, identityTenantId, nativeUserId, identity.leafUserId, legacy.createdAt,
-         alreadyStamped, alreadyStamped ? identityTenantId : null, 'a'.repeat(64)],
+        [
+          businessTenantId,
+          identityTenantId,
+          nativeUserId,
+          identity.leafUserId,
+          legacy.createdAt,
+          alreadyStamped,
+          alreadyStamped ? identityTenantId : null,
+          'a'.repeat(64),
+        ],
       );
       await pool.query(
         `INSERT INTO leaf_foundation.native_scope_events
@@ -221,17 +229,44 @@ integration('PostgreSQL scope registration through the production provisioning a
            native_user_id,native_user_tenant_present,native_user_tenant_id,revision,scope_kind,
            registration_source,source_digest)
          VALUES ($1,$2,$3,$4,$5,$4,$6,$7,1,'absent','reviewed_legacy',$8)`,
-        [randomUUID(), businessTenantId, identityTenantId, nativeUserId, identity.leafUserId,
-         alreadyStamped, alreadyStamped ? identityTenantId : null, 'a'.repeat(64)],
+        [
+          randomUUID(),
+          businessTenantId,
+          identityTenantId,
+          nativeUserId,
+          identity.leafUserId,
+          alreadyStamped,
+          alreadyStamped ? identityTenantId : null,
+          'a'.repeat(64),
+        ],
       );
 
       await expect(
         store.assertRegisteredLoginScope({
           businessTenantId,
-          identity: { identityTenantId, riverUserId: nativeUserId, leafUserId: identity.leafUserId },
+          identity: {
+            identityTenantId,
+            riverUserId: nativeUserId,
+            leafUserId: identity.leafUserId,
+          },
           principal: principal(legacy),
         }),
       ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_UNREGISTERED' });
+
+      // A concurrent named registration that lost to the existing absent row must not
+      // replace it, even if the caller previously observed no binding.
+      await expect(
+        store.registerVerifiedLoginScope({
+          businessTenantId,
+          identity: {
+            identityTenantId,
+            riverUserId: nativeUserId,
+            leafUserId: identity.leafUserId,
+          },
+          principal: principal(legacy),
+          registration: 'existing-named',
+        }),
+      ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_CONFLICT' });
 
       const fixture = provisionFixture(legacy);
       await fixture.provision(nativeUserId, identity);
@@ -294,7 +329,11 @@ integration('PostgreSQL scope registration through the production provisioning a
   it('retries after the native tenant bind succeeds but the caller transaction fails', async () => {
     await addVerifiedFoundationIdentity();
     const existing = user(false);
-    const singlePool = new Pool({ connectionString: testDatabaseURL, max: 1, connectionTimeoutMillis: 1000 });
+    const singlePool = new Pool({
+      connectionString: testDatabaseURL,
+      max: 1,
+      connectionTimeoutMillis: 1000,
+    });
     const fixture = provisionFixture(existing, new LeafNativeScopeStore(singlePool));
     const client = await singlePool.connect();
     try {
@@ -317,7 +356,8 @@ integration('PostgreSQL scope registration through the production provisioning a
       );
       expect(provenance.rows).toEqual([{ native_user_tenant_present: true }]);
       await expect(store.resolveRegisteredNamespace(principal(existing))).resolves.toEqual({
-        kind: 'tenant', tenantId: identityTenantId,
+        kind: 'tenant',
+        tenantId: identityTenantId,
       });
     } finally {
       client.release();
@@ -351,12 +391,15 @@ integration('PostgreSQL scope registration through the production provisioning a
     const named = user(true);
     const fixture = provisionFixture(named);
     await expect(fixture.provision(nativeUserId, identity)).resolves.toBeUndefined();
-    expect(await store.lookupRegisteredNamespace(principal(named))).toEqual({ state: 'pending-identity' });
+    expect(await store.lookupRegisteredNamespace(principal(named))).toEqual({
+      state: 'pending-identity',
+    });
     await expect(fixture.provision(nativeUserId, identity)).resolves.toBeUndefined();
     expect(await counts()).toEqual({ bindings: '1', events: '1' });
     await addVerifiedFoundationIdentity();
     await expect(store.resolveRegisteredNamespace(principal(named))).resolves.toEqual({
-      kind: 'tenant', tenantId: identityTenantId,
+      kind: 'tenant',
+      tenantId: identityTenantId,
     });
   });
 
@@ -366,12 +409,15 @@ integration('PostgreSQL scope registration through the production provisioning a
     fixture.bindNativeUserTenant.mockRejectedValueOnce(new Error('BIND_FAILED'));
     await expect(fixture.provision(nativeUserId, identity)).rejects.toThrow('BIND_FAILED');
     expect(existing).not.toHaveProperty('tenantId');
-    expect(await store.lookupRegisteredNamespace(principal(existing))).toEqual({ state: 'pending-identity' });
+    expect(await store.lookupRegisteredNamespace(principal(existing))).toEqual({
+      state: 'pending-identity',
+    });
     await expect(fixture.provision(nativeUserId, identity)).resolves.toBeUndefined();
     expect(existing.tenantId).toBe(identityTenantId);
     await addVerifiedFoundationIdentity();
     await expect(store.resolveRegisteredNamespace(principal(existing))).resolves.toEqual({
-      kind: 'tenant', tenantId: identityTenantId,
+      kind: 'tenant',
+      tenantId: identityTenantId,
     });
     expect(await counts()).toEqual({ bindings: '1', events: '1' });
   });
@@ -379,7 +425,11 @@ integration('PostgreSQL scope registration through the production provisioning a
   it('accepts an exact verified existing-named registration on login retry', async () => {
     await addVerifiedFoundationIdentity();
     const named = user(true);
-    const verifiedIdentity = { identityTenantId, riverUserId: nativeUserId, leafUserId: identity.leafUserId };
+    const verifiedIdentity = {
+      identityTenantId,
+      riverUserId: nativeUserId,
+      leafUserId: identity.leafUserId,
+    };
     await store.registerVerifiedLoginScope({
       businessTenantId,
       identity: verifiedIdentity,

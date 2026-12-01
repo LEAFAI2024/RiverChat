@@ -6,7 +6,6 @@ const { getAppConfig } = require('~/server/services/Config');
 
 /** All server consumers share the LEAF runtime reader; non-LEAF authority remains unchanged. */
 function createConfiguredNativeNamespaceAuthority({ baseOnly = false } = {}) {
-  const leafEnabled = process.env.LEAF_LOGIN_ENABLED === 'true';
   const legacy = createLeafNativeNamespaceAuthority({
     businessTenantId: process.env.LEAF_TENANT_ID,
     loadConfig: baseOnly ? () => getAppConfig({ baseOnly: true }) : getAppConfig,
@@ -14,11 +13,8 @@ function createConfiguredNativeNamespaceAuthority({ baseOnly = false } = {}) {
   });
   return {
     resolve: (principal) =>
-      leafEnabled && principal.provider === 'leaf'
-        ? require('./leaf').resolveRegisteredNativeNamespace(
-            principal,
-            baseOnly ? 'base-only' : undefined,
-          )
+      principal.provider === 'leaf'
+        ? require('./leaf').resolveRegisteredNativeNamespace(principal)
         : legacy.resolve(principal),
   };
 }

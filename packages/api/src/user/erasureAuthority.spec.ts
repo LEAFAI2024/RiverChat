@@ -90,44 +90,26 @@ it.each([
   );
 });
 
-it.each(['strict', 'registered-first'] as const)(
-  'erasure uses DB registration and denies lookup failure in %s',
-  async (mode) => {
-    const lookup = jest.fn().mockResolvedValue({ state: 'registered', scope: { kind: 'absent' } });
-    const legacy = { resolve: jest.fn(async () => undefined) };
-    const run = createUserErasureScopeResolver({
-      readPrincipal: async () => principal,
-      namespaceAuthority: createLeafNativeScopeResolver({ mode, lookup, legacy }),
-    });
-    expect(await run(principal.id, principal.tenantId)).toEqual({ kind: 'absent' });
-    await expect(run(principal.id, 'wrong-identity')).rejects.toThrow(
-      'USER_ERASURE_IDENTITY_CHANGED',
-    );
-    expect(lookup).toHaveBeenCalledTimes(1);
-    lookup.mockRejectedValue(new Error('DB_UNAVAILABLE'));
-    await expect(run(principal.id, principal.tenantId)).rejects.toThrow('DB_UNAVAILABLE');
-    expect(legacy.resolve).not.toHaveBeenCalled();
-  },
-);
-it.each(['strict', 'registered-first'] as const)(
-  'erasure applies explicit unregistered policy in %s',
-  async (mode) => {
-    const run = createUserErasureScopeResolver({
-      readPrincipal: async () => principal,
-      namespaceAuthority: createLeafNativeScopeResolver({
-        mode,
-        lookup: async () => ({ state: 'unregistered' }),
-        legacy: { resolve: async () => undefined },
-      }),
-    });
-    if (mode === 'strict')
-      await expect(run(principal.id, principal.tenantId)).rejects.toThrow(
-        'NATIVE_SCOPE_UNREGISTERED',
-      );
-    else
-      expect(await run(principal.id, principal.tenantId)).toEqual({
-        kind: 'tenant',
-        tenantId: principal.tenantId,
-      });
-  },
-);
+it('erasure uses DB registration and denies lookup failure', async () => {
+  const lookup = jest.fn().mockResolvedValue({ state: 'registered', scope: { kind: 'absent' } });
+  const run = createUserErasureScopeResolver({
+    readPrincipal: async () => principal,
+    namespaceAuthority: createLeafNativeScopeResolver({ lookup }),
+  });
+  expect(await run(principal.id, principal.tenantId)).toEqual({ kind: 'absent' });
+  await expect(run(principal.id, 'wrong-identity')).rejects.toThrow(
+    'USER_ERASURE_IDENTITY_CHANGED',
+  );
+  expect(lookup).toHaveBeenCalledTimes(1);
+  lookup.mockRejectedValue(new Error('DB_UNAVAILABLE'));
+  await expect(run(principal.id, principal.tenantId)).rejects.toThrow('DB_UNAVAILABLE');
+});
+it('erasure denies an unregistered principal', async () => {
+  const run = createUserErasureScopeResolver({
+    readPrincipal: async () => principal,
+    namespaceAuthority: createLeafNativeScopeResolver({
+      lookup: async () => ({ state: 'unregistered' }),
+    }),
+  });
+  await expect(run(principal.id, principal.tenantId)).rejects.toThrow('NATIVE_SCOPE_UNREGISTERED');
+});

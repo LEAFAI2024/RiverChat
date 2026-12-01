@@ -1,7 +1,6 @@
 import type { LeafNativeScopeStore } from '../foundation/nativeScope';
 import type { SqlConnection, VerifiedIdentity } from '../foundation/types';
 import type { NativeLeafUser } from './provision';
-import type { NativeScopeRolloutMode } from './scopeResolution';
 import { FoundationError } from '../foundation/types';
 
 /** Keep the production provision adapter independently testable with the real scope store. */
@@ -14,7 +13,6 @@ export function createLeafScopeProvisioning(
     | 'lookupRegisteredNamespace'
   >,
   tenants: { businessTenantId: string; identityTenantId: string },
-  mode: NativeScopeRolloutMode = 'strict',
 ): (
   user: NativeLeafUser,
   identity: VerifiedIdentity,
@@ -37,14 +35,16 @@ export function createLeafScopeProvisioning(
         : {}),
     };
     if (registration === 'existing') {
-      if (Object.prototype.hasOwnProperty.call(user, 'tenantId') && user.tenantId !== identityTenantId)
+      if (
+        Object.prototype.hasOwnProperty.call(user, 'tenantId') &&
+        user.tenantId !== identityTenantId
+      )
         throw new FoundationError('NATIVE_SCOPE_IDENTITY_MISMATCH');
       const lookup = { businessTenantId, ...principal };
       const result = client
         ? await store.lookupRegisteredNamespace(lookup, client)
         : await store.lookupRegisteredNamespace(lookup);
       if (result.state === 'registered') return;
-      if (result.state === 'unregistered' && mode === 'registered-first') return;
       const verifiedScopeIdentity = {
         identityTenantId,
         riverUserId: principal.nativeUserId,

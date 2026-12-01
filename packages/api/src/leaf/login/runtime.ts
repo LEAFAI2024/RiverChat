@@ -218,7 +218,7 @@ import { createLeafNativeUserProvisioner } from './provision';
 import { createLeafScopeProvisioning } from './scopeProvision';
 import { LeafNativeScopeStore } from '../foundation/nativeScope';
 import type { LeafNativeNamespaceAuthority } from './namespace';
-import { createLeafNativeScopeResolver, parseNativeScopeRolloutMode } from './scopeResolution';
+import { createLeafNativeScopeResolver, assertDbNativeScopeMode } from './scopeResolution';
 import { VoiceAdmissionsStore } from '../../voice/admissions';
 import { WorkOrderSearchService } from '../workorders/search';
 import { describeWorkOrderCapability } from '../work/catalog';
@@ -371,8 +371,6 @@ export interface LeafRuntimeOptions
       | 'reportFailure'
     > {
   env: NodeJS.ProcessEnv;
-  legacyNativeNamespaceAuthority?: LeafNativeNamespaceAuthority;
-  baseOnlyLegacyNativeNamespaceAuthority?: LeafNativeNamespaceAuthority;
   matterPending?: MatterPendingMethods;
   getWhatsAppRuntimeConfig?: () => Promise<{
     config?: { leafWhatsApp?: { receiverStaleThresholdMs?: number } };
@@ -483,7 +481,6 @@ type SocialPinnedChatSelection = {
 export function createLeafRuntime(options: LeafRuntimeOptions): {
   resolveRegisteredNativeNamespace: (
     principal: Parameters<LeafNativeNamespaceAuthority['resolve']>[0],
-    legacySource?: 'base-only',
   ) => ReturnType<LeafNativeNamespaceAuthority['resolve']>;
   getFilexConfigForRequest: FilexDependencies['getConfig'];
   findLeafNativeUserForTenant?: LeafRuntimeOptions['findLeafNativeUserForTenant'];
@@ -778,9 +775,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     idleTimeoutMillis: 30000,
   });
   const nativeScopes = new LeafNativeScopeStore(pool);
-  const nativeScopeMode = parseNativeScopeRolloutMode(options.env.LEAF_NATIVE_SCOPE_ROLLOUT);
-  if (nativeScopeMode === 'registered-first' && !options.legacyNativeNamespaceAuthority)
-    throw new FoundationError('NATIVE_SCOPE_ROLLOUT_INVALID');
+  assertDbNativeScopeMode(options.env.LEAF_NATIVE_SCOPE_ROLLOUT);
   const personalContacts = new PersonalContactsService(new LeafPersonalContactsStore(pool));
   let personalContactsReady: Promise<void> | undefined;
   const ensurePersonalContactsReady = () => {
@@ -971,14 +966,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       ...options,
       tenantId,
       findNativeUser: findNativeUserInSystem,
-      registerNativeNamespace: createLeafScopeProvisioning(
-        nativeScopes,
-        {
-          businessTenantId: tenantId,
-          identityTenantId: tenantId,
-        },
-        nativeScopeMode,
-      ),
+      registerNativeNamespace: createLeafScopeProvisioning(nativeScopes, {
+        businessTenantId: tenantId,
+        identityTenantId: tenantId,
+      }),
     }),
   });
   const resolveIntegrationContext = createVerifiedLeafIntegrationContextResolver(bridge);
@@ -4244,12 +4235,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   );
   return {
     router,
-    resolveRegisteredNativeNamespace: (principal, legacySource) => {
+    resolveRegisteredNativeNamespace: (principal) => {
       return createLeafNativeScopeResolver({
-        mode: nativeScopeMode,
-        legacy: options.legacyNativeNamespaceAuthority,
-        baseOnlyLegacy: options.baseOnlyLegacyNativeNamespaceAuthority,
-        legacySource,
         lookup: async (principal) => {
           await loginReady;
           if (principal.provider !== 'leaf' || !principal.idOnTheSource || !principal.createdAt)

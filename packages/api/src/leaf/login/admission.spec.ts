@@ -9,6 +9,7 @@ import { LeafComposerStore } from './composer';
 import { createLeafRuntime } from './runtime';
 import { LeafWorkStore } from '../work/store';
 import { LeafLoginBridge } from './bridge';
+import { LeafMasterSettingsStore } from './master';
 import { LeafDraftStore } from './drafts';
 
 jest.mock('pg', () => ({
@@ -35,6 +36,14 @@ jest.mock('@librechat/data-schemas', () => ({
   WhatsAppCompanySummaryStore: jest.fn(() => ({})),
   WhatsAppCompanyPolicyStore: jest.fn(() => ({})),
   WhatsAppEnrollmentStore: jest.fn(() => ({})),
+  WhatsAppRegistryStore: jest.fn(() => ({})),
+  LeafPersonalContactsStore: jest.fn(() => ({})),
+  LeafProjectDirectoryStore: jest.fn(() => ({})),
+  ProjectServicesStore: jest.fn(() => ({ initializeFilexSettings: jest.fn(async () => {}) })),
+  LeafWorkCategoryCatalogStore: jest.fn(() => ({})),
+  createRcAccountStore: jest.fn(() => ({})),
+  createRcConversationStore: jest.fn(() => ({})),
+  createRcAssignmentWriter: jest.fn(() => ({})),
 }));
 
 function response() {
@@ -134,11 +143,32 @@ describe('actual disabled runtime factory without any DB/network initialization'
   test('enabled runtime retains mandatory configuration checks instead of the disabled no-op path', () => {
     expect(() => createLeafRuntime(options('true'))).toThrow('MISSING_LEAF_PUBLIC_ORIGIN');
   });
+  test('disabled runtime rejects LEAF namespace resolution', async () => {
+    const runtime = createLeafRuntime(options('false'));
+    await expect(
+      runtime.resolveRegisteredNativeNamespace({ nativeUserId: 'synthetic' }),
+    ).rejects.toMatchObject({
+      code: 'LEAF_LOGIN_DISABLED',
+    });
+  });
+  test('enabled runtime rejects obsolete registered-first configuration', () => {
+    const configured = options('true');
+    Object.assign(configured.env, {
+      LEAF_PUBLIC_ORIGIN: 'http://127.0.0.1',
+      LEAF_SESSION_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString('base64'),
+      LEAF_SESSION_TTL_MS: '60000',
+      LEAF_DATABASE_URL: 'postgres://synthetic-fixture.invalid/never-connect',
+      LEAF_TENANT_ID: 'synthetic-fixture',
+      LEAF_NATIVE_SCOPE_ROLLOUT: 'registered-first',
+    });
+    expect(() => createLeafRuntime(configured)).toThrow('NATIVE_SCOPE_ROLLOUT_INVALID');
+  });
   test('actual enabled runtime retains bridge-session enforcement and non-Leaf capture', async () => {
     jest.useFakeTimers();
     jest.spyOn(LeafLoginBridge.prototype, 'bootstrap').mockResolvedValue();
     jest.spyOn(LeafDraftStore.prototype, 'bootstrap').mockResolvedValue();
     jest.spyOn(LeafConversationStore.prototype, 'bootstrap').mockResolvedValue();
+    jest.spyOn(LeafMasterSettingsStore.prototype, 'bootstrap').mockResolvedValue();
     jest.spyOn(LeafComposerStore.prototype, 'bootstrap').mockResolvedValue();
     jest.spyOn(LeafWorkStore.prototype, 'bootstrap').mockResolvedValue();
     jest.spyOn(LeafCompanyFormSync.prototype, 'bootstrap').mockResolvedValue();

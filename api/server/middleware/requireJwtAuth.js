@@ -24,18 +24,15 @@ const tenantContextMiddleware = createNativeNamespaceTenantMiddleware({
   businessTenantId: process.env.LEAF_TENANT_ID,
   loadConfig: getAppConfig,
   readAuthority: readLeafNativeNamespaceAuthorityFile,
-  ...(process.env.LEAF_LOGIN_ENABLED === 'true'
-    ? {
-        resolveRegisteredNamespace: async (principal) => {
-          // Resolve lazily after the existing LEAF runtime has initialized its shared pool.
-          const leaf = require('~/server/services/leaf');
-          if (!leaf?.resolveRegisteredNativeNamespace) {
-            throw new Error('NATIVE_SCOPE_RESOLVER_UNAVAILABLE');
-          }
-          return leaf.resolveRegisteredNativeNamespace(principal);
-        },
-      }
-    : {}),
+  resolveOtherProvidersWithAuthority: process.env.LEAF_LOGIN_ENABLED !== 'true',
+  resolveRegisteredNamespace: async (principal) => {
+    // Resolve lazily after the existing LEAF runtime has initialized its shared pool.
+    const leaf = require('~/server/services/leaf');
+    if (!leaf?.resolveRegisteredNativeNamespace) {
+      throw new Error('NATIVE_SCOPE_RESOLVER_UNAVAILABLE');
+    }
+    return leaf.resolveRegisteredNativeNamespace(principal);
+  },
 });
 
 const hasPassportStrategy = (strategy) =>

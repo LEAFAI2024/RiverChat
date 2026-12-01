@@ -34,8 +34,6 @@ const {
   resolveStrictAppConfig,
   createManualDraftAgentResolver,
   getAppConfigOptionsFromUser,
-  createLeafNativeNamespaceAuthority,
-  readLeafNativeNamespaceAuthorityFile,
 } = require('@librechat/api');
 const { getSocialContinuationHost } = require('~/server/services/Agents/triggers');
 const {
@@ -191,16 +189,6 @@ const socialSessionResolver = createSocialSessionResolver({
 });
 
 module.exports = createLeafRuntime({
-  baseOnlyLegacyNativeNamespaceAuthority: createLeafNativeNamespaceAuthority({
-    businessTenantId: process.env.LEAF_TENANT_ID,
-    loadConfig: () => getAppConfig({ baseOnly: true }),
-    readAuthority: readLeafNativeNamespaceAuthorityFile,
-  }),
-  legacyNativeNamespaceAuthority: createLeafNativeNamespaceAuthority({
-    businessTenantId: process.env.LEAF_TENANT_ID,
-    loadConfig: getAppConfig,
-    readAuthority: readLeafNativeNamespaceAuthorityFile,
-  }),
   matterPending: createMatterPendingMethods(mongoose),
   listTenantLeafDirectoryAccounts,
   getNativeTenantId: resolveNativeRequestTenantId,

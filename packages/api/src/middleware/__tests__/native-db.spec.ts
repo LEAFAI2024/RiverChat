@@ -26,12 +26,18 @@ interface ResponseFixture {
   json: jest.Mock<ResponseFixture, [unknown]>;
 }
 
-function fixture() {
+function fixture(
+  settings: {
+    provider?: string;
+    resolveOtherProvidersWithAuthority?: boolean;
+    validConfig?: boolean;
+  } = {},
+) {
   const req = {
     headers: {},
     user: {
       id: 'a'.repeat(24),
-      provider: 'leaf',
+      provider: settings.provider ?? 'leaf',
       idOnTheSource: 'verified-source-subject',
       tenantId: 'identity-tenant',
       createdAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -43,6 +49,7 @@ function fixture() {
     }),
   );
   const loadConfig = jest.fn(async () => {
+    if (settings.validConfig) return { config: {} };
     throw new Error('JSON_AUTHORITY_MUST_NOT_RUN');
   });
   const readAuthority = jest.fn(async (): Promise<Uint8Array> => {
@@ -53,6 +60,7 @@ function fixture() {
     loadConfig,
     readAuthority,
     resolveRegisteredNamespace,
+    resolveOtherProvidersWithAuthority: settings.resolveOtherProvidersWithAuthority,
   });
   const run = () =>
     new Promise<Outcome>((resolve, reject) => {
@@ -86,6 +94,51 @@ function fixture() {
 
 beforeEach(() => {
   jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+});
+
+it('denies a LEAF request when the disabled runtime rejects the DB resolver', async () => {
+  const { run, resolveRegisteredNamespace, loadConfig, readAuthority } = fixture();
+  resolveRegisteredNamespace.mockRejectedValue(new FoundationError('LEAF_LOGIN_DISABLED'));
+  const result = await run();
+  expect(result.passed).toBe(false);
+  expect(result.status).toBe(503);
+  expect(loadConfig).not.toHaveBeenCalled();
+  expect(readAuthority).not.toHaveBeenCalled();
+});
+
+it('preserves the non-LEAF authority path when LEAF login is disabled', async () => {
+  const { run, resolveRegisteredNamespace, loadConfig, readAuthority } = fixture({
+    provider: 'local',
+    resolveOtherProvidersWithAuthority: true,
+  });
+  const result = await run();
+  expect(result.passed).toBe(false);
+  expect(result.status).toBe(503);
+  expect(loadConfig).toHaveBeenCalled();
+  expect(readAuthority).not.toHaveBeenCalled();
+  expect(resolveRegisteredNamespace).not.toHaveBeenCalled();
+});
+
+it('preserves the non-LEAF tenant context with valid authority config when LEAF is disabled', async () => {
+  const { run, resolveRegisteredNamespace, loadConfig, readAuthority } = fixture({
+    provider: 'local',
+    resolveOtherProvidersWithAuthority: true,
+    validConfig: true,
+  });
+  const result = await run();
+  expect(result.passed).toBe(true);
+  expect(result.context?.tenantId).toBe('identity-tenant');
+  expect(result.nativeTenantId).toBe('identity-tenant');
+  expect(loadConfig).toHaveBeenCalled();
+  expect(readAuthority).not.toHaveBeenCalled();
+  expect(resolveRegisteredNamespace).not.toHaveBeenCalled();
+});
+
+it('preserves the non-LEAF direct context path when LEAF login is enabled', async () => {
+  const { run, resolveRegisteredNamespace, loadConfig } = fixture({ provider: 'local' });
+  expect((await run()).passed).toBe(true);
+  expect(loadConfig).not.toHaveBeenCalled();
+  expect(resolveRegisteredNamespace).not.toHaveBeenCalled();
 });
 
 afterEach(() => {
@@ -205,13 +258,10 @@ it('rejects an authenticated principal changed while its DB registration is bein
 });
 
 it.each(['registered', 'unregistered', 'pending-identity', 'failure'] as const)(
-  'applies the shared registered-first resolver to authenticated middleware (%s)',
+  'applies the DB-only resolver to authenticated middleware (%s)',
   async (state) => {
     const { run, resolveRegisteredNamespace } = fixture();
-    const legacy = { resolve: jest.fn(async () => undefined) };
     const resolver = createLeafNativeScopeResolver({
-      mode: 'registered-first',
-      legacy,
       lookup: async () => {
         if (state === 'failure') throw new Error('DB_UNAVAILABLE');
         if (state === 'registered') return { state, scope: { kind: 'absent' } };
@@ -223,13 +273,9 @@ it.each(['registered', 'unregistered', 'pending-identity', 'failure'] as const)(
     if (state === 'registered') {
       expect(outcome.passed).toBe(true);
       expect(outcome.context?.nativeDataScope).toEqual({ kind: 'absent' });
-    } else if (state === 'unregistered') {
-      expect(outcome.passed).toBe(true);
-      expect(outcome.nativeTenantId).toBe('identity-tenant');
     } else {
       expect(outcome.passed).toBe(false);
       expect(outcome.status).toBe(state === 'failure' ? 503 : 403);
     }
-    expect(legacy.resolve).toHaveBeenCalledTimes(state === 'unregistered' ? 1 : 0);
   },
 );

@@ -1,67 +1,29 @@
-# Native scope DB rollout boundary
+# LEAF native scope DB authority
 
-The identity tenant and native content scope are separate. A DB registration binds the current
-server-loaded LEAF principal to its verified native content scope; it does not grant Agent access.
-No user, ACL, content, or mapping is migrated by the reader.
+LEAF native content scope comes from the Foundation DB registration. The identity tenant and
+content scope are separate; registration does not grant Agent access. A freshly verified login
+registers a named scope for a user without a DB row using the verified login binding and the
+server-loaded native principal. It never takes the user or tenant from the client. Existing DB
+registrations, including absent scopes, are retained. Pending identity and DB failures remain
+closed. The DB writer records whether the original native User had a tenant field; it does not
+claim that older content used the newly registered namespace.
 
-## Server mode
+Requests and background workers require a complete matching DB scope and identity/login binding.
+An unregistered or incomplete user is denied until a verified fresh login succeeds. Existing
+sessions and workers must be handled during activation. The obsolete `registered-first` setting
+is rejected at startup; no LEAF request falls back to the YAML/JSON namespace authority. A LEAF
+principal is denied when LEAF login is disabled; the JWT boundary returns 503 because the DB
+resolver is unavailable in disabled mode. Non-LEAF providers retain their own authority.
 
-`LEAF_NATIVE_SCOPE_ROLLOUT` is server configuration, never a client request field.
+Before release, inspect the exact target runtime profile: `LEAF_NATIVE_SCOPE_ROLLOUT` must be
+unset or `strict`; `registered-first` and any other value stop startup with
+`NATIVE_SCOPE_ROLLOUT_INVALID`. Do not silently substitute another setting. The current runtime
+passes the same configured tenant value as business tenant and identity tenant; behavior for
+deployments where those domains differ has not been established and must not be assumed.
 
-- Unset or `strict`: every LEAF request and Notebook background owner requires a complete DB
-  registration. Missing or incomplete registration is denied.
-- `registered-first`: a complete DB registration takes precedence over legacy authority. Only a
-  principal with neither a mapping nor a recorded registration event may use the existing pinned
-  namespace authority. An unlisted named identity retains its original named tenant; the existing
-  authority retains its existing validation and tenantless-principal semantics. This is a bounded
-  transition, not proof that every legacy identity has been registered in the DB.
-- Any other value prevents runtime creation.
-
-JWT middleware resolves through the LEAF runtime. The normal and clustered server startup,
-Notebook scheduler, To-Do wake producer, and erasure subject resolver use the same production
-composition for LEAF principals; non-LEAF principals keep their existing authority. Erasure still
-checks the persisted subject and expected identity tenant before resolving; To-Do wake still rejects
-a changed saved content scope before publishing. No deletion or task execution is performed by this
-composition.
-
-During registered-first transition the existing legacy config sources are deliberately preserved:
-erasure selects the YAML/base-only reader; other LEAF consumers select their existing normal
-config reader, which may include tenant overrides. Both go through the same DB-first policy,
-and neither source is consulted for registered principals or on DB failure. The source selector is
-fixed by server composition, never forwarded from an HTTP request. This transitional source
-difference is not a unified legacy registry; remove it only after the remaining users have reviewed
-DB registrations. No claim is made that normal and base-only config are equivalent.
-
-Both modes propagate DB failures. Identity conflicts and incomplete identity/login joins never
-fall back. Legacy authority is checked only for genuinely unregistered principals, then DB lookup
-is repeated after authority I/O so an intervening registration supersedes the legacy result.
-No new JSON exception should be introduced. This candidate provides no legacy-content import
-writer and does not enable a live mode.
-
-Existing-user provisioning in `registered-first` preserves prior behavior for genuine nonregistration;
-it does not infer a content mapping from the identity tenant. A pending DB registration must pass
-the existing interrupted-new-account assertion. New native users still require DB registration.
-
-## Deletion and concurrency limits
-
-Mapping and registration-event existence are read in one PostgreSQL statement snapshot. A mapping
-removed while its event remains is denied rather than treated as unregistered. The event table has
-no database enforcement preventing UPDATE/DELETE by a privileged DB operator. Removing both rows
-can erase that distinction; this code cannot claim tamper-proof registration history.
-
-The second lookup does not make Mongo content access atomic with PostgreSQL import. Requests or
-Notebook generation already executing under a prior scope can continue across a registration
-change. Before enabling a scope-changing import, the operator must establish a controlled quiesce
-or an equivalent verified fencing mechanism covering affected foreground/background work. Without
-that operational boundary, activation remains blocked. No such live boundary is established here.
-
-Existing legacy authority pins must remain unchanged during a registered-first transition.
-Changing a pin can change unregistered principals' scope; DB registration does not fence that
-external authority. Standard DB backup/recovery and operator privilege controls remain required.
-
-## Rollback
-
-This change writes no rollout configuration. Returning to `strict` denies genuinely unregistered
-principals; it is not an availability-neutral rollback. DB mapping rollback must retain reviewed
-history and must not replace a scope with an inferred identity tenant. Preserve the prechange
-configuration and validate the affected owners before any controlled activation or rollback.
+Registering a named namespace does not migrate older content. Content in a different namespace
+will not be visible under the new DB scope. Before enabling, establish the actual local rollout
+boundary, assess effects on non-test data and active sessions/background jobs, and confirm DB
+backup and recovery. The owner has permitted local testing content to be discarded; this does not
+establish that every user's data is test content. AWS data and configuration are not in scope.
+Code and tests alone are not evidence that the runtime was switched or users were verified.

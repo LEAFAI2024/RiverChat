@@ -13,6 +13,7 @@ import { bindNativeDataScope, tenantContextMiddleware, nativePrincipalGuard } fr
 export function createNativeNamespaceTenantMiddleware(
   options: Parameters<typeof createLeafNativeNamespaceAuthority>[0] & {
     resolveRegisteredNamespace?: LeafNativeNamespaceAuthority['resolve'];
+    resolveOtherProvidersWithAuthority?: boolean;
   },
 ): RequestHandler {
   const authority = createLeafNativeNamespaceAuthority(options);
@@ -26,7 +27,11 @@ export function createNativeNamespaceTenantMiddleware(
       res.status(401).json({ error: 'NATIVE_NAMESPACE_PRINCIPAL_REQUIRED' });
       return;
     }
-    if (options.resolveRegisteredNamespace && user.provider !== 'leaf')
+    if (
+      options.resolveRegisteredNamespace &&
+      user.provider !== 'leaf' &&
+      !options.resolveOtherProvidersWithAuthority
+    )
       return tenantContextMiddleware(req, res, next);
     const principalUnchanged = nativePrincipalGuard(req);
     void (async () => {

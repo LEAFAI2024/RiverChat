@@ -190,10 +190,7 @@ describe('shared DB rollout resolver in Notebook background work', () => {
   it.each(['registered', 'unregistered', 'pending-identity', 'failure'] as const)(
     'uses the same authority and fail-closed result as requests (%s)',
     async (state) => {
-      const legacy = { resolve: jest.fn(async () => undefined) };
       const authority = createLeafNativeScopeResolver({
-        mode: 'registered-first',
-        legacy,
         lookup: async () => {
           if (state === 'failure') throw new Error('DB_UNAVAILABLE');
           if (state === 'registered') return { state, scope: { kind: 'absent' } };
@@ -203,9 +200,7 @@ describe('shared DB rollout resolver in Notebook background work', () => {
       const generate = jest.fn(async (input: DailyLogInput) => {
         expect(getTenantId()).toBe(TENANT_A);
         expect(getUserId()).toBe(OWNER_A);
-        expect(getNativeDataScope()).toEqual(
-          state === 'registered' ? { kind: 'absent' } : { kind: 'tenant', tenantId: TENANT_A },
-        );
+        expect(getNativeDataScope()).toEqual({ kind: 'absent' });
         return {
           status: 'empty' as const,
           day: input.day,
@@ -242,11 +237,10 @@ describe('shared DB rollout resolver in Notebook background work', () => {
           generate,
         },
       );
-      const allowed = state === 'registered' || state === 'unregistered';
+      const allowed = state === 'registered';
       expect(result.complete).toBe(allowed);
       expect(result.failedOwners).toBe(allowed ? 0 : 1);
       expect(generate).toHaveBeenCalledTimes(allowed ? 1 : 0);
-      expect(legacy.resolve).toHaveBeenCalledTimes(state === 'unregistered' ? 1 : 0);
     },
   );
 });

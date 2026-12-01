@@ -114,7 +114,10 @@ it('keeps distinct business and identity tenant values separate during registrat
 it('reuses a reviewed absent registration before and after the legacy identity gains its tenant', async () => {
   const legacy = nativeUser(false);
   const { store, provision, bindNativeUserTenant } = fixture(legacy);
-  store.lookupRegisteredNamespace.mockResolvedValue({ state: 'registered', scope: { kind: 'absent' } });
+  store.lookupRegisteredNamespace.mockResolvedValue({
+    state: 'registered',
+    scope: { kind: 'absent' },
+  });
 
   await provision(nativeUserId, identity);
   await provision(nativeUserId, identity);
@@ -159,14 +162,17 @@ it('registers an absent tenant before binding the identity tenant and reuses it 
   expect(legacy.tenantId).toBe(businessTenantId);
 });
 
-it.each([null, undefined, 'other-tenant'])('rejects explicit invalid tenant %s before binding', async (tenant) => {
-  const user = nativeUser(false);
-  Object.defineProperty(user, 'tenantId', { value: tenant, writable: true, enumerable: true });
-  const { provision, store, bindNativeUserTenant } = fixture(user);
-  await expect(provision(nativeUserId, identity)).rejects.toBeInstanceOf(FoundationError);
-  expect(store.registerVerifiedLoginScope).not.toHaveBeenCalled();
-  expect(bindNativeUserTenant).not.toHaveBeenCalled();
-});
+it.each([null, undefined, 'other-tenant'])(
+  'rejects explicit invalid tenant %s before binding',
+  async (tenant) => {
+    const user = nativeUser(false);
+    Object.defineProperty(user, 'tenantId', { value: tenant, writable: true, enumerable: true });
+    const { provision, store, bindNativeUserTenant } = fixture(user);
+    await expect(provision(nativeUserId, identity)).rejects.toBeInstanceOf(FoundationError);
+    expect(store.registerVerifiedLoginScope).not.toHaveBeenCalled();
+    expect(bindNativeUserTenant).not.toHaveBeenCalled();
+  },
+);
 
 it('does not bind an absent tenant when registration fails', async () => {
   const legacy = nativeUser(false);
@@ -219,15 +225,26 @@ it('registers an unregistered existing named user using the verified server iden
   await provision(nativeUserId, identity);
   expect(store.registerVerifiedLoginScope).toHaveBeenCalledWith({
     businessTenantId,
-    identity: { identityTenantId: businessTenantId, riverUserId: nativeUserId, leafUserId: identity.leafUserId },
-    principal: { nativeUserId, provider: 'leaf', idOnTheSource: identity.leafUserId, createdAt: originalCreatedAt, tenantId: businessTenantId },
+    identity: {
+      identityTenantId: businessTenantId,
+      riverUserId: nativeUserId,
+      leafUserId: identity.leafUserId,
+    },
+    principal: {
+      nativeUserId,
+      provider: 'leaf',
+      idOnTheSource: identity.leafUserId,
+      createdAt: originalCreatedAt,
+      tenantId: businessTenantId,
+    },
     registration: 'existing-named',
   });
   expect(store.assertRegisteredLoginScope).not.toHaveBeenCalled();
 });
 
 it.each(['NATIVE_SCOPE_IDENTITY_MISMATCH', 'NATIVE_SCOPE_CONFLICT', 'DB_UNAVAILABLE'])(
-  'propagates %s without refreshing an existing user', async (code) => {
+  'propagates %s without refreshing an existing user',
+  async (code) => {
     const { store, provision, updateNativeUser, invalidateNativeUser } = fixture(nativeUser());
     store.registerVerifiedLoginScope.mockRejectedValue(new FoundationError(code));
     await expect(provision(nativeUserId, identity)).rejects.toMatchObject({ code });
@@ -238,7 +255,10 @@ it.each(['NATIVE_SCOPE_IDENTITY_MISMATCH', 'NATIVE_SCOPE_CONFLICT', 'DB_UNAVAILA
 
 it('reuses a reviewed absent mapping for an already tenant-stamped legacy user without registering named', async () => {
   const { store, provision, bindNativeUserTenant } = fixture(nativeUser());
-  store.lookupRegisteredNamespace.mockResolvedValue({ state: 'registered', scope: { kind: 'absent' } });
+  store.lookupRegisteredNamespace.mockResolvedValue({
+    state: 'registered',
+    scope: { kind: 'absent' },
+  });
 
   await provision(nativeUserId, identity);
 
@@ -296,7 +316,9 @@ it('registers a newly created named user before returning and reuses that regist
     registered ? { kind: 'tenant', tenantId: businessTenantId } : undefined,
   );
   store.lookupRegisteredNamespace.mockImplementation(async () =>
-    registered ? { state: 'registered', scope: { kind: 'tenant', tenantId: businessTenantId } } : { state: 'unregistered' },
+    registered
+      ? { state: 'registered', scope: { kind: 'tenant', tenantId: businessTenantId } }
+      : { state: 'unregistered' },
   );
   store.registerVerifiedLoginScope.mockImplementation(async (input) => {
     expect(currentUser()).not.toBeNull();
@@ -343,25 +365,25 @@ it('propagates DB resolution failure without registering or binding a legacy ide
   expect(invalidateNativeUser).not.toHaveBeenCalled();
 });
 
-it('keeps unregistered existing users on prior provisioning behavior only in registered-first mode', async () => {
+it('registers an unregistered existing user without consulting a legacy namespace', async () => {
   const { store } = fixture(nativeUser());
-  const register = createLeafScopeProvisioning(
-    store,
-    { businessTenantId, identityTenantId: businessTenantId },
-    'registered-first',
-  );
+  const register = createLeafScopeProvisioning(store, {
+    businessTenantId,
+    identityTenantId: businessTenantId,
+  });
   await expect(register(nativeUser(), identity, 'existing')).resolves.toBeUndefined();
-  expect(store.registerVerifiedLoginScope).not.toHaveBeenCalled();
+  expect(store.registerVerifiedLoginScope).toHaveBeenCalledWith(
+    expect.objectContaining({ registration: 'existing-named' }),
+  );
   expect(store.assertRegisteredLoginScope).not.toHaveBeenCalled();
 });
 it('does not treat an incomplete registered identity as an unregistered legacy user', async () => {
   const { store } = fixture(nativeUser());
   store.lookupRegisteredNamespace.mockResolvedValue({ state: 'pending-identity' });
-  const register = createLeafScopeProvisioning(
-    store,
-    { businessTenantId, identityTenantId: businessTenantId },
-    'registered-first',
-  );
+  const register = createLeafScopeProvisioning(store, {
+    businessTenantId,
+    identityTenantId: businessTenantId,
+  });
   await expect(register(nativeUser(), identity, 'existing')).rejects.toMatchObject({
     code: 'NATIVE_SCOPE_UNREGISTERED',
   });
@@ -372,11 +394,10 @@ it('does not treat an incomplete registered identity as an unregistered legacy u
 it('does not provision or register an existing user when transition lookup fails', async () => {
   const { store } = fixture(nativeUser());
   store.lookupRegisteredNamespace.mockRejectedValue(new Error('DB_UNAVAILABLE'));
-  const register = createLeafScopeProvisioning(
-    store,
-    { businessTenantId, identityTenantId: businessTenantId },
-    'registered-first',
-  );
+  const register = createLeafScopeProvisioning(store, {
+    businessTenantId,
+    identityTenantId: businessTenantId,
+  });
   await expect(register(nativeUser(), identity, 'existing')).rejects.toThrow('DB_UNAVAILABLE');
   expect(store.registerVerifiedLoginScope).not.toHaveBeenCalled();
   expect(store.assertRegisteredLoginScope).not.toHaveBeenCalled();
@@ -402,7 +423,9 @@ it('uses the caller transaction for pending registration retry and propagates re
   const { store } = fixture(nativeUser());
   const client = { query: jest.fn(), release: jest.fn() } as unknown as SqlConnection;
   store.lookupRegisteredNamespace.mockResolvedValue({ state: 'pending-identity' });
-  store.assertRegisteredLoginScope.mockRejectedValue(new FoundationError('NATIVE_SCOPE_UNREGISTERED'));
+  store.assertRegisteredLoginScope.mockRejectedValue(
+    new FoundationError('NATIVE_SCOPE_UNREGISTERED'),
+  );
   const register = createLeafScopeProvisioning(store, {
     businessTenantId,
     identityTenantId: businessTenantId,
