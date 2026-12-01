@@ -1,5 +1,5 @@
 import { VoiceTextBridge } from '@leaf/voice-text-bridge';
-import { LocalAudioTrack, Room, RoomEvent, Track } from 'livekit-client';
+import { ConnectionState, LocalAudioTrack, Room, RoomEvent, Track } from 'livekit-client';
 import type { RemoteParticipant, TextStreamReader } from 'livekit-client';
 import type { Hooks } from '@leaf/voice-text-bridge';
 import type { VoiceCaptionPorts } from './transcription';
@@ -11,8 +11,10 @@ import { createVoiceAudioLevelChannel } from './audioLevel';
 import { createVoicePcmBenchmark } from './benchmark';
 import { voiceFailureDetails } from './diagnostics';
 import { createVoiceRecording } from './recording';
-import { createVoiceMedia } from './media';
 import { voiceNetworkStats } from './network';
+import { createVoiceMedia } from './media';
+
+const RECONNECT_STABILITY_WINDOW_MS = 500;
 
 /** One owned Room per explicit foreground session; no work occurs at construction. */
 export function createVoiceRoom(
@@ -23,6 +25,7 @@ export function createVoiceRoom(
   onFailure?: (phase: VoiceFailurePhase, error: Error) => void,
   captions?: VoiceCaptionPorts,
   recordingFile?: File,
+  onConnectionState?: (state: 'reconnecting' | 'microphone-ready') => void,
 ) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000)
     throw new Error('VOICE_ROOM_TIMEOUT_INVALID');
@@ -33,8 +36,10 @@ export function createVoiceRoom(
   let activeSpeakersHandler:
     | ((speakers: Array<{ sid: string; audioLevel: number }>) => void)
     | undefined;
+  let signalReconnectingHandler: (() => void) | undefined;
   let reconnectingHandler: (() => void) | undefined;
   let reconnectedHandler: (() => void) | undefined;
+  let disconnectedHandler: (() => void) | undefined;
   let closed = false;
   let connectionSignal: AbortSignal | undefined;
   let unsubscribeTranscriptions: (() => void) | undefined;
@@ -46,6 +51,7 @@ export function createVoiceRoom(
   let recording: ReturnType<typeof createVoiceRecording> | undefined;
   let benchmark: ReturnType<typeof createVoicePcmBenchmark> | undefined;
   let networkTimer: ReturnType<typeof setInterval> | undefined;
+  let reconnectStabilityTimer: ReturnType<typeof setTimeout> | undefined;
   let networkSampling = false;
   let recordingDestination: MediaStreamAudioDestinationNode | undefined;
   let openingStream:
@@ -284,6 +290,8 @@ export function createVoiceRoom(
       closed = true;
       if (networkTimer !== undefined) clearInterval(networkTimer);
       networkTimer = undefined;
+      if (reconnectStabilityTimer !== undefined) clearTimeout(reconnectStabilityTimer);
+      reconnectStabilityTimer = undefined;
       const failures: Array<{ stage: string; error: unknown }> = [];
       const attempt = (stage: string, cleanup: () => void) => {
         try {
@@ -324,6 +332,13 @@ export function createVoiceRoom(
           activeRoom.off(RoomEvent.ActiveSpeakersChanged, speakersHandler);
           if (activeSpeakersHandler === speakersHandler) activeSpeakersHandler = undefined;
         });
+      const signalReconnecting = signalReconnectingHandler;
+      if (activeRoom && signalReconnecting)
+        attempt('signal_reconnecting_listener_remove', () => {
+          activeRoom.off(RoomEvent.SignalReconnecting, signalReconnecting);
+          if (signalReconnectingHandler === signalReconnecting)
+            signalReconnectingHandler = undefined;
+        });
       const reconnecting = reconnectingHandler;
       if (activeRoom && reconnecting)
         attempt('reconnecting_listener_remove', () => {
@@ -335,6 +350,12 @@ export function createVoiceRoom(
         attempt('reconnected_listener_remove', () => {
           activeRoom.off(RoomEvent.Reconnected, reconnected);
           if (reconnectedHandler === reconnected) reconnectedHandler = undefined;
+        });
+      const disconnected = disconnectedHandler;
+      if (activeRoom && disconnected)
+        attempt('disconnected_listener_remove', () => {
+          activeRoom.off(RoomEvent.Disconnected, disconnected);
+          if (disconnectedHandler === disconnected) disconnectedHandler = undefined;
         });
       attempt('participant_connected_listener_remove', () =>
         activeRoom?.off(RoomEvent.ParticipantConnected, participantConnected),
@@ -450,12 +471,6 @@ export function createVoiceRoom(
       const owned = makeRoom();
       room = owned;
       owned.on(RoomEvent.ParticipantConnected, participantConnected);
-      reconnectingHandler = () =>
-        mark('room.reconnecting', undefined, undefined, false, outputRequestId ?? activeRequestId);
-      reconnectedHandler = () =>
-        mark('room.reconnected', undefined, undefined, false, outputRequestId ?? activeRequestId);
-      owned.on(RoomEvent.Reconnecting, reconnectingHandler);
-      owned.on(RoomEvent.Reconnected, reconnectedHandler);
       if (recordingFile) {
         owned.on(RoomEvent.ParticipantDisconnected, participantDisconnected);
       }
@@ -526,6 +541,12 @@ export function createVoiceRoom(
       } finally {
         owned.registerTextStreamHandler = registerTextStream;
       }
+      disconnectedHandler = () => {
+        if (closed || connectionSignal?.aborted) return;
+        mark('room.disconnected', undefined, undefined, false, outputRequestId ?? activeRequestId);
+        report('room', new Error('VOICE_ROOM_DISCONNECTED'));
+      };
+      owned.on(RoomEvent.Disconnected, disconnectedHandler);
       media = createVoiceMedia(
         owned,
         bridge,
@@ -587,6 +608,43 @@ export function createVoiceRoom(
           }
         },
       );
+      const handleReconnecting = (event: 'room.reconnecting' | 'room.signal_reconnecting') => {
+        if (closed || connectionSignal?.aborted) return;
+        if (reconnectStabilityTimer !== undefined) clearTimeout(reconnectStabilityTimer);
+        reconnectStabilityTimer = undefined;
+        mark(event, undefined, undefined, false, outputRequestId ?? activeRequestId);
+        onConnectionState?.('reconnecting');
+      };
+      signalReconnectingHandler = () => handleReconnecting('room.signal_reconnecting');
+      reconnectingHandler = () => handleReconnecting('room.reconnecting');
+      reconnectedHandler = () => {
+        if (closed || connectionSignal?.aborted) return;
+        mark('room.reconnected', undefined, undefined, false, outputRequestId ?? activeRequestId);
+        if (reconnectStabilityTimer !== undefined) clearTimeout(reconnectStabilityTimer);
+        reconnectStabilityTimer = setTimeout(() => {
+          reconnectStabilityTimer = undefined;
+          if (closed || connectionSignal?.aborted || room?.state !== ConnectionState.Connected)
+            return;
+          const microphone = room.localParticipant.getTrackPublication(
+            Track.Source.Microphone,
+          )?.track;
+          const mediaTrack = microphone?.mediaStreamTrack;
+          if (
+            !microphone ||
+            microphone.isMuted ||
+            mediaTrack?.kind !== 'audio' ||
+            !mediaTrack.enabled ||
+            mediaTrack.readyState !== 'live'
+          ) {
+            report('media', new Error('VOICE_MICROPHONE_NOT_RESTORED'));
+            return;
+          }
+          onConnectionState?.('microphone-ready');
+        }, RECONNECT_STABILITY_WINDOW_MS);
+      };
+      owned.on(RoomEvent.SignalReconnecting, signalReconnectingHandler);
+      owned.on(RoomEvent.Reconnecting, reconnectingHandler);
+      owned.on(RoomEvent.Reconnected, reconnectedHandler);
       if (captions)
         unsubscribeTranscriptions = subscribeVoiceTranscriptions(
           owned,

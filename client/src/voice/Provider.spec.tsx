@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tan
 import type { TMessage } from 'librechat-data-provider';
 import type { Hooks } from '@leaf/voice-text-bridge';
 import type { VoiceCaptionPorts } from './transcription';
+import type { VoiceFailurePhase } from './diagnostics';
 import {
   acknowledgeNativeVoiceStart,
   acknowledgeNativeVoiceAnswer,
@@ -115,6 +116,8 @@ const mockFlushDiagnostics = jest.fn();
 let mockHooks: Hooks;
 let mockCaptionPorts: VoiceCaptionPorts;
 let mockRecordingFile: File | undefined;
+const mockRoomFailures: Array<(phase: VoiceFailurePhase, error: Error) => void> = [];
+const mockRoomConnectionStates: Array<(state: 'reconnecting' | 'microphone-ready') => void> = [];
 const mockBridge = {
   accept: jest.fn().mockResolvedValue(undefined),
   delta: jest.fn().mockResolvedValue(undefined),
@@ -239,13 +242,16 @@ jest.mock('./room', () => ({
       hooks: Hooks,
       _timeout: number,
       _make: object,
-      _failure: object,
+      failure: ((phase: VoiceFailurePhase, error: Error) => void) | undefined,
       captions: VoiceCaptionPorts,
       recordingFile?: File,
+      connectionState?: (state: 'reconnecting' | 'microphone-ready') => void,
     ) => {
       mockHooks = hooks;
       mockCaptionPorts = captions;
       mockRecordingFile = recordingFile;
+      if (failure) mockRoomFailures.push(failure);
+      if (connectionState) mockRoomConnectionStates.push(connectionState);
       return {
         ports: {
           connect: mockConnect,
@@ -275,6 +281,8 @@ function Controls() {
   );
 }
 beforeEach(() => {
+  mockRoomFailures.length = 0;
+  mockRoomConnectionStates.length = 0;
   mockRecordingFile = undefined;
   mockRecordingTest = false;
   mockRealChat = false;
@@ -790,10 +798,9 @@ it('reports connection startup failures after session cleanup starts', async () 
   await waitFor(() => expect(mockClose).toHaveBeenCalledWith('session'));
   expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false');
   expect(screen.getByText('Microphone mode')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Start voice conversation' })).toHaveAttribute(
-    'aria-pressed',
-    'false',
-  );
+  expect(
+    screen.getByRole('button', { name: mockTranslations.com_ui_voice_reconnect }),
+  ).toHaveAttribute('aria-pressed', 'false');
 });
 
 it('turns the voice button off immediately when readiness times out while cleanup is pending', async () => {
@@ -816,7 +823,7 @@ it('turns the voice button off immediately when readiness times out while cleanu
   await waitFor(() => expect(mockReady).toHaveBeenCalledTimes(1));
   expect(await screen.findByRole('alert')).toHaveTextContent(mockTranslations.com_ui_voice_failed);
   expect(screen.getByText('Microphone mode')).toBeVisible();
-  const start = screen.getByRole('button', { name: 'Start voice conversation' });
+  const start = screen.getByRole('button', { name: mockTranslations.com_ui_voice_reconnect });
   expect(start).toBeDisabled();
   expect(start).toHaveAttribute('aria-pressed', 'false');
   expect(mockClose).toHaveBeenCalledWith('session');
@@ -826,7 +833,7 @@ it('turns the voice button off immediately when readiness times out while cleanu
   expect(start).toBeEnabled();
 });
 
-it('retries failed voice cleanup before creating another session', async () => {
+it('retries failed voice cleanup before creating a replacement session', async () => {
   mockReady.mockRejectedValueOnce(new Error('VOICE_READY_TIMEOUT'));
   mockClose.mockRejectedValueOnce(new Error('close failed'));
   render(
@@ -838,15 +845,361 @@ it('retries failed voice cleanup before creating another session', async () => {
   fireEvent.click(screen.getByText('Toggle'));
 
   expect(await screen.findByText(mockTranslations.com_ui_voice_cleanup_failed)).toBeVisible();
-  const start = screen.getByRole('button', { name: 'Start voice conversation' });
+  const start = screen.getByRole('button', { name: mockTranslations.com_ui_voice_reconnect });
   expect(start).toBeEnabled();
   fireEvent.click(start);
 
   await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(2));
-  expect(mockCreate).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole('button', { name: 'Start voice conversation' }));
   await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
   expect(mockCreate).toHaveBeenCalledTimes(2);
+  expect(mockClose.mock.invocationCallOrder[1]).toBeLessThan(
+    mockCreate.mock.invocationCallOrder[1],
+  );
+});
+
+it('keeps the reconnecting status through audio events until LiveKit reconnects', async () => {
+  const view = render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+  const end = screen.getByRole('button', { name: mockTranslations.com_ui_voice_end });
+
+  act(() => mockRoomConnectionStates[0]('reconnecting'));
+  expect(end).toHaveAttribute('title', mockTranslations.com_ui_voice_reconnecting);
+  const audio = view.container.querySelector('audio');
+  expect(audio).not.toBeNull();
+  Object.defineProperty(audio, 'paused', { configurable: true, value: false });
+  act(() => audio?.dispatchEvent(new Event('waiting')));
+  expect(end).toHaveAttribute('title', mockTranslations.com_ui_voice_reconnecting);
+
+  act(() => mockRoomConnectionStates[0]('microphone-ready'));
+  expect(end).toHaveAttribute('title', mockTranslations.com_ui_voice_listening);
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+  expect(mockClose).not.toHaveBeenCalled();
+});
+
+it('shows speaking after playback resumes during room recovery', async () => {
+  const view = render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+  const end = screen.getByRole('button', { name: mockTranslations.com_ui_voice_end });
+  const audio = view.container.querySelector('audio');
+  expect(audio).not.toBeNull();
+
+  act(() => mockRoomConnectionStates[0]('reconnecting'));
+  act(() => audio?.dispatchEvent(new Event('playing')));
+  expect(end).toHaveAttribute('title', mockTranslations.com_ui_voice_reconnecting);
+
+  act(() => mockRoomConnectionStates[0]('microphone-ready'));
+  expect(end).toHaveAttribute('title', mockTranslations.com_ui_voice_speaking);
+});
+
+it('does not infer speaking from an unpaused audio element before playback starts', async () => {
+  const view = render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  const audio = view.container.querySelector('audio');
+  expect(audio).not.toBeNull();
+  Object.defineProperty(audio, 'paused', { configurable: true, value: false });
+
+  fireEvent.click(screen.getByText('Toggle'));
+
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: mockTranslations.com_ui_voice_end })).toHaveAttribute(
+      'title',
+      mockTranslations.com_ui_voice_listening,
+    ),
+  );
+});
+
+it.each(['emptied', 'error'])(
+  'clears stale speaking state when audio fires %s during room recovery',
+  async (eventName) => {
+    const view = render(
+      <NaturalVoiceProvider index={36}>
+        <Controls />
+      </NaturalVoiceProvider>,
+    );
+    fireEvent.click(screen.getByText('Toggle'));
+    await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+    const end = screen.getByRole('button', { name: mockTranslations.com_ui_voice_end });
+    const audio = view.container.querySelector('audio');
+    expect(audio).not.toBeNull();
+
+    act(() => {
+      audio?.dispatchEvent(new Event('playing'));
+      mockRoomConnectionStates[0]('reconnecting');
+      audio?.dispatchEvent(new Event(eventName));
+      mockRoomConnectionStates[0]('microphone-ready');
+    });
+
+    expect(end).toHaveAttribute('title', mockTranslations.com_ui_voice_listening);
+  },
+);
+
+it('rejects Agent turns during recovery and resumes them after the room reconnects', async () => {
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+  const end = screen.getByRole('button', { name: mockTranslations.com_ui_voice_end });
+
+  act(() => mockRoomConnectionStates[0]('reconnecting'));
+  await act(async () => {
+    await mockHooks.onTurn({
+      contract_version: '1',
+      type: 'turn.request',
+      voice_session_id: 'session',
+      request_id: 'during-recovery',
+      platform_context_ref: mockConversation.conversationId,
+      text: 'do not dispatch before recovery',
+    });
+  });
+
+  expect(mockBridge.reject).toHaveBeenCalledWith('during-recovery', 'PLATFORM_UNAVAILABLE');
+  expect(mockAsk).not.toHaveBeenCalled();
+  act(() => mockRoomConnectionStates[0]('microphone-ready'));
+  expect(end).toHaveAttribute('title', mockTranslations.com_ui_voice_listening);
+
+  act(() => mockRoomConnectionStates[0]('reconnecting'));
+  await act(async () => {
+    await mockHooks.onTurn({
+      contract_version: '1',
+      type: 'turn.request',
+      voice_session_id: 'session',
+      request_id: 'during-delayed-recovery',
+      platform_context_ref: mockConversation.conversationId,
+      text: 'do not dispatch after a delayed transport loss',
+    });
+  });
+  expect(mockBridge.reject).toHaveBeenCalledWith('during-delayed-recovery', 'PLATFORM_UNAVAILABLE');
+  expect(mockAsk).not.toHaveBeenCalled();
+
+  act(() => mockRoomConnectionStates[0]('microphone-ready'));
+  expect(end).toHaveAttribute('title', mockTranslations.com_ui_voice_listening);
+  mockAsk.mockReturnValueOnce(false);
+  await act(async () => {
+    await mockHooks.onTurn({
+      contract_version: '1',
+      type: 'turn.request',
+      voice_session_id: 'session',
+      request_id: 'after-recovery',
+      platform_context_ref: mockConversation.conversationId,
+      text: 'resume after room recovery',
+    });
+  });
+  expect(mockAsk).toHaveBeenCalledWith(
+    { text: 'resume after room recovery', conversationId: mockConversation.conversationId },
+    {
+      overrideClientRequestId: 'after-recovery',
+      overrideFiles: [],
+      overrideManualSkills: [],
+      overrideQuotes: [],
+    },
+  );
+  expect(mockBridge.reject).toHaveBeenCalledWith('after-recovery', 'PLATFORM_ERROR');
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+});
+
+it('reconnects in the same conversation after a transport failure and closes before new admission', async () => {
+  mockCreate
+    .mockImplementationOnce(async (context, _signal, requestId) => ({
+      sessionId: 'old-session',
+      requestId,
+      contextRef: context.conversationId,
+      expiresAt: Date.now() + 60000,
+    }))
+    .mockImplementationOnce(async (context, _signal, requestId) => ({
+      sessionId: 'new-session',
+      requestId,
+      contextRef: context.conversationId,
+      expiresAt: Date.now() + 60000,
+    }));
+  mockJoin.mockImplementation(async (sessionId) => ({
+    sessionId,
+    contextRef: mockConversation.conversationId,
+    serverUrl: 'wss://test.invalid',
+    token: 'fixture',
+  }));
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+
+  act(() => mockRoomFailures[0]('room', new Error('VOICE_ROOM_DISCONNECTED')));
+  const reconnect = await screen.findByRole('button', {
+    name: mockTranslations.com_ui_voice_reconnect,
+  });
+  await waitFor(() => expect(mockClose).toHaveBeenCalledWith('old-session'));
+
+  fireEvent.click(reconnect);
+  await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(2));
+  expect(mockJoin.mock.calls.map(([sessionId]) => sessionId)).toEqual([
+    'old-session',
+    'new-session',
+  ]);
+  expect(mockClose.mock.invocationCallOrder[0]).toBeLessThan(
+    mockCreate.mock.invocationCallOrder[1],
+  );
+  expect(mockMicrophone).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole('button', { name: mockTranslations.com_ui_voice_end })).toBeVisible();
+});
+
+it('does not create another admission until failed cleanup succeeds', async () => {
+  mockClose
+    .mockRejectedValueOnce(new Error('server unavailable'))
+    .mockRejectedValueOnce(new Error('server unavailable'));
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+
+  act(() => mockRoomFailures[0]('room', new Error('VOICE_ROOM_DISCONNECTED')));
+  let reconnect = await screen.findByRole('button', {
+    name: mockTranslations.com_ui_voice_reconnect,
+  });
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(reconnect);
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(2));
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+
+  reconnect = screen.getByRole('button', { name: mockTranslations.com_ui_voice_reconnect });
+  fireEvent.click(reconnect);
+  await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(2));
+  expect(mockClose).toHaveBeenCalledTimes(3);
+  expect(mockMicrophone).toHaveBeenCalledTimes(2);
+});
+
+it('does not offer a failed session retry after the conversation context changes', async () => {
+  const view = render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+
+  act(() => mockRoomFailures[0]('room', new Error('VOICE_ROOM_DISCONNECTED')));
+  expect(
+    await screen.findByRole('button', { name: mockTranslations.com_ui_voice_reconnect }),
+  ).toBeVisible();
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+
+  mockConversation = {
+    ...mockConversation,
+    conversationId: '22222222-2222-4222-8222-222222222222',
+  };
+  view.rerender(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+
+  expect(
+    screen.queryByRole('button', { name: mockTranslations.com_ui_voice_reconnect }),
+  ).toBeNull();
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+  mockConversation = {
+    ...mockConversation,
+    conversationId: '11111111-1111-4111-8111-111111111111',
+  };
+});
+
+it('does not start the old conversation if its retry is waiting for cleanup during a context switch', async () => {
+  let resolveClose!: () => void;
+  mockClose.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveClose = resolve;
+      }),
+  );
+  const view = render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+
+  act(() => mockRoomFailures[0]('room', new Error('VOICE_ROOM_DISCONNECTED')));
+  const reconnect = await screen.findByRole('button', {
+    name: mockTranslations.com_ui_voice_reconnect,
+  });
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+  fireEvent.click(reconnect);
+
+  mockConversation = {
+    ...mockConversation,
+    conversationId: '22222222-2222-4222-8222-222222222222',
+  };
+  view.rerender(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  await act(async () => {
+    resolveClose();
+  });
+
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+  expect(
+    screen.queryByRole('button', { name: mockTranslations.com_ui_voice_reconnect }),
+  ).toBeNull();
+  mockConversation = {
+    ...mockConversation,
+    conversationId: '11111111-1111-4111-8111-111111111111',
+  };
+});
+
+it('does not retry after native chat takes ownership while cleanup is pending', async () => {
+  let resolveClose!: () => void;
+  mockClose.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveClose = resolve;
+      }),
+  );
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+
+  act(() => mockRoomFailures[0]('room', new Error('VOICE_ROOM_DISCONNECTED')));
+  const reconnect = await screen.findByRole('button', {
+    name: mockTranslations.com_ui_voice_reconnect,
+  });
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+  fireEvent.click(reconnect);
+  fireEvent.click(screen.getByText('Native busy'));
+  await act(async () => {
+    resolveClose();
+  });
+
+  expect(mockCreate).toHaveBeenCalledTimes(1);
 });
 
 it.each(['server', 'media'])(

@@ -88,7 +88,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
   const existingConversation =
     !!conversation?.conversationId && conversation.conversationId !== 'new';
   const [state, setState] = useState<
-    'off' | 'starting' | 'ready' | 'speaking' | 'closing' | 'failed'
+    'off' | 'starting' | 'ready' | 'speaking' | 'reconnecting' | 'closing' | 'failed'
   >('off');
   const boundRoom = useLeafConversationRoom(
     user?.id ?? '',
@@ -146,6 +146,8 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     ],
   );
   const contextKey = context ? JSON.stringify(context) : undefined;
+  const currentContextKey = useRef(contextKey);
+  currentContextKey.current = contextKey;
   const audio = useRef<HTMLAudioElement>(null);
   const recordingTest =
     import.meta.env.DEV && isVoiceRecordingTestConversation(conversation?.conversationId);
@@ -156,7 +158,11 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
   const [failureNotice, setFailureNotice] = useState<{ id: number; message: string }>();
   const failureSequence = useRef(0);
   const [nativeBusy, setNativeBusyState] = useState(false);
+  const currentNativeBusy = useRef(nativeBusy);
+  currentNativeBusy.current = nativeBusy;
   const [enabled, setEnabled] = useState(false);
+  const [retryAvailable, setRetryAvailable] = useState(false);
+  const [retryContextKey, setRetryContextKey] = useState<string>();
   const [mediaReleased, setMediaReleased] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
   const [failureCleanupPending, setFailureCleanupPending] = useState(false);
@@ -182,6 +188,8 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
   const nativeSubmissionReady = useRef(submissionReady);
   nativeSubmissionReady.current = submissionReady;
   const nativeRequests = useRef<ReturnType<typeof createVoiceRequests>>();
+  const voiceRecoveryPending = useRef(false);
+  const audioPlaybackActive = useRef(false);
   const notifyFailure = useCallback((message: string) => {
     failureSequence.current += 1;
     setFailureNotice({ id: failureSequence.current, message });
@@ -195,7 +203,11 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       !user?.id ||
       !conversation?.conversationId ||
       !existingConversation ||
-      (state !== 'starting' && state !== 'ready' && state !== 'speaking' && state !== 'closing')
+      (state !== 'starting' &&
+        state !== 'ready' &&
+        state !== 'speaking' &&
+        state !== 'reconnecting' &&
+        state !== 'closing')
     )
       return;
     return holdLeafConversationRoomRefresh(queryClient, user.id, conversation.conversationId);
@@ -214,21 +226,25 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     const element = audio.current;
     if (!element) return;
     const setSpeaking = () => {
+      audioPlaybackActive.current = true;
+      if (voiceRecoveryPending.current) return;
       if (session.current?.getState() !== 'ready') return;
       setState('speaking');
       setStatus(localize('com_ui_voice_speaking'));
     };
     const setListening = () => {
+      audioPlaybackActive.current = false;
+      if (voiceRecoveryPending.current) return;
       if (session.current?.getState() !== 'ready') return;
       setState('ready');
       setStatus(localize('com_ui_voice_listening'));
     };
     element.addEventListener('playing', setSpeaking);
-    for (const event of ['pause', 'waiting', 'stalled', 'ended'])
+    for (const event of ['pause', 'waiting', 'stalled', 'ended', 'emptied', 'error'])
       element.addEventListener(event, setListening);
     return () => {
       element.removeEventListener('playing', setSpeaking);
-      for (const event of ['pause', 'waiting', 'stalled', 'ended'])
+      for (const event of ['pause', 'waiting', 'stalled', 'ended', 'emptied', 'error'])
         element.removeEventListener(event, setListening);
     };
   }, [localize]);
@@ -289,7 +305,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     if (!owned) {
       setState('off');
       setStatus('Off');
-      return;
+      return true;
     }
     setState('closing');
     setStatus(localize('com_ui_voice_ending'));
@@ -300,9 +316,11 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         session.current = undefined;
         setState('off');
         setStatus('Off');
+        return true;
       }
+      return session.current !== owned;
     } catch (error) {
-      if (session.current !== owned) return;
+      if (session.current !== owned) return session.current == null;
       setMediaReleased(owned.isMediaReleased());
       if (owned.isReleased()) session.current = undefined;
       logVoiceFailure('cleanup', error);
@@ -310,10 +328,12 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       setState('failed');
       setStatus(message);
       notifyFailure(message);
+      return owned.isReleased() && session.current == null;
     }
   }, [localize, notifyFailure]);
   const setNativeBusy = useCallback(
     (busy: boolean) => {
+      currentNativeBusy.current = busy;
       setNativeBusyState(busy);
       if (busy && session.current) void end();
     },
@@ -328,6 +348,10 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     }
     setFailureNotice(undefined);
     setMediaReleased(false);
+    setRetryAvailable(false);
+    setRetryContextKey(undefined);
+    voiceRecoveryPending.current = false;
+    audioPlaybackActive.current = false;
     setState('starting');
     setStatus(localize('com_ui_voice_connecting'));
     let reportingFailure = false;
@@ -399,6 +423,8 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       }
       reportingFailure = true;
       setEnabled(false);
+      setRetryAvailable(true);
+      setRetryContextKey(contextKey);
       const noticeDecision = ownedSession ? 'shown_close_session' : 'shown_no_session';
       const context: VoiceFailureContext = {
         failure_scope: failureScope,
@@ -451,7 +477,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         {
           onReady: () => undefined,
           onTurn: async (request) => {
-            if (owned?.getState() !== 'ready') {
+            if (owned?.getState() !== 'ready' || voiceRecoveryPending.current) {
               await media.getBridge()?.reject(request.request_id, 'PLATFORM_UNAVAILABLE');
               return;
             }
@@ -475,6 +501,25 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
           },
         },
         recordingTest ? recordingFile : undefined,
+        (connectionState) => {
+          if (!owned || session.current !== owned) return;
+          if (connectionState === 'reconnecting') {
+            voiceRecoveryPending.current = true;
+            setState('reconnecting');
+            setStatus(localize('com_ui_voice_reconnecting'));
+            return;
+          }
+          if (!voiceRecoveryPending.current) return;
+          voiceRecoveryPending.current = false;
+          if (owned.getState() !== 'ready') return;
+          if (audioPlaybackActive.current) {
+            setState('speaking');
+            setStatus(localize('com_ui_voice_speaking'));
+          } else {
+            setState('ready');
+            setStatus(localize('com_ui_voice_listening'));
+          }
+        },
       );
       recordingRoom.current = media;
       const getBridge = () => {
@@ -537,7 +582,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       session.current = owned;
       await owned.start();
       if (session.current === owned) {
-        if (audio.current && !audio.current.paused) {
+        if (audioPlaybackActive.current) {
           setState('speaking');
           setStatus(localize('com_ui_voice_speaking'));
         } else {
@@ -549,7 +594,32 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       if (!owned || (owned.getState() !== 'closing' && owned.getState() !== 'closed'))
         fail(error, 'session');
     }
-  }, [context, nativeBusy, index, localize, notifyFailure, recordingTest, recordingFile]);
+  }, [
+    context,
+    contextKey,
+    nativeBusy,
+    index,
+    localize,
+    notifyFailure,
+    recordingTest,
+    recordingFile,
+  ]);
+  const canRetry = retryAvailable && !!contextKey && retryContextKey === contextKey;
+  const retryVoice = useCallback(async () => {
+    if (!canRetry || !context || currentNativeBusy.current) return;
+    if (session.current) {
+      const closed = await end();
+      if (!closed || session.current) {
+        setRetryAvailable(true);
+        return;
+      }
+    }
+    if (currentContextKey.current !== retryContextKey || currentNativeBusy.current) return;
+    setRetryAvailable(false);
+    setRetryContextKey(undefined);
+    setEnabled(true);
+    await start();
+  }, [canRetry, context, retryContextKey, end, start]);
   const bootstrap = async () => {
     if (
       !canBootstrap ||
@@ -666,7 +736,11 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
   // is still releasing its server admission or media resources. Keeping `active`
   // true during that gap leaves the composer button looking live after timeout.
   const active =
-    (state === 'starting' || state === 'ready' || state === 'speaking' || state === 'closing') &&
+    (state === 'starting' ||
+      state === 'ready' ||
+      state === 'speaking' ||
+      state === 'reconnecting' ||
+      state === 'closing') &&
     session.current != null &&
     !mediaReleased;
   const unavailableReason = ((): VoiceControls['unavailableReason'] => {
@@ -687,6 +761,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
   const controls: VoiceControls = {
     active,
     enabled,
+    retryAvailable: canRetry,
     listening: state === 'ready' || state === 'speaking',
     available: (!!context || !!canBootstrap) && !nativeBusy,
     busy: state === 'closing' || bootstrapping || failureCleanupPending,
@@ -694,6 +769,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     unavailableReason,
     setNativeBusy,
     toggle: () => {
+      if (canRetry) return;
       if (session.current) {
         void end();
         return;
@@ -712,7 +788,8 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       }
     },
     toggleConversation: () => {
-      if (session.current) void end();
+      if (canRetry) void retryVoice();
+      else if (session.current) void end();
       else if (context) {
         setEnabled(true);
         void start();
@@ -782,7 +859,11 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       {/* The native chat renders the streamed answer as the accessible text transcript. */}
       {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
       <audio ref={audio} autoPlay />
-      {(state === 'starting' || state === 'ready' || state === 'speaking' || state === 'closing') &&
+      {(state === 'starting' ||
+        state === 'ready' ||
+        state === 'speaking' ||
+        state === 'reconnecting' ||
+        state === 'closing') &&
         !failureNotice && (
           <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">
             {status}

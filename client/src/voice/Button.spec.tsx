@@ -10,6 +10,7 @@ jest.mock('./Provider', () => ({ useNaturalVoice: jest.fn() }));
 const mockUseNaturalVoice = jest.mocked(useNaturalVoice);
 const voiceControls: VoiceControls = {
   enabled: true,
+  retryAvailable: false,
   listening: false,
   active: true,
   available: true,
@@ -68,6 +69,20 @@ it('shows a disabled start control with its safe reason when voice context is un
   const button = screen.getByRole('button', { name: translations.com_ui_voice_start });
   expect(button).toBeDisabled();
   expect(button).toHaveAttribute('title', translations.com_ui_voice_requires_group);
+});
+
+it('offers a reconnect action only for the conversation that failed', () => {
+  mockUseNaturalVoice.mockReturnValue({
+    ...voiceControls,
+    enabled: false,
+    active: false,
+    retryAvailable: true,
+    status: 'Voice failed.',
+  });
+  render(<NaturalVoiceButton conversationId="ordinary-room" />);
+  const button = screen.getByRole('button', { name: translations.com_ui_voice_reconnect });
+  expect(button).toHaveAttribute('title', 'Voice failed.');
+  expect(button).toBeEnabled();
 });
 
 it('preserves the original TTS test-room button', () => {

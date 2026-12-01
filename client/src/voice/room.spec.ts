@@ -53,18 +53,32 @@ function setup(
   const audio = jest.spyOn(room, 'startAudio').mockResolvedValue(undefined);
   const disconnect = jest.spyOn(room, 'disconnect').mockResolvedValue(undefined);
   const element = document.createElement('audio');
+  const onConnectionState = jest.fn();
   jest.spyOn(element, 'pause').mockImplementation(() => undefined);
   return {
     hooks,
     connect,
     audio,
     disconnect,
+    onConnectionState,
     room,
     element,
-    voice: createVoiceRoom(element, hooks, 1000, () => room, onFailure, captions, recordingFile),
+    voice: createVoiceRoom(
+      element,
+      hooks,
+      1000,
+      () => room,
+      onFailure,
+      captions,
+      recordingFile,
+      onConnectionState,
+    ),
   };
 }
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
 
 async function readyMicrophoneFixture(
   onFailure?: (phase: VoiceFailurePhase, error: Error) => void,
@@ -118,7 +132,7 @@ async function readyMicrophoneFixture(
   room.emit(RoomEvent.TrackSubscribed, remote, publication, participant);
   await voice.ports.ready(new AbortController().signal);
   jest.spyOn(room.localParticipant, 'setMicrophoneEnabled').mockResolvedValue(undefined);
-  return { ...fixture, participant };
+  return { ...fixture, participant, remote, publication };
 }
 
 function senderPublication(read: LocalAudioTrack['getSenderStats'] | undefined) {
@@ -548,18 +562,30 @@ it('persists correlated reconnect events and removes their listeners on Off', as
   const reconnectingHandler = on.mock.calls
     .filter(([event]) => event === RoomEvent.Reconnecting)
     .at(-1)?.[1];
+  const signalReconnectingHandler = on.mock.calls
+    .filter(([event]) => event === RoomEvent.SignalReconnecting)
+    .at(-1)?.[1];
   const reconnectedHandler = on.mock.calls
     .filter(([event]) => event === RoomEvent.Reconnected)
     .at(-1)?.[1];
   expect(reconnectingHandler).toEqual(expect.any(Function));
+  expect(signalReconnectingHandler).toEqual(expect.any(Function));
   expect(reconnectedHandler).toEqual(expect.any(Function));
 
   fixture.voice.setActiveRequestId(requestId);
   persist.mockClear();
 
+  fixture.room.emit(RoomEvent.SignalReconnecting);
   fixture.room.emit(RoomEvent.Reconnecting);
   fixture.room.emit(RoomEvent.Reconnected);
+  expect(fixture.onConnectionState.mock.calls).toEqual([['reconnecting'], ['reconnecting']]);
   expect(persist.mock.calls.map(([entry]) => entry)).toEqual([
+    expect.objectContaining({
+      voice_session_id: voiceSessionId,
+      conversation_id: conversationId,
+      event: 'room.signal_reconnecting',
+      request_id: requestId,
+    }),
     expect.objectContaining({
       voice_session_id: voiceSessionId,
       conversation_id: conversationId,
@@ -579,12 +605,183 @@ it('persists correlated reconnect events and removes their listeners on Off', as
   expect(persist.mock.calls.at(-1)?.[0]).not.toHaveProperty('request_id');
 
   await fixture.voice.ports.disposeMedia();
+  expect(off).toHaveBeenCalledWith(RoomEvent.SignalReconnecting, signalReconnectingHandler);
   expect(off).toHaveBeenCalledWith(RoomEvent.Reconnecting, reconnectingHandler);
   expect(off).toHaveBeenCalledWith(RoomEvent.Reconnected, reconnectedHandler);
   persist.mockClear();
+  fixture.onConnectionState.mockClear();
+  fixture.room.emit(RoomEvent.SignalReconnecting);
   fixture.room.emit(RoomEvent.Reconnecting);
   fixture.room.emit(RoomEvent.Reconnected);
   expect(persist).not.toHaveBeenCalled();
+  expect(fixture.onConnectionState).not.toHaveBeenCalled();
+});
+it('signals recovery only after LiveKit and the local microphone are ready', async () => {
+  jest.useFakeTimers();
+  const fixture = await readyMicrophoneFixture();
+  fixture.onConnectionState.mockClear();
+  const microphoneTrack = {
+    isMuted: false,
+    mediaStreamTrack: { kind: 'audio', enabled: true, readyState: 'live' },
+  } as LocalAudioTrack;
+  const microphonePublication = new LocalTrackPublication(
+    Track.Kind.Audio,
+    new TrackInfo({ sid: 'sender-stats-local' }),
+  );
+  microphonePublication.track = microphoneTrack;
+  jest
+    .spyOn(fixture.room.localParticipant, 'getTrackPublication')
+    .mockReturnValue(microphonePublication);
+
+  fixture.room.emit(RoomEvent.Reconnecting);
+  expect(fixture.onConnectionState.mock.calls).toEqual([['reconnecting']]);
+
+  fixture.room.emit(RoomEvent.Reconnected);
+  expect(fixture.onConnectionState.mock.calls).toEqual([['reconnecting']]);
+  jest.advanceTimersByTime(500);
+  expect(fixture.onConnectionState.mock.calls).toEqual([['reconnecting'], ['microphone-ready']]);
+  await fixture.voice.ports.disposeMedia();
+});
+it('keeps recovery pending when media reconnecting follows signal reconnected', async () => {
+  jest.useFakeTimers();
+  const fixture = await readyMicrophoneFixture();
+  fixture.onConnectionState.mockClear();
+  const microphoneTrack = {
+    isMuted: false,
+    mediaStreamTrack: { kind: 'audio', enabled: true, readyState: 'live' },
+  } as LocalAudioTrack;
+  const microphonePublication = new LocalTrackPublication(
+    Track.Kind.Audio,
+    new TrackInfo({ sid: 'sender-stats-local' }),
+  );
+  microphonePublication.track = microphoneTrack;
+  jest
+    .spyOn(fixture.room.localParticipant, 'getTrackPublication')
+    .mockReturnValue(microphonePublication);
+
+  fixture.room.emit(RoomEvent.SignalReconnecting);
+  fixture.room.emit(RoomEvent.Reconnected);
+  fixture.room.emit(RoomEvent.Reconnecting);
+  expect(fixture.onConnectionState.mock.calls).toEqual([['reconnecting'], ['reconnecting']]);
+
+  jest.advanceTimersByTime(500);
+  expect(fixture.onConnectionState.mock.calls).toEqual([['reconnecting'], ['reconnecting']]);
+
+  fixture.room.emit(RoomEvent.Reconnected);
+  jest.advanceTimersByTime(500);
+  expect(fixture.onConnectionState.mock.calls).toEqual([
+    ['reconnecting'],
+    ['reconnecting'],
+    ['microphone-ready'],
+  ]);
+  await fixture.voice.ports.disposeMedia();
+});
+it('re-enters recovery when LiveKit reports transport loss after recovery settles', async () => {
+  jest.useFakeTimers();
+  const fixture = await readyMicrophoneFixture();
+  fixture.onConnectionState.mockClear();
+  const microphoneTrack = {
+    isMuted: false,
+    mediaStreamTrack: { kind: 'audio', enabled: true, readyState: 'live' },
+  } as LocalAudioTrack;
+  const microphonePublication = new LocalTrackPublication(
+    Track.Kind.Audio,
+    new TrackInfo({ sid: 'sender-stats-local' }),
+  );
+  microphonePublication.track = microphoneTrack;
+  jest
+    .spyOn(fixture.room.localParticipant, 'getTrackPublication')
+    .mockReturnValue(microphonePublication);
+
+  fixture.room.emit(RoomEvent.SignalReconnecting);
+  fixture.room.emit(RoomEvent.Reconnected);
+  jest.advanceTimersByTime(500);
+  expect(fixture.onConnectionState.mock.calls).toEqual([['reconnecting'], ['microphone-ready']]);
+
+  jest.advanceTimersByTime(12_000);
+  fixture.room.emit(RoomEvent.Reconnecting);
+  expect(fixture.onConnectionState.mock.calls).toEqual([
+    ['reconnecting'],
+    ['microphone-ready'],
+    ['reconnecting'],
+  ]);
+  await fixture.voice.ports.disposeMedia();
+});
+it('reports terminal LiveKit disconnects and ignores disconnects after media disposal', async () => {
+  const connection = new AbortController();
+  const onFailure = jest.fn((_phase: VoiceFailurePhase, _error: Error) => connection.abort());
+  const fixture = setup(undefined, undefined, onFailure);
+  const on = jest.spyOn(fixture.room, 'on');
+  const off = jest.spyOn(fixture.room, 'off');
+  const persist = jest.spyOn(journal, 'persistVoiceEvent').mockImplementation(() => undefined);
+
+  await fixture.voice.ports.connect(grant, context, connection.signal);
+  const disconnectedHandler = on.mock.calls
+    .filter(([event]) => event === RoomEvent.Disconnected)
+    .at(0)?.[1];
+  expect(disconnectedHandler).toEqual(expect.any(Function));
+
+  fixture.room.emit(RoomEvent.Disconnected, undefined);
+  expect(onFailure).toHaveBeenCalledTimes(1);
+  expect(onFailure).toHaveBeenCalledWith('room', expect.any(Error));
+  expect(onFailure.mock.calls[0][1].message).toBe('VOICE_ROOM_DISCONNECTED');
+  expect(persist).toHaveBeenCalledWith(expect.objectContaining({ event: 'room.disconnected' }));
+
+  await fixture.voice.ports.disposeMedia();
+  expect(off).toHaveBeenCalledWith(RoomEvent.Disconnected, disconnectedHandler);
+
+  onFailure.mockClear();
+  fixture.room.emit(RoomEvent.Disconnected, undefined);
+  expect(onFailure).not.toHaveBeenCalled();
+});
+it('fails recovery when the local microphone track was not restored', async () => {
+  jest.useFakeTimers();
+  const onFailure = jest.fn();
+  const fixture = await readyMicrophoneFixture(onFailure);
+  fixture.onConnectionState.mockClear();
+  jest.spyOn(fixture.room.localParticipant, 'getTrackPublication').mockReturnValue(undefined);
+
+  fixture.room.emit(RoomEvent.Reconnecting);
+  fixture.room.emit(RoomEvent.Reconnected);
+
+  expect(fixture.onConnectionState.mock.calls).toEqual([['reconnecting']]);
+  expect(onFailure).not.toHaveBeenCalled();
+  jest.advanceTimersByTime(500);
+  expect(onFailure).toHaveBeenCalledWith('media', expect.any(Error));
+  expect(onFailure.mock.calls[0][1].message).toBe('VOICE_MICROPHONE_NOT_RESTORED');
+  await fixture.voice.ports.disposeMedia();
+});
+it('does not report room recovery if LiveKit is still disconnected', async () => {
+  const fixture = await readyMicrophoneFixture();
+  fixture.onConnectionState.mockClear();
+
+  Object.defineProperty(fixture.room, 'state', {
+    configurable: true,
+    value: ConnectionState.Connecting,
+  });
+  fixture.room.emit(RoomEvent.Reconnecting);
+  fixture.room.emit(RoomEvent.Reconnected);
+  expect(fixture.onConnectionState.mock.calls).toEqual([['reconnecting']]);
+  await fixture.voice.ports.disposeMedia();
+});
+it('does not report room recovery after media disposal', async () => {
+  jest.useFakeTimers();
+  const fixture = setup();
+  await fixture.voice.ports.connect(grant, context, new AbortController().signal);
+  Object.defineProperty(fixture.room, 'state', {
+    configurable: true,
+    value: ConnectionState.Connected,
+  });
+
+  fixture.room.emit(RoomEvent.Reconnecting);
+  expect(fixture.onConnectionState.mock.calls).toEqual([['reconnecting']]);
+  const timersBeforeReconnected = jest.getTimerCount();
+  fixture.room.emit(RoomEvent.Reconnected);
+  expect(jest.getTimerCount()).toBe(timersBeforeReconnected + 1);
+  await fixture.voice.ports.disposeMedia();
+  expect(jest.getTimerCount()).toBe(timersBeforeReconnected);
+  fixture.room.emit(RoomEvent.Reconnected);
+  expect(fixture.onConnectionState.mock.calls).toEqual([['reconnecting']]);
 });
 it('retries reconnect listener cleanup after a synchronous Off failure', async () => {
   const { voice, room, disconnect } = setup();
@@ -973,13 +1170,13 @@ it('continues Room cleanup and retries listener removal after a synchronous off 
 
   await expect(voice.ports.disposeMedia()).rejects.toThrow('VOICE_ROOM_CLEANUP_FAILED');
   expect(disconnect).toHaveBeenCalledTimes(1);
-  expect(off).toHaveBeenCalledTimes(13);
+  expect(off).toHaveBeenCalledTimes(15);
   room.emit(RoomEvent.ActiveSpeakersChanged, []);
   expect(hooks.onError).not.toHaveBeenCalled();
 
   await voice.ports.disposeMedia();
   expect(disconnect).toHaveBeenCalledTimes(1);
-  expect(off).toHaveBeenCalledTimes(24);
+  expect(off).toHaveBeenCalledTimes(26);
 });
 it('does not connect or capture on construction; registers SDK before explicit connect', async () => {
   const { voice, connect, room } = setup();

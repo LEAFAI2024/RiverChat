@@ -46,9 +46,12 @@ export default function NaturalVoiceButton({ conversationId }: { conversationId?
   const voice = useNaturalVoice();
   const localize = useLocalize();
   if (!voice) return null;
-  const label = localize(voice.active ? 'com_ui_voice_end' : 'com_ui_voice_start');
+  let label: string;
+  if (voice.retryAvailable) label = localize('com_ui_voice_reconnect');
+  else if (voice.active) label = localize('com_ui_voice_end');
+  else label = localize('com_ui_voice_start');
   let title: string | undefined;
-  if (voice.active) title = voice.status;
+  if (voice.active || voice.retryAvailable) title = voice.status;
   else if (!voice.available) {
     title = localize(voice.unavailableReason ?? 'com_ui_natural_voice_unavailable');
   }

@@ -4,6 +4,7 @@ export type VoiceControls = {
   enabled: boolean;
   listening: boolean;
   active: boolean;
+  retryAvailable: boolean;
   available: boolean;
   busy: boolean;
   status: string;
