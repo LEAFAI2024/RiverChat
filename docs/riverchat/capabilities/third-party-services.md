@@ -43,11 +43,43 @@ The providers publish real MCP services. Their public unauthenticated tool schem
 
 K owns Capability Hub registration and shared authorization wiring. The attached snapshot provides the observed tool names, annotations, and input schemas for an initial mapping; K must verify these against Hub's registration contract and require per-operation authorization, especially for Drive and Calendar write tools. Authenticated behavior and any version drift remain unverified.
 
+## Google Cloud setup for the three services
+
+The Google Cloud project needs these APIs enabled for the selected services:
+
+| RiverChat service | Google Cloud API/service |
+| --- | --- |
+| Drive | Google Drive API (`drive.googleapis.com`) and Drive MCP API (`drivemcp.googleapis.com`) |
+| Calendar | Google Calendar API (`calendar-json.googleapis.com`) and Calendar MCP API (`calendarmcp.googleapis.com`) |
+| Contacts | People API (`people.googleapis.com`); People MCP is served directly from this API |
+
+Google's setup guides list these consent scopes:
+
+| Service | Scope set for all documented tools |
+| --- | --- |
+| Drive | `https://www.googleapis.com/auth/drive.readonly`, `https://www.googleapis.com/auth/drive.file` |
+| Calendar | `https://www.googleapis.com/auth/calendar.calendarlist.readonly`, `https://www.googleapis.com/auth/calendar.events.freebusy`, `https://www.googleapis.com/auth/calendar.events.readonly`, `https://www.googleapis.com/auth/calendar.events` |
+| Contacts | `https://www.googleapis.com/auth/contacts.readonly`, `https://www.googleapis.com/auth/userinfo.profile`, and `https://www.googleapis.com/auth/directory.readonly` for organization directory search |
+
+RiverChat can request a separate scope set for each independently configured MCP server. If the product will not offer organization directory search, do not request `directory.readonly` and do not expose `search_directory_people` as an authorized Hub operation. Google requires user-delegated OAuth clients for these MCP services to be marked **Use this client for an AI-powered agent**. A web client should request offline access so RiverChat can refresh access tokens. Google's guides also require the API services and the consent-screen scopes to be enabled in the Cloud project.
+
+The proposed RiverChat server names are `google-drive`, `google-calendar`, and `google-contacts`. If K confirms these names and the deployed `DOMAIN_SERVER` is `https://ai.leaf.com.my`, the Google OAuth client's authorized redirect URI list must include:
+
+```text
+https://ai.leaf.com.my/api/mcp/google-drive/oauth/callback
+https://ai.leaf.com.my/api/mcp/google-calendar/oauth/callback
+https://ai.leaf.com.my/api/mcp/google-contacts/oauth/callback
+```
+
+These are proposed callback URIs, not yet verified against active AWS config or registered in Google Cloud. The actual server names and production `DOMAIN_SERVER` must match before OAuth setup.
+
+Official setup references: [Drive MCP setup](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server), [Calendar MCP setup](https://developers.google.com/calendar/api/guides/configure-mcp-server), and [People MCP setup](https://developers.google.com/people/v1/configure-mcp-server).
+
 ## Required next handoff
 
 1. K confirms the Hub schema and registers the three Google services from the captured tool inventory with separate operation-level permissions.
-2. The user/Google project owner enables the APIs, creates the OAuth client, and supplies credentials through the approved secret/config path. The project currently has no OAuth client and no enabled Drive, Calendar, or People APIs.
-3. Verify each service's callback against the actual production `DOMAIN_SERVER` and configured server name before OAuth client setup. The local runtime uses `http://127.0.0.1:33090`, which is not the required production callback.
+2. The user/Google project owner enables the APIs, creates the AI-agent OAuth client, and supplies credentials through the approved secret/config path. The project currently has no OAuth client and no enabled Drive, Calendar, or People APIs.
+3. K confirms the server names; verify each callback against the actual production `DOMAIN_SERVER` before OAuth client setup. The local runtime uses `http://127.0.0.1:33090`, which is not the required production callback.
 4. Keep Microsoft's Work IQ/OneDrive setup deferred. Its documented connector is Preview and needs separate tenant verification.
 5. Record integration/deployment separately. Each applicable chat entry point is accepted only after same-version authorization, successful calls, and denial checks.
 
