@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
 import type { RcConnection } from '@librechat/data-schemas';
 import type {
   IdentityFence,
@@ -1013,6 +1014,25 @@ export class LeafFoundation {
         (group) => group.state !== 'REVOKED',
       );
     });
+  }
+
+  /** Hold the verified actor and selected Group snapshots through fixed-binding publication. */
+  async lockConversationScopeForWrite(
+    connection: PoolClient,
+    context: AuthContext,
+    groupIds: readonly string[],
+    authorizeIdentity: () => Promise<void>,
+  ): Promise<void> {
+    if (groupIds.length === 0 || new Set(groupIds).size !== groupIds.length)
+      throw new FoundationError('INVALID_SCOPE');
+    for (const id of groupIds) requireId(id);
+    await this.lock(connection, context);
+    await authorizeIdentity();
+    await this.authenticate(connection, context, true);
+    for (const id of [...groupIds].sort()) {
+      if (!(await this.selectedSnapshotUsable(connection, context, id)))
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    }
   }
 
   async readWorkspaceContext(

@@ -225,6 +225,7 @@ import { describeWorkOrderCapability } from '../work/catalog';
 import { createVoiceReadiness } from '../../voice/readiness';
 import { createRcAdminWriteRouter } from '../rc/writeRouter';
 import { createSpecialConversationHandler } from './special';
+import type { SpecialConversationDependencies } from './special';
 import { createMatterStatusRouter } from '../matter/status';
 import { createFilexOperations } from '../filex/operations';
 import { ContactProfileReader } from '../contacts/profiles';
@@ -241,7 +242,7 @@ import { AccessRightClient } from '../foundation/client';
 import { LeafSystemWorkSync } from '../work/system-sync';
 import { WorkOrderService } from '../workorders/service';
 import { createMatterReadRouter } from '../matter/http';
-import { LeafConversationStore } from './conversations';
+import { LeafConversationStore, requireAgentBindingNativeScope } from './conversations';
 import { createContactsRouter } from '../contacts/http';
 import { parseFilexDocument } from '../filex/document';
 import { LeafFoundation } from '../foundation/service';
@@ -393,11 +394,13 @@ export interface LeafRuntimeOptions
     agentId: string,
     readRole: (name: string) => Promise<IRole | null>,
   ) => Promise<boolean>;
+  getSpecialPresetAgentModel?: (req: Request, agentId: string) => Promise<string | null>;
   saveSpecialConversation?: (
     request: Request,
     conversation: Record<string, unknown>,
   ) => Promise<unknown>;
   removeNewSpecialConversation?: (request: Request, id: string) => Promise<void>;
+  readOwnedNewSpecialConversation?: SpecialConversationDependencies['readNew'];
   resolveWorkspaceSession?: WorkspaceSessionResolver;
   resolveSocialSession?: (
     request: Request,
@@ -1284,7 +1287,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           },
         })
       : undefined;
-  const conversations = new LeafConversationStore(pool, foundation);
+  const conversations = new LeafConversationStore(pool, foundation, (context) =>
+    requireAgentBindingNativeScope(context, options.tenantStorage.getStore?.()),
+  );
   const privateEmailConversationGroupCheck = createPrivateEmailConversationGroupCheck({
     conversations,
     foundation,
@@ -4031,12 +4036,59 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         const parsed = specsConfigSchema.safeParse((req as ServerRequest).config?.modelSpecs);
         return parsed.success ? parsed.data : undefined;
       },
+      resolvePresetAgentModel: async (req, agentId) => {
+        if (
+          !(await options.canUseSpecialAgent?.(req, agentId, (name) =>
+            readRoleForRequest(req, name),
+          ))
+        )
+          return null;
+        return options.getSpecialPresetAgentModel?.(req, agentId) ?? null;
+      },
       capture: captureConversation,
       owns: (userId, id) => options.getOwnedConversation?.(userId, id) ?? Promise.resolve(false),
+      authorizeClaim: async (req, owner, agentId, connection) => {
+        const user = (req as ServerRequest).user;
+        if (
+          !user ||
+          user.provider !== 'leaf' ||
+          options.getNativeUserId(req) !== owner.riverUserId ||
+          !user.idOnTheSource ||
+          !user.createdAt
+        )
+          throw new FoundationError('NATIVE_SCOPE_INVALID_PRINCIPAL');
+        await bridge.authorizeWrite(owner, connection);
+        const expected = requireAgentBindingNativeScope(owner, options.tenantStorage.getStore?.());
+        await nativeScopes.lockRegisteredNamespace(
+          {
+            businessTenantId: tenantId,
+            nativeUserId: owner.riverUserId,
+            provider: 'leaf',
+            idOnTheSource: user.idOnTheSource,
+            createdAt: user.createdAt,
+            ...(Object.prototype.hasOwnProperty.call(user, 'tenantId')
+              ? { tenantId: user.tenantId }
+              : {}),
+          },
+          expected,
+          connection,
+        );
+        if (
+          !(await options.canUseSpecialAgent?.(req, agentId, (name) =>
+            readRoleForRequest(req, name),
+          ))
+        )
+          throw new FoundationError('SPECIAL_AGENT_ACCESS_DENIED');
+      },
       save: async (req, conversation) => {
         if (!options.saveSpecialConversation)
           throw new FoundationError('CONVERSATION_STORE_UNAVAILABLE');
         return options.saveSpecialConversation(req, conversation);
+      },
+      readNew: async (req, id) => {
+        if (!options.readOwnedNewSpecialConversation)
+          throw new FoundationError('CONVERSATION_STORE_UNAVAILABLE');
+        return options.readOwnedNewSpecialConversation(req, id);
       },
       removeNew: async (req, id) => {
         if (!options.removeNewSpecialConversation)

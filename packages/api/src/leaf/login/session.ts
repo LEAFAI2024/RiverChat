@@ -17,6 +17,7 @@ type SystemScopeRunner = <T>(operation: () => Promise<T>) => Promise<T>;
 
 export interface LeafTenantContextStorage {
   run<T>(context: TenantContext, operation: () => Promise<T>): Promise<T>;
+  getStore?(): TenantContext | undefined;
 }
 
 interface ActiveLeafNativeSessionBinding {

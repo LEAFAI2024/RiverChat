@@ -373,10 +373,17 @@ module.exports = createLeafRuntime({
       { userId: req.user.id, isTemporary: false, interfaceConfig: req.config?.interfaceConfig },
       conversation,
     ),
+  readOwnedNewSpecialConversation: (req, conversationId) => getConvo(req.user.id, conversationId),
   removeNewSpecialConversation: (req, conversationId) =>
     deleteConvos(req.user.id, { conversationId }),
   canUseSpecialAgent: (req, agentId, readRole) =>
     createAgentAccessCheck(req, readRole)({ agentId, endpoint: 'agents' }),
+  getSpecialPresetAgentModel: async (req, agentId) => {
+    const tenantId = req.user?.tenantId;
+    if (typeof tenantId !== 'string' || !tenantId) return null;
+    const agent = await getAgent({ id: agentId, tenantId });
+    return typeof agent?.model === 'string' && agent.model ? agent.model : null;
+  },
   configureSpecialConversation: middleware.configMiddleware,
   getVoiceConversation: (userId, conversationId) =>
     getVoiceConversationIdentity(getConvo, getAgent, userId, conversationId),

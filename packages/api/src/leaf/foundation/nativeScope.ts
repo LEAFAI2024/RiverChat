@@ -267,6 +267,29 @@ export class LeafNativeScopeStore {
     }
   }
 
+  /** Lock and revalidate the registered scope inside a caller's publication transaction. */
+  async lockRegisteredNamespace(
+    input: NativeScopePrincipal,
+    expected: NativeDataScope,
+    client: SqlConnection,
+  ): Promise<void> {
+    const principal = capturedPrincipal(input);
+    const locked = await client.query(
+      `SELECT 1 FROM leaf_foundation.native_scope_bindings
+       WHERE business_tenant_id=$1 AND native_user_id=$2 FOR SHARE`,
+      [principal.businessTenantId, principal.nativeUserId],
+    );
+    if (locked.rows.length !== 1) return fail('NATIVE_SCOPE_UNREGISTERED');
+    const current = await this.lookupRegisteredNamespace(input, client);
+    if (
+      current.state !== 'registered' ||
+      current.scope.kind !== expected.kind ||
+      (current.scope.kind === 'tenant' &&
+        (expected.kind !== 'tenant' || current.scope.tenantId !== expected.tenantId))
+    )
+      return fail('NATIVE_SCOPE_IDENTITY_MISMATCH');
+  }
+
   /**
    * Confirms that a just-provisioned login may retry bindSession after its scope row committed
    * but the first identity write failed. This is a read-only provisioning assertion, not the JWT
@@ -369,13 +392,14 @@ export class LeafNativeScopeStore {
         scope: { kind: 'tenant', tenantId: identity.identityTenantId },
         registration: 'existing-named',
       });
-      const expectedNewDigest = row.native_user_tenant_present && principal.hasTenantId
-        ? newlyProvisionedNativeScopeDigest({
-            businessTenantId: principal.businessTenantId,
-            identity,
-            principal: input.principal,
-          })
-        : undefined;
+      const expectedNewDigest =
+        row.native_user_tenant_present && principal.hasTenantId
+          ? newlyProvisionedNativeScopeDigest({
+              businessTenantId: principal.businessTenantId,
+              identity,
+              principal: input.principal,
+            })
+          : undefined;
       if (row.source_digest !== expectedExistingDigest && row.source_digest !== expectedNewDigest) {
         return fail('NATIVE_SCOPE_UNREGISTERED');
       }

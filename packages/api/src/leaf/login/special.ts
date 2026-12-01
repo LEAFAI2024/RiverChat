@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { resolveModelSpecEndpoint } from 'librechat-data-provider';
 import type { Request, RequestHandler, Response } from 'express';
+import type { PoolClient } from 'pg';
 import type { TSpecsConfig } from 'librechat-data-provider';
 import type { LeafConversationStore } from './conversations';
 import type { AuthContext } from '../foundation/types';
@@ -27,6 +28,7 @@ export interface SpecialConversationDependencies {
   authorize: (req: Request, agentId: string) => Promise<boolean>;
   isMaster: (agentId: string) => Promise<boolean>;
   modelSpecs: (req: Request) => TSpecsConfig | undefined;
+  resolvePresetAgentModel?: (req: Request, agentId: string) => Promise<string | null>;
   capture: (
     req: Request,
     res: Response,
@@ -35,7 +37,25 @@ export interface SpecialConversationDependencies {
     protocol: number,
   ) => Promise<boolean>;
   save: (req: Request, conversation: Record<string, unknown>) => Promise<unknown>;
+  readNew: (
+    req: Request,
+    id: string,
+  ) => Promise<{
+    conversationId?: unknown;
+    user?: unknown;
+    agent_id?: unknown;
+    endpoint?: unknown;
+    model?: unknown;
+    spec?: unknown;
+    isArchived?: unknown;
+  } | null>;
   owns: (userId: string, id: string) => Promise<boolean>;
+  authorizeClaim: (
+    req: Request,
+    owner: AuthContext,
+    agentId: string,
+    connection: PoolClient,
+  ) => Promise<void>;
   removeNew: (req: Request, id: string) => Promise<void>;
 }
 
@@ -75,31 +95,51 @@ export function createSpecialConversationHandler(
         const specs = deps.modelSpecs(req);
         const spec = specs?.list?.[0];
         const endpoint = spec && resolveModelSpecEndpoint(spec);
-        if (!spec || leafModelSelectionError('leaf', specs, { endpoint }) || !spec.preset.model)
+        if (!spec || leafModelSelectionError('leaf', specs, { endpoint }))
           throw new Error('SPECIAL_AGENT_MODEL_UNAVAILABLE');
+        const model =
+          endpoint === 'agents'
+            ? spec.preset.agent_id &&
+              (await deps.resolvePresetAgentModel?.(req, spec.preset.agent_id))
+            : spec.preset.model;
+        if (!model) throw new Error('SPECIAL_AGENT_MODEL_UNAVAILABLE');
         created = randomUUID();
         req.body.leafRoom = room;
         if (!(await deps.capture(req, res, created, true, 2))) return;
         const saved = await deps.save(req, {
           conversationId: created,
           endpoint,
-          model: spec.preset.model,
+          model,
           spec: spec.name,
           agent_id: agentId,
           title: 'Special Agent',
         });
         const persisted = z.object({ conversationId: z.string().uuid() }).safeParse(saved);
-        if (
-          !persisted.success ||
-          persisted.data.conversationId !== created ||
-          !(await deps.owns(owner.riverUserId, created))
-        )
+        if (!persisted.success || persisted.data.conversationId !== created)
           throw new Error('SPECIAL_AGENT_SAVE_FAILED');
         const candidate = created;
+        const reread = await deps.readNew(req, candidate);
+        if (
+          !reread ||
+          reread.conversationId !== candidate ||
+          reread.user !== owner.riverUserId ||
+          reread.agent_id !== agentId ||
+          reread.endpoint !== endpoint ||
+          reread.model !== model ||
+          reread.spec !== spec.name ||
+          reread.isArchived === true
+        )
+          throw new Error('SPECIAL_AGENT_SAVE_FAILED');
         // Once publication starts, an ambiguous database failure must never delete a
         // conversation another request may already have reopened.
         created = undefined;
-        id = await deps.store.claimAgentConversation(owner, agentId, candidate, room);
+        id = await deps.store.claimAgentConversation(
+          owner,
+          agentId,
+          candidate,
+          room,
+          (connection) => deps.authorizeClaim(req, owner!, agentId, connection),
+        );
         if (id !== candidate) {
           await deps.removeNew(req, candidate);
           await deps.store.releaseNew(owner, candidate);

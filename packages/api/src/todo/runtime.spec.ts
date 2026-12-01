@@ -161,6 +161,23 @@ it('rejects legacy unbound conversation targets instead of waking an arbitrary c
   await runtime.stop();
 });
 
+it('passes the fixed agent conversation and agent unchanged to wake target admission', async () => {
+  const { todo, runtime } = setup();
+  todo.execution.assignment = {
+    conversationId: todo.occurrence!.conversationId,
+    descriptionRevision: 1,
+    agentId: 'work-agent',
+  };
+  await runtime.initialize();
+  await mockProducer.runScoped(todo, () => mockProducer.resolveDestination!(todo));
+  expect(mockWorkspace.resolveWakeTarget).toHaveBeenCalledWith({
+    conversationId: todo.occurrence!.conversationId,
+    descriptionRevision: 1,
+    agentId: 'work-agent',
+  });
+  await runtime.stop();
+});
+
 it.each(['principal', 'namespace', 'role', 'session'])(
   'blocks publication when current %s authority is invalid',
   async (invalid) => {
