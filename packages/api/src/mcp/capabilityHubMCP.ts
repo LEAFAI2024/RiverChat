@@ -456,7 +456,7 @@ async function callCapabilityHubMCPToolOnce(
 
     const result = await input.dispatch({
       operation: input.operation,
-      arguments: input.arguments,
+      arguments: parsedArguments,
       signal: input.signal,
       capabilityGrant: authorization.grant,
     });
