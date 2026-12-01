@@ -1601,6 +1601,10 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
               if (closing) return;
               await startupStage('WHATSAPP_STARTUP_UPLOADS_FAILED', () => uploads?.bootstrap());
               if (closing) return;
+              await startupStage('WHATSAPP_STARTUP_CONNECTIONS_FAILED', () =>
+                connections?.prepareCompanyEnrollment(),
+              );
+              if (closing) return;
               await startupStage('WHATSAPP_STARTUP_WORKER_FAILED', () => worker.start());
               break;
             } catch (error) {
