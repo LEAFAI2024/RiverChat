@@ -1,10 +1,14 @@
 import { z } from 'zod';
 import type {
+  CapabilityExecutionContext,
+  CapabilityHubPort,
+  CapabilityOutcome,
+} from './capabilityHub';
+import type {
   CapabilityHubMCPComposition,
   BrowserRunCleanupRecovery,
 } from './capabilityHubRuntime';
 import type { CapabilityHubLocalSourceRegistration } from './capabilityHubLocalProvider';
-import type { CapabilityExecutionContext, CapabilityOutcome } from './capabilityHub';
 import type { ParsedServerConfig } from '~/mcp/types';
 import {
   isCapabilityHubBrowserConfig,
@@ -17,7 +21,7 @@ import {
   assertCapabilityBindingSource,
   CapabilityHubError,
 } from './capabilityHub';
-import { createBrowserRunLifecycleStop } from './browserLifecycleStop';
+import { createBrowserRunLifecycleStop, createBrowserLifecycleStop } from './browserLifecycleStop';
 
 const recoveryScope = z.object({
   runId: z.string().uuid(),
@@ -33,6 +37,11 @@ const cancellation = z.object({
     }),
   }),
 });
+const activeSession = z.object({
+  structuredContent: z.object({
+    activeSession: z.object({ runId: z.string().uuid(), sessionId: z.string().uuid() }),
+  }),
+});
 
 /** Close-only recovery after API state loss. Never reconstruct an active Browser runtime. */
 export function createBrowserRunRecovery(input: {
@@ -41,6 +50,8 @@ export function createBrowserRunRecovery(input: {
   resolveServerConfig: (serverName: string) => Promise<ParsedServerConfig | undefined>;
   allowedDomains?: string[] | null;
   allowedAddresses?: string[] | null;
+  /** Server-only signer for the session returned by an owner-bound Engine run-stop. */
+  issueSessionCleanup?: CapabilityHubPort['recoverBrowserSessionCleanup'];
 }): BrowserRunCleanupRecovery {
   const { composition } = input;
   const sources = input.sources.map((source) => ({
@@ -129,7 +140,35 @@ export function createBrowserRunRecovery(input: {
         diagnosticId: owner.requestId,
         allowedDomains,
         allowedAddresses,
+        includeActiveSession: input.issueSessionCleanup != null,
       })(issued.cleanupRunLifecycleGrant, signal);
+      const active = activeSession.safeParse(result);
+      if (active.success) {
+        if (
+          active.data.structuredContent.activeSession.runId !== owner.runId ||
+          !input.issueSessionCleanup
+        )
+          throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+        const sessionId = active.data.structuredContent.activeSession.sessionId;
+        const sessionGrant = await input.issueSessionCleanup(
+          context,
+          {
+            sourceRef: binding.sourceRef,
+            sourceRevision: binding.sourceRevision,
+            sessionId,
+            cleanupAuthorizationId: issued.cleanupAuthorizationId,
+          },
+          control,
+        );
+        result = await createBrowserLifecycleStop({
+          config,
+          runId: owner.runId,
+          sessionId,
+          diagnosticId: owner.requestId,
+          allowedDomains,
+          allowedAddresses,
+        })(sessionGrant.grant, signal);
+      }
     } catch (cause) {
       await composition.port.recordOutcome(context, baseOutcome, control);
       throw cause;

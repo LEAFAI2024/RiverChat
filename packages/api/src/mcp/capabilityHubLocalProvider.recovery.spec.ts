@@ -1,12 +1,12 @@
-import { createPublicKey, verify } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { createPublicKey, verify } from 'node:crypto';
 import type { CapabilityExecutionContext, CapabilityOutcome } from './capabilityHub';
 import type { CapabilityHubLocalTestProvider } from './capabilityHubLocalProvider';
-import { createCapabilitySourceIdentity } from './capabilityHub';
 import {
   createCapabilityHubBrowserBindings,
   createCapabilityHubLocalTestProvider,
 } from './capabilityHubLocalProvider';
+import { createCapabilitySourceIdentity } from './capabilityHub';
 
 const clock = 1_700_000_000_000;
 const sourceRef = `rcs_${'a'.repeat(32)}`;
@@ -58,6 +58,82 @@ function verifiedClaims(provider: CapabilityHubLocalTestProvider, token: string)
   ).toBe(true);
   return JSON.parse(Buffer.from(payload, 'base64url').toString()) as Record<string, unknown>;
 }
+
+test('issues one session-only close grant from the same recovery authorization and records its terminal outcome', async () => {
+  const provider = fixture();
+  const first = await recover(provider);
+  const request = {
+    sourceRef,
+    sourceRevision,
+    sessionId: '22222222-2222-4222-8222-222222222222',
+    cleanupAuthorizationId: first.cleanupAuthorizationId,
+  };
+  const method = provider.port.recoverBrowserSessionCleanup!;
+  const second = await method(context, request, control());
+  expect(verifiedClaims(provider, second.grant)).toMatchObject({
+    aud: 'riverchat-browser-session-lifecycle',
+    token_use: 'browser_session_review_close',
+    tid: context.tenantId,
+    actor: context.actor,
+    run_id: context.runId,
+    session_id: request.sessionId,
+    capability_id: 'rc.browser.session.close',
+    action: 'close',
+  });
+  await expect(method(context, request, control())).rejects.toThrow('CAPABILITY_CONTEXT_REQUIRED');
+  await provider.port.recordOutcome(
+    context,
+    {
+      ...outcome(first.cleanupAuthorizationId),
+      runCancellation: undefined,
+      cleanup: {
+        verified: true,
+        contextClosed: true,
+        profileRemoved: true,
+        processExitVerified: true,
+        remainingPids: [],
+      },
+    },
+    control(),
+  );
+  expect(provider.getOutcomes(context.tenantId)).toHaveLength(1);
+});
+
+test.each(['actor', 'run', 'request', 'source', 'revision', 'authorization', 'session'])(
+  'rejects a second-step %s mismatch without consuming the correct recovery authorization',
+  async (field) => {
+    const provider = fixture();
+    const first = await recover(provider);
+    const scope = { ...context, actor: { ...context.actor } };
+    const request = {
+      sourceRef,
+      sourceRevision,
+      sessionId: '22222222-2222-4222-8222-222222222222',
+      cleanupAuthorizationId: first.cleanupAuthorizationId,
+    };
+    if (field === 'actor') scope.actor.id = 'foreign-owner';
+    if (field === 'run') scope.runId = '33333333-3333-4333-8333-333333333333';
+    if (field === 'request') scope.requestId = 'foreign-request';
+    if (field === 'source') request.sourceRef = `rcs_${'b'.repeat(32)}`;
+    if (field === 'revision') request.sourceRevision = 'foreign-revision';
+    if (field === 'authorization') request.cleanupAuthorizationId = 'foreign-authorization';
+    if (field === 'session') request.sessionId = 'invalid-session';
+    const method = provider.port.recoverBrowserSessionCleanup!;
+    await expect(method(scope, request, control())).rejects.toThrow();
+    await expect(
+      method(
+        context,
+        {
+          sourceRef,
+          sourceRevision,
+          sessionId: '22222222-2222-4222-8222-222222222222',
+          cleanupAuthorizationId: first.cleanupAuthorizationId,
+        },
+        control(),
+      ),
+    ).resolves.toHaveProperty('grant');
+  },
+);
 function outcome(authorizationId: string): CapabilityOutcome {
   return {
     sourceRef,

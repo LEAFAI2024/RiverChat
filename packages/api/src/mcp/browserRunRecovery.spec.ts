@@ -51,7 +51,9 @@ const response = () => ({
   },
 });
 
-function fixture() {
+function fixture(
+  issueSessionCleanup?: Parameters<typeof createBrowserRunRecovery>[0]['issueSessionCleanup'],
+) {
   const provider = createCapabilityHubLocalPocProvider({
     enabled: true,
     profile: 'single-process-local',
@@ -90,6 +92,7 @@ function fixture() {
     sources: [{ ...source, serverName: 'browser' }],
     resolveServerConfig: async () => config,
     allowedAddresses: ['engine.example.test:8325'],
+    issueSessionCleanup,
   });
   const begin = jest.spyOn(provider.port, 'beginRun');
   const authorize = jest.spyOn(provider.port, 'authorize');
@@ -98,6 +101,85 @@ function fixture() {
 }
 
 beforeEach(() => jest.mocked(axios.post).mockReset());
+
+it('closes an older Engine session only after its owner-bound run response and a second grant', async () => {
+  const issueSessionCleanup = jest.fn().mockResolvedValue({ grant: 'fresh-session-close-grant' });
+  const { recover, outcome, begin, authorize } = fixture(issueSessionCleanup);
+  jest
+    .mocked(axios.post)
+    .mockResolvedValueOnce({
+      status: 200,
+      data: { status: 'running', run_id: runId, session_id: response().data.session_id },
+    })
+    .mockImplementationOnce(async () => {
+      expect(outcome).not.toHaveBeenCalled();
+      return response();
+    });
+  await recover(owner());
+  expect(issueSessionCleanup).toHaveBeenCalledWith(
+    expect.objectContaining({
+      runId,
+      tenantId: 'tenant-1',
+      actor: { kind: 'user', id: 'owner-1' },
+    }),
+    expect.objectContaining({
+      sessionId: response().data.session_id,
+      cleanupAuthorizationId: expect.any(String),
+    }),
+    expect.anything(),
+  );
+  expect(jest.mocked(axios.post).mock.calls[1]).toEqual([
+    `http://engine.example.test:8325/v1/sessions/${response().data.session_id}/stop`,
+    {},
+    expect.objectContaining({
+      headers: {
+        'X-Capability-Grant': 'fresh-session-close-grant',
+        'X-Browser-Cleanup-Id': expect.any(String),
+      },
+    }),
+  ]);
+  expect(begin).not.toHaveBeenCalled();
+  expect(authorize).not.toHaveBeenCalled();
+  expect(outcome).toHaveBeenCalledTimes(1);
+  expect(outcome).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({ outcome: 'success', cleanup }),
+    expect.anything(),
+  );
+});
+
+it('keeps second-step cleanup failure retryable instead of treating the running receipt as success', async () => {
+  const issueSessionCleanup = jest.fn().mockResolvedValue({ grant: 'session-close-grant' });
+  const { recover, outcome } = fixture(issueSessionCleanup);
+  jest
+    .mocked(axios.post)
+    .mockResolvedValueOnce({
+      status: 200,
+      data: { status: 'running', run_id: runId, session_id: response().data.session_id },
+    })
+    .mockRejectedValueOnce({ isAxiosError: true, response: { status: 503 } });
+  await expect(recover(owner())).rejects.toMatchObject({ code: 'BROWSER_CLEANUP_HTTP_503' });
+  expect(outcome).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({ outcome: 'cleanup_failure' }),
+    expect.anything(),
+  );
+});
+
+it('does not dispatch session stop when recovery is cancelled while signing the second grant', async () => {
+  const controller = new AbortController();
+  const issueSessionCleanup = jest.fn(async () => {
+    controller.abort();
+    return { grant: 'session-close-grant' };
+  });
+  const { recover } = fixture(issueSessionCleanup);
+  jest.mocked(axios.post).mockResolvedValueOnce({
+    status: 200,
+    data: { status: 'running', run_id: runId, session_id: response().data.session_id },
+  });
+  await expect(recover({ ...owner(), signal: controller.signal })).rejects.toThrow();
+  expect(axios.post).toHaveBeenCalledTimes(1);
+});
 
 it('recovers only terminal cleanup without creating an active run or operation authority', async () => {
   const { recover, begin, authorize, outcome } = fixture();

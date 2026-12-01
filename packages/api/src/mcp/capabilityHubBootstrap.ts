@@ -194,6 +194,7 @@ export function createCapabilityHubLocalBootstrap({
           resolveServerConfig: getServerConfig,
           allowedDomains: appConfig?.mcpSettings?.allowedDomains,
           allowedAddresses: appConfig?.mcpSettings?.allowedAddresses,
+          issueSessionCleanup: provider.port.recoverBrowserSessionCleanup,
         }),
       });
     },

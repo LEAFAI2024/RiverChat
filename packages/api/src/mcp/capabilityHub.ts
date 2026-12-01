@@ -236,6 +236,17 @@ export interface CapabilityHubPort {
     cleanupAuthorizationId: string;
     policyRevision: string;
   }>;
+  /** Second close-only phase for the exact session returned by an authenticated Engine run-stop. */
+  recoverBrowserSessionCleanup?(
+    context: CapabilityExecutionContext,
+    request: {
+      sourceRef: string;
+      sourceRevision: string;
+      sessionId: string;
+      cleanupAuthorizationId: string;
+    },
+    control: CapabilityExecutionControl,
+  ): Promise<{ grant: string }>;
   /** Server-only delivery of a committed RiverChat revocation; never a model capability. */
   issueBrowserViewerRevocationGrant?(
     context: CapabilityExecutionContext,

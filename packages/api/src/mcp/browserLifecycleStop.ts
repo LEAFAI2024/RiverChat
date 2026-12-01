@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import axios from 'axios';
 import { randomUUID } from 'node:crypto';
 import type { ParsedServerConfig } from '~/mcp/types';
@@ -125,6 +126,8 @@ export function createBrowserRunLifecycleStop(input: {
   allowedAddresses?: string[] | null;
   runId: string;
   diagnosticId?: string;
+  /** Owner-close recovery may need a second session-specific grant on an older Engine. */
+  includeActiveSession?: boolean;
 }): (grant: string, signal: AbortSignal) => Promise<unknown> {
   const config = { ...input.config };
   const domains = input.allowedDomains?.slice();
@@ -170,6 +173,15 @@ export function createBrowserRunLifecycleStop(input: {
       if (data.status === 'cancelled_before_start') {
         return {
           structuredContent: { runCancellation: { runId: input.runId, status: data.status } },
+        };
+      }
+      if (
+        input.includeActiveSession === true &&
+        data.status === 'running' &&
+        z.string().uuid().safeParse(data.session_id).success
+      ) {
+        return {
+          structuredContent: { activeSession: { runId: input.runId, sessionId: data.session_id } },
         };
       }
       if (data.status !== 'closed' || typeof data.session_id !== 'string')

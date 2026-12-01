@@ -112,6 +112,8 @@ type PendingAuthorization = {
   capabilityId: string;
   action: string;
   recoveryOnly?: boolean;
+  sourceRevision?: string;
+  sessionCleanupIssued?: boolean;
 };
 
 type CapabilityHubRSAJWK = {
@@ -888,6 +890,7 @@ function createCapabilityHubProvider(
     pending.push({
       authorizationId,
       ...(sourceRef != null && { sourceRef }),
+      sourceRevision: request.sourceRevision,
       capabilityId: request.capabilityId,
       action: request.action,
       ...(recoveryOnly && { recoveryOnly: true }),
@@ -958,6 +961,56 @@ function createCapabilityHubProvider(
           true,
         ),
         policyRevision: authority.policyRevision,
+      };
+    },
+    async recoverBrowserSessionCleanup(context, request, control) {
+      validateContext(context, control, now);
+      if (
+        context.source !== 'browser_ui' ||
+        context.actor.kind !== 'user' ||
+        context.sessionLifetime !== 'until_closed' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          request.sessionId,
+        )
+      )
+        throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+      const registration = sources.get(sourceKey(context.tenantId, request.sourceRef));
+      if (!registration) throw new CapabilityHubError('CAPABILITY_NOT_REGISTERED');
+      if (registration.sourceRevision !== request.sourceRevision)
+        throw new CapabilityHubError('CAPABILITY_REVISION_MISMATCH');
+      const key = authorizationKey(context, BROWSER_CLOSE_CAPABILITY_ID, 'close');
+      const pending = pendingAuthorizations
+        .get(key)
+        ?.find(
+          (candidate) =>
+            candidate.authorizationId === request.cleanupAuthorizationId &&
+            candidate.sourceRef === request.sourceRef &&
+            candidate.sourceRevision === request.sourceRevision &&
+            candidate.recoveryOnly === true &&
+            !candidate.sessionCleanupIssued,
+        );
+      if (!pending) throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+      const binding = registration.bindings.find(
+        (candidate) =>
+          candidate.operation === BROWSER_CLOSE_OPERATION && candidate.id === pending.capabilityId,
+      );
+      if (!binding) throw new CapabilityHubError('CAPABILITY_ACTION_UNMAPPED');
+      pending.sessionCleanupIssued = true;
+      return {
+        grant: signer.signCleanupLifecycle(
+          context,
+          {
+            sourceRef: request.sourceRef,
+            sourceRevision: request.sourceRevision,
+            capabilityId: binding.id,
+            capabilityRevision: binding.revision,
+            action: 'close',
+            runId: context.runId,
+            sessionId: request.sessionId,
+          },
+          authority.policyRevision,
+          now(),
+        ),
       };
     },
     async beginRun(request, control) {

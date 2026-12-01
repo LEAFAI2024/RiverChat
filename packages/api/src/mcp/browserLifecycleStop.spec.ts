@@ -26,6 +26,30 @@ const config = { url: 'http://camoufox-mcp:8325/mcp' } as ParsedServerConfig;
 const input = { config, runId: 'run', sessionId, allowedAddresses: ['camoufox-mcp'] };
 const signal = () => new AbortController().signal;
 
+it('keeps an owned running session as an intermediate result only for explicit recovery', async () => {
+  jest.mocked(axios.post).mockResolvedValue({
+    status: 200,
+    data: { status: 'running', run_id: 'run', session_id: sessionId, cleanup: { verified: true } },
+  });
+  await expect(createBrowserRunLifecycleStop(input)('grant', signal())).rejects.toThrow(
+    'BROWSER_CLEANUP_UNVERIFIED',
+  );
+  await expect(
+    createBrowserRunLifecycleStop({ ...input, includeActiveSession: true })('grant', signal()),
+  ).resolves.toEqual({ structuredContent: { activeSession: { runId: 'run', sessionId } } });
+});
+
+it.each([
+  { status: 'running', run_id: 'foreign-run', session_id: sessionId },
+  { status: 'running', run_id: 'run', session_id: 'invalid-session' },
+  { status: 'starting', run_id: 'run', session_id: sessionId },
+])('rejects an invalid intermediate recovery response %j', async (data) => {
+  jest.mocked(axios.post).mockResolvedValue({ status: 200, data });
+  await expect(
+    createBrowserRunLifecycleStop({ ...input, includeActiveSession: true })('grant', signal()),
+  ).rejects.toThrow('BROWSER_CLEANUP_UNVERIFIED');
+});
+
 it.each([401, 403, 404, 503])('keeps HTTP %s close failures safe and retryable', async (status) => {
   jest.mocked(axios.post).mockRejectedValueOnce({
     isAxiosError: true,
