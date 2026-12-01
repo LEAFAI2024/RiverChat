@@ -1,36 +1,4 @@
-import {
-  NativeScopeImportCapabilities,
-  SystemCapabilities,
-  hasImpliedCapability,
-  isValidCapability,
-} from './capabilities';
-
-describe('native scope import capabilities', () => {
-  it.each(Object.values(NativeScopeImportCapabilities))(
-    'requires an explicit grant for %s and is excluded from ADMIN auto-seeding',
-    (capability) => {
-      expect(isValidCapability(capability)).toBe(true);
-      expect(Object.values(SystemCapabilities)).not.toContain(capability);
-      expect(hasImpliedCapability(Object.values(SystemCapabilities), capability)).toBe(false);
-      expect(hasImpliedCapability([capability], capability)).toBe(true);
-    },
-  );
-
-  it('does not make reviewer and importer grants interchangeable', () => {
-    expect(
-      hasImpliedCapability(
-        [NativeScopeImportCapabilities.REVIEW],
-        NativeScopeImportCapabilities.EXECUTE,
-      ),
-    ).toBe(false);
-    expect(
-      hasImpliedCapability(
-        [NativeScopeImportCapabilities.EXECUTE],
-        NativeScopeImportCapabilities.REVIEW,
-      ),
-    ).toBe(false);
-  });
-});
+import { SystemCapabilities, isValidCapability } from './capabilities';
 
 describe('isValidCapability', () => {
   it.each(Object.values(SystemCapabilities))('accepts base capability: %s', (cap) => {
@@ -55,6 +23,8 @@ describe('isValidCapability', () => {
     '',
     'fake',
     'god:mode',
+    'review:native_scope_import',
+    'execute:native_scope_import',
     'manage:configs:',
     'manage:configs: spaces',
     'manage:configs:a:b',
