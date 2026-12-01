@@ -110,7 +110,7 @@ describe('BrowserViewerPanel', () => {
     renderPanel(null, onStartBrowser, undefined, 'browser-run-1');
 
     await screen.findByText('com_ui_browser_viewer_config_error');
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
 
     const frame = await screen.findByTestId('browser-viewer-frame');
     fireEvent.load(frame);
@@ -127,7 +127,7 @@ describe('BrowserViewerPanel', () => {
     renderPanel(null, onStartBrowser, undefined, 'browser-run-1');
 
     await screen.findByText('com_ui_browser_viewer_config_error');
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
 
     await waitFor(() => expect(config).toHaveBeenCalledTimes(2));
     expect(screen.getByText('com_ui_browser_viewer_config_error')).toBeInTheDocument();
@@ -177,7 +177,7 @@ describe('BrowserViewerPanel', () => {
 
     await screen.findByText('com_ui_browser_viewer_config_error');
     expect(onStartBrowser).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
     await waitFor(() => expect(onStartBrowser).toHaveBeenCalledTimes(1));
   });
 
@@ -1008,7 +1008,7 @@ describe('BrowserViewerPanel', () => {
     await waitFor(() => expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(2));
 
     const address = screen.getByTestId('browser-viewer-start-url');
-    fireEvent.change(address, { target: { value: 'https://example.com/' } });
+    expect(address).toBeDisabled();
     fireEvent.submit(address.closest('form')!);
     expect(onStartBrowser).not.toHaveBeenCalled();
     expect(onEnd).toHaveBeenCalledTimes(1);
@@ -1023,6 +1023,8 @@ describe('BrowserViewerPanel', () => {
     expect(onStartBrowser).not.toHaveBeenCalled();
     expect(screen.queryByText('com_ui_browser_ended_title')).not.toBeInTheDocument();
 
+    expect(address).toBeEnabled();
+    fireEvent.change(address, { target: { value: 'https://example.com/' } });
     fireEvent.submit(address.closest('form')!);
     await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/', true));
     expect(onStartBrowser).toHaveBeenCalledTimes(1);
@@ -1209,6 +1211,32 @@ describe('BrowserViewerPanel', () => {
     );
     await waitFor(() => expect(start).toHaveBeenCalledWith('https://duckduckgo.com/', true));
     expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks iframe and navigation when another client reports failed cleanup', async () => {
+    const start = jest.fn(() => true);
+    const { queryClient } = renderPanel(null, start, undefined, 'browser-run-1');
+    const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryState([QueryKeys.browserRunStatus, 'test-user', 'conversation-1'])
+          ?.fetchStatus,
+      ).toBe('idle'),
+    );
+    act(() =>
+      queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1'], {
+        status: 'error',
+      }),
+    );
+    await waitFor(() => expect(frame.inert).toBe(true));
+    expect(frame).toHaveClass('pointer-events-none');
+    const address = screen.getByTestId('browser-viewer-start-url');
+    expect(address).toBeDisabled();
+    fireEvent.submit(address.closest('form')!);
+    expect(start).not.toHaveBeenCalled();
+    expect(screen.getByTestId('browser-control-status')).toHaveTextContent(
+      'com_ui_browser_viewer_controls_unavailable',
+    );
   });
 
   it('requires confirmation for Close and never for Hide', async () => {
@@ -1563,7 +1591,7 @@ describe('BrowserViewerPanel', () => {
     expect(screen.getByTestId('browser-viewer-frame')).toBe(frame);
     expect(screen.getByRole('alert').closest('footer')).not.toBeNull();
     expect(screen.getByRole('alert')).not.toHaveClass('absolute');
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
     expect(screen.getByTestId('browser-viewer-frame')).toBe(frame);
     await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(postMessage).toHaveBeenCalledTimes(2));
@@ -1888,7 +1916,7 @@ describe('BrowserViewerPanel', () => {
 
     await screen.findByRole('button', { name: 'com_ui_retry' });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
@@ -1913,7 +1941,7 @@ describe('BrowserViewerPanel', () => {
     expect(onStartBrowser).toHaveBeenCalledTimes(1);
     expect(onStartIntentConsumed).toHaveBeenCalledTimes(1);
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 

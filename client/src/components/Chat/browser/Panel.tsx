@@ -886,8 +886,12 @@ export function BrowserViewerPanel({
     if (serverLifecycle === 'ended' && !closeInFlight.current) setEndError(false);
   }, [serverLifecycle, ending]);
   const sessionActionsBlocked = () =>
-    ending || closeRequested.current || closeInFlight.current || serverLifecycle === 'ending';
-  const frameBlocked = sessionActionsBlocked();
+    ending ||
+    closeRequested.current ||
+    closeInFlight.current ||
+    serverLifecycle === 'ending' ||
+    serverLifecycle === 'error';
+  const frameBlocked = sessionActionsBlocked() || serverLifecycle === 'ended' || status === 'ended';
   useLayoutEffect(() => {
     if (frame.current) frame.current.inert = frameBlocked;
   }, [frameBlocked, viewer?.href, viewerScopeKey]);
@@ -991,7 +995,13 @@ export function BrowserViewerPanel({
   useEffect(() => {
     if (config.isError || viewerAccessDenied) return;
     if (!startOnOpen) autoStarted.current = false;
-    if (ending || closeInFlight.current || serverLifecycle === 'ending') return;
+    if (
+      ending ||
+      closeInFlight.current ||
+      serverLifecycle === 'ending' ||
+      serverLifecycle === 'error'
+    )
+      return;
     if (closeRequested.current) {
       if (!startOnOpen || serverLifecycle !== 'ended') return;
       closeRequested.current = false;
@@ -1125,7 +1135,13 @@ export function BrowserViewerPanel({
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (viewerAccessDenied) return;
-    if (ending || closeInFlight.current || serverLifecycle === 'ending') return;
+    if (
+      ending ||
+      closeInFlight.current ||
+      serverLifecycle === 'ending' ||
+      serverLifecycle === 'error'
+    )
+      return;
     setFormError('');
     let target: string;
     try {
@@ -1368,7 +1384,13 @@ export function BrowserViewerPanel({
             type="text"
             required
             value={url}
-            disabled={viewerAccessDenied || ending || serverLifecycle === 'ending' || startInFlight}
+            disabled={
+              viewerAccessDenied ||
+              startInFlight ||
+              ending ||
+              closeInFlight.current ||
+              (sessionActionsBlocked() && serverLifecycle !== 'ended')
+            }
             onChange={(event) => {
               setUrl(event.target.value);
               setFormError('');
