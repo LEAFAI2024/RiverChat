@@ -60,7 +60,10 @@ export function browserUiAccessTargets(
 }
 
 /** Capture before asynchronous request authorization, so a concurrent revoke wins. */
-export function captureBrowserUiViewerAuthorization(input: { runId: string; actorId: string }): number | undefined {
+export function captureBrowserUiViewerAuthorization(input: {
+  runId: string;
+  actorId: string;
+}): number | undefined {
   const run = runs.get(input.runId);
   return run?.actorId === input.actorId ? run.runtime.getViewerAccessState().revision : undefined;
 }
@@ -300,6 +303,13 @@ export function waitForBrowserUiCleanup(input: {
   pruneClosedReceipts();
   const failed = failedCleanups.get(input.runId);
   if (failed?.tenantId === input.tenantId && failed.actorId === input.actorId) {
+    const startedAt = performance.now();
+    logBrowserLifecycle({
+      correlationId: failed.runtime.diagnosticId,
+      requestRef: failed.runtime.requestId,
+      stage: 'cleanup_started',
+      cause: 'owner_close_requested',
+    });
     const result = failed.runtime
       .retryBrowserTerminalCleanup(failed.createCleanupSignal(failed.reason))
       .then(() => {
@@ -316,6 +326,27 @@ export function waitForBrowserUiCleanup(input: {
           projectId: failed.projectId,
           expiresAt: Date.now() + CLOSED_RECEIPT_MS,
         });
+        logBrowserLifecycle({
+          correlationId: failed.runtime.diagnosticId,
+          requestRef: failed.runtime.requestId,
+          stage: 'cleanup_verified',
+          cause: 'owner_close_requested',
+          durationMs: performance.now() - startedAt,
+        });
+      })
+      .catch((error: unknown) => {
+        logBrowserLifecycle({
+          correlationId: failed.runtime.diagnosticId,
+          requestRef: failed.runtime.requestId,
+          stage: 'cleanup_failed',
+          cause: 'owner_close_requested',
+          code: 'BROWSER_CLEANUP_FAILED',
+          durationMs: performance.now() - startedAt,
+        });
+        console.error(
+          `[MCP Capability Hub] Browser run cleanup failed: ${browserCleanupDiagnosticCodes(error).join(',')}`,
+        );
+        throw error;
       });
     pendingCleanups.set(input.runId, {
       tenantId: input.tenantId,
@@ -390,17 +421,17 @@ export function beginBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
     allocationListeners.set(key, listeners);
   }
   const existing = bindings.get(key);
-  const operation =
-    existing ??
-    (current
-      ? current.agentManaged
-        ? Promise.resolve(toReceipt(current))
-        : initializeBrowserUiRun(
-            current,
-            input.initialize,
-            Boolean(current.runtime.getActiveViewerSession()),
-          )
-      : createBrowserUiRun(input));
+  let operation = existing;
+  if (!operation) {
+    if (!current) operation = createBrowserUiRun(input);
+    else if (current.agentManaged) operation = Promise.resolve(toReceipt(current));
+    else
+      operation = initializeBrowserUiRun(
+        current,
+        input.initialize,
+        Boolean(current.runtime.getActiveViewerSession()),
+      );
+  }
   if (!existing) bindings.set(key, operation);
   const releaseBinding = () => {
     if (bindings.get(key) === operation) bindings.delete(key);
@@ -536,6 +567,7 @@ async function createBrowserUiRun(input: BeginInput): Promise<BrowserUiRunReceip
           allowedAddresses: input.allowedAddresses,
           runId: runtime.runId,
           sessionId: session.sessionId,
+          diagnosticId: runtime.diagnosticId,
         }),
       );
     });

@@ -1,7 +1,7 @@
 import React from 'react';
 import '@testing-library/jest-dom';
-import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
 import { dataService } from 'librechat-data-provider';
+import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
 import { Provider as JotaiProvider, createStore, useSetAtom } from 'jotai';
 import type { TMessage } from 'librechat-data-provider';
 import {
@@ -10,9 +10,9 @@ import {
   browserViewerStateAtom,
   browserWorkspaceOpenAtom,
 } from '../browser/state';
-import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { act, fireEvent, render, screen, waitFor } from 'test/layout-test-utils';
+import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
 import { useResumeOnLoad } from '~/hooks';
 import ChatView from '../ChatView';
 import appStore from '~/store';
@@ -128,6 +128,7 @@ jest.mock('../browser/Panel', () => ({
     onStartBrowser,
     onClose,
     onEndSession,
+    onReconnectBrowserSession,
     startOnOpen,
     onStartIntentConsumed,
     openFailed,
@@ -137,6 +138,7 @@ jest.mock('../browser/Panel', () => ({
     onStartBrowser: (url: string, replaceEndedRun?: boolean) => boolean | Promise<boolean>;
     onClose: () => void;
     onEndSession?: () => Promise<void>;
+    onReconnectBrowserSession?: (url: string) => boolean | Promise<boolean>;
     startOnOpen?: boolean;
     onStartIntentConsumed?: () => void;
     openFailed?: boolean;
@@ -160,6 +162,12 @@ jest.mock('../browser/Panel', () => ({
       <button data-testid="consume-browser-start-intent" onClick={onStartIntentConsumed} />
       {onEndSession && (
         <button data-testid="end-browser" onClick={() => void onEndSession().catch(() => {})} />
+      )}
+      {onReconnectBrowserSession && (
+        <button
+          data-testid="reconnect-browser"
+          onClick={() => void onReconnectBrowserSession('https://example.com')}
+        />
       )}
     </div>
   ),
@@ -439,6 +447,88 @@ describe('ChatView Browser panel workspace', () => {
     expect(store.get(browserViewerStateAtom)?.openFailed).toBeUndefined();
     expect(beginBrowserRun).toHaveBeenCalledTimes(2);
     beginBrowserRun.mockRestore();
+  });
+
+  test('reconnects a Browser by closing the owned run before opening a replacement', async () => {
+    const close = jest.spyOn(dataService, 'closeBrowserRun').mockResolvedValue(undefined);
+    const begin = jest.spyOn(dataService, 'beginBrowserRun').mockResolvedValue({
+      runId: 'replacement-run',
+      openedAt: '2026-12-01T00:00:00Z',
+      sessionLifetime: 'until_closed',
+      policyRevision: 'rev-2',
+    });
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'stuck-run' });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('reconnect-browser'));
+    await waitFor(() =>
+      expect(store.get(browserViewerStateAtom)?.browserRunId).toBe('replacement-run'),
+    );
+    expect(close).toHaveBeenCalledWith('stuck-run');
+    expect(begin).toHaveBeenCalledWith({ url: 'https://example.com' });
+    expect(close.mock.invocationCallOrder[0]).toBeLessThan(begin.mock.invocationCallOrder[0]);
+    close.mockRestore();
+    begin.mockRestore();
+  });
+
+  test('does not reopen a previous conversation after recovery finishes closing', async () => {
+    let finishClose!: () => void;
+    const close = jest.spyOn(dataService, 'closeBrowserRun').mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishClose = resolve;
+        }),
+    );
+    const begin = jest.spyOn(dataService, 'beginBrowserRun');
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'stuck-run' });
+    store.set(browserWorkspaceOpenAtom, true);
+    const view = render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('reconnect-browser'));
+    await waitFor(() => expect(close).toHaveBeenCalledWith('stuck-run'));
+    mockParams.mockReturnValue({ conversationId: 'another-chat' });
+    mockConversation.mockReturnValue({ conversationId: 'another-chat', title: 'Another' });
+    view.rerender(
+      <JotaiProvider store={store}>
+        <ChatViewHarness messagesQuery={{ ...emptyMessagesQuery }} />
+      </JotaiProvider>,
+    );
+    await act(async () => finishClose());
+    expect(begin).not.toHaveBeenCalled();
+    close.mockRestore();
+    begin.mockRestore();
+  });
+
+  test('does not open a replacement when the old Browser session cannot be closed', async () => {
+    const close = jest
+      .spyOn(dataService, 'closeBrowserRun')
+      .mockRejectedValue(new Error('cleanup unverified'));
+    const begin = jest.spyOn(dataService, 'beginBrowserRun');
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'stuck-run' });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('reconnect-browser'));
+    await waitFor(() => expect(close).toHaveBeenCalledWith('stuck-run'));
+    expect(begin).not.toHaveBeenCalled();
+    expect(store.get(browserViewerStateAtom)?.browserRunId).toBe('stuck-run');
+    close.mockRestore();
+    begin.mockRestore();
   });
 
   test('closing while an open is pending looks up once and closes the run that was created', async () => {

@@ -434,6 +434,7 @@ async function callCapabilityHubMCPToolOnce(
             config: lifecycleConfig,
             ...lifecyclePolicy,
             runId: input.runtime.runId,
+            diagnosticId: input.runtime.diagnosticId,
           }),
           lifecycleFactory: (sessionId: string) =>
             createBrowserLifecycleStop({
@@ -441,6 +442,7 @@ async function callCapabilityHubMCPToolOnce(
               ...lifecyclePolicy,
               runId: input.runtime.runId,
               sessionId,
+              diagnosticId: input.runtime.diagnosticId,
             }),
         }),
         close: ({ sessionId: cleanupSessionId, cleanupGrant, signal }) =>

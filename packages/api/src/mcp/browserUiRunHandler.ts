@@ -146,6 +146,17 @@ export function createBrowserUiRunHandler(
         }
         const runId = parsedParams.data.runId;
         const runOwner = getBrowserUiRunOwnerForActor({ runId, actorId: req.user.id });
+        if (!runOwner && req.user.tenantId && composition.recoverBrowserRunCleanup) {
+          await composition.recoverBrowserRunCleanup({
+            runId,
+            tenantId: req.user.tenantId,
+            actorId: req.user.id,
+            requestId: randomUUID(),
+            signal: controller.signal,
+          });
+          if (!controller.signal.aborted) res.status(204).end();
+          return;
+        }
         if (!runOwner || (req.user.tenantId && runOwner.tenantId !== req.user.tenantId)) {
           res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
           return;
