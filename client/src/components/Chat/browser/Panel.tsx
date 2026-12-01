@@ -308,6 +308,7 @@ export function BrowserViewerPanel({
   const isBookmarked = bookmarks.some((bookmark) => bookmark.url === pageUrl);
   const reconnectBrowserSession = useCallback(async () => {
     if (!onReconnectBrowserSession || starting.current || closeInFlight.current || ending) return;
+    const context = retryContext.current;
     let target: string;
     try {
       target = browserNavigation(pageUrl || url);
@@ -325,6 +326,7 @@ export function BrowserViewerPanel({
     setEndError(false);
     try {
       const reconnected = await requestStart(() => onReconnectBrowserSession(target), true);
+      if (!context.active) return;
       if (!reconnected) {
         setStatus('error');
         setFormError(localize('com_ui_browser_reconnect_error'));
@@ -337,8 +339,10 @@ export function BrowserViewerPanel({
       setStreamRecoveryExpired(false);
       setViewportCaptureError(false);
     } catch {
-      setStatus('error');
-      setFormError(localize('com_ui_browser_reconnect_error'));
+      if (context.active) {
+        setStatus('error');
+        setFormError(localize('com_ui_browser_reconnect_error'));
+      }
     } finally {
       starting.current = false;
       closeInFlight.current = false;

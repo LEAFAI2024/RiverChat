@@ -978,6 +978,55 @@ describe('BrowserViewerPanel', () => {
     expect(await screen.findByText('com_ui_browser_reconnect_error')).toBeInTheDocument();
   });
 
+  it.each(['conversation-1', 'conversation-2'])(
+    'does not put an old recovery error on a replacement run in %s',
+    async (conversationId) => {
+      let finish!: (success: boolean) => void;
+      const recover = jest.fn(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      jest.mocked(dataService.exchangeBrowserViewer).mockRejectedValueOnce(new Error('offline'));
+      const view = renderPanel(
+        null,
+        undefined,
+        undefined,
+        'browser-run-1',
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        false,
+        undefined,
+        recover,
+      );
+      fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
+      await screen.findByRole('alert');
+      fireEvent.click(screen.getByTestId('browser-reconnect-button'));
+      fireEvent.click(screen.getByTestId('browser-confirm-reconnect'));
+      await waitFor(() => expect(recover).toHaveBeenCalledTimes(1));
+      view.rerender(
+        <QueryClientProvider client={view.queryClient}>
+          <BrowserViewerPanel
+            conversationId={conversationId}
+            browserRunId="replacement-run"
+            userId="test-user"
+            createdAt={null}
+            onClose={jest.fn()}
+            onStartBrowser={jest.fn(() => true)}
+            onReplyToAssistant={jest.fn(() => true)}
+            onReconnectBrowserSession={recover}
+          />
+        </QueryClientProvider>,
+      );
+      await act(async () => finish(false));
+      expect(screen.queryByText('com_ui_browser_reconnect_error')).not.toBeInTheDocument();
+    },
+  );
+
   it('reopens only on explicit address submission after a failed close is confirmed ended', async () => {
     let confirmStatus!: (value: { status: 'ended' }) => void;
     const statusAfterClose = new Promise<{ status: 'ended' }>((resolve) => {
