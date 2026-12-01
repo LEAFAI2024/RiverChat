@@ -976,6 +976,8 @@ describe('BrowserViewerPanel', () => {
     fireEvent.click(screen.getByTestId('browser-confirm-reconnect'));
     await waitFor(() => expect(onReconnectBrowserSession).toHaveBeenCalledTimes(1));
     expect(await screen.findByText('com_ui_browser_reconnect_error')).toBeInTheDocument();
+    expect(screen.getByTestId('browser-viewer-start-url')).toBeDisabled();
+    expect((screen.getByTestId('browser-viewer-frame') as HTMLIFrameElement).inert).toBe(true);
   });
 
   it.each(['conversation-1', 'conversation-2'])(

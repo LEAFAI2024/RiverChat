@@ -328,6 +328,7 @@ export function BrowserViewerPanel({
       const reconnected = await requestStart(() => onReconnectBrowserSession(target), true);
       if (!context.active) return;
       if (!reconnected) {
+        closeRequested.current = true;
         setStatus('error');
         setFormError(localize('com_ui_browser_reconnect_error'));
         return;
@@ -340,6 +341,7 @@ export function BrowserViewerPanel({
       setViewportCaptureError(false);
     } catch {
       if (context.active) {
+        closeRequested.current = true;
         setStatus('error');
         setFormError(localize('com_ui_browser_reconnect_error'));
       }
