@@ -55,8 +55,9 @@ describe('ThirdPartyIntegrations', () => {
     expect(screen.getByRole('heading', { name: 'com_agents_integrations_heading' })).toBeVisible();
     expect(screen.getByText('com_agents_integration_google_drive')).toBeVisible();
     expect(screen.getByText('com_agents_integration_google_calendar')).toBeVisible();
+    expect(screen.getByText('com_agents_integration_google_contacts')).toBeVisible();
     expect(screen.getByText('com_agents_integration_onedrive')).toBeVisible();
-    expect(screen.getAllByText('com_agents_integration_setup_required')).toHaveLength(3);
+    expect(screen.getAllByText('com_agents_integration_setup_required')).toHaveLength(4);
     expect(screen.queryByRole('button', { name: /Connect/ })).not.toBeInTheDocument();
   });
 
@@ -71,7 +72,7 @@ describe('ThirdPartyIntegrations', () => {
       };
     });
     mockUseMCPServerManager.mockReturnValue({
-      availableMCPServers: [server('Google Drive', 'https://drivemcp.googleapis.com/mcp/v1')],
+      availableMCPServers: [server('Google Drive', 'https://drivemcp.googleapis.com/mcp/v1self')],
       isLoading: false,
       connectionStatus: {},
       initializeServer: mockInitializeServer,
@@ -90,7 +91,7 @@ describe('ThirdPartyIntegrations', () => {
 
   it('labels a provider connected only when the MCP status reports connected', () => {
     mockUseMCPServerManager.mockReturnValue({
-      availableMCPServers: [server('Google Calendar', 'https://calendarmcp.googleapis.com/mcp/v1')],
+      availableMCPServers: [server('Google Calendar', 'https://calendarmcp.googleapis.com/mcp/v1self')],
       isLoading: false,
       connectionStatus: { 'Google Calendar': { connectionState: 'connected' } },
       initializeServer: mockInitializeServer,
@@ -102,5 +103,34 @@ describe('ThirdPartyIntegrations', () => {
 
     expect(screen.getByText('com_nav_mcp_status_connected')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Connect Google Calendar' })).not.toBeInTheDocument();
+  });
+
+  it('connects Google Contacts independently through the People API MCP endpoint', async () => {
+    mockInitializeServer.mockImplementation(async () => {
+      activeOAuthUrl = 'https://accounts.google.com/authorize?state=contacts';
+      return {
+        success: true,
+        oauthRequired: true,
+        oauthUrl: activeOAuthUrl,
+      };
+    });
+    mockUseMCPServerManager.mockReturnValue({
+      availableMCPServers: [server('Google Contacts', 'https://people.googleapis.com/mcp/v1')],
+      isLoading: false,
+      connectionStatus: {},
+      initializeServer: mockInitializeServer,
+      isInitializing: () => false,
+      getOAuthUrl: () => activeOAuthUrl,
+    });
+
+    render(<ThirdPartyIntegrations />);
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Google Contacts' }));
+
+    await waitFor(() =>
+      expect(mockInitializeServer).toHaveBeenCalledWith('Google Contacts', false),
+    );
+    expect(await screen.findByTestId('oauth-dialog')).toHaveTextContent(
+      'https://accounts.google.com/authorize?state=contacts',
+    );
   });
 });
