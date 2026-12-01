@@ -24,18 +24,21 @@ const mockAgentChats = new Map<string, string>();
 const mockRelease = jest.fn();
 const mockQuery = jest.fn(async (sql: string, _values?: SqlValue[]) => {
   if (sql.includes('UNION SELECT conversation_id FROM leaf_foundation.personal_agent_chats')) {
-    const prefix = String(_values?.[2]).slice(0, -1);
     const agents = [...mockAgentChats.entries()]
       .filter(([key]) => {
         const parts = JSON.parse(key) as string[];
         return (
-          parts[0] === _values?.[0] && parts[1] === _values?.[1] && parts[3].startsWith(prefix)
+          parts[0] === _values?.[0] && parts[1] === _values?.[1] && /^[0-9a-f]{64}$/.test(parts[3])
         );
       })
       .map(([, conversation_id]) => ({ conversation_id }));
     return { rows: agents, rowCount: null };
   }
   if (sql.includes('leaf_foundation.personal_agent_chats')) {
+    if (sql.includes('SELECT 1 FROM')) {
+      const exists = mockAgentChats.has(JSON.stringify(_values?.slice(0, 4)));
+      return { rows: exists ? [{ present: 1 }] : [], rowCount: null };
+    }
     if (sql.includes('SELECT agent_id,scope_key')) {
       const match = [...mockAgentChats.entries()].find(([key, value]) => {
         const parts = JSON.parse(key) as string[];
@@ -196,31 +199,44 @@ describe('conversation GET authenticating committed Group read', () => {
     );
   });
 
-  test('starts one fixed binding in the DB scope without replacing a pre-generation binding', async () => {
+  test('reopens the original fixed binding without changing its conversation ID', async () => {
     const room = { type: 'single', groupIds: ['1'] };
-    const legacyKey = createHash('sha256').update(JSON.stringify(room)).digest('hex');
-    const oldId = 'a0000000-0000-4000-8000-000000000099';
+    const originalKey = createHash('sha256').update(JSON.stringify(room)).digest('hex');
     mockAgentChats.set(
-      JSON.stringify([owner.tenantId, owner.riverUserId, 'staff', legacyKey]),
-      oldId,
-    );
-    expect(await store.agentConversation(owner, 'staff', room)).toBeNull();
-    expect(await store.claimAgentConversation(owner, 'staff', id, room, async () => {})).toBe(id);
-    expect(await store.claimAgentConversation(owner, 'staff', oldId, room, async () => {})).toBe(
+      JSON.stringify([owner.tenantId, owner.riverUserId, 'staff', originalKey]),
       id,
     );
     expect(await store.agentConversation(owner, 'staff', room)).toBe(id);
     expect(
-      mockAgentChats.get(JSON.stringify([owner.tenantId, owner.riverUserId, 'staff', legacyKey])),
-    ).toBe(oldId);
+      await store.claimAgentConversation(
+        owner,
+        'staff',
+        'a0000000-0000-4000-8000-000000000099',
+        room,
+        async () => {},
+      ),
+    ).toBe(id);
+    expect(await store.agentConversation(owner, 'staff', room)).toBe(id);
     expect(await store.fixedConversationIds(owner)).toEqual([id]);
     expect(await store.resolveAgentBinding(owner, id, room)).toBe('staff');
-    mockNativeScope = { kind: 'tenant', tenantId: 'different-native-scope' };
-    await expect(store.resolveAgentBinding(owner, id, room)).rejects.toThrow(
-      'CONVERSATION_SCOPE_NOT_USABLE',
+  });
+
+  test('does not create another binding when only a v2 binding exists', async () => {
+    const room = { type: 'single', groupIds: ['1'] };
+    const key = createHash('sha256').update(JSON.stringify(room)).digest('hex');
+    mockAgentChats.set(
+      JSON.stringify([
+        owner.tenantId,
+        owner.riverUserId,
+        'staff',
+        `v2:${createHash('sha256')
+          .update(JSON.stringify(['tenant', 'synthetic-tenant']))
+          .digest('hex')}:${key}`,
+      ]),
+      id,
     );
     expect(await store.agentConversation(owner, 'staff', room)).toBeNull();
-    expect(await store.fixedConversationIds(owner)).toEqual([]);
+    expect(await store.pendingAgentConversation(owner, 'staff', room)).toBe(id);
   });
 
   test('does not initialize a fixed binding without a DB-bound native scope', async () => {

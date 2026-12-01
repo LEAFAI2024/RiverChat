@@ -21,6 +21,8 @@ function fixture() {
     }),
     store: {
       agentConversation: jest.fn(async () => id),
+      pendingAgentConversation: jest.fn(async () => null),
+      normalizeAgentConversation: jest.fn(async () => {}),
       claimAgentConversation: jest.fn(async (_owner, _agent, created) => created),
       releaseNew: jest.fn(async () => {}),
     },
@@ -48,6 +50,29 @@ it('reopens only the authenticated owner and authorized scope fixed conversation
   const { deps, send } = fixture();
   expect((await send()).body).toEqual({ conversationId: id });
   expect(deps.store.agentConversation).toHaveBeenCalledWith(owner, 'staff', room);
+  expect(deps.save).not.toHaveBeenCalled();
+});
+it('normalizes a verified v2 binding while retaining its original ID', async () => {
+  const { deps, send } = fixture();
+  jest.mocked(deps.store.agentConversation).mockResolvedValueOnce(null).mockResolvedValueOnce(id);
+  jest.mocked(deps.store.pendingAgentConversation).mockResolvedValue(id);
+  jest
+    .mocked(deps.readNew)
+    .mockResolvedValue({ conversationId: id, user: owner.riverUserId, agent_id: 'staff' });
+  expect((await send()).body).toEqual({ conversationId: id });
+  expect(deps.store.normalizeAgentConversation).toHaveBeenCalledTimes(1);
+  expect(deps.save).not.toHaveBeenCalled();
+});
+it('never normalizes a v2 binding if native ownership cannot be verified', async () => {
+  const { deps, send } = fixture();
+  jest.mocked(deps.store.agentConversation).mockResolvedValue(null);
+  jest.mocked(deps.store.pendingAgentConversation).mockResolvedValue(id);
+  jest
+    .mocked(deps.readNew)
+    .mockResolvedValue({ conversationId: id, user: owner.riverUserId, agent_id: 'staff' });
+  jest.mocked(deps.owns).mockResolvedValue(false);
+  expect((await send()).status).not.toBe(200);
+  expect(deps.store.normalizeAgentConversation).not.toHaveBeenCalled();
   expect(deps.save).not.toHaveBeenCalled();
 });
 it('denies a revoked agent before reading any conversation', async () => {

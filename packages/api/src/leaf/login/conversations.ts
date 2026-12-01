@@ -93,7 +93,7 @@ export class LeafConversationStore {
     return { key, groupIds };
   }
 
-  /** Only the DB-bound native scope may identify this generation of agent bindings. */
+  /** Require the request's verified DB-bound native scope before fixed binding access. */
   private agentScopePrefix(context: AuthContext): string {
     const scope = this.registeredNativeScope?.(context);
     if (
@@ -112,8 +112,8 @@ export class LeafConversationStore {
   }
 
   private agentScope(context: AuthContext, room: unknown): { key: string; groupIds: string[] } {
-    const scope = this.masterScope(room);
-    return { ...scope, key: this.agentScopePrefix(context) + scope.key };
+    this.agentScopePrefix(context);
+    return this.masterScope(room);
   }
 
   async masterConversation(context: AuthContext, requestedRoom: unknown): Promise<string | null> {
@@ -168,50 +168,6 @@ export class LeafConversationStore {
     return claimed;
   }
 
-  /** Remove only the exact owner- and scope-bound Master pointer already proven stale by the
-   * caller. Preserve a binding still referenced by another Master scope or Agent. */
-  async removeMissingMasterConversation(
-    context: AuthContext,
-    requestedRoom: unknown,
-    conversationId: string,
-  ): Promise<boolean> {
-    const scope = this.masterScope(requestedRoom);
-    const connection = await this.pool.connect();
-    try {
-      await connection.query('BEGIN');
-      const released = await connection.query(
-        `DELETE FROM leaf_foundation.personal_master_chats
-         WHERE tenant_id=$1 AND river_user_id=$2 AND scope_key=$3 AND conversation_id=$4
-         RETURNING conversation_id`,
-        [context.tenantId, context.riverUserId, scope.key, conversationId],
-      );
-      if (released.rowCount !== 1) {
-        await connection.query('COMMIT');
-        return false;
-      }
-      await connection.query(
-        `DELETE FROM leaf_foundation.conversations AS binding
-         WHERE binding.tenant_id=$1 AND binding.river_user_id=$2 AND binding.conversation_id=$3
-           AND NOT EXISTS (
-             SELECT 1 FROM leaf_foundation.personal_master_chats
-             WHERE tenant_id=$1 AND river_user_id=$2 AND conversation_id=$3
-           )
-           AND NOT EXISTS (
-             SELECT 1 FROM leaf_foundation.personal_agent_chats
-             WHERE tenant_id=$1 AND river_user_id=$2 AND conversation_id=$3
-           )`,
-        [context.tenantId, context.riverUserId, conversationId],
-      );
-      await connection.query('COMMIT');
-      return true;
-    } catch (error) {
-      await connection.query('ROLLBACK');
-      throw error;
-    } finally {
-      connection.release();
-    }
-  }
-
   /** Callers must authorize the agent before reading or claiming its conversation. */
   async agentConversation(
     context: AuthContext,
@@ -243,6 +199,81 @@ export class LeafConversationStore {
     )
       throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
     return conversationId;
+  }
+
+  /** Locate a v2-only pointer for same-ID normalization; callers must verify native ownership. */
+  async pendingAgentConversation(
+    context: AuthContext,
+    agentId: string,
+    room: unknown,
+  ): Promise<string | null> {
+    if (!agentId.trim()) throw new FoundationError('INVALID_AGENT_ID');
+    const scope = this.agentScope(context, room);
+    const rows = await this.pool.query<{ conversation_id: string }>(
+      `SELECT conversation_id FROM leaf_foundation.personal_agent_chats
+       WHERE tenant_id=$1 AND river_user_id=$2 AND agent_id=$3 AND scope_key=$4`,
+      [context.tenantId, context.riverUserId, agentId, this.agentScopePrefix(context) + scope.key],
+    );
+    if (!rows.rows.length) return null;
+    const bound = await this.get(context, rows.rows[0].conversation_id);
+    if (
+      !bound ||
+      bound.state !== 'READY' ||
+      this.agentScope(context, { type: bound.type, groupIds: bound.groupIds }).key !== scope.key
+    )
+      throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+    return rows.rows[0].conversation_id;
+  }
+
+  /** Convert only the exact verified row; preserve its conversation ID and never replace a v1 row. */
+  async normalizeAgentConversation(
+    context: AuthContext,
+    agentId: string,
+    conversationId: string,
+    room: unknown,
+    authorizeWrite: (connection: PoolClient) => Promise<void>,
+  ): Promise<void> {
+    const scope = this.agentScope(context, room);
+    const currentKey = this.agentScopePrefix(context) + scope.key;
+    const connection = await this.pool.connect();
+    try {
+      await connection.query('BEGIN');
+      await this.foundation.lockConversationScopeForWrite(connection, context, scope.groupIds, () =>
+        authorizeWrite(connection),
+      );
+      if (
+        this.agentScope(context, room).key !== scope.key ||
+        this.agentScopePrefix(context) + scope.key !== currentKey
+      )
+        throw new FoundationError('NATIVE_SCOPE_IDENTITY_MISMATCH');
+      const row = await connection.query<{ definition: unknown }>(
+        `SELECT c.definition FROM leaf_foundation.personal_agent_chats p
+         JOIN leaf_foundation.conversations c ON c.tenant_id=p.tenant_id AND c.river_user_id=p.river_user_id AND c.conversation_id=p.conversation_id
+         WHERE p.tenant_id=$1 AND p.river_user_id=$2 AND p.agent_id=$3 AND p.conversation_id=$4 AND p.scope_key=$5 FOR UPDATE OF p,c`,
+        [context.tenantId, context.riverUserId, agentId, conversationId, currentKey],
+      );
+      if (
+        row.rows.length !== 1 ||
+        this.agentScope(context, row.rows[0].definition).key !== scope.key
+      )
+        throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      const collision = await connection.query(
+        `SELECT 1 FROM leaf_foundation.personal_agent_chats WHERE tenant_id=$1 AND river_user_id=$2 AND agent_id=$3 AND scope_key=$4 FOR UPDATE`,
+        [context.tenantId, context.riverUserId, agentId, scope.key],
+      );
+      if (collision.rows.length) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      const updated = await connection.query(
+        `UPDATE leaf_foundation.personal_agent_chats SET scope_key=$1 WHERE tenant_id=$2 AND river_user_id=$3 AND agent_id=$4 AND conversation_id=$5 AND scope_key=$6`,
+        [scope.key, context.tenantId, context.riverUserId, agentId, conversationId, currentKey],
+      );
+      if (updated.rowCount !== 1) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      await connection.query('COMMIT');
+    } catch (error) {
+      await connection.query('ROLLBACK');
+      throw error;
+    } finally {
+      connection.release();
+    }
   }
 
   /** The first authorized claim wins; a later claim cannot replace its history. */
@@ -277,6 +308,24 @@ export class LeafConversationStore {
         this.agentScope(context, target.rows[0].definition).key !== scope.key
       )
         throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      const existingOriginal = await connection.query(
+        `SELECT 1 FROM leaf_foundation.personal_agent_chats
+         WHERE tenant_id=$1 AND river_user_id=$2 AND agent_id=$3 AND scope_key=$4`,
+        [context.tenantId, context.riverUserId, agentId, scope.key],
+      );
+      if (!existingOriginal.rows.length) {
+        const other = await connection.query(
+          `SELECT 1 FROM leaf_foundation.personal_agent_chats
+           WHERE tenant_id=$1 AND river_user_id=$2 AND agent_id=$3 AND scope_key=$4 LIMIT 1`,
+          [
+            context.tenantId,
+            context.riverUserId,
+            agentId,
+            this.agentScopePrefix(context) + scope.key,
+          ],
+        );
+        if (other.rows.length) throw new FoundationError('CONVERSATION_SCOPE_NOT_USABLE');
+      }
       const result = await connection.query<{ conversation_id: string }>(
         `INSERT INTO leaf_foundation.personal_agent_chats
           (tenant_id,river_user_id,agent_id,scope_key,conversation_id)
@@ -357,12 +406,13 @@ export class LeafConversationStore {
 
   /** Identity for presentation only; authorization still uses admitted conversation scopes. */
   async fixedConversationIds(context: AuthContext): Promise<string[]> {
+    this.agentScopePrefix(context);
     const result = await this.pool.query<{ conversation_id: string }>(
       `SELECT conversation_id FROM leaf_foundation.personal_master_chats
        WHERE tenant_id=$1 AND river_user_id=$2
        UNION SELECT conversation_id FROM leaf_foundation.personal_agent_chats
-       WHERE tenant_id=$1 AND river_user_id=$2 AND scope_key LIKE $3`,
-      [context.tenantId, context.riverUserId, `${this.agentScopePrefix(context)}%`],
+       WHERE tenant_id=$1 AND river_user_id=$2 AND scope_key ~ '^[0-9a-f]{64}$'`,
+      [context.tenantId, context.riverUserId],
     );
     return result.rows.map((row) => row.conversation_id);
   }

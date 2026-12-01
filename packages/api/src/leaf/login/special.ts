@@ -23,7 +23,14 @@ const input = z
 
 export interface SpecialConversationDependencies {
   publicOrigin: string;
-  store: Pick<LeafConversationStore, 'agentConversation' | 'claimAgentConversation' | 'releaseNew'>;
+  store: Pick<
+    LeafConversationStore,
+    | 'agentConversation'
+    | 'pendingAgentConversation'
+    | 'normalizeAgentConversation'
+    | 'claimAgentConversation'
+    | 'releaseNew'
+  >;
   context: (req: Request) => Promise<AuthContext>;
   authorize: (req: Request, agentId: string) => Promise<boolean>;
   isMaster: (agentId: string) => Promise<boolean>;
@@ -87,6 +94,26 @@ export function createSpecialConversationHandler(
         return;
       }
       let id = await deps.store.agentConversation(owner, agentId, room);
+      if (!id) {
+        const pending = await deps.store.pendingAgentConversation(owner, agentId, room);
+        if (pending) {
+          const native = await deps.readNew(req, pending);
+          if (
+            !native ||
+            native.conversationId !== pending ||
+            native.user !== owner.riverUserId ||
+            native.agent_id !== agentId ||
+            native.isArchived === true ||
+            !(await deps.owns(owner.riverUserId, pending)) ||
+            !(await deps.authorize(req, agentId))
+          )
+            throw new Error('SPECIAL_AGENT_SCOPE_UNVERIFIED');
+          await deps.store.normalizeAgentConversation(owner, agentId, pending, room, (connection) =>
+            deps.authorizeClaim(req, owner!, agentId, connection),
+          );
+          id = pending;
+        }
+      }
       if (!id) {
         if (existingOnly) {
           res.json({ kind: 'missing' });

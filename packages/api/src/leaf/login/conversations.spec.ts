@@ -1,5 +1,5 @@
 import { Pool } from 'pg';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { AuthContext, MembershipVerifiedIdentity } from '../foundation/types';
 import { LeafFoundation } from '../foundation/service';
 import { accessFixture } from '../foundation/fixtures';
@@ -96,21 +96,121 @@ integration('conversation-bound Group scope in real PostgreSQL', () => {
     expect([first, second]).toContain(claims[0]);
     expect(await store.masterConversation(owner, scope)).toBe(claims[0]);
   });
-  it('removes only the exact missing Master pointer and its owner-scoped binding', async () => {
+  it('reopens the original fixed Agent ID and preserves a coexisting v2 binding', async () => {
     const first = randomUUID();
     const second = randomUUID();
     const scope = { type: 'single' as const, groupIds: ['1'] };
+    const scoped = new LeafConversationStore(pool, foundation, () => ({
+      kind: 'tenant',
+      tenantId: owner.tenantId,
+    }));
     await store.capture(owner, first, true, scope);
     await store.capture(owner, second, true, scope);
-    await store.claimMasterConversation(owner, first, scope);
-
-    await expect(store.removeMissingMasterConversation(owner, scope, second)).resolves.toBe(false);
-    expect(await store.masterConversation(owner, scope)).toBe(first);
-
-    await expect(store.removeMissingMasterConversation(owner, scope, first)).resolves.toBe(true);
-    expect(await store.masterConversation(owner, scope)).toBeNull();
-    expect(await store.get(owner, first)).toBeNull();
-    expect(await store.get(owner, second)).not.toBeNull();
+    const key = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+    await pool.query(
+      `INSERT INTO leaf_foundation.personal_agent_chats (tenant_id,river_user_id,agent_id,scope_key,conversation_id) VALUES ($1,$2,$3,$4,$5),($1,$2,$3,$6,$7)`,
+      [
+        owner.tenantId,
+        owner.riverUserId,
+        'staff',
+        key,
+        first,
+        `v2:${createHash('sha256')
+          .update(JSON.stringify(['tenant', owner.tenantId]))
+          .digest('hex')}:${key}`,
+        second,
+      ],
+    );
+    expect(await scoped.agentConversation(owner, 'staff', scope)).toBe(first);
+    expect(await scoped.resolveAgentBinding(owner, first, scope)).toBe('staff');
+    await expect(scoped.resolveAgentBinding(owner, second, scope)).rejects.toThrow(
+      'CONVERSATION_SCOPE_NOT_USABLE',
+    );
+    expect(await scoped.claimAgentConversation(owner, 'staff', second, scope, async () => {})).toBe(
+      first,
+    );
+    const rows = await pool.query(
+      'SELECT conversation_id FROM leaf_foundation.personal_agent_chats WHERE tenant_id=$1 AND river_user_id=$2',
+      [owner.tenantId, owner.riverUserId],
+    );
+    expect(rows.rows).toHaveLength(2);
+  });
+  it('does not replace or recreate a fixed Agent when only v2 exists', async () => {
+    const id = randomUUID();
+    const scope = { type: 'single' as const, groupIds: ['1'] };
+    const scoped = new LeafConversationStore(pool, foundation, () => ({
+      kind: 'tenant',
+      tenantId: owner.tenantId,
+    }));
+    await store.capture(owner, id, true, scope);
+    const key = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+    await pool.query(
+      'INSERT INTO leaf_foundation.personal_agent_chats (tenant_id,river_user_id,agent_id,scope_key,conversation_id) VALUES ($1,$2,$3,$4,$5)',
+      [
+        owner.tenantId,
+        owner.riverUserId,
+        'staff',
+        `v2:${createHash('sha256')
+          .update(JSON.stringify(['tenant', owner.tenantId]))
+          .digest('hex')}:${key}`,
+        id,
+      ],
+    );
+    expect(await scoped.agentConversation(owner, 'staff', scope)).toBeNull();
+    expect(await scoped.pendingAgentConversation(owner, 'staff', scope)).toBe(id);
+    await expect(
+      scoped.claimAgentConversation(owner, 'staff', id, scope, async () => {}),
+    ).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
+    await scoped.normalizeAgentConversation(owner, 'staff', id, scope, async () => {});
+    expect(await scoped.agentConversation(owner, 'staff', scope)).toBe(id);
+    expect(await scoped.resolveAgentBinding(owner, id, scope)).toBe('staff');
+  });
+  it('normalizes at most once under concurrent claims and keeps the same ID', async () => {
+    const id = randomUUID();
+    const scope = { type: 'single' as const, groupIds: ['1'] };
+    const scoped = new LeafConversationStore(pool, foundation, () => ({
+      kind: 'tenant',
+      tenantId: owner.tenantId,
+    }));
+    await store.capture(owner, id, true, scope);
+    const key = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+    const prefix = createHash('sha256')
+      .update(JSON.stringify(['tenant', owner.tenantId]))
+      .digest('hex');
+    await pool.query(
+      'INSERT INTO leaf_foundation.personal_agent_chats (tenant_id,river_user_id,agent_id,scope_key,conversation_id) VALUES ($1,$2,$3,$4,$5)',
+      [owner.tenantId, owner.riverUserId, 'staff', `v2:${prefix}:${key}`, id],
+    );
+    const results = await Promise.allSettled([
+      scoped.normalizeAgentConversation(owner, 'staff', id, scope, async () => {}),
+      scoped.normalizeAgentConversation(owner, 'staff', id, scope, async () => {}),
+    ]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(await scoped.agentConversation(owner, 'staff', scope)).toBe(id);
+  });
+  it('keeps the v2 pointer when current write authorization is revoked', async () => {
+    const id = randomUUID();
+    const scope = { type: 'single' as const, groupIds: ['1'] };
+    const scoped = new LeafConversationStore(pool, foundation, () => ({
+      kind: 'tenant',
+      tenantId: owner.tenantId,
+    }));
+    await store.capture(owner, id, true, scope);
+    const key = createHash('sha256').update(JSON.stringify(scope)).digest('hex');
+    const prefix = createHash('sha256')
+      .update(JSON.stringify(['tenant', owner.tenantId]))
+      .digest('hex');
+    await pool.query(
+      'INSERT INTO leaf_foundation.personal_agent_chats (tenant_id,river_user_id,agent_id,scope_key,conversation_id) VALUES ($1,$2,$3,$4,$5)',
+      [owner.tenantId, owner.riverUserId, 'staff', `v2:${prefix}:${key}`, id],
+    );
+    await expect(
+      scoped.normalizeAgentConversation(owner, 'staff', id, scope, async () => {
+        throw new Error('revoked');
+      }),
+    ).rejects.toThrow('revoked');
+    expect(await scoped.agentConversation(owner, 'staff', scope)).toBeNull();
+    expect(await scoped.pendingAgentConversation(owner, 'staff', scope)).toBe(id);
   });
   it('filters history by selected Group without changing the underlying conversation binding', async () => {
     const one = randomUUID();

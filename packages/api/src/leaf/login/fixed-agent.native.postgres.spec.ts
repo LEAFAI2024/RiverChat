@@ -150,6 +150,19 @@ integration('fixed agent conversation in the DB native scope', () => {
   it('creates one persistent target per agent and reopens it after another verified session', async () => {
     const oldId = randomUUID();
     await bindings.capture(owner, oldId, true, room);
+    await runNative(() =>
+      methods.saveConvo(
+        { userId: owner.riverUserId },
+        {
+          conversationId: oldId,
+          agent_id: 'staff',
+          endpoint: 'openAI',
+          model: 'managed',
+          spec: 'managed',
+          title: 'Fixed Agent',
+        },
+      ),
+    );
     const oldKey = createHash('sha256').update(JSON.stringify(room)).digest('hex');
     await pool.query(
       'INSERT INTO leaf_foundation.personal_agent_chats (tenant_id,river_user_id,agent_id,scope_key,conversation_id) VALUES ($1,$2,$3,$4,$5)',
@@ -158,7 +171,7 @@ integration('fixed agent conversation in the DB native scope', () => {
     const [staff, operating] = await Promise.all([open('staff'), open('operating')]);
     expect(staff.status).toBe(200);
     expect(operating.status).toBe(200);
-    expect(staff.body.conversationId).not.toBe(oldId);
+    expect(staff.body.conversationId).toBe(oldId);
     expect(staff.body.conversationId).not.toBe(operating.body.conversationId);
     expect((await open('staff')).body).toEqual(staff.body);
     expect((await open('operating')).body).toEqual(operating.body);
@@ -174,8 +187,8 @@ integration('fixed agent conversation in the DB native scope', () => {
       expect.arrayContaining([staff.body.conversationId, operating.body.conversationId]),
     );
     const rows = await pool.query(
-      'SELECT conversation_id FROM leaf_foundation.personal_agent_chats WHERE tenant_id=$1 AND river_user_id=$2 AND scope_key=$3',
-      [owner.tenantId, owner.riverUserId, oldKey],
+      'SELECT conversation_id FROM leaf_foundation.personal_agent_chats WHERE tenant_id=$1 AND river_user_id=$2 AND scope_key=$3 AND agent_id=$4',
+      [owner.tenantId, owner.riverUserId, oldKey, 'staff'],
     );
     expect(rows.rows).toEqual([{ conversation_id: oldId }]);
     owner = { ...owner, sessionId: randomUUID() };
@@ -199,7 +212,7 @@ integration('fixed agent conversation in the DB native scope', () => {
     expect(responses[0].body.conversationId).toBe(responses[1].body.conversationId);
     const rows = await pool.query(
       'SELECT count(*) AS count FROM leaf_foundation.personal_agent_chats WHERE tenant_id=$1 AND river_user_id=$2 AND agent_id=$3 AND scope_key LIKE $4',
-      [owner.tenantId, owner.riverUserId, 'staff', 'v2:%'],
+      [owner.tenantId, owner.riverUserId, 'staff', '%'],
     );
     expect(rows.rows[0].count).toBe('1');
   });

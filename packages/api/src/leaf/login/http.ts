@@ -552,23 +552,12 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
       if (!options.getOwnedConversation)
         throw new FoundationError('CONVERSATION_STORE_UNAVAILABLE');
       const owner = await context(req);
-      let conversationId = await options.conversations.masterConversation(owner, input.data.room);
+      const conversationId = await options.conversations.masterConversation(owner, input.data.room);
       if (
         conversationId &&
         !(await options.getOwnedConversation(owner.riverUserId, conversationId))
-      ) {
-        await options.conversations.removeMissingMasterConversation(
-          owner,
-          input.data.room,
-          conversationId,
-        );
-        conversationId = await options.conversations.masterConversation(owner, input.data.room);
-        if (
-          conversationId &&
-          !(await options.getOwnedConversation(owner.riverUserId, conversationId))
-        )
-          throw new FoundationError('CONVERSATION_NOT_FOUND');
-      }
+      )
+        throw new FoundationError('CONVERSATION_NOT_FOUND');
       if (
         conversationId &&
         (await options.conversations.masterConversation(owner, input.data.room)) !== conversationId
