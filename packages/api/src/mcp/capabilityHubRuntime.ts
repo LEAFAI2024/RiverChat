@@ -250,7 +250,16 @@ export type CapabilityHubMCPComposition = Readonly<{
   resolveBrowserManifest?: CapabilityHubBrowserManifestResolver;
   listBrowserServers?: (tenantId: string) => string[];
   browserSchedulerOptions?: BrowserTransportSchedulerOptions;
+  recoverBrowserRunCleanup?: BrowserRunCleanupRecovery;
 }>;
+
+export type BrowserRunCleanupRecovery = (input: {
+  runId: string;
+  tenantId: string;
+  actorId: string;
+  requestId: string;
+  signal: AbortSignal;
+}) => Promise<void>;
 
 export type CapabilityHubMCPCompositionRequest = {
   app?: { locals?: Record<string, unknown> };
@@ -268,6 +277,7 @@ export function createCapabilityHubMCPComposition(input: {
   resolveBrowserManifest?: CapabilityHubBrowserManifestResolver;
   listBrowserServers?: (tenantId: string) => string[];
   browserSchedulerOptions?: BrowserTransportSchedulerOptions;
+  recoverBrowserRunCleanup?: BrowserRunCleanupRecovery;
 }): CapabilityHubMCPComposition {
   if (
     !input.port ||
@@ -289,6 +299,9 @@ export function createCapabilityHubMCPComposition(input: {
     createCleanupSignal: input.createCleanupSignal,
     ...(input.resolveBrowserManifest && { resolveBrowserManifest: input.resolveBrowserManifest }),
     ...(input.listBrowserServers && { listBrowserServers: input.listBrowserServers }),
+    ...(input.recoverBrowserRunCleanup && {
+      recoverBrowserRunCleanup: input.recoverBrowserRunCleanup,
+    }),
     ...(input.browserSchedulerOptions && {
       browserSchedulerOptions: Object.freeze({ ...input.browserSchedulerOptions }),
     }),
@@ -512,7 +525,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function parseCleanupEvidence(value: unknown): CapabilityCleanupEvidence | undefined {
+export function parseCleanupEvidence(value: unknown): CapabilityCleanupEvidence | undefined {
   if (!isRecord(value) || value.isError === true) {
     return undefined;
   }
@@ -556,7 +569,7 @@ function parseCleanupEvidence(value: unknown): CapabilityCleanupEvidence | undef
   };
 }
 
-function isVerifiedCleanup(evidence: CapabilityCleanupEvidence | undefined): boolean {
+export function isVerifiedCleanup(evidence: CapabilityCleanupEvidence | undefined): boolean {
   return (
     evidence != null &&
     evidence.verified &&

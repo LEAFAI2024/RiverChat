@@ -55,6 +55,72 @@ function makeResponse() {
 }
 
 describe('createBrowserUiRunHandler permission gate', () => {
+  it('uses only the authenticated DELETE owner for lost-map terminal recovery', async () => {
+    jest.mocked(getBrowserUiRunOwnerForActor).mockReturnValueOnce(undefined);
+    const recoverBrowserRunCleanup = jest.fn().mockResolvedValue(undefined);
+    const req = makeRequest({ actorId: 'foreign-user', tenantId: 'foreign-tenant' });
+    req.method = 'DELETE';
+    req.params = { runId: '7c269c41-8170-43d3-af1b-f1dd9a0e8623' };
+    req.app.locals.capabilityHubMCPComposition = { recoverBrowserRunCleanup };
+    const res = makeResponse();
+    const getRoleByName = jest.fn();
+    await createBrowserUiRunHandler({ getRoleByName })(req, res);
+    expect(recoverBrowserRunCleanup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: '7c269c41-8170-43d3-af1b-f1dd9a0e8623',
+        actorId: 'user-1',
+        tenantId: 'tenant-1',
+        requestId: expect.any(String),
+      }),
+    );
+    expect(getRoleByName).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(204);
+  });
+
+  it('does not report terminal success if lost-map recovery fails', async () => {
+    jest.mocked(getBrowserUiRunOwnerForActor).mockReturnValueOnce(undefined);
+    const req = makeRequest();
+    req.method = 'DELETE';
+    req.params = { runId: '7c269c41-8170-43d3-af1b-f1dd9a0e8623' };
+    req.app.locals.capabilityHubMCPComposition = {
+      recoverBrowserRunCleanup: jest.fn().mockRejectedValue(new Error('CAPABILITY_CLEANUP_FAILED')),
+    };
+    const res = makeResponse();
+    await createBrowserUiRunHandler({ getRoleByName: jest.fn() })(req, res);
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(res.status).not.toHaveBeenCalledWith(204);
+  });
+
+  it('does not use recovery to override a known tenant mismatch', async () => {
+    jest
+      .mocked(getBrowserUiRunOwnerForActor)
+      .mockReturnValueOnce({ tenantId: 'other-tenant', actorId: 'user-1' });
+    const recoverBrowserRunCleanup = jest.fn();
+    const req = makeRequest();
+    req.method = 'DELETE';
+    req.params = { runId: '7c269c41-8170-43d3-af1b-f1dd9a0e8623' };
+    req.app.locals.capabilityHubMCPComposition = { recoverBrowserRunCleanup };
+    const res = makeResponse();
+    await createBrowserUiRunHandler({ getRoleByName: jest.fn() })(req, res);
+    expect(recoverBrowserRunCleanup).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(404);
+  });
+
+  it('does not infer a missing authenticated tenant from recovery request data', async () => {
+    jest.mocked(getBrowserUiRunOwnerForActor).mockReturnValueOnce(undefined);
+    const recoverBrowserRunCleanup = jest.fn();
+    const req = makeRequest({ tenantId: 'body-tenant' });
+    req.method = 'DELETE';
+    if (!req.user) throw new Error('Expected authenticated test owner');
+    req.user.provider = 'leaf';
+    req.user.tenantId = undefined;
+    req.params = { runId: '7c269c41-8170-43d3-af1b-f1dd9a0e8623' };
+    req.app.locals.capabilityHubMCPComposition = { recoverBrowserRunCleanup };
+    const res = makeResponse();
+    await createBrowserUiRunHandler({ getRoleByName: jest.fn() })(req, res);
+    expect(recoverBrowserRunCleanup).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(404);
+  });
   beforeEach(() => {
     jest.clearAllMocks();
     jest.mocked(getBrowserUiRunOwnerForActor).mockImplementation(({ actorId }) => ({
@@ -225,7 +291,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
       getConversation: jest.fn().mockResolvedValue({ conversationId: 'owned-chat' }),
       authorizeProject,
     });
-    jest.mocked(beginBrowserUiRun).mockImplementationOnce(async (input) => {
+    jest.mocked(beginBrowserUiRun).mockImplementationOnce(async () => {
       return {
         runId: 'browser-run-1',
         openedAt: new Date().toISOString(),

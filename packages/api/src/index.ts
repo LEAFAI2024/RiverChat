@@ -118,6 +118,7 @@ export * from './mcp/viewerHandler';
 export * from './mcp/browserUiViewerHandler';
 export * from './mcp/browserUiRunRegistry';
 export * from './mcp/browserUiRunHandler';
+export * from './mcp/browserRunRecovery';
 export * from './mcp/registry/MCPServersRegistry';
 export * from './mcp/MCPManager';
 export * from './mcp/browserPayloadUsage';
