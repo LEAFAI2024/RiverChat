@@ -1,4 +1,4 @@
-import type { VerifiedIdentity } from '../foundation/types';
+import type { SqlConnection, VerifiedIdentity } from '../foundation/types';
 import { FoundationError } from '../foundation/types';
 
 export interface NativeLeafUser {
@@ -33,6 +33,7 @@ interface NativeUserProvisioningOptions {
     user: NativeLeafUser,
     identity: VerifiedIdentity,
     registration: 'newly-provisioned' | 'existing',
+    client?: SqlConnection,
   ) => Promise<void>;
   invalidateNativeUser: (id: string) => Promise<void>;
   reportFailure: (code: string) => void;
@@ -101,10 +102,12 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
     id: string,
     user: NativeLeafUser,
     identity: VerifiedIdentity,
+    client?: SqlConnection,
   ): Promise<void> => {
     verifyIdentity(id, user, identity);
-    // Persist the original content namespace before a legacy identity receives a named tenant.
-    await options.registerNativeNamespace?.(user, identity, 'existing');
+    // Register the verified namespace before filling a missing native identity tenant.
+    if (client) await options.registerNativeNamespace?.(user, identity, 'existing', client);
+    else await options.registerNativeNamespace?.(user, identity, 'existing');
     if (user.tenantId === undefined && options.bindNativeUserTenant) {
       await options.bindNativeUserTenant(id, identity, options.tenantId);
       await options.invalidateNativeUser(id);
@@ -114,7 +117,7 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
     refreshWithoutBlockingLogin(id, identity);
   };
 
-  return async (id: string, identity: VerifiedIdentity): Promise<void> => {
+  return async (id: string, identity: VerifiedIdentity, client?: SqlConnection): Promise<void> => {
     const previousProvisioning = provisioningTails.get(id) ?? Promise.resolve();
     let releaseProvisioning!: () => void;
     const provisioningGate = new Promise<void>((resolve) => {
@@ -128,7 +131,7 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
 
       const existing = await options.findNativeUser(id);
       if (existing) {
-        await refreshExistingUser(id, existing, identity);
+        await refreshExistingUser(id, existing, identity, client);
         return;
       }
 
@@ -137,14 +140,15 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
       } catch (error) {
         const concurrent = await options.findNativeUser(id);
         if (!concurrent) throw error;
-        await refreshExistingUser(id, concurrent, identity);
+        await refreshExistingUser(id, concurrent, identity, client);
         return;
       }
       if (options.registerNativeNamespace) {
         const created = await options.findNativeUser(id);
         if (!created) throw new FoundationError('NATIVE_USER_NOT_FOUND');
         verifyIdentity(id, created, identity);
-        await options.registerNativeNamespace(created, identity, 'newly-provisioned');
+        if (client) await options.registerNativeNamespace(created, identity, 'newly-provisioned', client);
+        else await options.registerNativeNamespace(created, identity, 'newly-provisioned');
       }
       await options.invalidateNativeUser(id);
     } finally {

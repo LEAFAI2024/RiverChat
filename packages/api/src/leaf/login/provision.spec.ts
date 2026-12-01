@@ -1,4 +1,4 @@
-import type { VerifiedIdentity } from '../foundation/types';
+import type { SqlConnection, VerifiedIdentity } from '../foundation/types';
 import type { NativeLeafUser } from './provision';
 import { createLeafNativeUserProvisioner } from './provision';
 
@@ -18,6 +18,28 @@ const nativeUser = (overrides: Partial<NativeLeafUser> = {}): NativeLeafUser => 
 });
 
 describe('LEAF native user provisioning', () => {
+  it.each(['existing', 'newly-provisioned'] as const)(
+    'passes the caller transaction to %s namespace registration',
+    async (registration) => {
+      let persisted: NativeLeafUser | null = registration === 'existing' ? nativeUser() : null;
+      const registerNativeNamespace = jest.fn(async () => {});
+      const client = { query: jest.fn(), release: jest.fn() } as unknown as SqlConnection;
+      const provision = createLeafNativeUserProvisioner({
+        tenantId,
+        findNativeUser: async () => persisted,
+        createNativeUser: async () => { persisted = nativeUser(); },
+        updateNativeUser: async () => {},
+        registerNativeNamespace,
+        invalidateNativeUser: async () => {},
+        reportFailure: jest.fn(),
+      });
+
+      await provision('native-user', identity, client);
+      expect(registerNativeNamespace).toHaveBeenCalledWith(persisted, identity, registration, client);
+      expect(client.release).not.toHaveBeenCalled();
+    },
+  );
+
   it('marks only a newly created LEAF account as requiring first-login setup', async () => {
     const createNativeUser = jest.fn(async () => {});
     const invalidateNativeUser = jest.fn(async () => {});

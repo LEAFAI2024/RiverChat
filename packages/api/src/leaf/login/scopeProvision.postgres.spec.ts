@@ -120,7 +120,7 @@ integration('PostgreSQL scope registration through the production provisioning a
     };
   }
 
-  function provisionFixture(initial: NativeLeafUser | null) {
+  function provisionFixture(initial: NativeLeafUser | null, scopeStore = store) {
     // Only native Mongo IO is represented in memory; all scope persistence below is real PostgreSQL.
     let persisted = initial;
     const findNativeUser = jest.fn(async () => persisted);
@@ -139,7 +139,7 @@ integration('PostgreSQL scope registration through the production provisioning a
       createNativeUser,
       updateNativeUser,
       bindNativeUserTenant,
-      registerNativeNamespace: createLeafScopeProvisioning(store, {
+      registerNativeNamespace: createLeafScopeProvisioning(scopeStore, {
         businessTenantId,
         identityTenantId,
       }),
@@ -250,23 +250,80 @@ integration('PostgreSQL scope registration through the production provisioning a
   );
 
   it.each([false, true])(
-    'rejects an unregistered existing namespace with named User: %s',
+    'registers an existing user with a verified named or absent identity tenant: %s',
     async (named) => {
       await addVerifiedFoundationIdentity();
       const legacy = user(named);
       const fixture = provisionFixture(legacy);
 
-      await expect(fixture.provision(nativeUserId, identity)).rejects.toMatchObject({
-        code: 'NATIVE_SCOPE_UNREGISTERED',
+      await expect(fixture.provision(nativeUserId, identity)).resolves.toBeUndefined();
+      await expect(store.resolveRegisteredNamespace(principal(legacy))).resolves.toEqual({
+        kind: 'tenant',
+        tenantId: identityTenantId,
       });
-      if (named) expect(legacy.tenantId).toBe(identityTenantId);
-      else expect(legacy).not.toHaveProperty('tenantId');
-      expect(fixture.bindNativeUserTenant).not.toHaveBeenCalled();
-      expect(fixture.updateNativeUser).not.toHaveBeenCalled();
-      expect(fixture.invalidateNativeUser).not.toHaveBeenCalled();
-      expect(await counts()).toEqual({ bindings: '0', events: '0' });
+      const provenance = await pool.query(
+        'SELECT native_user_tenant_present FROM leaf_foundation.native_scope_bindings WHERE business_tenant_id=$1 AND native_user_id=$2',
+        [businessTenantId, nativeUserId],
+      );
+      expect(provenance.rows).toEqual([{ native_user_tenant_present: named }]);
+      expect(fixture.bindNativeUserTenant).toHaveBeenCalledTimes(named ? 0 : 1);
+      await fixture.provision(nativeUserId, identity);
+      expect(await counts()).toEqual({ bindings: '1', events: '1' });
     },
   );
+
+  it('retries an absent-tenant user after DB registration succeeds but the binder fails', async () => {
+    await addVerifiedFoundationIdentity();
+    const existing = user(false);
+    const fixture = provisionFixture(existing);
+    fixture.bindNativeUserTenant.mockRejectedValueOnce(new Error('BIND_FAILED'));
+
+    await expect(fixture.provision(nativeUserId, identity)).rejects.toThrow('BIND_FAILED');
+    expect(existing).not.toHaveProperty('tenantId');
+    expect(await counts()).toEqual({ bindings: '1', events: '1' });
+
+    await expect(fixture.provision(nativeUserId, identity)).resolves.toBeUndefined();
+    expect(existing.tenantId).toBe(identityTenantId);
+    expect(await counts()).toEqual({ bindings: '1', events: '1' });
+    await expect(store.resolveRegisteredNamespace(principal(existing))).resolves.toEqual({
+      kind: 'tenant',
+      tenantId: identityTenantId,
+    });
+  });
+
+  it('retries after the native tenant bind succeeds but the caller transaction fails', async () => {
+    await addVerifiedFoundationIdentity();
+    const existing = user(false);
+    const singlePool = new Pool({ connectionString: testDatabaseURL, max: 1, connectionTimeoutMillis: 1000 });
+    const fixture = provisionFixture(existing, new LeafNativeScopeStore(singlePool));
+    const client = await singlePool.connect();
+    try {
+      await client.query('BEGIN');
+      await fixture.provision(nativeUserId, identity, client);
+      expect(existing.tenantId).toBe(identityTenantId);
+      await expect(client.query('SELECT 1 / 0')).rejects.toMatchObject({ code: '22012' });
+      await client.query('ROLLBACK');
+      expect(await counts()).toEqual({ bindings: '0', events: '0' });
+
+      await client.query('BEGIN');
+      await fixture.provision(nativeUserId, identity, client);
+      await client.query('COMMIT');
+      expect(await counts()).toEqual({ bindings: '1', events: '1' });
+      // The committed row records the native User state observed on this successful retry;
+      // it does not prove what namespace older content used.
+      const provenance = await pool.query(
+        'SELECT native_user_tenant_present FROM leaf_foundation.native_scope_bindings WHERE business_tenant_id=$1 AND native_user_id=$2',
+        [businessTenantId, nativeUserId],
+      );
+      expect(provenance.rows).toEqual([{ native_user_tenant_present: true }]);
+      await expect(store.resolveRegisteredNamespace(principal(existing))).resolves.toEqual({
+        kind: 'tenant', tenantId: identityTenantId,
+      });
+    } finally {
+      client.release();
+      await singlePool.end();
+    }
+  });
 
   it.each(['tenant', 'source'] as const)(
     'rejects a changed %s rather than reading or rewriting the registered namespace',
@@ -290,21 +347,52 @@ integration('PostgreSQL scope registration through the production provisioning a
     },
   );
 
-  it('does not treat an existing-named registration as interrupted account creation', async () => {
+  it('keeps an existing user closed until the verified login binds its Foundation identity', async () => {
     const named = user(true);
+    const fixture = provisionFixture(named);
+    await expect(fixture.provision(nativeUserId, identity)).resolves.toBeUndefined();
+    expect(await store.lookupRegisteredNamespace(principal(named))).toEqual({ state: 'pending-identity' });
+    await expect(fixture.provision(nativeUserId, identity)).resolves.toBeUndefined();
+    expect(await counts()).toEqual({ bindings: '1', events: '1' });
+    await addVerifiedFoundationIdentity();
+    await expect(store.resolveRegisteredNamespace(principal(named))).resolves.toEqual({
+      kind: 'tenant', tenantId: identityTenantId,
+    });
+  });
+
+  it('retries an absent-tenant existing user after binding fails before identity creation', async () => {
+    const existing = user(false);
+    const fixture = provisionFixture(existing);
+    fixture.bindNativeUserTenant.mockRejectedValueOnce(new Error('BIND_FAILED'));
+    await expect(fixture.provision(nativeUserId, identity)).rejects.toThrow('BIND_FAILED');
+    expect(existing).not.toHaveProperty('tenantId');
+    expect(await store.lookupRegisteredNamespace(principal(existing))).toEqual({ state: 'pending-identity' });
+    await expect(fixture.provision(nativeUserId, identity)).resolves.toBeUndefined();
+    expect(existing.tenantId).toBe(identityTenantId);
+    await addVerifiedFoundationIdentity();
+    await expect(store.resolveRegisteredNamespace(principal(existing))).resolves.toEqual({
+      kind: 'tenant', tenantId: identityTenantId,
+    });
+    expect(await counts()).toEqual({ bindings: '1', events: '1' });
+  });
+
+  it('accepts an exact verified existing-named registration on login retry', async () => {
+    await addVerifiedFoundationIdentity();
+    const named = user(true);
+    const verifiedIdentity = { identityTenantId, riverUserId: nativeUserId, leafUserId: identity.leafUserId };
     await store.registerVerifiedLoginScope({
       businessTenantId,
-      identity: { identityTenantId, riverUserId: nativeUserId, leafUserId: identity.leafUserId },
+      identity: verifiedIdentity,
       principal: principal(named),
       registration: 'existing-named',
     });
-    const fixture = provisionFixture(named);
-
-    await expect(fixture.provision(nativeUserId, identity)).rejects.toMatchObject({
-      code: 'NATIVE_SCOPE_UNREGISTERED',
-    });
-    expect(fixture.updateNativeUser).not.toHaveBeenCalled();
-    expect(fixture.invalidateNativeUser).not.toHaveBeenCalled();
+    await expect(
+      store.assertRegisteredLoginScope({
+        businessTenantId,
+        identity: verifiedIdentity,
+        principal: principal(named),
+      }),
+    ).resolves.toBeUndefined();
     expect(await counts()).toEqual({ bindings: '1', events: '1' });
   });
 

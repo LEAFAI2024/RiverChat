@@ -104,13 +104,14 @@ integration('durable Foundation native namespace scopes', () => {
       state: 'pending-identity',
     });
 
-    const retried = await store.registerVerifiedLoginScope({
-      businessTenantId,
-      identity,
-      principal: { ...basePrincipal, tenantId: identityTenantId },
-      registration: 'existing-named',
-    });
-    expect(retried).toEqual(first);
+    await expect(
+      store.registerVerifiedLoginScope({
+        businessTenantId,
+        identity,
+        principal: { ...basePrincipal, tenantId: identityTenantId },
+        registration: 'existing-named',
+      }),
+    ).resolves.toEqual(first);
     await expect(
       store.assertRegisteredLoginScope({
         businessTenantId,
@@ -127,8 +128,50 @@ integration('durable Foundation native namespace scopes', () => {
 
     await addIdentity();
     await expect(
+      store.registerVerifiedLoginScope({
+        businessTenantId,
+        identity,
+        principal: basePrincipal,
+        registration: 'existing-named',
+      }),
+    ).resolves.toEqual(first);
+    await expect(
       store.resolveRegisteredNamespace({ ...basePrincipal, tenantId: identityTenantId }),
     ).resolves.toEqual({ kind: 'tenant', tenantId: identityTenantId });
+  });
+
+  test('retries an existing absent-tenant registration until its identity is bound', async () => {
+    const id = randomUUID().replaceAll('-', '').slice(0, 24);
+    const leaf = `existing-${randomUUID()}`;
+    const localIdentity = { identityTenantId, riverUserId: id, leafUserId: leaf };
+    const principal = { businessTenantId, nativeUserId: id, provider: 'leaf' as const, idOnTheSource: leaf, createdAt };
+    await pool.query(
+      'INSERT INTO leaf_foundation.login_bindings (tenant_id,leaf_user_id,river_user_id) VALUES ($1,$2,$3)',
+      [identityTenantId, leaf, id],
+    );
+    await store.registerVerifiedLoginScope({
+      businessTenantId,
+      identity: localIdentity,
+      principal,
+      registration: 'existing-named',
+    });
+    await expect(store.lookupRegisteredNamespace(principal)).resolves.toEqual({ state: 'pending-identity' });
+    await expect(store.assertRegisteredLoginScope({ businessTenantId, identity: localIdentity, principal })).resolves.toBeUndefined();
+    const stamped = { ...principal, tenantId: identityTenantId };
+    await expect(store.assertRegisteredLoginScope({ businessTenantId, identity: localIdentity, principal: stamped })).resolves.toBeUndefined();
+    await expect(store.assertRegisteredLoginScope({ businessTenantId, identity: localIdentity, principal: { ...stamped, tenantId: 'wrong-tenant' } })).rejects.toMatchObject({ code: 'NATIVE_SCOPE_IDENTITY_MISMATCH' });
+    await pool.query('UPDATE leaf_foundation.native_scope_events SET source_digest=$3 WHERE business_tenant_id=$1 AND native_user_id=$2', [businessTenantId, id, 'f'.repeat(64)]);
+    await expect(store.assertRegisteredLoginScope({ businessTenantId, identity: localIdentity, principal: stamped })).rejects.toMatchObject({ code: 'NATIVE_SCOPE_UNREGISTERED' });
+    await pool.query('DELETE FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1 AND native_user_id=$2', [businessTenantId, id]);
+    await expect(store.assertRegisteredLoginScope({ businessTenantId, identity: localIdentity, principal: stamped })).rejects.toMatchObject({ code: 'NATIVE_SCOPE_UNREGISTERED' });
+    await pool.query(
+      `INSERT INTO leaf_foundation.identities (tenant_id,river_user_id,leaf_user_id,email,name,verified_at)
+       VALUES ($1,$2,$3,$4,'Test identity',clock_timestamp())`,
+      [identityTenantId, id, leaf, `${randomUUID()}@example.test`],
+    );
+    await expect(store.lookupRegisteredNamespace(stamped)).resolves.toEqual({
+      state: 'registered', scope: { kind: 'tenant', tenantId: identityTenantId },
+    });
   });
 
   test('provisioning retry assertion is read-only and rejects missing or mismatched rows', async () => {
@@ -252,6 +295,78 @@ integration('durable Foundation native namespace scopes', () => {
     }
   });
 
+  test('rejects a stored source subject that differs from the verified identity', async () => {
+    const localId = randomUUID().replaceAll('-', '').slice(0, 24);
+    const localLeafId = `source-${randomUUID()}`;
+    const localIdentity = { ...identity, riverUserId: localId, leafUserId: localLeafId };
+    const localPrincipal = { ...basePrincipal, nativeUserId: localId, idOnTheSource: localLeafId };
+    await pool.query(
+      'INSERT INTO leaf_foundation.login_bindings (tenant_id,leaf_user_id,river_user_id) VALUES ($1,$2,$3)',
+      [identityTenantId, localLeafId, localId],
+    );
+    await pool.query(
+      `INSERT INTO leaf_foundation.identities (tenant_id,river_user_id,leaf_user_id,email,name,verified_at)
+       VALUES ($1,$2,$3,$4,'Test identity',clock_timestamp())`,
+      [identityTenantId, localId, localLeafId, `${randomUUID()}@example.test`],
+    );
+    await store.registerVerifiedLoginScope({
+      businessTenantId,
+      identity: localIdentity,
+      principal: localPrincipal,
+      registration: 'existing-named',
+    });
+    const corruptSource = `corrupt-${randomUUID()}`;
+    await pool.query(
+      'UPDATE leaf_foundation.native_scope_bindings SET id_on_the_source=$3 WHERE business_tenant_id=$1 AND native_user_id=$2',
+      [businessTenantId, localId, corruptSource],
+    );
+    await expect(
+      store.lookupRegisteredNamespace({ ...localPrincipal, idOnTheSource: corruptSource }),
+    ).rejects.toMatchObject({ code: 'NATIVE_SCOPE_IDENTITY_MISMATCH' });
+  });
+
+  test('registers and verifies a pending login on the caller transaction, then rolls it back', async () => {
+    const localId = randomUUID().replaceAll('-', '').slice(0, 24);
+    const localLeafId = `transaction-${randomUUID()}`;
+    const localIdentity = { ...identity, riverUserId: localId, leafUserId: localLeafId };
+    const localPrincipal = { ...basePrincipal, nativeUserId: localId, idOnTheSource: localLeafId };
+    await pool.query(
+      'INSERT INTO leaf_foundation.login_bindings (tenant_id,leaf_user_id,river_user_id) VALUES ($1,$2,$3)',
+      [identityTenantId, localLeafId, localId],
+    );
+    const singlePool = new Pool({ connectionString: databaseUrl, max: 1, connectionTimeoutMillis: 1000 });
+    const client = await singlePool.connect();
+    try {
+      await client.query('BEGIN');
+      const singleStore = new LeafNativeScopeStore(singlePool);
+      const input = {
+        businessTenantId,
+        identity: localIdentity,
+        principal: localPrincipal,
+        registration: 'existing-named' as const,
+      };
+      await expect(singleStore.registerVerifiedLoginScope(input, client)).resolves.toEqual({
+        scope: { kind: 'tenant', tenantId: identityTenantId }, revision: 1,
+      });
+      await expect(singleStore.lookupRegisteredNamespace(localPrincipal, client)).resolves.toEqual({
+        state: 'pending-identity',
+      });
+      await expect(singleStore.assertRegisteredLoginScope(input, client)).resolves.toBeUndefined();
+      await client.query('ROLLBACK');
+      await expect(singleStore.lookupRegisteredNamespace(localPrincipal, client)).resolves.toEqual({
+        state: 'unregistered',
+      });
+      const events = await client.query(
+        'SELECT 1 FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1 AND native_user_id=$2',
+        [businessTenantId, localId],
+      );
+      expect(events.rows).toHaveLength(0);
+    } finally {
+      client.release();
+      await singlePool.end();
+    }
+  });
+
   test('rejects new provisioning when the native user has no tenant', async () => {
     await expect(
       store.registerVerifiedLoginScope({
@@ -297,6 +412,11 @@ integration('durable Foundation native namespace scopes', () => {
     await pool.query(
       'INSERT INTO leaf_foundation.login_bindings (tenant_id,leaf_user_id,river_user_id) VALUES ($1,$2,$3)',
       [identityTenantId, localIdentity.leafUserId, id],
+    );
+    await pool.query(
+      `INSERT INTO leaf_foundation.identities (tenant_id,river_user_id,leaf_user_id,email,name,verified_at)
+       VALUES ($1,$2,$3,$4,'Test identity',clock_timestamp())`,
+      [identityTenantId, id, localIdentity.leafUserId, `${randomUUID()}@example.test`],
     );
     await store.registerVerifiedLoginScope({
       businessTenantId,

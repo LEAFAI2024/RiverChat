@@ -205,8 +205,9 @@ export class LeafNativeScopeStore {
    */
   async resolveRegisteredNamespace(
     input: NativeScopePrincipal,
+    client?: SqlConnection,
   ): Promise<NativeDataScope | undefined> {
-    const result = await this.lookupRegisteredNamespace(input);
+    const result = await this.lookupRegisteredNamespace(input, client);
     return result.state === 'registered' ? result.scope : undefined;
   }
 
@@ -243,6 +244,7 @@ export class LeafNativeScopeStore {
         row.native_user_id !== row.river_user_id ||
         principal.nativeUserId !== row.river_user_id ||
         row.provider !== principal.provider ||
+        row.id_on_the_source !== row.leaf_user_id ||
         row.id_on_the_source !== principal.idOnTheSource ||
         canonicalTimestamp(row.native_user_created_at) !== principal.createdAt
       ) {
@@ -270,11 +272,14 @@ export class LeafNativeScopeStore {
    * but the first identity write failed. This is a read-only provisioning assertion, not the JWT
    * reader: an identity row may be absent, while any present mismatch or missing scope is denied.
    */
-  async assertRegisteredLoginScope(input: {
-    businessTenantId: string;
-    identity: NativeScopeIdentity;
-    principal: Omit<NativeScopePrincipal, 'businessTenantId'>;
-  }): Promise<void> {
+  async assertRegisteredLoginScope(
+    input: {
+      businessTenantId: string;
+      identity: NativeScopeIdentity;
+      principal: Omit<NativeScopePrincipal, 'businessTenantId'>;
+    },
+    client?: SqlConnection,
+  ): Promise<void> {
     const principal = capturedPrincipal({
       ...input.principal,
       businessTenantId: input.businessTenantId,
@@ -288,14 +293,19 @@ export class LeafNativeScopeStore {
       return fail('NATIVE_SCOPE_IDENTITY_MISMATCH');
     }
 
-    const connection = await this.pool.connect();
+    const connection = client ?? (await this.pool.connect());
     let transactionOpen = false;
     try {
-      await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      transactionOpen = true;
+      if (!client) {
+        await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        transactionOpen = true;
+      } else {
+        // The caller owns the transaction; serialize with scope writers before checking provenance.
+        await this.lock(connection, principal, identity);
+      }
       const loginBinding = await connection.query<{ leaf_user_id: string }>(
         `SELECT leaf_user_id FROM leaf_foundation.login_bindings
-         WHERE tenant_id=$1 AND river_user_id=$2`,
+         WHERE tenant_id=$1 AND river_user_id=$2${client ? ' FOR KEY SHARE' : ''}`,
         [identity.identityTenantId, identity.riverUserId],
       );
       if (
@@ -307,7 +317,7 @@ export class LeafNativeScopeStore {
 
       const identityRows = await connection.query<{ leaf_user_id: string }>(
         `SELECT leaf_user_id FROM leaf_foundation.identities
-         WHERE tenant_id=$1 AND river_user_id=$2`,
+         WHERE tenant_id=$1 AND river_user_id=$2${client ? ' FOR KEY SHARE' : ''}`,
         [identity.identityTenantId, identity.riverUserId],
       );
       if (
@@ -320,7 +330,7 @@ export class LeafNativeScopeStore {
 
       const registered = await connection.query<NativeScopeBindingRow>(
         `SELECT * FROM leaf_foundation.native_scope_bindings
-         WHERE business_tenant_id=$1 AND native_user_id=$2`,
+         WHERE business_tenant_id=$1 AND native_user_id=$2${client ? ' FOR SHARE' : ''}`,
         [principal.businessTenantId, principal.nativeUserId],
       );
       if (registered.rows.length !== 1) {
@@ -337,17 +347,36 @@ export class LeafNativeScopeStore {
         row.revision !== 1 ||
         row.scope_kind !== 'tenant' ||
         row.scope_tenant_id !== identity.identityTenantId ||
-        !row.native_user_tenant_present ||
-        row.native_user_tenant_id !== identity.identityTenantId
+        (row.native_user_tenant_present
+          ? row.native_user_tenant_id !== identity.identityTenantId || !principal.hasTenantId
+          : row.native_user_tenant_id !== null)
       ) {
         return fail('NATIVE_SCOPE_UNREGISTERED');
       }
-      const expectedProvisionDigest = newlyProvisionedNativeScopeDigest({
+      // Reconstruct the exact original tenant presence, not the current User value: a
+      // successful binder may have stamped the identity tenant after scope registration.
+      const expectedExistingDigest = sourceDigest({
         businessTenantId: principal.businessTenantId,
-        identity,
-        principal: input.principal,
+        identityTenantId: identity.identityTenantId,
+        riverUserId: identity.riverUserId,
+        leafUserId: identity.leafUserId,
+        nativeUserId: principal.nativeUserId,
+        provider: principal.provider,
+        idOnTheSource: principal.idOnTheSource,
+        createdAt: principal.createdAt,
+        nativeTenantPresent: row.native_user_tenant_present,
+        nativeTenantId: row.native_user_tenant_id,
+        scope: { kind: 'tenant', tenantId: identity.identityTenantId },
+        registration: 'existing-named',
       });
-      if (row.source_digest !== expectedProvisionDigest) {
+      const expectedNewDigest = row.native_user_tenant_present && principal.hasTenantId
+        ? newlyProvisionedNativeScopeDigest({
+            businessTenantId: principal.businessTenantId,
+            identity,
+            principal: input.principal,
+          })
+        : undefined;
+      if (row.source_digest !== expectedExistingDigest && row.source_digest !== expectedNewDigest) {
         return fail('NATIVE_SCOPE_UNREGISTERED');
       }
       const creationEvent = await connection.query<{ event_id: string }>(
@@ -356,7 +385,7 @@ export class LeafNativeScopeStore {
            AND identity_tenant_id=$3 AND river_user_id=$4 AND leaf_user_id=$5
            AND registration_source='verified_login' AND source_digest=$6
            AND scope_kind='tenant' AND scope_tenant_id=$3
-           AND native_user_tenant_present=TRUE AND native_user_tenant_id=$3
+           AND native_user_tenant_present=$7 AND native_user_tenant_id IS NOT DISTINCT FROM $8
            AND previous_scope_kind IS NULL AND previous_scope_tenant_id IS NULL`,
         [
           principal.businessTenantId,
@@ -364,12 +393,16 @@ export class LeafNativeScopeStore {
           identity.identityTenantId,
           identity.riverUserId,
           identity.leafUserId,
-          expectedProvisionDigest,
+          row.source_digest,
+          row.native_user_tenant_present,
+          row.native_user_tenant_id,
         ],
       );
       if (creationEvent.rows.length !== 1) return fail('NATIVE_SCOPE_UNREGISTERED');
-      await connection.query('COMMIT');
-      transactionOpen = false;
+      if (!client) {
+        await connection.query('COMMIT');
+        transactionOpen = false;
+      }
     } catch (error) {
       if (transactionOpen) {
         try {
@@ -380,7 +413,7 @@ export class LeafNativeScopeStore {
       }
       throw error;
     } finally {
-      connection.release();
+      if (!client) connection.release();
     }
   }
 
@@ -388,13 +421,17 @@ export class LeafNativeScopeStore {
    * Persists a named namespace from an authenticated Login Bridge identity before its subsequent
    * Foundation bindSession call. The login binding must already exist. A new user may have no
    * identities row yet; the middleware reader will remain closed until bindSession creates it.
+   * A supplied client must already be in a transaction owned by the verified login caller.
    */
-  async registerVerifiedLoginScope(input: {
-    businessTenantId: string;
-    identity: NativeScopeIdentity;
-    principal: Omit<NativeScopePrincipal, 'businessTenantId'>;
-    registration: NativeScopeRegistrationSource;
-  }): Promise<NativeScopeRegistrationResult> {
+  async registerVerifiedLoginScope(
+    input: {
+      businessTenantId: string;
+      identity: NativeScopeIdentity;
+      principal: Omit<NativeScopePrincipal, 'businessTenantId'>;
+      registration: NativeScopeRegistrationSource;
+    },
+    client?: SqlConnection,
+  ): Promise<NativeScopeRegistrationResult> {
     const principal = capturedPrincipal({
       ...input.principal,
       businessTenantId: input.businessTenantId,
@@ -406,7 +443,10 @@ export class LeafNativeScopeStore {
     ) {
       return fail('NATIVE_SCOPE_IDENTITY_MISMATCH');
     }
-    if (!principal.hasTenantId || principal.tenantId !== identity.identityTenantId) {
+    if (
+      (input.registration === 'newly-provisioned' && !principal.hasTenantId) ||
+      (principal.hasTenantId && principal.tenantId !== identity.identityTenantId)
+    ) {
       return fail('NATIVE_SCOPE_IDENTITY_MISMATCH');
     }
     if (input.registration !== 'newly-provisioned' && input.registration !== 'existing-named') {
@@ -439,7 +479,7 @@ export class LeafNativeScopeStore {
             registration: input.registration,
           });
 
-    return this.transaction(async (connection) => {
+    const register = async (connection: SqlConnection): Promise<NativeScopeRegistrationResult> => {
       await this.lock(connection, principal, identity);
       await this.verifyLoginBinding(connection, identity, false);
       const current = await this.currentBinding(connection, principal);
@@ -491,7 +531,14 @@ export class LeafNativeScopeStore {
         sourceDigest: provenanceDigest,
       });
       return Object.freeze({ scope, revision: 1 });
-    });
+    };
+    if (!client) return this.transaction(register);
+    try {
+      return await register(client);
+    } catch (error) {
+      if (pgErrorCode(error) === '23505') return fail('NATIVE_SCOPE_CONFLICT');
+      throw error;
+    }
   }
 
   private async transaction<T>(run: (connection: SqlConnection) => Promise<T>): Promise<T> {

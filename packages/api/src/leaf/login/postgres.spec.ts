@@ -3,10 +3,15 @@ import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { VerifiedIdentity } from '../foundation/types';
+import type { LeafLoginAuthorityPort } from './authority-client';
 import { LeafFoundation, hash } from '../foundation/service';
 import { FoundationError } from '../foundation/types';
+import { LeafNativeScopeStore } from '../foundation/nativeScope';
 import { LeafLoginClient } from './client';
 import { LeafLoginBridge } from './bridge';
+import { createLeafNativeUserProvisioner } from './provision';
+import { createLeafScopeProvisioning } from './scopeProvision';
+import type { NativeLeafUser } from './provision';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
 
 const testDatabaseURL = getIsolatedPostgresTestDatabaseURL(process.env.LEAF_TEST_DATABASE_URL);
@@ -14,8 +19,9 @@ const integration = testDatabaseURL ? describe : describe.skip;
 integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   const pool = new Pool({ connectionString: testDatabaseURL });
   const key = Buffer.alloc(32, 7);
-  const tenantId = `bridge-test-${Date.now()}`;
+  const tenantId = `bridge-test-${randomUUID()}`;
   let sourceId = String(Date.now());
+  let sourceEmail = '';
   let sourceName = '';
   let sourceFullName = '';
   let loginStatus = 1;
@@ -40,7 +46,7 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
           : {
               status_code: request.url === '/api/user/login' ? loginStatus : profileStatus,
               id_user: sourceId,
-              user_email: 'bridge@example.org',
+              user_email: sourceEmail,
               user_name: sourceName,
               user_fullname: sourceFullName,
               user_role_codes: [],
@@ -92,6 +98,7 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   });
   beforeEach(() => {
     sourceId = String(Number(sourceId) + 1);
+    sourceEmail = `bridge-${randomUUID()}@example.org`;
     loginStatus = 1;
     profileStatus = 1;
     groupStatus = 1;
@@ -113,6 +120,14 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
         WHERE tenant_id=$1 AND revoked_at IS NULL`,
         [tenantId],
       );
+      for (const table of [
+        'bridge_sessions', 'sessions', 'rooms', 'scopes', 'jobs', 'snapshots', 'memberships',
+        'audits', 'social_room_revocations', 'project_services', 'projects', 'identities',
+        'upstream_credentials', 'login_bindings', 'identity_leases', 'authority_login_attempts',
+        'login_policy',
+      ]) {
+        await pool.query(`DELETE FROM leaf_foundation.${table} WHERE tenant_id=$1`, [tenantId]);
+      }
     } finally {
       await pool.end();
       await new Promise<void>((resolve, reject) =>
@@ -123,8 +138,8 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
 
   it('keeps stable native identity on concurrent logins and strips token at provisioning', async () => {
     const [a, b] = await Promise.all([
-      bridge.login('bridge@example.org', 'password'),
-      bridge.login('bridge@example.org', 'password'),
+      bridge.login(sourceEmail, 'password'),
+      bridge.login(sourceEmail, 'password'),
     ]);
     expect(a.riverUserId).toBe(b.riverUserId);
     expect(a.sessionId).not.toBe(b.sessionId);
@@ -147,8 +162,108 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
     expect(stored.rows[0].protected_session).not.toBe(stored.rows[1].protected_session);
   });
 
+  it('completes verified concurrent login and scope registration with one main pool connection', async () => {
+    sourceGroups = [];
+    const mainPool = new Pool({ connectionString: testDatabaseURL, max: 1, connectionTimeoutMillis: 1000 });
+    const leasePool = new Pool({ connectionString: testDatabaseURL, max: 2, connectionTimeoutMillis: 1000 });
+    const localTenant = `${tenantId}-single-${randomUUID()}`;
+    const localFoundation = new LeafFoundation({
+      pool: mainPool,
+      accessClient: { getUserAccess: async () => { throw new Error('UNEXPECTED_ACCESS'); } },
+    });
+    const scopes = new LeafNativeScopeStore(mainPool);
+    const nativeUsers = new Map<string, NativeLeafUser>();
+    const provision = createLeafNativeUserProvisioner({
+      tenantId: localTenant,
+      findNativeUser: async (id) => nativeUsers.get(id) ?? null,
+      createNativeUser: async (id, verified) => {
+        nativeUsers.set(id, {
+          _id: { toString: () => id }, provider: 'leaf', idOnTheSource: verified.leafUserId,
+          createdAt: new Date('2026-01-01T00:00:00.000Z'), tenantId: localTenant,
+        });
+      },
+      updateNativeUser: async () => {},
+      invalidateNativeUser: async () => {},
+      registerNativeNamespace: createLeafScopeProvisioning(scopes, {
+        businessTenantId: localTenant, identityTenantId: localTenant,
+      }),
+      reportFailure: () => {},
+    });
+    const address = server.address() as AddressInfo;
+    let failAfterProvision = true;
+    const localBridge = new LeafLoginBridge({
+      pool: mainPool,
+      leasePool,
+      foundation: localFoundation,
+      tenantId: localTenant,
+      encryptionKey: key,
+      sessionTtlMs: 7 * 86400000,
+      loginClient: new LeafLoginClient({
+        baseUrl: `http://127.0.0.1:${address.port}/api/`,
+        getAppSecret: () => 'isolated-test-secret',
+      }),
+      provisionUser: async (id, verified, client) => {
+        await provision(id, verified, client);
+        if (failAfterProvision) {
+          failAfterProvision = false;
+          throw new Error('SYNTHETIC_FAILURE_AFTER_PROVISION');
+        }
+      },
+    });
+    let bootstrapped = false;
+    try {
+      await localBridge.bootstrap();
+      bootstrapped = true;
+      await expect(localBridge.login(sourceEmail, 'password')).rejects.toThrow(
+        'SYNTHETIC_FAILURE_AFTER_PROVISION',
+      );
+      const beforeRetry = await mainPool.query<{ bindings: string; events: string }>(
+        `SELECT
+          (SELECT count(*)::text FROM leaf_foundation.native_scope_bindings WHERE business_tenant_id=$1) AS bindings,
+          (SELECT count(*)::text FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1) AS events`,
+        [localTenant],
+      );
+      expect(beforeRetry.rows[0]).toEqual({ bindings: '0', events: '0' });
+      const [first, second] = await Promise.all([
+        localBridge.login(sourceEmail, 'password'),
+        localBridge.login(sourceEmail, 'password'),
+      ]);
+      expect(first.riverUserId).toBe(second.riverUserId);
+      const native = nativeUsers.get(first.riverUserId);
+      if (!native) throw new Error('SYNTHETIC_USER_MISSING');
+      await expect(scopes.resolveRegisteredNamespace({
+        businessTenantId: localTenant,
+        nativeUserId: first.riverUserId,
+        provider: native.provider,
+        idOnTheSource: native.idOnTheSource,
+        createdAt: native.createdAt,
+        tenantId: native.tenantId,
+      })).resolves.toEqual({ kind: 'tenant', tenantId: localTenant });
+      const counts = await mainPool.query<{ bindings: string; events: string }>(
+        `SELECT
+          (SELECT count(*)::text FROM leaf_foundation.native_scope_bindings WHERE business_tenant_id=$1) AS bindings,
+          (SELECT count(*)::text FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1) AS events`,
+        [localTenant],
+      );
+      expect(counts.rows[0]).toEqual({ bindings: '1', events: '1' });
+    } finally {
+      try {
+        if (bootstrapped) {
+          await mainPool.query('DELETE FROM leaf_foundation.native_scope_events WHERE business_tenant_id=$1', [localTenant]);
+          await mainPool.query('DELETE FROM leaf_foundation.native_scope_bindings WHERE business_tenant_id=$1', [localTenant]);
+          for (const table of ['bridge_sessions', 'sessions', 'snapshots', 'memberships', 'audits', 'identities', 'login_bindings', 'identity_leases']) {
+            await mainPool.query(`DELETE FROM leaf_foundation.${table} WHERE tenant_id=$1`, [localTenant]);
+          }
+        }
+      } finally {
+        await mainPool.end();
+        await leasePool.end();
+      }
+    }
+  });
+
   it('rejects another native owner and tampered context without revoking valid session', async () => {
-    const session = await bridge.login('bridge@example.org', 'password');
+    const session = await bridge.login(sourceEmail, 'password');
     const context = await bridge.context(session.riverUserId, session.sessionId);
     await expect(bridge.context('other-native-user', session.sessionId)).rejects.toThrow(
       'SESSION_INVALID',
@@ -165,10 +280,10 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   it('keeps the verified name on its exact session, not the mutable shared identity row', async () => {
     sourceName = 'alice17';
     sourceFullName = 'Alice';
-    const alice = await bridge.login('bridge@example.org', 'password');
+    const alice = await bridge.login(sourceEmail, 'password');
     sourceName = 'manager18';
     sourceFullName = 'Manager';
-    const manager = await bridge.login('bridge@example.org', 'password');
+    const manager = await bridge.login(sourceEmail, 'password');
     expect(alice.riverUserId).toBe(manager.riverUserId);
     expect(await bridge.sessionContext(alice.riverUserId, alice.sessionId)).toMatchObject({
       context: { leafUserId: sourceId },
@@ -185,7 +300,7 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   it('refreshes the verified display name from the same authenticated session', async () => {
     sourceName = 'alice17';
     sourceFullName = 'Alice';
-    const session = await bridge.login('bridge@example.org', 'password');
+    const session = await bridge.login(sourceEmail, 'password');
     sourceFullName = 'Alice Updated';
     await bridge.refresh(
       await bridge.context(session.riverUserId, session.sessionId),
@@ -201,20 +316,20 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   });
 
   it('does not invent a name for a session without a verified source name', async () => {
-    const unnamed = await bridge.login('bridge@example.org', 'password');
+    const unnamed = await bridge.login(sourceEmail, 'password');
     const session = await bridge.sessionContext(unnamed.riverUserId, unnamed.sessionId);
     expect(session.verifiedName).toBeUndefined();
   });
 
   it('does not expose a revoked or expired session identity', async () => {
     sourceName = 'Alice';
-    const revoked = await bridge.login('bridge@example.org', 'password');
+    const revoked = await bridge.login(sourceEmail, 'password');
     await bridge.logout(await bridge.context(revoked.riverUserId, revoked.sessionId));
     await expect(bridge.sessionContext(revoked.riverUserId, revoked.sessionId)).rejects.toThrow(
       'SESSION_INVALID',
     );
 
-    const expired = await bridge.login('bridge@example.org', 'password');
+    const expired = await bridge.login(sourceEmail, 'password');
     await pool.query(
       `UPDATE leaf_foundation.bridge_sessions SET expires_at=clock_timestamp()-interval '1 second'
        WHERE tenant_id=$1 AND session_hash=$2`,
@@ -224,7 +339,7 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
       'SESSION_INVALID',
     );
 
-    const foundationRevoked = await bridge.login('bridge@example.org', 'password');
+    const foundationRevoked = await bridge.login(sourceEmail, 'password');
     await pool.query(
       `UPDATE leaf_foundation.sessions SET revoked_at=clock_timestamp()
        WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3`,
@@ -234,7 +349,7 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
       bridge.sessionContext(foundationRevoked.riverUserId, foundationRevoked.sessionId),
     ).rejects.toThrow('SESSION_INVALID');
 
-    const foundationExpired = await bridge.login('bridge@example.org', 'password');
+    const foundationExpired = await bridge.login(sourceEmail, 'password');
     await pool.query(
       `UPDATE leaf_foundation.sessions SET expires_at=clock_timestamp()-interval '1 second'
        WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3`,
@@ -248,18 +363,19 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   it('keeps verified login available when Access Right refresh fails without granting a new scope', async () => {
     sourceGroups = [{ id_group: '764', group_name: 'Hillcrest' }];
     accessFailure = true;
-    const login = await bridge.login('bridge@example.org', 'password');
+    const login = await bridge.login(sourceEmail, 'password');
     const owner = await bridge.context(login.riverUserId, login.sessionId);
     const failed = await bridge.refresh(owner, 'login', randomUUID());
     expect(failed.success).toBe(false);
     expect(failed.groups[0]?.errorCode).toBe('ACCESS_SERVICE_AUTH_FAILED');
     await expect(bridge.context(login.riverUserId, login.sessionId)).resolves.toEqual(owner);
-    const denied = await foundation.createScope(owner, {
-      type: 'single',
-      groupIds: ['764'],
-      permission: { moduleCode: 'task', capability: 'read' },
-    });
-    expect(denied).toHaveProperty('error');
+    await expect(
+      foundation.createScope(owner, {
+        type: 'single',
+        groupIds: ['764'],
+        permission: { moduleCode: 'task', capability: 'read' },
+      }),
+    ).rejects.toMatchObject({ code: 'SNAPSHOT_NOT_USABLE' });
 
     accessFailure = false;
     const retry = await bridge.refresh(owner, 'manual', randomUUID());
@@ -269,14 +385,14 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
 
   it('does not turn missing current LEAF identity into a successful login', async () => {
     loginStatus = 0;
-    await expect(bridge.login('bridge@example.org', 'password')).rejects.toThrow(
+    await expect(bridge.login(sourceEmail, 'password')).rejects.toThrow(
       'LEAF_AUTHORIZATION_FAILED',
     );
   });
 
   it('serializes a room write against bridge logout without revoking another session', async () => {
-    const first = await bridge.login('bridge@example.org', 'password');
-    const second = await bridge.login('bridge@example.org', 'password');
+    const first = await bridge.login(sourceEmail, 'password');
+    const second = await bridge.login(sourceEmail, 'password');
     const owner = await bridge.context(first.riverUserId, first.sessionId);
     await bridge.refresh(owner, 'manual', randomUUID());
     let entered!: () => void;
@@ -345,8 +461,8 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   });
 
   it('rejects a room selection waiting behind bridge logout without writing a room', async () => {
-    const first = await bridge.login('bridge@example.org', 'password');
-    const second = await bridge.login('bridge@example.org', 'password');
+    const first = await bridge.login(sourceEmail, 'password');
+    const second = await bridge.login(sourceEmail, 'password');
     const owner = await bridge.context(first.riverUserId, first.sessionId);
     await bridge.refresh(owner, 'manual', randomUUID());
     let entered!: () => void;
@@ -363,7 +479,7 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
         return {
           query: async (sql: string, values?: unknown[]) => {
             const result = await client.query(sql, values);
-            if (sql.includes('INSERT INTO leaf_foundation.audits') && sql.includes("'logout'")) {
+            if (sql.includes('INSERT INTO leaf_foundation.audits') && values?.[3] === 'logout') {
               entered();
               await gate;
             }
@@ -418,7 +534,7 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   });
 
   it('atomically revokes both session records and accepts repeated logout', async () => {
-    const session = await bridge.login('bridge@example.org', 'password');
+    const session = await bridge.login(sourceEmail, 'password');
     const context = await bridge.context(session.riverUserId, session.sessionId);
     await bridge.logout(context);
     await bridge.logout(context);
@@ -441,7 +557,7 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   ])(
     'preserves verified memberships and session when %s refresh is %s',
     async (endpoint, outcome, code) => {
-      const session = await bridge.login('bridge@example.org', 'password');
+      const session = await bridge.login(sourceEmail, 'password');
       const context = await bridge.context(session.riverUserId, session.sessionId);
       await bridge.refresh(context, 'manual', randomUUID());
       const before = await foundation.readWorkspaceContext(context);
@@ -463,24 +579,63 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   );
 
   it('restores the same account cache key after logout and denies key sharing across users', async () => {
-    const first = await bridge.login('bridge@example.org', 'password');
+    const first = await bridge.login(sourceEmail, 'password');
     const firstContext = await bridge.context(first.riverUserId, first.sessionId);
     const cacheKey = bridge.cacheKey(firstContext);
     await bridge.logout(firstContext);
-    const second = await bridge.login('bridge@example.org', 'password');
+    const second = await bridge.login(sourceEmail, 'password');
     expect(bridge.cacheKey(await bridge.context(second.riverUserId, second.sessionId))).toBe(
       cacheKey,
     );
     sourceId = String(Number(sourceId) + 1);
-    const other = await bridge.login('bridge@example.org', 'password');
+    sourceEmail = `bridge-${randomUUID()}@example.org`;
+    const other = await bridge.login(sourceEmail, 'password');
     expect(bridge.cacheKey(await bridge.context(other.riverUserId, other.sessionId))).not.toBe(
       cacheKey,
     );
   });
 
+  it('does not count a direct-login legacy credential as a daily authority refresh', async () => {
+    const session = await bridge.login(sourceEmail, 'password');
+    await pool.query(
+      `UPDATE leaf_foundation.bridge_sessions SET last_attempt_at=clock_timestamp()-interval '25 hours'
+       WHERE tenant_id=$1 AND river_user_id=$2`,
+      [tenantId, session.riverUserId],
+    );
+    await expect(bridge.daily()).resolves.toEqual({ attempted: 0, failures: [] });
+  });
+
   it('runs daily refresh without a browser across independent PG-backed replicas and releases its lease', async () => {
-    const session = await bridge.login('bridge@example.org', 'password');
     sourceGroups = [];
+    const expiresAt = new Date(Date.now() + 3600000).toISOString();
+    const authorityIdentity = () => ({
+      leafUserId: sourceId,
+      email: sourceEmail,
+      name: 'Synthetic Authority User',
+      memberships: [],
+    });
+    const unsupported = async (): Promise<never> => { throw new Error('UNEXPECTED_AUTHORITY_CALL'); };
+    const authority: LeafLoginAuthorityPort = {
+      authenticate: async () => ({ identity: authorityIdentity(), proof: 'a'.repeat(64), expiresAt }),
+      verify: async () => authorityIdentity(),
+      check: async () => ({ leafUserId: sourceId, expiresAt }),
+      logout: unsupported,
+      getPolicy: unsupported,
+      setPolicy: unsupported,
+      listSessions: unsupported,
+      revoke: unsupported,
+      migrate: unsupported,
+    };
+    const primary = new LeafLoginBridge({
+      pool,
+      foundation,
+      tenantId,
+      encryptionKey: key,
+      sessionTtlMs: 7 * 86400000,
+      authority,
+      provisionUser: async () => {},
+    });
+    const session = await primary.login(sourceEmail, 'password');
     const replicaPool = new Pool({ connectionString: testDatabaseURL });
     const replicaFoundation = new LeafFoundation({
       pool: replicaPool,
@@ -490,17 +645,13 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
         },
       },
     });
-    const address = server.address() as AddressInfo;
     const replica = new LeafLoginBridge({
       pool: replicaPool,
       foundation: replicaFoundation,
       tenantId,
       encryptionKey: key,
       sessionTtlMs: 7 * 86400000,
-      loginClient: new LeafLoginClient({
-        baseUrl: `http://127.0.0.1:${address.port}/api/`,
-        getAppSecret: () => 'isolated-test-secret',
-      }),
+      authority,
       provisionUser: async () => {
         throw new Error('DAILY_SYNC_MUST_NOT_PROVISION_NATIVE_USER');
       },
@@ -519,12 +670,12 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
       ]);
       expect(primaryPid.rows[0].pid).not.toBe(replicaPid.rows[0].pid);
       await makeDue();
-      const results = await Promise.all([bridge.daily(), replica.daily()]);
+      const results = await Promise.all([primary.daily(), replica.daily()]);
       expect(results.reduce((count, result) => count + result.attempted, 0)).toBe(1);
       expect(results.flatMap((result) => result.failures)).toEqual([]);
       const loserIndex = results.findIndex((result) => result.attempted === 0);
       expect(loserIndex).toBeGreaterThanOrEqual(0);
-      const nextLeader = [bridge, replica][loserIndex];
+      const nextLeader = [primary, replica][loserIndex];
       const audits = await pool.query(
         `SELECT 1 FROM leaf_foundation.audits
         WHERE tenant_id=$1 AND river_user_id=$2 AND event='refresh:daily:no-groups'`,

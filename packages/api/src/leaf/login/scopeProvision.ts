@@ -1,5 +1,5 @@
 import type { LeafNativeScopeStore } from '../foundation/nativeScope';
-import type { VerifiedIdentity } from '../foundation/types';
+import type { SqlConnection, VerifiedIdentity } from '../foundation/types';
 import type { NativeLeafUser } from './provision';
 import type { NativeScopeRolloutMode } from './scopeResolution';
 import { FoundationError } from '../foundation/types';
@@ -19,8 +19,9 @@ export function createLeafScopeProvisioning(
   user: NativeLeafUser,
   identity: VerifiedIdentity,
   registration: 'newly-provisioned' | 'existing',
+  client?: SqlConnection,
 ) => Promise<void> {
-  return async (user, identity, registration) => {
+  return async (user, identity, registration, client) => {
     const { businessTenantId, identityTenantId } = tenants;
     if (!user.createdAt || user.provider !== 'leaf' || !user.idOnTheSource)
       throw new FoundationError('NATIVE_SCOPE_INVALID_PRINCIPAL');
@@ -35,35 +36,57 @@ export function createLeafScopeProvisioning(
         ? { tenantId: user.tenantId }
         : {}),
     };
-    if (mode === 'registered-first' && registration === 'existing') {
-      const result = await store.lookupRegisteredNamespace({ businessTenantId, ...principal });
-      if (result.state === 'registered' || result.state === 'unregistered') return;
-      // An existing row with incomplete identity joins must not become legacy fallback.
-    }
-    const registered = await store.resolveRegisteredNamespace({ businessTenantId, ...principal });
-    if (registered) return;
-    const verifiedScopeIdentity = {
-      identityTenantId,
-      riverUserId: principal.nativeUserId,
-      leafUserId: identity.leafUserId,
-    };
     if (registration === 'existing') {
-      if (user.tenantId !== identityTenantId)
-        throw new FoundationError('NATIVE_SCOPE_UNREGISTERED');
-      // Only persisted newly-provisioned provenance can attest an interrupted first login.
-      // This assertion neither returns a data scope nor creates/updates its registration.
-      await store.assertRegisteredLoginScope({
+      if (Object.prototype.hasOwnProperty.call(user, 'tenantId') && user.tenantId !== identityTenantId)
+        throw new FoundationError('NATIVE_SCOPE_IDENTITY_MISMATCH');
+      const lookup = { businessTenantId, ...principal };
+      const result = client
+        ? await store.lookupRegisteredNamespace(lookup, client)
+        : await store.lookupRegisteredNamespace(lookup);
+      if (result.state === 'registered') return;
+      if (result.state === 'unregistered' && mode === 'registered-first') return;
+      const verifiedScopeIdentity = {
+        identityTenantId,
+        riverUserId: principal.nativeUserId,
+        leafUserId: identity.leafUserId,
+      };
+      if (result.state === 'pending-identity') {
+        // Retry only after the store verifies exact persisted login provenance.
+        const retry = {
+          businessTenantId,
+          identity: verifiedScopeIdentity,
+          principal,
+        };
+        if (client) await store.assertRegisteredLoginScope(retry, client);
+        else await store.assertRegisteredLoginScope(retry);
+        return;
+      }
+      const input = {
         businessTenantId,
         identity: verifiedScopeIdentity,
         principal,
-      });
+        registration: 'existing-named' as const,
+      };
+      if (client) await store.registerVerifiedLoginScope(input, client);
+      else await store.registerVerifiedLoginScope(input);
       return;
     }
-    await store.registerVerifiedLoginScope({
+    const lookup = { businessTenantId, ...principal };
+    const registered = client
+      ? await store.resolveRegisteredNamespace(lookup, client)
+      : await store.resolveRegisteredNamespace(lookup);
+    if (registered) return;
+    const input = {
       businessTenantId,
-      identity: verifiedScopeIdentity,
+      identity: {
+        identityTenantId,
+        riverUserId: principal.nativeUserId,
+        leafUserId: identity.leafUserId,
+      },
       principal,
       registration,
-    });
+    };
+    if (client) await store.registerVerifiedLoginScope(input, client);
+    else await store.registerVerifiedLoginScope(input);
   };
 }

@@ -49,7 +49,7 @@ export interface LoginBridgeOptions {
   tenantId: string;
   encryptionKey: Buffer;
   sessionTtlMs: number;
-  provisionUser: (riverUserId: string, identity: VerifiedIdentity) => Promise<void>;
+  provisionUser: (riverUserId: string, identity: VerifiedIdentity, client?: PoolClient) => Promise<void>;
 }
 
 export interface BridgeLoginResult {
@@ -848,8 +848,8 @@ export class LeafLoginBridge {
     if (binding.rows.length !== 1) throw new FoundationError('LOGIN_BINDING_FAILED');
     const riverUserId = binding.rows[0].river_user_id;
     if (!fence) throw new FoundationError('IDENTITY_LEASE_REQUIRED');
-    await this.withIdentityFence(identity.leafUserId, fence, async () => {
-      await this.options.provisionUser(riverUserId, identity);
+    await this.withIdentityFence(identity.leafUserId, fence, async (client) => {
+      await this.options.provisionUser(riverUserId, identity, client);
     });
     const sessionId = previousSessionId ?? randomBytes(32).toString('hex');
     const expiresAt = new Date(
