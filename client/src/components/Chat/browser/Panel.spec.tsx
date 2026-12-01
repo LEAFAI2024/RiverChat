@@ -1029,6 +1029,77 @@ describe('BrowserViewerPanel', () => {
     },
   );
 
+  it.each([
+    ['conversation-1', 'resolved'],
+    ['conversation-1', 'rejected'],
+    ['conversation-2', 'resolved'],
+    ['conversation-2', 'rejected'],
+  ])('ignores an old Close %s/%s after replacing the run', async (conversationId, outcome) => {
+    let finish!: () => void;
+    let fail!: (error: Error) => void;
+    const end = jest.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          finish = resolve;
+          fail = reject;
+        }),
+    );
+    let finishReplacement!: () => void;
+    const endReplacement = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishReplacement = resolve;
+        }),
+    );
+    jest.mocked(dataService.getBrowserRunStatus).mockResolvedValue({ status: 'session-open' });
+    const view = renderPanel(null, undefined, undefined, 'browser-run-1', undefined, end);
+    await waitFor(() => expect(dataService.getBrowserRunStatus).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
+    await waitFor(() => expect(end).toHaveBeenCalledTimes(1));
+
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <BrowserViewerPanel
+          conversationId={conversationId}
+          browserRunId="replacement-run"
+          userId="test-user"
+          createdAt={null}
+          onClose={jest.fn()}
+          onEndSession={endReplacement}
+          onStartBrowser={jest.fn(() => true)}
+          onReplyToAssistant={jest.fn(() => true)}
+        />
+      </QueryClientProvider>,
+    );
+    const replacementKey = [QueryKeys.browserRunStatus, 'test-user', conversationId];
+    act(() => view.queryClient.setQueryData(replacementKey, { status: 'session-open' }));
+    await waitFor(() => expect(screen.getByTestId('browser-viewer-start-url')).toBeEnabled());
+    const replacementFrame = (await screen.findByTestId(
+      'browser-viewer-frame',
+    )) as HTMLIFrameElement;
+    expect(replacementFrame.inert).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
+    await waitFor(() => expect(endReplacement).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      if (outcome === 'resolved') finish();
+      else fail(new Error('old cleanup failed'));
+    });
+    expect(screen.queryByText('com_ui_browser_viewer_end_error')).not.toBeInTheDocument();
+    expect(view.queryClient.getQueryData(replacementKey)).toEqual({ status: 'ending' });
+    expect(screen.getByTestId('browser-viewer-start-url')).toBeDisabled();
+    expect(replacementFrame.inert).toBe(true);
+    expect(
+      screen.getByRole('button', { name: 'com_ui_browser_viewer_ending_session' }),
+    ).toBeDisabled();
+    jest.mocked(dataService.getBrowserRunStatus).mockResolvedValue({ status: 'ended' });
+    await act(async () => finishReplacement());
+    await waitFor(() =>
+      expect(view.queryClient.getQueryData(replacementKey)).toEqual({ status: 'ended' }),
+    );
+  });
+
   it('reopens only on explicit address submission after a failed close is confirmed ended', async () => {
     let confirmStatus!: (value: { status: 'ended' }) => void;
     const statusAfterClose = new Promise<{ status: 'ended' }>((resolve) => {

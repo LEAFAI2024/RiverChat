@@ -195,7 +195,7 @@ export function BrowserViewerPanel({
     return () => {
       context.active = false;
     };
-  }, [conversationId, browserRunId]);
+  }, [viewerScopeKey]);
   const starting = useRef(false);
   const closeRequested = useRef(false);
   const lifecycleRevision = useRef(0);
@@ -204,6 +204,7 @@ export function BrowserViewerPanel({
   const [queuedUrl, setQueuedUrl] = useState<string>();
   const autoStarted = useRef(false);
   const closeInFlight = useRef(false);
+  const closeContext = useRef<{ active: boolean }>();
   const previousBrowserRunId = useRef(browserRunId);
   const replaceEndedRunOnRetry = useRef(false);
   const replaceEndedRunAfterInitialOpen = useRef(false);
@@ -472,9 +473,18 @@ export function BrowserViewerPanel({
     }
   }, [config.data?.viewerUrl]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (closeContext.current && !closeContext.current.active) {
+      closeContext.current = undefined;
+      closeInFlight.current = false;
+      setEnding(false);
+    }
     if (!closeInFlight.current) closeRequested.current = false;
-  }, [conversationId, browserRunId, viewerCreatedAt]);
+    setEndError(false);
+    setConfirmEnd(false);
+    setConfirmReconnect(false);
+    setEndedNoticeOpen(false);
+  }, [viewerScopeKey]);
 
   useEffect(() => {
     viewportCaptureErrorSessionId.current = undefined;
@@ -1783,6 +1793,8 @@ export function BrowserViewerPanel({
                   disabled={ending}
                   onClick={async () => {
                     if (closeInFlight.current || !onEndSession) return;
+                    const context = retryContext.current;
+                    closeContext.current = context;
                     closeRequested.current = true;
                     closeInFlight.current = true;
                     setMenuPage(null);
@@ -1791,17 +1803,23 @@ export function BrowserViewerPanel({
                     setEndError(false);
                     try {
                       await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
+                      if (!context.active) return;
                       queryClient.setQueryData(runStatusQueryKey, { status: 'ending' });
                       await onEndSession();
+                      if (!context.active) return;
                       if (conversationId !== Constants.NEW_CONVO) {
                         queryClient.setQueryData(runStatusQueryKey, { status: 'ended' });
                       }
                     } catch {
+                      if (!context.active) return;
                       setEndError(true);
                       void queryClient.invalidateQueries({ queryKey: runStatusQueryKey });
                     } finally {
-                      closeInFlight.current = false;
-                      setEnding(false);
+                      if (context.active) {
+                        closeContext.current = undefined;
+                        closeInFlight.current = false;
+                        setEnding(false);
+                      }
                     }
                   }}
                 >
