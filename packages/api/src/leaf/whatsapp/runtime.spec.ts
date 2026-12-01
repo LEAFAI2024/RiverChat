@@ -482,7 +482,7 @@ describe('company account assignment visibility', () => {
       riverUserId,
       accountId: assignedAccountId,
       label: 'Synthetic assigned account',
-      storePath: 'C:/synthetic/source',
+      storePath: join(tmpdir(), 'synthetic-source'),
       timeZone: 'UTC',
     };
     const receipt = {
@@ -654,9 +654,9 @@ describe('company media read scope', () => {
         env: {
           LEAF_WHATSAPP_CONNECTIONS_ENABLED: 'true',
           LEAF_WHATSAPP_MAX_RECEIVERS: '1',
-          LEAF_WHATSAPP_STORE_ROOT: 'C:/temporary/whatsapp-store',
-          LEAF_WHATSAPP_UPLOAD_ROOT: 'C:/temporary/whatsapp-uploads',
-          LEAF_WHATSAPP_EXECUTABLE_PATH: 'C:/temporary/wacli.exe',
+          LEAF_WHATSAPP_STORE_ROOT: join(tmpdir(), 'whatsapp-store'),
+          LEAF_WHATSAPP_UPLOAD_ROOT: join(tmpdir(), 'whatsapp-uploads'),
+          LEAF_WHATSAPP_EXECUTABLE_PATH: join(tmpdir(), 'wacli.exe'),
           LEAF_WHATSAPP_EXECUTABLE_SHA256: 'a'.repeat(64),
         },
         detectUploadType: async () => ({ mime: 'image/jpeg' }),
@@ -907,6 +907,9 @@ describe('WhatsApp startup diagnostics', () => {
     const uploadBootstrap = jest
       .spyOn(WhatsAppUploads.prototype, 'bootstrap')
       .mockResolvedValue(undefined);
+    const prepareConnections = jest
+      .spyOn(WhatsAppConnections.prototype, 'prepareCompanyEnrollment')
+      .mockResolvedValue(undefined);
     const workerStart = jest.spyOn(WhatsAppSummaryWorker.prototype, 'start').mockImplementation();
     const recover = jest
       .spyOn(WhatsAppConnections.prototype, 'recover')
@@ -918,9 +921,9 @@ describe('WhatsApp startup diagnostics', () => {
       pool,
       env: {
         LEAF_WHATSAPP_CONNECTIONS_ENABLED: 'true',
-        LEAF_WHATSAPP_EXECUTABLE_PATH: 'C:\\synthetic\\wacli.exe',
+        LEAF_WHATSAPP_EXECUTABLE_PATH: join(tmpdir(), 'synthetic-wacli.exe'),
         LEAF_WHATSAPP_EXECUTABLE_SHA256: 'a'.repeat(64),
-        LEAF_WHATSAPP_STORE_ROOT: 'C:\\synthetic\\stores',
+        LEAF_WHATSAPP_STORE_ROOT: join(tmpdir(), 'synthetic-stores'),
         LEAF_WHATSAPP_UPLOAD_ROOT: tmpdir(),
         LEAF_WHATSAPP_MAX_RECEIVERS: '1',
       },
@@ -942,7 +945,11 @@ describe('WhatsApp startup diagnostics', () => {
       expect(storeBootstrap).toHaveBeenCalledTimes(1);
       expect(summaryBootstrap).toHaveBeenCalledTimes(1);
       expect(uploadBootstrap).toHaveBeenCalledTimes(1);
+      expect(prepareConnections).toHaveBeenCalledTimes(1);
       expect(workerStart).toHaveBeenCalledTimes(1);
+      expect(prepareConnections.mock.invocationCallOrder[0]).toBeLessThan(
+        workerStart.mock.invocationCallOrder[0],
+      );
       expect(recover).toHaveBeenCalledTimes(1);
       const connectionOptions = Reflect.get(recover.mock.contexts[0], 'options') as {
         config: { receiverStaleThresholdMs: number };
@@ -957,6 +964,7 @@ describe('WhatsApp startup diagnostics', () => {
       storeBootstrap.mockRestore();
       summaryBootstrap.mockRestore();
       uploadBootstrap.mockRestore();
+      prepareConnections.mockRestore();
       workerStart.mockRestore();
       recover.mockRestore();
       receivingAccounts.mockRestore();
@@ -970,7 +978,7 @@ describe('company phone receiving authorization', () => {
     riverUserId: 'pairing-user',
     accountId: 'provider-account-uuid',
     label: 'Personal WhatsApp Live',
-    storePath: 'C:\\synthetic\\wacli',
+    storePath: join(tmpdir(), 'synthetic-wacli'),
     timeZone: 'Asia/Taipei',
   };
 
@@ -1043,7 +1051,7 @@ describe('background source routing', () => {
     riverUserId: 'personal-owner',
     accountId: 'provider-account-uuid',
     label: 'WhatsApp',
-    storePath: 'C:\\synthetic\\wacli',
+    storePath: join(tmpdir(), 'synthetic-wacli'),
     timeZone: 'Asia/Taipei',
   };
   const scope: WhatsAppCompanyLineDataScope = {
