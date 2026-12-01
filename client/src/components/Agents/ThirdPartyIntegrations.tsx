@@ -14,7 +14,7 @@ import McpOAuthDialog from '~/components/MCP/McpOAuthDialog';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import { cn } from '~/utils';
 
-type IntegrationId = 'googleDrive' | 'googleCalendar' | 'oneDrive';
+type IntegrationId = 'googleDrive' | 'googleCalendar' | 'googleContacts' | 'oneDrive';
 
 interface IntegrationDefinition {
   id: IntegrationId;
@@ -67,17 +67,20 @@ function hasLabel(server: MCPServerDefinition, pattern: RegExp): boolean {
   return pattern.test(`${server.serverName} ${server.config.title ?? ''}`);
 }
 
-function hasGoogleEndpoint(server: MCPServerDefinition, product: 'drive' | 'calendar'): boolean {
+function hasGoogleEndpoint(
+  server: MCPServerDefinition,
+  product: 'drive' | 'calendar' | 'contacts',
+): boolean {
   const urlValue = getUrl(server);
   if (!urlValue) {
     return false;
   }
   try {
     const url = new URL(urlValue);
-    return (
-      url.hostname === `${product}mcp.googleapis.com` &&
-      /^\/mcp\/v1(?:self)?\/?$/.test(url.pathname)
-    );
+    const hostname =
+      product === 'contacts' ? 'people.googleapis.com' : `${product}mcp.googleapis.com`;
+    const pathname = product === 'contacts' ? /^\/mcp\/v1\/?$/ : /^\/mcp\/v1(?:self)?\/?$/;
+    return url.hostname === hostname && pathname.test(url.pathname);
   } catch {
     return false;
   }
@@ -99,6 +102,14 @@ const integrations: IntegrationDefinition[] = [
     brand: 'google',
     matches: (server) =>
       hasGoogleEndpoint(server, 'calendar') || hasLabel(server, /google[\s._-]*calendar/i),
+  },
+  {
+    id: 'googleContacts',
+    titleKey: 'com_agents_integration_google_contacts',
+    descriptionKey: 'com_agents_integration_google_contacts_description',
+    brand: 'google',
+    matches: (server) =>
+      hasGoogleEndpoint(server, 'contacts') || hasLabel(server, /google[\s._-]*contacts/i),
   },
   {
     id: 'oneDrive',
