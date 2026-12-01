@@ -1,3 +1,4 @@
+import type { CapabilityExecutionContext } from './capabilityHub';
 import {
   createCapabilityHubBrowserBindings,
   createCapabilityHubLocalTestProvider,
@@ -53,14 +54,16 @@ it.each(['chat', 'delegated', 'browser_ui'] as const)(
       actor: { kind: 'user' as const, id: 'user' },
     };
     let runId = 'agent-run';
+    let sessionLifetime: CapabilityExecutionContext['sessionLifetime'];
     if (source === 'browser_ui') {
       const run = await hub.port.beginRun(owner, control);
       if (run.decision !== 'allow') throw new Error('run denied');
       runId = run.runId;
+      sessionLifetime = run.sessionLifetime;
     }
     const runtime = new CapabilityHubMCPRuntime({
       port: hub.port,
-      context: { ...owner, runId, source },
+      context: { ...owner, runId, source, ...(sessionLifetime && { sessionLifetime }) },
       control,
       resolveSourceRevision: () => ({ sourceRevision }),
     });
@@ -95,7 +98,16 @@ it.each(['chat', 'delegated', 'browser_ui'] as const)(
     });
     policy.allowedDomains.push('altered.example.test');
     clock += 5000;
-    await runtime.endRun('lease_expired', AbortSignal.timeout(5000));
+    if (source === 'browser_ui') {
+      await expect(runtime.endRun('lease_expired', AbortSignal.timeout(5000))).rejects.toThrow(
+        'CAPABILITY_RUN_REVOKED',
+      );
+      expect(lifecycle).not.toHaveBeenCalled();
+    }
+    await runtime.endRun(
+      source === 'browser_ui' ? 'completed' : 'lease_expired',
+      AbortSignal.timeout(5000),
+    );
     expect(createBrowserLifecycleStop).toHaveBeenCalledWith(
       expect.objectContaining({
         runId,

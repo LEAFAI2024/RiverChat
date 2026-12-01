@@ -592,7 +592,11 @@ describe('terminal cleanup retry', () => {
       });
       const lifecycle = jest
         .fn()
-        .mockRejectedValueOnce(new Error('temporary failure'))
+        .mockRejectedValueOnce(
+          Object.assign(new Error('BROWSER_CLEANUP_HTTP_503'), {
+            code: 'BROWSER_CLEANUP_HTTP_503',
+          }),
+        )
         .mockResolvedValue({
           structuredContent: {
             cleanup: {
@@ -620,7 +624,12 @@ describe('terminal cleanup retry', () => {
         { signal: controller.signal, deadlineAt },
       );
       expect(ordinary).toMatchObject({ decision: 'deny', code: 'CAPABILITY_RUN_REVOKED' });
-      await expect(runtime.endRun('lease_expired', AbortSignal.timeout(5000))).rejects.toThrow();
+      await expect(
+        runtime.endRun('lease_expired', AbortSignal.timeout(5000)),
+      ).rejects.toMatchObject({
+        code: 'CAPABILITY_CLEANUP_FAILED',
+        cause: { code: 'BROWSER_CLEANUP_HTTP_503' },
+      });
       const retry1 = runtime.retryBrowserTerminalCleanup(AbortSignal.timeout(5000));
       const retry2 = runtime.retryBrowserTerminalCleanup(AbortSignal.timeout(5000));
       expect(retry2).toBe(retry1);

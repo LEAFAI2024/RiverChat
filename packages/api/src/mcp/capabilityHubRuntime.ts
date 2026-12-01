@@ -633,6 +633,7 @@ export class CapabilityHubMCPRuntime {
     );
     return { ...result, session };
   }
+
   private sessionOpenedObserver?: () => void;
   private readonly openingSources = new Map<string, Promise<void>>();
   private readonly openCompletionResolvers = new Map<string, () => void>();
@@ -641,6 +642,7 @@ export class CapabilityHubMCPRuntime {
     string,
     { runId: string; tenantId: string; actorId: string; sessionId: string }
   >();
+
   private readonly browserCloseFlights = new Set<Promise<void>>();
   private readonly closeSessions = new Map<
     string,
@@ -1850,7 +1852,7 @@ export class CapabilityHubMCPRuntime {
             cleanupSignal,
           );
         }
-      } catch {
+      } catch (cause) {
         const recordFailure = await this.recordCleanupOutcome(
           {
             sourceRef,
@@ -1865,7 +1867,9 @@ export class CapabilityHubMCPRuntime {
           },
           cleanupSignal,
         );
-        failure ??= recordFailure ?? new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+        failure ??=
+          recordFailure ??
+          Object.assign(new CapabilityHubError('CAPABILITY_CLEANUP_FAILED'), { cause });
         continue;
       }
       const cleanup = parseCleanupEvidence(result);

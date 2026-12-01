@@ -1,23 +1,21 @@
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { IRole } from '@librechat/data-schemas';
 import type { Response } from 'express';
-import type { BrowserRole, BrowserRoleReader } from '../browser/role';
 import type { BrowserProjectScope } from '../browser/projectAccess';
+import type { BrowserRoleReader } from '../browser/role';
 import type { ServerRequest } from '~/types';
 import {
   clearBrowserUiRunCloseError,
   retireBrowserUiRunFromViewer,
   getBrowserUiRunProjectScopeForActor,
+  getBrowserUiRunOwnerForActor,
   resolveBrowserUiRun,
   captureBrowserUiViewerAuthorization,
 } from './browserUiRunRegistry';
 import { createBrowserUiViewerService } from './browserUiViewerService';
-import { BROWSER_PROJECT_DISABLED } from '../browser/projectAccess';
 import { logBrowserLifecycle } from './browserLifecycleTelemetry';
-import { readBrowserRole } from '../browser/role';
 
 const requestSchema = z
   .object({
@@ -26,7 +24,7 @@ const requestSchema = z
   .strict();
 
 export function createBrowserUiViewerHandler(
-  dependencies: BrowserRoleReader & {
+  _dependencies: BrowserRoleReader & {
     getRoleByName: (roleName: string) => Promise<IRole | null>;
     authorizeProject?: (
       req: ServerRequest,
@@ -55,17 +53,6 @@ export function createBrowserUiViewerHandler(
       res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
       return;
     }
-    let role: BrowserRole | null;
-    try {
-      role = await readBrowserRole(dependencies, req);
-    } catch {
-      res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
-      return;
-    }
-    if (role?.permissions?.[PermissionTypes.BROWSER]?.[Permissions.USE] !== true) {
-      res.status(403).json({ code: 'BROWSER_VIEWER_FORBIDDEN' });
-      return;
-    }
     res.set('Cache-Control', 'no-store');
     const cleanupTimeoutMs = local.cleanupTimeoutMs;
     if (req.method === 'GET') {
@@ -77,50 +64,30 @@ export function createBrowserUiViewerHandler(
       res.status(400).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
       return;
     }
-    let projectScope =
+    const projectScope =
       req.user.provider === 'leaf'
         ? getBrowserUiRunProjectScopeForActor({
             runId: parsed.data.browserRunId,
             actorId: req.user.id,
           })
         : undefined;
-    if (req.user.provider === 'leaf') {
-      if (!projectScope || !dependencies.authorizeProject) {
-        res.status(403).json({ code: 'BROWSER_VIEWER_FORBIDDEN' });
-        return;
-      }
-      let currentProjectScope: Awaited<
-        ReturnType<NonNullable<typeof dependencies.authorizeProject>>
-      >;
-      try {
-        currentProjectScope = await dependencies.authorizeProject(
-          req,
-          res,
-          projectScope.conversationId,
-        );
-      } catch {
+    // This run was authorized at open. A Viewer refresh uses its captured server scope.
+    if (
+      req.user.provider === 'leaf' &&
+      (!projectScope ||
+        (req.user.tenantId !== undefined && projectScope.tenantId !== req.user.tenantId))
+    ) {
+      const owner = getBrowserUiRunOwnerForActor({
+        runId: parsed.data.browserRunId,
+        actorId: req.user.id,
+      });
+      if (owner && (!req.user.tenantId || owner.tenantId === req.user.tenantId)) {
+        // A retired owner run may still be cleaning up. Missing active scope is not a role denial.
         res.status(503).json({ code: 'BROWSER_VIEWER_UNAVAILABLE' });
         return;
       }
-      if (res.headersSent) return;
-      if (
-        !currentProjectScope ||
-        currentProjectScope.tenantId !== projectScope.tenantId ||
-        currentProjectScope.groupId !== projectScope.projectId ||
-        (req.user.tenantId !== undefined && currentProjectScope.tenantId !== req.user.tenantId)
-      ) {
-        res.status(403).json({ code: 'BROWSER_VIEWER_FORBIDDEN' });
-        return;
-      }
-      if (currentProjectScope.browserEnabled !== true) {
-        res.status(403).json({
-          code:
-            currentProjectScope.browserEnabled === false
-              ? BROWSER_PROJECT_DISABLED
-              : 'BROWSER_VIEWER_FORBIDDEN',
-        });
-        return;
-      }
+      res.status(403).json({ code: 'BROWSER_VIEWER_FORBIDDEN' });
+      return;
     }
     const tenantId = projectScope?.tenantId ?? req.user.tenantId;
     if (!tenantId) {
@@ -162,6 +129,7 @@ export function createBrowserUiViewerHandler(
     }
     if (
       authorizationRevision === undefined ||
+      runtime.getViewerAccessState().revoked ||
       runtime.getViewerAccessState().revision !== authorizationRevision
     ) {
       res.status(403).json({ code: 'BROWSER_ACCESS_REVOKED' });
@@ -203,7 +171,10 @@ export function createBrowserUiViewerHandler(
         signal: controller.signal,
         requestId: exchangeCorrelationId,
       });
-      if (!runtime.acceptViewerAuthorization(authorizationRevision)) {
+      if (
+        runtime.getViewerAccessState().revoked ||
+        !runtime.acceptViewerAuthorization(authorizationRevision)
+      ) {
         res.status(403).json({ code: 'BROWSER_ACCESS_REVOKED' });
         return;
       }

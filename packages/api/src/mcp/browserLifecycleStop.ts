@@ -1,7 +1,46 @@
 import axios from 'axios';
+import { randomUUID } from 'node:crypto';
 import type { ParsedServerConfig } from '~/mcp/types';
+import { logBrowserLifecycle } from './browserLifecycleTelemetry';
 import { createSSRFSafeAgents } from '~/auth/agent';
 import { isMCPDomainAllowed } from '~/auth/domain';
+
+class BrowserLifecycleStopError extends Error {
+  constructor(public readonly code: string) {
+    super(code);
+    this.name = 'BrowserLifecycleStopError';
+  }
+}
+
+function lifecycleAttempt(diagnosticId?: string) {
+  const requestId = randomUUID();
+  return {
+    requestId,
+    record(
+      stage: 'lifecycle_stop_started' | 'lifecycle_stop_responded' | 'lifecycle_stop_failed',
+      httpStatus?: number,
+    ) {
+      logBrowserLifecycle({
+        correlationId: diagnosticId ?? requestId,
+        requestRef: requestId,
+        stage,
+        httpStatus,
+        ...(stage === 'lifecycle_stop_failed' && { code: 'BROWSER_CLEANUP_FAILED' as const }),
+      });
+    },
+  };
+}
+
+/** Retain fixed transport categories without carrying Axios config, headers or response bodies. */
+function stopFailure(error: unknown, signal: AbortSignal): Error {
+  if (error instanceof BrowserLifecycleStopError) return error;
+  const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+  let code = 'BROWSER_CLEANUP_TRANSPORT_FAILED';
+  if (signal.aborted) code = 'BROWSER_CLEANUP_ABORTED';
+  else if (status != null && [400, 401, 403, 404, 405, 409, 500, 502, 503, 504].includes(status))
+    code = `BROWSER_CLEANUP_HTTP_${status}`;
+  return new BrowserLifecycleStopError(code);
+}
 
 /** A server-captured source may only stop its original session with a Hub lifecycle grant. */
 export function createBrowserLifecycleStop(input: {
@@ -10,6 +49,7 @@ export function createBrowserLifecycleStop(input: {
   allowedAddresses?: string[] | null;
   runId: string;
   sessionId: string;
+  diagnosticId?: string;
 }): (grant: string, signal: AbortSignal) => Promise<unknown> {
   const config = { ...input.config };
   const domains = input.allowedDomains?.slice();
@@ -24,7 +64,7 @@ export function createBrowserLifecycleStop(input: {
       typeof config.url !== 'string' ||
       !(await isMCPDomainAllowed(config, domains, addresses))
     ) {
-      throw new Error('BROWSER_CLEANUP_UNAVAILABLE');
+      throw new BrowserLifecycleStopError('BROWSER_CLEANUP_UNAVAILABLE');
     }
     const origin = new URL(config.url);
     if (
@@ -33,11 +73,13 @@ export function createBrowserLifecycleStop(input: {
       origin.password ||
       origin.hash
     ) {
-      throw new Error('BROWSER_CLEANUP_UNAVAILABLE');
+      throw new BrowserLifecycleStopError('BROWSER_CLEANUP_UNAVAILABLE');
     }
     signal.throwIfAborted();
     const agents = createSSRFSafeAgents(addresses, undefined, { blockLiteralHosts: true });
+    const attempt = lifecycleAttempt(input.diagnosticId);
     try {
+      attempt.record('lifecycle_stop_started');
       const response = await axios.post(
         new URL(`/v1/sessions/${sessionId}/stop`, origin).toString(),
         {},
@@ -48,10 +90,11 @@ export function createBrowserLifecycleStop(input: {
           maxContentLength: 16384,
           maxBodyLength: 16384,
           signal,
-          headers: { 'X-Capability-Grant': grant },
+          headers: { 'X-Capability-Grant': grant, 'X-Browser-Cleanup-Id': attempt.requestId },
         },
       );
       const data = response.data;
+      attempt.record('lifecycle_stop_responded', response.status);
       if (
         response.status !== 200 ||
         !data ||
@@ -59,9 +102,15 @@ export function createBrowserLifecycleStop(input: {
         data.session_id !== sessionId ||
         data.run_id !== runId
       ) {
-        throw new Error('BROWSER_CLEANUP_UNVERIFIED');
+        throw new BrowserLifecycleStopError('BROWSER_CLEANUP_UNVERIFIED');
       }
       return { structuredContent: { cleanup: data.cleanup } };
+    } catch (error) {
+      attempt.record(
+        'lifecycle_stop_failed',
+        axios.isAxiosError(error) ? error.response?.status : undefined,
+      );
+      throw stopFailure(error, signal);
     } finally {
       agents.httpAgent.destroy();
       agents.httpsAgent.destroy();
@@ -75,6 +124,7 @@ export function createBrowserRunLifecycleStop(input: {
   allowedDomains?: string[] | null;
   allowedAddresses?: string[] | null;
   runId: string;
+  diagnosticId?: string;
 }): (grant: string, signal: AbortSignal) => Promise<unknown> {
   const config = { ...input.config };
   const domains = input.allowedDomains?.slice();
@@ -87,7 +137,7 @@ export function createBrowserRunLifecycleStop(input: {
       typeof config.url !== 'string' ||
       !(await isMCPDomainAllowed(config, domains, addresses))
     )
-      throw new Error('BROWSER_CLEANUP_UNAVAILABLE');
+      throw new BrowserLifecycleStopError('BROWSER_CLEANUP_UNAVAILABLE');
     const origin = new URL(config.url);
     if (
       !['http:', 'https:'].includes(origin.protocol) ||
@@ -95,9 +145,11 @@ export function createBrowserRunLifecycleStop(input: {
       origin.password ||
       origin.hash
     )
-      throw new Error('BROWSER_CLEANUP_UNAVAILABLE');
+      throw new BrowserLifecycleStopError('BROWSER_CLEANUP_UNAVAILABLE');
     const agents = createSSRFSafeAgents(addresses, undefined, { blockLiteralHosts: true });
+    const attempt = lifecycleAttempt(input.diagnosticId);
     try {
+      attempt.record('lifecycle_stop_started');
       const response = await axios.post(
         new URL(`/v1/runs/${input.runId}/stop`, origin).toString(),
         {},
@@ -108,19 +160,27 @@ export function createBrowserRunLifecycleStop(input: {
           maxContentLength: 16384,
           maxBodyLength: 16384,
           signal,
-          headers: { 'X-Capability-Grant': grant },
+          headers: { 'X-Capability-Grant': grant, 'X-Browser-Cleanup-Id': attempt.requestId },
         },
       );
       const data = response.data;
+      attempt.record('lifecycle_stop_responded', response.status);
       if (response.status !== 200 || !data || data.run_id !== input.runId)
-        throw new Error('BROWSER_CLEANUP_UNVERIFIED');
-      if (data.status === 'cancelled_before_start')
+        throw new BrowserLifecycleStopError('BROWSER_CLEANUP_UNVERIFIED');
+      if (data.status === 'cancelled_before_start') {
         return {
           structuredContent: { runCancellation: { runId: input.runId, status: data.status } },
         };
+      }
       if (data.status !== 'closed' || typeof data.session_id !== 'string')
-        throw new Error('BROWSER_CLEANUP_UNVERIFIED');
+        throw new BrowserLifecycleStopError('BROWSER_CLEANUP_UNVERIFIED');
       return { structuredContent: { cleanup: data.cleanup } };
+    } catch (error) {
+      attempt.record(
+        'lifecycle_stop_failed',
+        axios.isAxiosError(error) ? error.response?.status : undefined,
+      );
+      throw stopFailure(error, signal);
     } finally {
       agents.httpAgent.destroy();
       agents.httpsAgent.destroy();

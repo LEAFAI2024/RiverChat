@@ -8,6 +8,9 @@ export const browserLifecycleStages = [
   'cleanup_verified',
   'cleanup_unverified',
   'cleanup_failed',
+  'lifecycle_stop_started',
+  'lifecycle_stop_responded',
+  'lifecycle_stop_failed',
   'transport_grant_issued',
   'transport_initialize_started',
   'transport_initialized',
@@ -53,6 +56,7 @@ export function logBrowserLifecycle(input: {
   transportCorrelationId?: string;
   attemptCorrelationId?: string;
   ownerBound?: boolean;
+  httpStatus?: number;
 }): void {
   if (
     !UUID_PATTERN.test(input.correlationId) ||
@@ -78,6 +82,11 @@ export function logBrowserLifecycle(input: {
       owner_bound: input.ownerBound ?? true,
       ...(input.cause && { cause: input.cause }),
       ...(input.code && { code: input.code }),
+      ...(Number.isInteger(input.httpStatus) &&
+        input.httpStatus! >= 100 &&
+        input.httpStatus! <= 599 && {
+          http_status: input.httpStatus,
+        }),
       ...(Number.isFinite(input.durationMs) && {
         duration_ms: Math.max(0, Math.round(input.durationMs!)),
       }),

@@ -44,6 +44,8 @@ import { masterConversationKey } from '~/data-provider/Leaf/masterBootstrap';
 import Footer, { useLandingFooter, useConfiguredFooter } from './Footer';
 import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
 import { QueuedTurnPortalProvider } from './Steering/QueuedTurnPortal';
+import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
+import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
 import ConversationStarters from './Input/ConversationStarters';
@@ -55,8 +57,6 @@ import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import GroupSwitch from '~/components/Leaf/GroupSwitch';
 import MatterPage from '~/components/Leaf/MatterPage';
-import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
-import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { BrowserViewerPanel } from './browser/Panel';
 import { useLatestMessage } from '~/hooks/Messages';
@@ -347,6 +347,44 @@ function ChatView({
       conversationId,
       setBrowserViewerState,
     ],
+  );
+  const recoveryContext = useRef({ conversationId, active: true });
+  if (recoveryContext.current.conversationId !== conversationId) {
+    recoveryContext.current.active = false;
+    recoveryContext.current = { conversationId, active: true };
+  }
+  useEffect(() => {
+    recoveryContext.current.active = true;
+    return () => {
+      recoveryContext.current.active = false;
+    };
+  }, []);
+  const reconnectBrowserSession = useCallback(
+    async (url: string) => {
+      const context = recoveryContext.current;
+      const activeConversation = conversationId ?? Constants.NEW_CONVO;
+      const current = browserStore.get(browserViewerStateAtom);
+      const runId =
+        current?.conversationId === activeConversation ? current.browserRunId : undefined;
+      if (runId) {
+        try {
+          // Do not create a replacement until Engine confirms the old session is closed.
+          await dataService.closeBrowserRun(runId);
+        } catch {
+          return false;
+        }
+      }
+      const latest = browserStore.get(browserViewerStateAtom);
+      if (
+        !context.active ||
+        recoveryContext.current !== context ||
+        latest?.conversationId !== activeConversation ||
+        latest.browserRunId !== runId
+      )
+        return false;
+      return startBrowser(url, true);
+    },
+    [browserStore, conversationId, startBrowser],
   );
   const browserViewerOpen =
     index === 0 && openBrowserConversation === (conversationId ?? Constants.NEW_CONVO);
@@ -671,6 +709,7 @@ function ChatView({
       onClose={closeBrowserViewer}
       onEndSession={endBrowserSession}
       onStartBrowser={startBrowser}
+      onReconnectBrowserSession={reconnectBrowserSession}
       startOnOpen={browserViewerState?.startOnOpen === true}
       onStartIntentConsumed={consumeBrowserStartIntent}
       onStatusChange={reportBrowserStatus}
