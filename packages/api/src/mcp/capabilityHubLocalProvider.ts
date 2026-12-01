@@ -111,6 +111,7 @@ type PendingAuthorization = {
   sourceRef?: string;
   capabilityId: string;
   action: string;
+  recoveryOnly?: boolean;
 };
 
 type CapabilityHubRSAJWK = {
@@ -538,6 +539,7 @@ function createEphemeralSigner(issuer: string): {
     request: CapabilityAuthorizationRequest,
     policyRevision: string,
     now: number,
+    ownerCloseRecovery?: boolean,
   ): string;
   signBrowserTransport(
     context: CapabilityExecutionContext,
@@ -619,12 +621,13 @@ function createEphemeralSigner(issuer: string): {
         exp: issuedAt + CAPABILITY_GRANT_LIFETIME_SECONDS,
       });
     },
-    signRunCancelLifecycle(context, request, policyRevision, now) {
+    signRunCancelLifecycle(context, request, policyRevision, now, ownerCloseRecovery = false) {
       const issuedAt = Math.floor(now / 1000);
       return sign({
         iss: issuer,
         aud: 'riverchat-browser-session-lifecycle',
         token_use: 'browser_run_cancel_v1',
+        ...(ownerCloseRecovery && { cleanup_intent: 'owner_close_recovery' }),
         sub: context.runId,
         tid: context.tenantId,
         actor: context.actor,
@@ -877,6 +880,7 @@ function createCapabilityHubProvider(
     context: CapabilityExecutionContext,
     request: CapabilityAuthorizationRequest,
     sourceRef?: string,
+    recoveryOnly = false,
   ): string => {
     const key = authorizationKey(context, request.capabilityId, request.action);
     const pending = pendingAuthorizations.get(key) ?? [];
@@ -886,12 +890,76 @@ function createCapabilityHubProvider(
       ...(sourceRef != null && { sourceRef }),
       capabilityId: request.capabilityId,
       action: request.action,
+      ...(recoveryOnly && { recoveryOnly: true }),
     });
     pendingAuthorizations.set(key, pending);
     return authorizationId;
   };
 
   const port: CapabilityHubPort = {
+    async recoverBrowserRunCleanup(context, request, control) {
+      validateContext(context, control, now);
+      if (
+        context.source !== 'browser_ui' ||
+        context.actor.kind !== 'user' ||
+        context.sessionLifetime !== 'until_closed' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          context.runId,
+        ) ||
+        [
+          context.requestId,
+          context.tenantId,
+          context.actor.id,
+          request.sourceRef,
+          request.sourceRevision,
+        ].some((value) => typeof value !== 'string' || !value.trim() || hasControlCharacters(value))
+      )
+        throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+      const registration = sources.get(sourceKey(context.tenantId, request.sourceRef));
+      if (!registration) throw new CapabilityHubError('CAPABILITY_NOT_REGISTERED');
+      if (registration.sourceRevision !== request.sourceRevision)
+        throw new CapabilityHubError('CAPABILITY_REVISION_MISMATCH');
+      const closeBinding = registration.bindings.find(
+        (binding) =>
+          binding.operation === BROWSER_CLOSE_OPERATION &&
+          binding.id === BROWSER_CLOSE_CAPABILITY_ID,
+      );
+      if (!closeBinding) throw new CapabilityHubError('CAPABILITY_ACTION_UNMAPPED');
+      const knownForeignRun = [...browserRuns.values()].some(
+        (state) =>
+          state.registration.tenantId === context.tenantId &&
+          state.runId === context.runId &&
+          (state.actor.kind !== context.actor.kind || state.actor.id !== context.actor.id),
+      );
+      if (knownForeignRun) throw new CapabilityHubError('CAPABILITY_DENIED');
+      const cancelRequest: CapabilityAuthorizationRequest = {
+        sourceRef: registration.sourceRef,
+        sourceRevision: registration.sourceRevision,
+        capabilityId: closeBinding.id,
+        capabilityRevision: closeBinding.revision,
+        action: 'close',
+        runId: context.runId,
+      };
+      // Disabled normal capabilities must not prevent owner cleanup. Engine remains the owner fence.
+      // Do not create active run state or mark it closed merely because a grant was issued.
+      return {
+        cleanupRequired: true,
+        cleanupRunLifecycleGrant: signer.signRunCancelLifecycle(
+          context,
+          cancelRequest,
+          authority.policyRevision,
+          now(),
+          true,
+        ),
+        cleanupAuthorizationId: recordPendingAuthorization(
+          context,
+          cancelRequest,
+          registration.sourceRef,
+          true,
+        ),
+        policyRevision: authority.policyRevision,
+      };
+    },
     async beginRun(request, control) {
       if (control.signal.aborted) control.signal.throwIfAborted();
       const scope = JSON.stringify([
@@ -1636,6 +1704,8 @@ function createCapabilityHubProvider(
         }
         const matching = matchingIndexes[0];
         const candidate = queue?.[matching.index];
+        if (candidate?.recoveryOnly && (!outcome.authorizationId || !outcome.sourceRef))
+          throw new CapabilityHubError('CAPABILITY_AUTHORITY_UNAVAILABLE');
         if (outcome.openedSessionId != null) {
           const state =
             candidate?.sourceRef && browserRuns.get(runSourceKey(context, candidate.sourceRef));
@@ -1652,7 +1722,10 @@ function createCapabilityHubProvider(
         if (cancelledBeforeStart) {
           const state =
             candidate?.sourceRef && browserRuns.get(runSourceKey(context, candidate.sourceRef));
-          if (!state || state.source !== 'browser_ui' || !state.ended || state.sessionId)
+          if (
+            !candidate?.recoveryOnly &&
+            (!state || state.source !== 'browser_ui' || !state.ended || state.sessionId)
+          )
             throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
         }
         pending = queue?.splice(matching.index, 1)[0];
@@ -1694,6 +1767,13 @@ function createCapabilityHubProvider(
       }
 
       if (pending?.sourceRef != null) {
+        if (
+          pending.recoveryOnly &&
+          outcome.action === 'close' &&
+          outcome.outcome === 'success' &&
+          (isVerifiedCleanup(outcome.cleanup) || cancelledBeforeStart)
+        )
+          endedBrowserRuns.add(runIdentityKey(context));
         const state = browserRuns.get(runSourceKey(context, pending.sourceRef));
         if (state && outcome.action === 'open') {
           if (outcome.openedSessionId != null) state.sessionId = outcome.openedSessionId;

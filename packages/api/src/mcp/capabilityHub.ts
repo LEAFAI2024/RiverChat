@@ -221,6 +221,21 @@ export type CapabilityOutcome = {
 };
 
 export interface CapabilityHubPort {
+  /**
+   * Server-only recovery after process-local run state was lost. The authenticated actor is
+   * a claim, not proof of ownership: Engine must verify the exact tenant/actor/run before close.
+   * Never published as a model tool; no read, control or open authority is returned.
+   */
+  recoverBrowserRunCleanup?(
+    context: CapabilityExecutionContext,
+    request: { sourceRef: string; sourceRevision: string },
+    control: CapabilityExecutionControl,
+  ): Promise<{
+    cleanupRequired: true;
+    cleanupRunLifecycleGrant: string;
+    cleanupAuthorizationId: string;
+    policyRevision: string;
+  }>;
   /** Server-only delivery of a committed RiverChat revocation; never a model capability. */
   issueBrowserViewerRevocationGrant?(
     context: CapabilityExecutionContext,
