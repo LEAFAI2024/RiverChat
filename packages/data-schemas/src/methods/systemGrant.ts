@@ -1,11 +1,10 @@
-import { PrincipalType, SystemRoles } from 'librechat-data-provider';
+import { PrincipalType } from 'librechat-data-provider';
 import type { Types, Model, ClientSession, FilterQuery } from 'mongoose';
 import type { SystemCapability } from '~/types/admin';
 import type { ISystemGrant } from '~/types';
 import { SystemCapabilities, CapabilityImplications } from '~/admin/capabilities';
-import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { normalizePrincipalId } from '~/utils/principal';
-import logger from '~/config/winston';
+import { AdministrationError } from './administration';
 
 /**
  * Precomputed reverse map: for each capability, which broader capabilities imply it.
@@ -68,7 +67,6 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     },
     session?: ClientSession,
   ) => Promise<{ grant: ISystemGrant | null; created: boolean }>;
-  seedSystemGrants: () => Promise<void>;
   revokeCapability: (
     {
       principalType,
@@ -343,6 +341,11 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       tenantId: tenantId != null ? tenantId : { $exists: false },
     };
 
+    if (
+      await SystemGrant.exists({ ...filter, administrationManaged: true }).session(session ?? null)
+    ) {
+      throw new AdministrationError('ADMINISTRATION_MANAGED_GRANT');
+    }
     /**
      * Insert-only: re-asserting an existing grant is a true no-op (no field is
      * mutated), so `created === false` reliably means "nothing changed" and the
@@ -414,7 +417,15 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
     };
 
     const options = session ? { session } : {};
-    const result = await SystemGrant.deleteOne(filter, options);
+    if (
+      await SystemGrant.exists({ ...filter, administrationManaged: true }).session(session ?? null)
+    ) {
+      throw new AdministrationError('ADMINISTRATION_MANAGED_GRANT');
+    }
+    const result = await SystemGrant.deleteOne(
+      { ...filter, administrationManaged: { $ne: true } },
+      options,
+    );
     return { deletedCount: result.deletedCount ?? 0 };
   }
 
@@ -511,60 +522,6 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
   }
 
   /**
-   * Seed the ADMIN role with all system capabilities.
-   * Context-agnostic: caller provides tenant context (e.g., `runAsSystem()` for
-   * startup, `tenantStorage.run()` for future per-tenant provisioning).
-   * Idempotent and concurrency-safe: uses bulkWrite with ordered:false so parallel
-   * server instances (K8s rolling deploy, PM2 cluster) do not race on E11000.
-   * Retries up to 3 times with exponential backoff on transient failures.
-   */
-  async function seedSystemGrants(): Promise<void> {
-    const maxRetries = 3;
-    for (let attempt = 1; attempt <= maxRetries; attempt++) {
-      try {
-        const SystemGrant = mongoose.models.SystemGrant as Model<ISystemGrant>;
-        const now = new Date();
-        const ops = Object.values(SystemCapabilities).map((capability) => ({
-          updateOne: {
-            filter: {
-              principalType: PrincipalType.ROLE,
-              principalId: SystemRoles.ADMIN,
-              capability,
-              tenantId: { $exists: false },
-            },
-            update: {
-              $setOnInsert: {
-                principalType: PrincipalType.ROLE,
-                principalId: SystemRoles.ADMIN,
-                capability,
-                grantedAt: now,
-              },
-            },
-            upsert: true,
-          },
-        }));
-        await tenantSafeBulkWrite(SystemGrant, ops, { ordered: false });
-        return;
-      } catch (err) {
-        if (attempt < maxRetries) {
-          const delay = 1000 * Math.pow(2, attempt - 1);
-          logger.warn(
-            `[seedSystemGrants] Attempt ${attempt}/${maxRetries} failed, retrying in ${delay}ms: ${(err as Error).message ?? String(err)}`,
-          );
-          await new Promise((resolve) => setTimeout(resolve, delay));
-        } else {
-          logger.error(
-            '[seedSystemGrants] Failed to seed capabilities after all retries. ' +
-              'Admin panel access requires these grants. Manual recovery: ' +
-              'db.systemgrants.insertMany([...]) with ADMIN role grants for each capability.',
-            err,
-          );
-        }
-      }
-    }
-  }
-
-  /**
    * Delete system grants for a principal.
    * Used for cascade cleanup when a principal (group, role) is deleted.
    *
@@ -586,6 +543,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
       principalType,
       principalId: normalizedPrincipalId,
       ...(options?.tenantId != null && { tenantId: options.tenantId }),
+      administrationManaged: { $ne: true },
     };
     const queryOptions = options?.session ? { session: options.session } : {};
     /** Read the matching grants before deleting so cascade callers (e.g. role
@@ -611,7 +569,6 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
 
   return {
     grantCapability,
-    seedSystemGrants,
     revokeCapability,
     hasCapabilityForPrincipals,
     hasAnyConfigReadAccess,

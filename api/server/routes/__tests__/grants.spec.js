@@ -30,7 +30,6 @@ beforeAll(async () => {
   await mongoose.connect(mongoServer.getUri());
   createModels(mongoose);
   db = createMethods(mongoose);
-  await db.seedSystemGrants();
   await db.initializeRoles();
   await db.seedDefaultRoles();
 });

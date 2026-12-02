@@ -232,7 +232,13 @@ import { createCalendarMethods } from './calendar';
 import { createWorkHandoffMethods, type WorkHandoffMethods } from './handoff';
 import { createWorkHandoffDraftMethods, type WorkHandoffDraftMethods } from './handoffDraft';
 import { createMatterPendingMethods, type MatterPendingMethods } from './matterPending';
-export type { MatterPendingInput, MatterPendingRecord, MatterPendingMethods, MatterCaptureMessage, MatterCaptureMessages } from './matterPending';
+export type {
+  MatterPendingInput,
+  MatterPendingRecord,
+  MatterPendingMethods,
+  MatterCaptureMessage,
+  MatterCaptureMessages,
+} from './matterPending';
 export { createMatterPendingMethods, MatterPendingConflictError } from './matterPending';
 export type {
   WorkHandoffActor,
@@ -350,6 +356,8 @@ export {
   createMCPAuthorityDatabaseSourceRevision,
   digestMCPAuthorityValue,
 };
+import { createAdministrationMethods } from './administration';
+import type { AdministrationMethods } from './administration';
 export { tokenValues, cacheTokenValues, premiumTokenValues, defaultRate, createTxMethods };
 export { permissionBitSupersets, PERM_BITS_WRITE_ATTEMPTS };
 export { CLIENT_MESSAGE_SELECT, InvalidMessageCursorError, SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT };
@@ -385,7 +393,8 @@ export {
 
 type AgentMessageFenceErasureMethods = ReturnType<typeof createAgentMessageFenceErasureMethods>;
 
-export type AllMethods = MatterPendingMethods &
+export type AllMethods = AdministrationMethods &
+  MatterPendingMethods &
   ToolApprovalGrantStorage &
   MemoryCoreMethods &
   UserMethods &
@@ -707,6 +716,7 @@ export function createMethods(
     mailboxWriteFence,
   );
   return {
+    ...createAdministrationMethods(mongoose),
     ...createUserMethods(mongoose, { getCache: deps.getCache }),
     ...createWorkspaceMethods(mongoose),
     ...createToolApprovalGrantMethods(mongoose),

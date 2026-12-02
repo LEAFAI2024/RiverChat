@@ -31,7 +31,7 @@ const seedDatabase = async () => {
   await methods.initializeRoles();
   await methods.seedDefaultRoles();
   await methods.ensureDefaultCategories();
-  await methods.seedSystemGrants();
+  await methods.prepareAdministrationIndexes();
 };
 
 module.exports = {

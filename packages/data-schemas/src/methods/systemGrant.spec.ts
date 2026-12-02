@@ -6,7 +6,6 @@ import type * as t from '~/types';
 import { SystemCapabilities, CapabilityImplications } from '~/admin/capabilities';
 import { createSystemGrantMethods } from './systemGrant';
 import systemGrantSchema from '~/schema/systemGrant';
-import logger from '~/config/winston';
 
 jest.mock('~/config/winston', () => ({
   error: jest.fn(),
@@ -15,24 +14,45 @@ jest.mock('~/config/winston', () => ({
   debug: jest.fn(),
 }));
 
-let mongoServer: MongoMemoryServer;
+let mongoServer: MongoMemoryServer | undefined;
 let SystemGrant: mongoose.Model<t.ISystemGrant>;
 let methods: ReturnType<typeof createSystemGrantMethods>;
 
+/** Explicit fixture grants for testing grant resolution; production has no ADMIN seed. */
+async function grantFixtureCapabilities() {
+  for (const capability of Object.values(SystemCapabilities)) {
+    await methods.grantCapability({
+      principalType: PrincipalType.ROLE,
+      principalId: SystemRoles.ADMIN,
+      capability,
+    });
+  }
+}
+
 beforeAll(async () => {
-  mongoServer = await MongoMemoryServer.create();
+  const fixtureUri = process.env.IDENTITY_TEST_MONGO_URI;
+  if (
+    fixtureUri &&
+    (!fixtureUri.startsWith('mongodb://127.0.0.1:27017/') ||
+      process.env.IDENTITY_TEST_ISOLATED_NAMESPACE !== 'identity-admin-fixture')
+  )
+    throw new Error('ISOLATED_IDENTITY_FIXTURE_REQUIRED');
+  if (!fixtureUri) mongoServer = await MongoMemoryServer.create();
   SystemGrant =
     mongoose.models.SystemGrant || mongoose.model<t.ISystemGrant>('SystemGrant', systemGrantSchema);
   methods = createSystemGrantMethods(mongoose);
-  await mongoose.connect(mongoServer.getUri());
+  await mongoose.connect(fixtureUri ?? mongoServer!.getUri(), {
+    dbName: `identity_grants_fixture_${process.pid}`,
+  });
   // Connecting does not wait for the unique index. Complete initialization
   // before any seeding or duplicate writes can race the background build.
   await SystemGrant.init();
 });
 
 afterAll(async () => {
+  await mongoose.connection.dropDatabase();
   await mongoose.disconnect();
-  await mongoServer.stop();
+  await mongoServer?.stop();
 });
 
 beforeEach(async () => {
@@ -40,38 +60,10 @@ beforeEach(async () => {
 });
 
 describe('systemGrant methods', () => {
-  describe('seedSystemGrants', () => {
-    it('seeds every SystemCapabilities value for the ADMIN role', async () => {
-      await methods.seedSystemGrants();
-
-      const grants = await SystemGrant.find({
-        principalType: PrincipalType.ROLE,
-        principalId: SystemRoles.ADMIN,
-      }).lean();
-
-      const expected = Object.values(SystemCapabilities).sort();
-      const actual = grants.map((g) => g.capability).sort();
-      expect(actual).toEqual(expected);
-      expect(actual).toContain(SystemCapabilities.READ_RC_ACCOUNTS);
-      expect(actual).toContain(SystemCapabilities.MANAGE_RC_ACCOUNTS);
-    });
-
-    it('is idempotent — duplicate calls produce no extra documents', async () => {
-      await methods.seedSystemGrants();
-      await methods.seedSystemGrants();
-      await methods.seedSystemGrants();
-
-      const count = await SystemGrant.countDocuments({
-        principalType: PrincipalType.ROLE,
-        principalId: SystemRoles.ADMIN,
-      });
-      expect(count).toBe(Object.values(SystemCapabilities).length);
-    });
-
+  describe('explicit capability grants', () => {
     it('allows RC metadata access only after an explicit grant', async () => {
       const userId = new Types.ObjectId();
       const principals = [{ principalType: PrincipalType.USER, principalId: userId }];
-      await methods.seedSystemGrants();
       expect(
         await methods.hasCapabilityForPrincipals({
           principals,
@@ -91,8 +83,8 @@ describe('systemGrant methods', () => {
       ).toBe(true);
     });
 
-    it('seeds RC management for ADMIN but not for an ordinary user', async () => {
-      await methods.seedSystemGrants();
+    it('grants RC management to the explicitly granted principal only', async () => {
+      await grantFixtureCapabilities();
       const admin = [{ principalType: PrincipalType.ROLE, principalId: SystemRoles.ADMIN }];
       const user = [{ principalType: PrincipalType.USER, principalId: new Types.ObjectId() }];
       expect(
@@ -107,52 +99,6 @@ describe('systemGrant methods', () => {
           capability: SystemCapabilities.MANAGE_RC_ACCOUNTS,
         }),
       ).toBe(false);
-    });
-
-    it('seeds platform-level grants (no tenantId field)', async () => {
-      await methods.seedSystemGrants();
-
-      const withTenant = await SystemGrant.countDocuments({
-        principalType: PrincipalType.ROLE,
-        principalId: SystemRoles.ADMIN,
-        tenantId: { $exists: true },
-      });
-      expect(withTenant).toBe(0);
-    });
-
-    it('does not throw when called (try-catch protects startup)', async () => {
-      await expect(methods.seedSystemGrants()).resolves.not.toThrow();
-    });
-
-    it('retries on transient failure and succeeds', async () => {
-      jest.useFakeTimers();
-      jest.spyOn(SystemGrant, 'bulkWrite').mockRejectedValueOnce(new Error('disk full'));
-
-      const seedPromise = methods.seedSystemGrants();
-      await jest.advanceTimersByTimeAsync(5000);
-      await seedPromise;
-
-      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Attempt 1/3 failed'));
-      jest.useRealTimers();
-    });
-
-    it('logs error after all retries exhausted', async () => {
-      jest.useFakeTimers();
-      jest
-        .spyOn(SystemGrant, 'bulkWrite')
-        .mockRejectedValueOnce(new Error('disk full'))
-        .mockRejectedValueOnce(new Error('disk full'))
-        .mockRejectedValueOnce(new Error('disk full'));
-
-      const seedPromise = methods.seedSystemGrants();
-      await jest.advanceTimersByTimeAsync(10000);
-      await seedPromise;
-
-      expect(logger.error).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to seed capabilities after all retries'),
-        expect.any(Error),
-      );
-      jest.useRealTimers();
     });
   });
 
@@ -454,7 +400,7 @@ describe('systemGrant methods', () => {
 
   describe('hasCapabilityForPrincipals', () => {
     it('returns true when a role principal holds the capability', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       const result = await methods.hasCapabilityForPrincipals({
         principals: [
@@ -733,8 +679,8 @@ describe('systemGrant methods', () => {
   });
 
   describe('getCapabilitiesForPrincipal', () => {
-    it('lists all capabilities for the ADMIN role after seeding', async () => {
-      await methods.seedSystemGrants();
+    it('lists all explicitly granted capabilities for a principal', async () => {
+      await grantFixtureCapabilities();
 
       const grants = await methods.getCapabilitiesForPrincipal({
         principalType: PrincipalType.ROLE,
@@ -797,7 +743,7 @@ describe('systemGrant methods', () => {
     });
 
     it('includes platform-level grants when called with a tenantId', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       const grants = await methods.getCapabilitiesForPrincipal({
         principalType: PrincipalType.ROLE,

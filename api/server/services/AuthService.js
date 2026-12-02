@@ -40,7 +40,6 @@ const {
   findToken,
   createUser,
   updateUser,
-  countUsers,
   getUserById,
   findSession,
   createToken,
@@ -415,10 +414,6 @@ const registerUser = async (user, additionalData = {}) => {
       return { status: 200, message: genericVerificationMessage };
     }
 
-    // Only the first user in the unscoped, single-tenant deployment bootstraps ADMIN.
-    // Tenant administrators must be provisioned through a trusted administrative flow.
-    const isFirstRegisteredUser = !tenantId && (await countUsers()) === 0;
-
     const salt = bcrypt.genSaltSync(10);
     const newUserData = {
       provider: provider ?? 'local',
@@ -426,7 +421,7 @@ const registerUser = async (user, additionalData = {}) => {
       username,
       name,
       avatar: null,
-      role: isFirstRegisteredUser ? SystemRoles.ADMIN : SystemRoles.USER,
+      role: SystemRoles.USER,
       password: bcrypt.hashSync(password, salt),
       ...trustedAdditionalData,
     };

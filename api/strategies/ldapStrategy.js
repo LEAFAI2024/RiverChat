@@ -10,13 +10,7 @@ const {
   isEmailDomainAllowed,
   resolveAppConfigForUser,
 } = require('@librechat/api');
-const {
-  findUser,
-  updateUser,
-  countUsers,
-  findBalanceByUser,
-  createUserIfAbsent,
-} = require('~/models');
+const { findUser, updateUser, findBalanceByUser, createUserIfAbsent } = require('~/models');
 const { getAppConfig } = require('~/server/services/Config');
 
 const {
@@ -158,7 +152,6 @@ const ldapLogin = new LdapStrategy(ldapOptions, async (userinfo, done) => {
       getBalanceConfig,
       getAppConfig,
       findUser,
-      countUsers,
       createUserIfAbsent,
       findBalanceByUser,
     });

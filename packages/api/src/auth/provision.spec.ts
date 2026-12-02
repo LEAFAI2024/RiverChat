@@ -9,21 +9,35 @@ import { createUserOnce } from './provision';
 import { provisionSamlUser } from './saml';
 import { provisionLdapUser } from './ldap';
 
-let mongoServer: MongoMemoryServer;
+let mongoServer: MongoMemoryServer | undefined;
 let User: mongoose.Model<IUser>;
 let methods: ReturnType<typeof createMethods>;
 
 beforeAll(async () => {
-  mongoServer = await MongoMemoryServer.create();
-  await mongoose.connect(mongoServer.getUri(), { autoIndex: false });
+  const fixtureUri = process.env.IDENTITY_TEST_MONGO_URI;
+  if (fixtureUri) {
+    if (
+      !fixtureUri.startsWith('mongodb://127.0.0.1:27017/') ||
+      process.env.IDENTITY_TEST_ISOLATED_NAMESPACE !== 'identity-admin-fixture'
+    )
+      throw new Error('ISOLATED_IDENTITY_FIXTURE_REQUIRED');
+    await mongoose.connect(fixtureUri, {
+      dbName: `identity_provision_fixture_${process.pid}`,
+      autoIndex: false,
+    });
+  } else {
+    mongoServer = await MongoMemoryServer.create();
+    await mongoose.connect(mongoServer.getUri(), { autoIndex: false });
+  }
   createModels(mongoose);
   User = mongoose.models.User as mongoose.Model<IUser>;
   methods = createMethods(mongoose);
 });
 
 afterAll(async () => {
+  await mongoose.connection.dropDatabase();
   await mongoose.disconnect();
-  await mongoServer.stop();
+  await mongoServer?.stop();
 });
 
 beforeEach(async () => {
@@ -243,16 +257,15 @@ describe('provisionLdapUser', () => {
       ...values,
       ...admission,
       findUser: methods.findUser,
-      countUsers: () => methods.countUsers(),
       createUserIfAbsent: methods.createUserIfAbsent,
       findBalanceByUser,
     });
   }
 
-  it('creates the first deployment user as ADMIN', async () => {
+  it('creates an ordinary user even when it is the first deployment account', async () => {
     const result = await ldapLogin(null);
 
-    expect(result.user).toEqual(expect.objectContaining({ ldapId, role: SystemRoles.ADMIN }));
+    expect(result.user).toEqual(expect.objectContaining({ ldapId, role: SystemRoles.USER }));
   });
 
   it("carries this login's directory values onto the account a concurrent first login created", async () => {
@@ -267,7 +280,7 @@ describe('provisionLdapUser', () => {
         provider: 'ldap',
         email: 'moved@example.com',
         username: 'moved',
-        role: SystemRoles.ADMIN,
+        role: SystemRoles.USER,
       }),
     );
   });

@@ -491,6 +491,7 @@ const startServer = async () => {
   app.use('/api/admin/roles', routes.adminRoles);
   app.use('/api/admin/skills', routes.adminSkills);
   app.use('/api/admin/users', routes.adminUsers);
+  app.use('/api/admin/administration', routes.administration);
   app.use('/api/admin/audit-log', routes.adminAuditLog);
   app.use('/api/admin/usage', routes.adminUsage);
   app.use('/api/integrations/pms', routes.pmsIntegrations);

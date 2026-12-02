@@ -40,6 +40,8 @@ const systemGrantSchema: Schema<ISystemGrant> = new Schema<ISystemGrant>(
       type: Schema.Types.ObjectId,
       ref: 'User',
     },
+    /** Materialized by the administration authority; not an ad-hoc editable grant. */
+    administrationManaged: { type: Boolean, required: false },
     grantedAt: {
       type: Date,
       default: Date.now,

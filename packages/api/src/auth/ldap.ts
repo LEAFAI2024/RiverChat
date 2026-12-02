@@ -31,8 +31,8 @@ export async function findLdapUser({
 /**
  * Resolves the account an LDAP login continues as, carrying the directory's values: LDAP manages
  * these users' identity, so provider, `ldapId`, email, username and name are overwritten on every
- * login. Without an account, the user is created through `createUserOnce` (the deployment's first
- * user as ADMIN), and an account a concurrent first login created is admitted like a found account
+ * login. Without an account, the user is created as USER through `createUserOnce`, and an
+ * account a concurrent first login created is admitted like a found account
  * and refreshed the same way. Returns the account with the config the login continues under.
  */
 export async function provisionLdapUser({
@@ -45,7 +45,6 @@ export async function provisionLdapUser({
   getAppConfig,
   getBalanceConfig,
   findUser,
-  countUsers,
   createUserIfAbsent,
   findBalanceByUser,
 }: {
@@ -58,16 +57,22 @@ export async function provisionLdapUser({
   getAppConfig: GetAppConfig;
   getBalanceConfig: GetBalanceConfig;
   findUser: FindUserByFields;
-  countUsers: () => Promise<number>;
   createUserIfAbsent: CreateUserIfAbsent;
   findBalanceByUser: FindBalanceByUser;
 }): Promise<ProvisionedUser> {
   let account = user;
   let accountConfig = appConfig;
   if (!account) {
-    const role = (await countUsers()) === 0 ? SystemRoles.ADMIN : SystemRoles.USER;
     const result = await createUserOnce({
-      newUser: { provider: 'ldap', ldapId, username, email, emailVerified: true, name, role },
+      newUser: {
+        provider: 'ldap',
+        ldapId,
+        username,
+        email,
+        emailVerified: true,
+        name,
+        role: SystemRoles.USER,
+      },
       email,
       appConfig,
       getAppConfig,

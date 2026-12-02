@@ -535,6 +535,19 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   whatsappCompanyLineAdminRouter: Router;
   loginAdminRouter: Router;
   listLeafProjects: (tenantId: string) => Promise<Array<{ groupId: string; name: string }>>;
+  administrationScopeExists: (scope: {
+    tenantId: string;
+    scopeType: 'company' | 'project';
+    scopeId: string;
+  }) => Promise<boolean>;
+  listAdministrationScopes: () => Promise<
+    Array<{
+      tenantId: string;
+      scopeType: 'company' | 'project';
+      scopeId: string;
+      name: string;
+    }>
+  >;
   listLeafProjectMembers: (
     tenantId: string,
     projectId: string,
@@ -667,6 +680,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       whatsappCompanyLineAdminRouter: Router(),
       loginAdminRouter: createLeafLoginAdminRouter(),
       listLeafProjects: async () => {
+        throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
+      },
+      administrationScopeExists: async () => {
+        throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
+      },
+      listAdministrationScopes: async () => {
         throw new FoundationError('LEAF_PROJECT_DIRECTORY_UNAVAILABLE');
       },
       listLeafProjectMembers: async () => {
@@ -4362,6 +4381,41 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       const trustedTenantId = required('LEAF_TENANT_ID');
       if (tenantId !== trustedTenantId) throw new FoundationError('SESSION_INVALID');
       return leafProjectDirectory.listProjects(trustedTenantId);
+    },
+    administrationScopeExists: async ({ tenantId, scopeType, scopeId }) => {
+      await ready;
+      const trustedTenantId = required('LEAF_TENANT_ID');
+      if (tenantId !== trustedTenantId) return false;
+      if (scopeType === 'project') {
+        return (await leafProjectDirectory.listProjects(trustedTenantId)).some(
+          (project) => project.groupId === scopeId,
+        );
+      }
+      return (await new WhatsAppRegistryStore(pool).listCompanies(trustedTenantId)).some(
+        (company) => company.companyId === scopeId,
+      );
+    },
+    listAdministrationScopes: async () => {
+      await ready;
+      const tenantId = required('LEAF_TENANT_ID');
+      const [companies, projects] = await Promise.all([
+        new WhatsAppRegistryStore(pool).listCompanies(tenantId),
+        leafProjectDirectory.listProjects(tenantId),
+      ]);
+      return [
+        ...companies.map((company) => ({
+          tenantId,
+          scopeType: 'company' as const,
+          scopeId: company.companyId,
+          name: company.name,
+        })),
+        ...projects.map((project) => ({
+          tenantId,
+          scopeType: 'project' as const,
+          scopeId: project.groupId,
+          name: project.name,
+        })),
+      ];
     },
     listLeafProjectMembers: async (tenantId, projectId) => {
       await ready;

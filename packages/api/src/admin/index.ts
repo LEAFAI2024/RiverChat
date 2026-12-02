@@ -10,6 +10,7 @@ export { createCompanyMailboxCryptography } from './companyMailboxCrypto';
 export { createAdminRolesHandlers, createRolePermissionsUpdateHandler } from './roles';
 export { createAdminSkillsSyncAccess, createAdminSkillsSyncHandlers } from './skills';
 export { createAdminUsersHandlers } from './users';
+export { createAdministrationHandlers } from './administration';
 export { createAdminAuditLogHandlers } from './auditLog';
 export { createAdminUsageHandlers } from './usage';
 export { createAdminBrowserPayloadUsageHandler } from './browserPayloadUsage';

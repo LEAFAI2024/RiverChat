@@ -1,6 +1,14 @@
 export * from './app';
 export * from './admin';
 export * from './common';
+export { AdministrationError, createAdministrationMethods } from './methods/administration';
+export type {
+  AdministrationAccess,
+  AdministrationScope,
+  AdministrationMethods,
+  AdministrationEventRecord,
+  AdministrationAssignmentRecord,
+} from './methods/administration';
 export * from './crypto';
 export * from './schema';
 export * from './utils';

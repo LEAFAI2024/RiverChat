@@ -16,6 +16,7 @@ import { createRoleDirectory } from './roleDirectory';
 import type { CacheStore, IRole, IUser } from '~/types';
 import { scopedCacheKey, getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { createAdministrationModels } from '~/models/administration';
 import { escapeRegExp } from '~/utils/string';
 import logger from '~/config/winston';
 
@@ -376,6 +377,24 @@ export function createRoleMethods(
   const directory = createRoleDirectory(deps.getUserRoleDirectory);
   const localRoleCacheLocks = new Map<string, Promise<void>>();
 
+  async function protectAdministrationOwner(
+    userIds: string[],
+    newRole: string,
+    session: ClientSession,
+  ): Promise<void> {
+    if (newRole === SystemRoles.ADMIN) return;
+    const { SystemAdministration } = createAdministrationModels(mongoose);
+    // Sharing the policy write fence with Owner transfer serializes transfer vs. demotion.
+    const policy = await SystemAdministration.findOneAndUpdate(
+      { _id: 'system' },
+      { $inc: { revision: 1 } },
+      { new: true, session },
+    ).lean();
+    if (policy && userIds.some((id) => id.toLowerCase() === policy.ownerUserId.toString())) {
+      throw new RoleConflictError('Transfer system ownership before changing the Owner role.');
+    }
+  }
+
   async function roleCacheKeys(roleNames: string[]): Promise<string[]> {
     const keys = roleNames.map(scopedCacheKey);
     for (const name of roleNames) {
@@ -675,7 +694,13 @@ export function createRoleMethods(
     // eslint-disable-next-line no-restricted-syntax -- migration reads an off-schema legacy permission before removing it.
     const legacyFilexRoles = await Role.collection
       .find({ 'permissions.NEXTCLOUD_FILES': { $exists: true } })
-      .project({ _id: 1, name: 1, __v: 1, 'permissions.NEXTCLOUD_FILES': 1, 'permissions.FILEX_FILES': 1 })
+      .project({
+        _id: 1,
+        name: 1,
+        __v: 1,
+        'permissions.NEXTCLOUD_FILES': 1,
+        'permissions.FILEX_FILES': 1,
+      })
       .toArray();
     for (const legacyRole of legacyFilexRoles) {
       const cache = deps.getCache?.(CacheKeys.ROLES);
@@ -1177,6 +1202,9 @@ export function createRoleMethods(
     const current = await getRoleById(roleId);
     if (!current) return null;
     if (current.name === newName) return await updateRoleById(roleId, updates);
+    if (isSystemRoleName(current.name) || isSystemRoleName(newName)) {
+      throw new RoleConflictError('System role names cannot be changed.');
+    }
     if (updates.name !== undefined && updates.name !== newName) {
       throw new RoleConflictError('Rename updates cannot specify a different role name.');
     }
@@ -1297,6 +1325,9 @@ export function createRoleMethods(
   ): Promise<IRole | null> {
     if (currentName === newName) {
       return await updateRoleByName(currentName, updates);
+    }
+    if (isSystemRoleName(currentName) || isSystemRoleName(newName)) {
+      throw new RoleConflictError('System role names cannot be changed.');
     }
     if (updates.name !== undefined && updates.name !== newName) {
       throw new RoleConflictError('Rename updates cannot specify a different role name.');
@@ -1992,6 +2023,7 @@ export function createRoleMethods(
     try {
       await session.withTransaction(async () => {
         await assertLockOwnership?.();
+        await protectAdministrationOwner(uniqueUserIds, newRole, session);
         const users = await User.find({ _id: { $in: uniqueUserIds }, ...scopeFilter })
           .select('_id role tenantId')
           .session(session)
@@ -2203,6 +2235,7 @@ export function createRoleMethods(
     try {
       await session.withTransaction(async () => {
         await assertLockOwnership?.();
+        await protectAdministrationOwner(uniqueUserIds, newRole, session);
         const users = await User.find({ _id: { $in: uniqueUserIds }, ...scopeFilter })
           .select('_id role tenantId')
           .session(session)

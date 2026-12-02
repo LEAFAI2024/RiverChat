@@ -27,6 +27,16 @@ let mongoServer;
 let methods;
 let SystemGrant;
 
+async function grantFixtureCapabilities() {
+  for (const capability of Object.values(SystemCapabilities)) {
+    await methods.grantCapability({
+      principalType: PrincipalType.ROLE,
+      principalId: SystemRoles.ADMIN,
+      capability,
+    });
+  }
+}
+
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   await mongoose.connect(mongoServer.getUri());
@@ -56,49 +66,6 @@ beforeEach(async () => {
 });
 
 describe('SystemGrant methods', () => {
-  describe('seedSystemGrants', () => {
-    it('seeds all capabilities for the ADMIN role', async () => {
-      await methods.seedSystemGrants();
-
-      const grants = await SystemGrant.find({
-        principalType: PrincipalType.ROLE,
-        principalId: SystemRoles.ADMIN,
-      }).lean();
-
-      const expectedCount = Object.values(SystemCapabilities).length;
-      expect(grants).toHaveLength(expectedCount);
-
-      const capabilities = grants.map((g) => g.capability).sort();
-      const expected = Object.values(SystemCapabilities).sort();
-      expect(capabilities).toEqual(expected);
-      expect(capabilities).toContain(SystemCapabilities.READ_RC_ACCOUNTS);
-    });
-
-    it('is idempotent — calling twice does not duplicate grants', async () => {
-      await methods.seedSystemGrants();
-      await methods.seedSystemGrants();
-
-      const count = await SystemGrant.countDocuments({
-        principalType: PrincipalType.ROLE,
-        principalId: SystemRoles.ADMIN,
-      });
-
-      expect(count).toBe(Object.values(SystemCapabilities).length);
-    });
-
-    it('seeds grants with no tenantId', async () => {
-      await methods.seedSystemGrants();
-
-      const withTenant = await SystemGrant.countDocuments({
-        principalType: PrincipalType.ROLE,
-        principalId: SystemRoles.ADMIN,
-        tenantId: { $exists: true },
-      });
-
-      expect(withTenant).toBe(0);
-    });
-  });
-
   describe('grantCapability / revokeCapability', () => {
     it('grants a capability to a user', async () => {
       const userId = new mongoose.Types.ObjectId();
@@ -170,7 +137,7 @@ describe('SystemGrant methods', () => {
 
   describe('hasCapabilityForPrincipals', () => {
     it('returns true when role principal has the capability', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       const principals = [
         { principalType: PrincipalType.USER, principalId: new mongoose.Types.ObjectId() },
@@ -268,7 +235,7 @@ describe('SystemGrant methods', () => {
 
   describe('getCapabilitiesForPrincipal', () => {
     it('lists all capabilities for a principal', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       const grants = await methods.getCapabilitiesForPrincipal({
         principalType: PrincipalType.ROLE,

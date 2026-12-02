@@ -32,6 +32,17 @@ jest.mock('@librechat/data-schemas', () => ({
 let mongoServer: MongoMemoryServer;
 let methods: AllMethods;
 
+// Grant-resolution fixtures are explicit; production no longer seeds global ADMIN privileges.
+async function grantFixtureCapabilities() {
+  for (const capability of Object.values(SystemCapabilities)) {
+    await methods.grantCapability({
+      principalType: PrincipalType.ROLE,
+      principalId: SystemRoles.ADMIN,
+      capability,
+    });
+  }
+}
+
 const mockGetUserPrincipals = () =>
   jest.fn<ReturnType<AllMethods['getUserPrincipals']>, Parameters<AllMethods['getUserPrincipals']>>(
     methods.getUserPrincipals,
@@ -112,22 +123,22 @@ describe('capabilities integration (real MongoDB)', () => {
       }));
     });
 
-    it('returns true for ADMIN after seedSystemGrants', async () => {
-      await methods.seedSystemGrants();
+    it('returns true after an explicit capability grant', async () => {
+      await grantFixtureCapabilities();
 
       const result = await hasCapability(adminUser, SystemCapabilities.ACCESS_ADMIN);
       expect(result).toBe(true);
     });
 
     it('returns false for regular USER (no grants)', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       const result = await hasCapability(regularUser, SystemCapabilities.ACCESS_ADMIN);
       expect(result).toBe(false);
     });
 
     it('resolves all seeded capabilities for ADMIN', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       for (const cap of Object.values(SystemCapabilities)) {
         const result = await hasCapability(adminUser, cap);
@@ -397,7 +408,7 @@ describe('capabilities integration (real MongoDB)', () => {
 
   describe('AsyncLocalStorage per-request caching', () => {
     it('caches getUserPrincipals within a single request context', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
       const getUserPrincipals = mockGetUserPrincipals();
 
       const { hasCapability } = generateCapabilityCheck({
@@ -415,7 +426,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('caches capability results within a single request context', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
       const hasCapabilityForPrincipals = mockHasCapabilityForPrincipals();
 
       const { hasCapability } = generateCapabilityCheck({
@@ -439,7 +450,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('does NOT share cache across separate request contexts', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
       const getUserPrincipals = mockGetUserPrincipals();
 
       const { hasCapability } = generateCapabilityCheck({
@@ -459,7 +470,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('isolates cache between concurrent request contexts', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       await methods.grantCapability({
         principalType: PrincipalType.USER,
@@ -495,7 +506,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('falls through to DB when outside request context (no ALS)', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
       const getUserPrincipals = mockGetUserPrincipals();
 
       const { hasCapability } = generateCapabilityCheck({
@@ -533,7 +544,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('uses separate principal cache keys for different users in same context', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
       const getUserPrincipals = mockGetUserPrincipals();
 
       const { hasCapability } = generateCapabilityCheck({
@@ -550,7 +561,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('uses separate principal cache keys for different tenantIds (same user)', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
       const getUserPrincipals = mockGetUserPrincipals();
 
       const { hasCapability } = generateCapabilityCheck({
@@ -572,7 +583,7 @@ describe('capabilities integration (real MongoDB)', () => {
 
   describe('requireCapability middleware (real DB, real ALS)', () => {
     it('calls next() for granted capability inside request context', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       const { requireCapability } = generateCapabilityCheck({
         getUserPrincipals: methods.getUserPrincipals,
@@ -595,7 +606,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('returns 403 for denied capability inside request context', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       const { requireCapability } = generateCapabilityCheck({
         getUserPrincipals: methods.getUserPrincipals,
@@ -620,7 +631,7 @@ describe('capabilities integration (real MongoDB)', () => {
 
   describe('ALS edge cases', () => {
     it('returns correct results when ALS context is missing (background job / child process)', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       const { hasCapability } = generateCapabilityCheck({
         getUserPrincipals: methods.getUserPrincipals,
@@ -637,7 +648,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('every DB call executes (no caching) when ALS context is missing', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
       const getUserPrincipals = mockGetUserPrincipals();
       const hasCapabilityForPrincipals = mockHasCapabilityForPrincipals();
 
@@ -657,7 +668,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('nested capabilityContextMiddleware creates an independent inner context', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
       const getUserPrincipals = mockGetUserPrincipals();
 
       const { hasCapability } = generateCapabilityCheck({
@@ -684,7 +695,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('store.results.set with undefined store is a no-op (optional chaining safety)', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       const { hasCapability } = generateCapabilityCheck({
         getUserPrincipals: methods.getUserPrincipals,
@@ -697,7 +708,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('grant change mid-request is invisible due to result caching', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       const { hasCapability } = generateCapabilityCheck({
         getUserPrincipals: methods.getUserPrincipals,
@@ -723,7 +734,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('requireCapability works correctly without ALS context', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       const { requireCapability } = generateCapabilityCheck({
         getUserPrincipals: methods.getUserPrincipals,
@@ -746,7 +757,7 @@ describe('capabilities integration (real MongoDB)', () => {
     });
 
     it('concurrent contexts with interleaved awaits maintain isolation', async () => {
-      await methods.seedSystemGrants();
+      await grantFixtureCapabilities();
 
       await methods.grantCapability({
         principalType: PrincipalType.USER,

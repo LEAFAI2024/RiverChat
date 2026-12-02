@@ -1895,15 +1895,15 @@ describe('registerUser - allowedDomains admin-panel override', () => {
     );
   });
 
-  it('preserves first-user administrator bootstrap without a tenant context', async () => {
+  it('creates an ordinary user even when the account store was empty', async () => {
     createUser.mockResolvedValue({ _id: 'new-user', emailVerified: true });
     checkEmailConfig.mockReturnValue(false);
 
     await registerUser(validUser);
 
-    expect(countUsers).toHaveBeenCalledTimes(1);
+    expect(countUsers).not.toHaveBeenCalled();
     expect(createUser).toHaveBeenCalledWith(
-      expect.objectContaining({ role: 'ADMIN' }),
+      expect.objectContaining({ role: 'USER' }),
       undefined,
       expect.any(Boolean),
       true,

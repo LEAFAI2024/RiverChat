@@ -1,5 +1,5 @@
-import type { Document, Types } from 'mongoose';
 import type { PrincipalType } from 'librechat-data-provider';
+import type { Document, Types } from 'mongoose';
 import type { SystemCapability } from '~/types/admin';
 
 export type SystemGrant = {
@@ -13,6 +13,7 @@ export type SystemGrant = {
   tenantId?: string;
   /** ID of the user who granted this capability */
   grantedBy?: Types.ObjectId;
+  administrationManaged?: boolean;
   /** When this capability was granted */
   grantedAt?: Date;
   /** Reserved for future TTL enforcement — time-bounded / temporary grants. */
