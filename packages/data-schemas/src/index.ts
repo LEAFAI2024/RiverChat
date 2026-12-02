@@ -484,3 +484,15 @@ export type {
   ProjectServicePool,
 } from './methods/projectServices';
 export type { BrowserPasswordVaultMethods } from './methods/browserPasswordVault';
+export {
+  OrganizationDirectoryStore,
+  OrganizationDirectoryError,
+  organizationProfileSchema,
+  organizationCompanyTableSql,
+  organizationSchemaLockKey,
+} from './methods/organizationDirectory';
+export type {
+  OrganizationProfile,
+  OrganizationRecord,
+  OrganizationWrite,
+} from './methods/organizationDirectory';

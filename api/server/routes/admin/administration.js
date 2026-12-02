@@ -3,7 +3,7 @@ const { createAdministrationHandlers } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
-const leaf = require('~/server/services/leaf');
+const directory = require('./organizationRuntime');
 
 const router = express.Router();
 const handlers = createAdministrationHandlers({
@@ -12,8 +12,8 @@ const handlers = createAdministrationHandlers({
   changeAdministrationAssignment: db.changeAdministrationAssignment,
   listAdministrationAssignments: db.listAdministrationAssignments,
   listAdministrationEvents: db.listAdministrationEvents,
-  scopeExists: leaf.administrationScopeExists,
-  listScopes: leaf.listAdministrationScopes,
+  scopeExists: directory.scopeExists,
+  listScopes: directory.listScopes,
   reportUnavailable: () => logger.error('[administration] Management storage unavailable'),
 });
 

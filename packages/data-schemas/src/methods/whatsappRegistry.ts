@@ -3,6 +3,7 @@ import type {
   WhatsAppCompanyPolicyPool,
 } from './whatsappCompanyPolicy';
 import { WhatsAppCompanyPolicyRollbackError } from './whatsappCompanyPolicy';
+import { organizationCompanyTableSql } from './organizationDirectory';
 
 export interface WhatsAppCompanyRecord {
   readonly companyId: string;
@@ -180,7 +181,7 @@ function numberName(
   return { lineId, displayName: row.display_name, revision: row.display_name_revision };
 }
 
-export const WHATSAPP_COMPANY_REGISTRY_SCHEMA = [
+export const WHATSAPP_COMPANY_REGISTRY_SCHEMA: readonly string[] = [
   `ALTER TABLE leaf_whatsapp_company.lines
     ADD COLUMN IF NOT EXISTS number_type text`,
   `UPDATE leaf_whatsapp_company.lines SET number_type='company' WHERE number_type IS NULL`,
@@ -225,16 +226,7 @@ export const WHATSAPP_COMPANY_REGISTRY_SCHEMA = [
     FOREIGN KEY (tenant_id, line_id)
       REFERENCES leaf_whatsapp_company.lines (tenant_id, line_id) ON DELETE RESTRICT
   )`,
-  `CREATE TABLE IF NOT EXISTS leaf_whatsapp_company.companies (
-    tenant_id text NOT NULL CHECK (length(btrim(tenant_id)) > 0),
-    company_id uuid NOT NULL,
-    name text NOT NULL CHECK (length(btrim(name)) > 0),
-    revision integer NOT NULL CHECK (revision > 0),
-    created_by_user_id text NOT NULL CHECK (length(btrim(created_by_user_id)) > 0),
-    created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-    PRIMARY KEY (tenant_id, company_id)
-  )`,
+  organizationCompanyTableSql,
   `CREATE TABLE IF NOT EXISTS leaf_whatsapp_company.company_numbers (
     tenant_id text NOT NULL,
     company_id uuid NOT NULL,

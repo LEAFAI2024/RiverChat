@@ -21,6 +21,7 @@ const adminRoles = require('./admin/roles');
 const adminSkills = require('./admin/skills');
 const adminUsers = require('./admin/users');
 const administration = require('./admin/administration');
+const organizations = require('./admin/organizations');
 const adminAuditLog = require('./admin/audit');
 const adminUsage = require('./admin/usage');
 const pmsIntegrations = require('./integrations/pms');
@@ -89,6 +90,7 @@ module.exports = {
   adminSkills,
   adminUsers,
   administration,
+  organizations,
   adminAuditLog,
   adminUsage,
   pmsIntegrations,

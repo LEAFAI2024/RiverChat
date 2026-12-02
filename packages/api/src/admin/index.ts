@@ -11,6 +11,8 @@ export { createAdminRolesHandlers, createRolePermissionsUpdateHandler } from './
 export { createAdminSkillsSyncAccess, createAdminSkillsSyncHandlers } from './skills';
 export { createAdminUsersHandlers } from './users';
 export { createAdministrationHandlers } from './administration';
+export { createOrganizationHandlers } from './organizations';
+export { createOrganizationDirectoryRuntime } from './organizationRuntime';
 export { createAdminAuditLogHandlers } from './auditLog';
 export { createAdminUsageHandlers } from './usage';
 export { createAdminBrowserPayloadUsageHandler } from './browserPayloadUsage';

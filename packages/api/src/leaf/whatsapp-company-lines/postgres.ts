@@ -1,4 +1,5 @@
 import {
+  organizationSchemaLockKey,
   WHATSAPP_COMPANY_POLICY_SCHEMA,
   WHATSAPP_COMPANY_ACCESS_SCHEMA,
   WHATSAPP_COMPANY_ENROLLMENT_SCHEMA,
@@ -488,8 +489,6 @@ export const COMPANY_LINE_SCHEMA_BOOTSTRAP: readonly string[] = [
   WHATSAPP_COMPANY_USER_PREFERENCES_SCHEMA,
 ] as const;
 
-const BOOTSTRAP_LOCK_KEY = 'leaf-whatsapp-company-lines:schema-bootstrap:v1';
-
 /** Creates only the isolated metadata schema; it does not migrate legacy records or create lines. */
 export async function bootstrapWhatsAppCompanyLineSchema(pool: PostgresPool): Promise<void> {
   const client = await pool.connect();
@@ -500,7 +499,7 @@ export async function bootstrapWhatsAppCompanyLineSchema(pool: PostgresPool): Pr
     await client.query('BEGIN');
     transactionStarted = true;
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
-      BOOTSTRAP_LOCK_KEY,
+      organizationSchemaLockKey,
     ]);
     for (const statement of COMPANY_LINE_SCHEMA_BOOTSTRAP) {
       await client.query(statement);

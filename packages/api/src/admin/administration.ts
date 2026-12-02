@@ -52,7 +52,9 @@ export interface AdministrationHandlersDeps
   > {
   /** Resolves only existing IDs in the native directory, independently of channel enrollment. */
   scopeExists: (scope: AdministrationScope) => Promise<boolean>;
-  listScopes: () => Promise<Array<AdministrationScope & { name: string }>>;
+  listScopes: (
+    scopeType?: AdministrationScope['scopeType'],
+  ) => Promise<Array<AdministrationScope & { name: string }>>;
   reportUnavailable: () => void;
 }
 
@@ -112,8 +114,11 @@ export function createAdministrationHandlers(deps: AdministrationHandlersDeps): 
       return { administration: await deps.readAdministrationAccess(actor) };
     }),
     directory: boundary(true, async (req) => {
-      z.object({}).strict().parse(req.query);
-      return { scopes: await deps.listScopes() };
+      const input = z
+        .object({ scopeType: z.enum(['company', 'project']).optional() })
+        .strict()
+        .parse(req.query);
+      return { scopes: await deps.listScopes(input.scopeType) };
     }),
     assignments: boundary(true, async (req) => {
       const input = target.parse(req.query);
@@ -131,7 +136,11 @@ export function createAdministrationHandlers(deps: AdministrationHandlersDeps): 
     }),
     changeAssignment: boundary(true, async (req, actorUserId) => {
       z.object({}).strict().parse(req.query);
-      const input = assignment.parse(req.body);
+      const parsed = assignment.parse(req.body);
+      const input = {
+        ...parsed,
+        scopeId: parsed.scopeType === 'company' ? parsed.scopeId.toLowerCase() : parsed.scopeId,
+      };
       // Revoking a stale assignment must still work after its native resource was removed.
       if (input.active && !(await deps.scopeExists(scope.parse(input)))) {
         throw new AdministrationError('ADMINISTRATION_TARGET_INVALID');
