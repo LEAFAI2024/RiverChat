@@ -91,7 +91,7 @@ RUN set -eu; \
     # React client build with configurable memory
     NODE_OPTIONS="--max-old-space-size=${NODE_MAX_OLD_SPACE_SIZE}" npm run frontend
 
-RUN npm prune --production
+RUN npm prune --production --no-audit --no-fund
 
 FROM runtime-base AS runtime
 WORKDIR /app
