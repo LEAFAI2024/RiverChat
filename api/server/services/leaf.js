@@ -91,7 +91,7 @@ const {
   createPrivateEmailConversation,
 } = require('~/models');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
-const { checkAccess } = require('~/middleware/access');
+const { checkAccess } = require('@librechat/api');
 const { checkPermission } = require('~/server/services/PermissionService');
 const { getModelsConfig } = require('~/server/controllers/ModelController');
 const { getAppConfig } = require('~/server/services/Config');
