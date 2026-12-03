@@ -2,6 +2,8 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+import type { SpawnOptions } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createOpenIMAgentReceiverSupervisor } from './openIMAgentReceiver';
 import * as directDelivery from './directDelivery';
@@ -69,6 +71,87 @@ describe('createOpenIMAgentReceiverSupervisor', () => {
 
   afterEach(async () => {
     await rm(dataDirectory, { recursive: true, force: true });
+  });
+
+  it.each([
+    { delay: 5200, timeout: 7000, forced: false },
+    { delay: 1000, timeout: 100, forced: true },
+  ])(
+    'waits for a real receiver process to close (forced: $forced)',
+    async ({ delay, timeout, forced }) => {
+      if (process.platform === 'win32') return;
+      const code = `
+      const fs = require('node:fs');
+      process.on('SIGTERM', () => setTimeout(() => process.exit(0), ${delay}));
+      process.stdin.once('data', () => fs.writeSync(3, JSON.stringify({type:'receiver.ready',userId:'im-user-b'}) + '\\n'));
+      setInterval(() => {}, 1000);
+    `;
+      const supervisor = createOpenIMAgentReceiverSupervisor({
+        tenantId: 'tenant-1',
+        agentIds: ['agent-b'],
+        binaryPath: process.execPath,
+        dataDirectory,
+        getSession: async () => ({
+          tenantId: 'tenant-1',
+          agentId: 'agent-b',
+          userID: 'im-user-b',
+          token: 'test',
+          apiAddr: 'http://localhost',
+          wsAddr: 'ws://localhost',
+        }),
+        processPointer: async () => undefined,
+        spawn: ((_binary: string, _args: string[], options: SpawnOptions) =>
+          spawn(process.execPath, ['-e', code], options)) as never,
+        onError: jest.fn(),
+        shutdownTimeoutMs: timeout,
+      });
+      await supervisor.start();
+      if (forced)
+        await expect(supervisor.stop()).rejects.toThrow(
+          'OPENIM_AGENT_RECEIVER_SHUTDOWN_UNCONFIRMED',
+        );
+      else await expect(supervisor.stop()).resolves.toBeUndefined();
+    },
+    12000,
+  );
+
+  it('waits for close after forcing a child to stop and reports the forced shutdown', async () => {
+    const child = new FakeChild();
+    const signals: string[] = [];
+    jest.spyOn(child, 'kill').mockImplementation((signal = 'SIGTERM') => {
+      signals.push(signal);
+      return true;
+    });
+    const supervisor = createOpenIMAgentReceiverSupervisor({
+      tenantId: 'tenant-1',
+      agentIds: ['agent-b'],
+      binaryPath: '/bin/receiver',
+      dataDirectory,
+      getSession: async () => ({
+        tenantId: 'tenant-1',
+        agentId: 'agent-b',
+        userID: 'im-user-b',
+        token: 'token',
+        apiAddr: 'http://openim:10002',
+        wsAddr: 'ws://openim:10001',
+      }),
+      processPointer: async () => undefined,
+      spawn: (() => child) as never,
+      onError: jest.fn(),
+      shutdownTimeoutMs: 20,
+    });
+    const starting = supervisor.start();
+    await waitFor(() => child.input.length > 0);
+    child.emitLine({ type: 'receiver.ready', userId: 'im-user-b' });
+    await starting;
+    let settled = false;
+    const stopping = supervisor.stop().finally(() => {
+      settled = true;
+    });
+    await waitFor(() => signals.includes('SIGKILL'));
+    expect(settled).toBe(false);
+    child.emit('close', 137, 'SIGKILL');
+    await expect(stopping).rejects.toThrow('OPENIM_AGENT_RECEIVER_SHUTDOWN_UNCONFIRMED');
   });
 
   it('recovers an exact persisted message through the normal receive path before completing it', async () => {

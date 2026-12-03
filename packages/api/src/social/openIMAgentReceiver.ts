@@ -155,7 +155,7 @@ export function createOpenIMAgentReceiverSupervisor(input: {
 }) {
   const agentIds = [...new Set(input.agentIds)];
   const startupTimeoutMs = input.startupTimeoutMs ?? 35_000;
-  const shutdownTimeoutMs = input.shutdownTimeoutMs ?? 5_000;
+  const shutdownTimeoutMs = input.shutdownTimeoutMs ?? 15_000;
   const restartDelayMs = input.restartDelayMs ?? 1_000;
   const processRetryDelayMs = input.processRetryDelayMs ?? 3_000;
   if (
@@ -336,13 +336,20 @@ export function createOpenIMAgentReceiverSupervisor(input: {
       return Promise.resolve();
     }
     return new Promise<void>((resolve, reject) => {
+      let forced = false;
+      let forceTimer: ReturnType<typeof setTimeout> | undefined;
       const timer = setTimeout(() => {
+        forced = true;
+        forceTimer = setTimeout(() => {
+          reject(new Error('OPENIM_AGENT_RECEIVER_SHUTDOWN_UNCONFIRMED'));
+        }, 5_000);
         child.kill('SIGKILL');
-        reject(new Error('OPENIM_AGENT_RECEIVER_SHUTDOWN_UNCONFIRMED'));
       }, shutdownTimeoutMs);
       child.once('close', () => {
         clearTimeout(timer);
-        resolve();
+        if (forceTimer) clearTimeout(forceTimer);
+        if (forced) reject(new Error('OPENIM_AGENT_RECEIVER_SHUTDOWN_UNCONFIRMED'));
+        else resolve();
       });
       if (child.exitCode === null) child.kill('SIGTERM');
     }).finally(() => {
