@@ -13,6 +13,7 @@ export {
   applyAgentMessageHistorySavedContent,
 } from './social/messageHistory';
 export { buildAgentCommunicationInstructions } from './social/communication';
+export { dispatchTerminalDirectMessage, getTerminalDirectText } from './social/terminalDirectMessage';
 export type { AgentCommunicationContext } from './social/communication';
 export * from './app';
 export * from './acl/accessControlService';

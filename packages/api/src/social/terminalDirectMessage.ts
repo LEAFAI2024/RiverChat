@@ -1,0 +1,47 @@
+import type { OpenIMAgentSendPort } from './openIMAgentSend';
+
+/** Read only an unambiguous final response, never a partial tool or stream event. */
+export function getTerminalDirectText(response: unknown): string | undefined {
+  if (!response || typeof response !== 'object') return undefined;
+  const value = response as { text?: unknown; content?: unknown };
+  if (value.text !== undefined && typeof value.text !== 'string') return undefined;
+  const responseText = typeof value.text === 'string' ? value.text : undefined;
+  if (!Array.isArray(value.content)) return responseText;
+  if (value.content.length === 0) return responseText;
+  const last = value.content[value.content.length - 1];
+  if (!last || typeof last !== 'object' || last.type !== 'text' || typeof last.text !== 'string')
+    return undefined;
+  const textParts = value.content.filter(
+    (part) => !!part && typeof part === 'object' && part.type === 'text',
+  );
+  if (textParts.length === 1 && responseText && responseText !== last.text) return undefined;
+  return last.text;
+}
+
+/** Dispatch only a complete, explicitly addressed terminal message after persistence. */
+export async function dispatchTerminalDirectMessage(input: {
+  text: unknown;
+  durable: boolean;
+  unfinished: boolean;
+  senderAgentId?: string;
+  responseMessageId?: string;
+  send?: OpenIMAgentSendPort;
+}): Promise<'not-requested' | 'accepted'> {
+  if (typeof input.text !== 'string' || !/^\s*#DM\b/iu.test(input.text))
+    return 'not-requested';
+  if (input.unfinished) return 'not-requested';
+  const match = /^\s*#DM[ \t]+@([^:\r\n]+):[ \t]*([\s\S]+)$/iu.exec(input.text);
+  const recipient = match?.[1].trim();
+  const message = match?.[2].trim();
+  if (!recipient || !message || Buffer.byteLength(message, 'utf8') > 4096)
+    throw new Error('INVALID_DM_COMMAND');
+  if (!input.durable || !input.senderAgentId || !input.responseMessageId || !input.send)
+    throw new Error('SOCIAL_AGENT_DM_PRECHECK_FAILED');
+  await input.send({
+    senderAgentId: input.senderAgentId,
+    recipientAgentName: recipient,
+    text: message,
+    directOperationId: input.responseMessageId,
+  });
+  return 'accepted';
+}

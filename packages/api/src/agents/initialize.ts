@@ -199,7 +199,6 @@ import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { resolveNativeOwnerTenantId } from '~/middleware/tenant';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
-import { createAgentMessageTool } from '../social/messageTool';
 import { hasFilexWriteApproval } from '../leaf/filex/approval';
 import { createRequestAgentExecutionContext } from './runtime';
 import { resolveTurnDeliveryRouting } from './files/delivery';
@@ -2678,14 +2677,6 @@ export async function initializeAgent(
             maxToolResultCharsResolved,
           )
         : [];
-    if (agentCommunicationAvailable) {
-      workTools.push(
-        createAgentMessageTool(
-          res.locals.agentCommunicationSend,
-          res.locals.agentCommunicationSenderId,
-        ),
-      );
-    }
     const matterObservationEnabled =
       isInitialAgent && typeof res.locals?.leafMatterObservationSink === 'function';
     if (matterObservationEnabled) {

@@ -76,6 +76,8 @@ const {
   resolveDisconnectSnapshotMode,
   markAbortedCompactionContent,
   captureCompletedTencentTurn,
+  dispatchTerminalDirectMessage,
+  getTerminalDirectText,
   getVerifiedOpenIMSourceStamp,
   logOpenIMFailure,
   admitMatterTurn,
@@ -3365,11 +3367,21 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         }
         /** As for the user message above: a bare `saveMessage` restores the row
          * without telling the conversation about it. */
-        await recoverMessageReference(
+        const responseReferenceRecovered = await recoverMessageReference(
           savedResponseMessage,
           'api/server/controllers/agents/request.js - recovered response message reference',
           { requireConversation: true },
         );
+        await dispatchTerminalDirectMessage({
+          text: getTerminalDirectText(response),
+          durable:
+            convoSignal.recordedMessageReference(savedResponseMessage?._id) ||
+            responseReferenceRecovered === true,
+          unfinished: responseIsUnfinished || response.error === true,
+          senderAgentId: res.locals?.agentCommunicationSenderId,
+          responseMessageId: savedResponseMessage.messageId,
+          send: res.locals?.agentCommunicationSend,
+        });
         await matterTurn.start(
           !responseIsUnfinished && response.error !== true,
           savedResponseMessage,

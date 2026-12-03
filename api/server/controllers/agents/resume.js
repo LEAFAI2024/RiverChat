@@ -65,6 +65,8 @@ const {
   applyForcedTemporaryRequest,
   persistForcedTemporaryMetadata,
   announceReply,
+  dispatchTerminalDirectMessage,
+  getTerminalDirectText,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const { decryptMetadata } = require('~/server/services/ActionService');
@@ -425,6 +427,7 @@ function resolveResumeValue(pendingAction, body) {
  */
 async function finalizeResumedTurn({
   req,
+  res,
   client,
   job,
   streamId,
@@ -601,10 +604,18 @@ async function finalizeResumedTurn({
         messageId: savedResponseMessage.messageId,
       },
     );
-    await recoverResumedResponseReference(
+    const responseReferenceRecovered = await recoverResumedResponseReference(
       { userId, conversationId, client, savedResponseMessage },
       'api/server/controllers/agents/resume.js - recovered resumed response reference',
     );
+    await dispatchTerminalDirectMessage({
+      text: getTerminalDirectText(responseMessage),
+      durable: responseReferenceRecovered === true,
+      unfinished: responseMessage.unfinished === true || responseMessage.error === true,
+      senderAgentId: res.locals?.agentCommunicationSenderId,
+      responseMessageId: savedResponseMessage.messageId,
+      send: res.locals?.agentCommunicationSend,
+    });
     if (appliedEventActor != null) {
       const recorded = await recordAgentEventActorReconciliation({
         user: userId,
@@ -2237,6 +2248,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
 
       await finalizeResumedTurn({
         req,
+        res,
         client,
         job,
         streamId,

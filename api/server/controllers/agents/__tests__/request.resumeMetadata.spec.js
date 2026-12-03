@@ -6866,6 +6866,32 @@ describe('ResumableAgentController resume metadata', () => {
       },
     );
 
+    it('dispatches terminal #DM only after the response and its reference are saved', async () => {
+      const send = jest.fn().mockResolvedValue({ serverMsgID: 'server', clientMsgID: 'client' });
+      mockSaveMessage.mockImplementation(async (_ctx, message) => ({
+        ...message,
+        _id: message.messageId === 'response-msg' ? 'response-row-id' : 'user-row-id',
+      }));
+      await runFirstTurn({
+        responseContent: [{ type: 'text', text: '#DM @Master Agent: synthetic' }],
+        resLocals: { agentCommunicationSend: send, agentCommunicationSenderId: 'staff-agent' },
+      });
+      expect(send).toHaveBeenCalledWith({
+        senderAgentId: 'staff-agent',
+        recipientAgentName: 'Master Agent',
+        text: 'synthetic',
+        directOperationId: 'response-msg',
+      });
+      expect(mockAppendConvoMessageReference).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        'response-row-id',
+      );
+      expect(mockAppendConvoMessageReference.mock.invocationCallOrder.at(-1)).toBeLessThan(
+        send.mock.invocationCallOrder[0],
+      );
+    });
+
     it('persists and publishes the executed internal-message tool result without a second dispatch', async () => {
       const executedToolPart = {
         type: 'tool_call',

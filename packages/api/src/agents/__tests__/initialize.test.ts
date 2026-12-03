@@ -1550,18 +1550,18 @@ it('gives Agent communication one clear route alongside LEAF service discovery',
   expect(workspaceIndex).toBeGreaterThanOrEqual(0);
   expect(directCommunicationIndex).toBeGreaterThan(workspaceIndex);
   expect(instructions.slice(directCommunicationIndex)).toContain(
-    'Tools support internal and external work.',
+    'Tools support external work.',
   );
-  expect(instructions.slice(directCommunicationIndex)).toContain('call send_agent_message');
+  expect(instructions.slice(directCommunicationIndex)).toContain('#DM @<exact colleague name>');
   expect(instructions.slice(directCommunicationIndex)).toContain('"Lin"');
   expect(instructions.slice(directCommunicationIndex)).toContain('"Staff Agent" (Special Agent)');
   expect(instructions).not.toContain(
     'When a LEAF service tool you need is not available, use tool_search',
   );
-  expect(instructions).not.toContain('#DM');
+  expect(instructions).not.toContain('call send_agent_message');
   const installedTools: readonly GenericTool[] = result.tools;
   expect(installedTools.some((entry) => entry.name === 'tool_search')).toBe(true);
-  expect(installedTools.some((entry) => entry.name === 'send_agent_message')).toBe(true);
+  expect(installedTools.some((entry) => entry.name === 'send_agent_message')).toBe(false);
   expect(res.locals.logAgentCommunicationAvailability).toHaveBeenCalledWith({
     leafRequest: true,
     primaryAgent: true,
@@ -1611,10 +1611,10 @@ it('passes the canonical Master recipient alias to a bound Special Agent prompt'
   );
 
   expect(result.additional_instructions).toContain(
-    'For this account’s server-bound canonical Master, use the recipient label "Master Agent" with send_agent_message. The tool verifies tenant and view access before sending.',
+    'For this account’s server-bound canonical Master, address #DM to "Master Agent".',
   );
   const tools: readonly GenericTool[] = result.tools;
-  expect(tools.some(({ name }) => name === 'send_agent_message')).toBe(true);
+  expect(tools.some(({ name }) => name === 'send_agent_message')).toBe(false);
 });
 
 describe('initializeAgent — Notebook execution binding', () => {

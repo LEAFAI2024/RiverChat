@@ -77,6 +77,99 @@ describe('Agent send rejection diagnostics', () => {
   });
 });
 
+it('fences a server-owned direct operation without creating tool history', async () => {
+  const prepareHistory = jest.fn();
+  const reserveMessage = jest.fn().mockResolvedValue({ release: jest.fn() });
+  const send = jest.fn().mockResolvedValue({ serverMsgID: 'server-1', clientMsgID: 'client-1' });
+  const port = createOpenIMAgentChatSendPort({
+    tenantId: 'tenant-1',
+    senderAgentId: 'agent_staff',
+    masterAgentId: 'agent_master',
+    turnId: 'turn-1',
+    isSocialAgentTrigger: false,
+    getAgentTenantId: async () => 'tenant-1',
+    findAgentsByName: async () => [],
+    authorizeAgentResource: async () => true,
+    prepareHistory,
+    reserveMessage,
+    send,
+  });
+  await port({
+    senderAgentId: 'agent_staff',
+    recipientAgentName: 'Master Agent',
+    text: 'Synthetic test',
+    directOperationId: 'response-1',
+  });
+  expect(reserveMessage).toHaveBeenCalledTimes(1);
+  expect(prepareHistory).not.toHaveBeenCalled();
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('rechecks authorization before a direct operation reaches transport', async () => {
+  const authorizeAgentResource = jest
+    .fn()
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  const release = jest.fn().mockResolvedValue(true);
+  const send = jest.fn();
+  const port = createOpenIMAgentChatSendPort({
+    tenantId: 'tenant-1',
+    senderAgentId: 'agent_staff',
+    masterAgentId: 'agent_master',
+    turnId: 'turn-1',
+    isSocialAgentTrigger: false,
+    getAgentTenantId: async () => 'tenant-1',
+    findAgentsByName: async () => [],
+    authorizeAgentResource,
+    reserveMessage: async () => ({ release }),
+    send,
+  });
+  await expect(
+    port({
+      senderAgentId: 'agent_staff',
+      recipientAgentName: 'Master Agent',
+      text: 'Synthetic test',
+      directOperationId: 'response-1',
+    }),
+  ).rejects.toThrow();
+  expect(send).not.toHaveBeenCalled();
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('does not send the same direct operation twice when its fence is already reserved', async () => {
+  const send = jest.fn().mockResolvedValue({ serverMsgID: 'server', clientMsgID: 'client' });
+  const reserveMessage = jest
+    .fn()
+    .mockResolvedValueOnce({ release: jest.fn() })
+    .mockResolvedValueOnce(null);
+  const port = createOpenIMAgentChatSendPort({
+    tenantId: 'tenant-1',
+    senderAgentId: 'agent_staff',
+    masterAgentId: 'agent_master',
+    turnId: 'turn-1',
+    isSocialAgentTrigger: false,
+    getAgentTenantId: async () => 'tenant-1',
+    findAgentsByName: async () => [],
+    authorizeAgentResource: async () => true,
+    reserveMessage,
+    send,
+  });
+  const request = {
+    senderAgentId: 'agent_staff',
+    recipientAgentName: 'Master Agent',
+    text: 'Synthetic test',
+    directOperationId: 'response-1',
+  };
+  await port(request);
+  await expect(port(request)).rejects.toThrow('SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED');
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(reserveMessage.mock.calls[0][0].clientMsgID).toBe(
+    reserveMessage.mock.calls[1][0].clientMsgID,
+  );
+});
+
 describe('Agent message history transport barrier', () => {
   const request = {
     senderAgentId: 'agent_staff',

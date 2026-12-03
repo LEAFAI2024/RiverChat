@@ -89,6 +89,7 @@ const mockGetAgentCheckpointer = jest.fn();
 const mockCheckpointGetTuple = jest.fn();
 
 const mockSaveMessage = jest.fn();
+const mockAppendConvoMessageReference = jest.fn();
 const mockGetConvo = jest.fn();
 const mockGetChatProject = jest.fn();
 const mockGetMessages = jest.fn();
@@ -160,6 +161,7 @@ jest.mock('@librechat/api', () => ({
 
 jest.mock('~/models', () => ({
   saveMessage: (...args) => mockSaveMessage(...args),
+  appendConvoMessageReference: (...args) => mockAppendConvoMessageReference(...args),
   stampForcedRetention: (...args) => mockStampForcedRetention(...args),
   getConvo: (...args) => mockGetConvo(...args),
   getChatProject: (...args) => mockGetChatProject(...args),
@@ -345,6 +347,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
   let requestStateOverrides;
   let endpointAgent;
   let bindResumeCommunication;
+  let directMessageSend;
   let settle;
   let settled;
 
@@ -353,6 +356,8 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     capturedInit = null;
     bindResumeCommunication = jest.fn().mockResolvedValue(undefined);
+    directMessageSend = undefined;
+    mockAppendConvoMessageReference.mockResolvedValue({});
     requestConfigOverrides = {};
     requestStateOverrides = {};
     mockCheckAndIncrementPendingRequest.mockResolvedValue({ allowed: true });
@@ -490,6 +495,10 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     app.use(express.json());
     app.use((req, _res, next) => {
       _res.locals.bindResumedAgentCommunication = bindResumeCommunication;
+      if (directMessageSend) {
+        _res.locals.agentCommunicationSend = directMessageSend;
+        _res.locals.agentCommunicationSenderId = 'staff-agent';
+      }
       req.user = { id: USER_ID, tenantId: TENANT_ID, role: 'USER' };
       req.config = {
         endpoints: { agents: { checkpointer: { type: 'mongo' } } },
@@ -3853,6 +3862,61 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       );
       expect(mockDecrementPendingRequest).toHaveBeenCalledWith(USER_ID);
       expect(mockDisposeClient).toHaveBeenCalledTimes(1);
+    });
+
+    it('dispatches resumed #DM after the saved response reference', async () => {
+      directMessageSend = jest.fn().mockResolvedValue({ serverMsgID: 'server', clientMsgID: 'client' });
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockResolvedValue({
+        client: makeClient({ contentParts: [{ type: 'text', text: '#DM @Master Agent: synthetic' }] }),
+        userMCPAuthMap: {},
+      });
+      mockSaveMessage.mockImplementation(async (_ctx, message) => ({ ...message, _id: 'row-id' }));
+
+      await post(approveBody());
+      await settled;
+      await flush();
+
+      expect(directMessageSend).toHaveBeenCalledWith({
+        senderAgentId: 'staff-agent',
+        recipientAgentName: 'Master Agent',
+        text: 'synthetic',
+        directOperationId: RESPONSE_MSG_ID,
+      });
+      expect(mockAppendConvoMessageReference.mock.invocationCallOrder[0]).toBeLessThan(
+        directMessageSend.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('does not dispatch resumed #DM when response persistence fails', async () => {
+      directMessageSend = jest.fn();
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockResolvedValue({
+        client: makeClient({ contentParts: [{ type: 'text', text: '#DM @Master Agent: synthetic' }] }),
+        userMCPAuthMap: {},
+      });
+      mockSaveMessage.mockResolvedValue(undefined);
+
+      await post(approveBody());
+      await settled;
+      await flush();
+      expect(directMessageSend).not.toHaveBeenCalled();
+    });
+
+    it('does not dispatch resumed #DM when the conversation reference is not saved', async () => {
+      directMessageSend = jest.fn();
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockResolvedValue({
+        client: makeClient({ contentParts: [{ type: 'text', text: '#DM @Master Agent: synthetic' }] }),
+        userMCPAuthMap: {},
+      });
+      mockSaveMessage.mockImplementation(async (_ctx, message) => ({ ...message, _id: 'row-id' }));
+      mockAppendConvoMessageReference.mockRejectedValue(new Error('synthetic write failure'));
+
+      await post(approveBody());
+      await settled;
+      await flush();
+      expect(directMessageSend).not.toHaveBeenCalled();
     });
 
     it('publishes reconciliation instead of a normal FINAL when the resumed response save returns no row', async () => {

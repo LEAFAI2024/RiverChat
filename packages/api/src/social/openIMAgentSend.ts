@@ -16,6 +16,8 @@ export type OpenIMAgentSendPort = (input: {
   recipientAgentName?: string;
   text: string;
   toolCallId?: string;
+  /** Stable server-owned identity for a terminal #DM, independent of tool history. */
+  directOperationId?: string;
 }) => Promise<{ serverMsgID: string; clientMsgID: string }>;
 
 /** Resolve the current saved Agent from server-owned Master/Agent chat context. */
@@ -147,6 +149,17 @@ export function createOpenIMAgentChatSendPort(
   input: OpenIMAgentChatDependencies,
 ): OpenIMAgentSendPort {
   return async (request) => {
+    if (
+      request.directOperationId !== undefined &&
+      (typeof request.directOperationId !== 'string' ||
+        !request.directOperationId ||
+        request.directOperationId.trim() !== request.directOperationId ||
+        request.toolCallId !== undefined)
+    ) {
+      const error = new Error('SOCIAL_AGENT_DM_PRECHECK_FAILED');
+      preflightFailures.add(error);
+      throw error;
+    }
     let recipientAgentId: string;
     try {
       recipientAgentId = await resolveOpenIMAgentChatRecipient(input, request);
@@ -169,7 +182,11 @@ export function createOpenIMAgentChatSendPort(
       input.turnId,
       request.senderAgentId,
       recipientAgentId,
-      ...(request.toolCallId ? ['tool', request.toolCallId] : [request.text]),
+      ...(request.toolCallId
+        ? ['tool', request.toolCallId]
+        : request.directOperationId
+          ? ['direct', request.directOperationId]
+          : [request.text]),
     ]);
     let history: Extract<AgentMessageHistoryPreparation, { status: 'prepared' }> | undefined;
     if (request.toolCallId && input.prepareHistory) {
@@ -196,7 +213,7 @@ export function createOpenIMAgentChatSendPort(
     let reservation: { release: () => Promise<boolean> } | null = null;
     let transportStarted = false;
     try {
-      if (request.toolCallId) {
+      if (request.toolCallId || request.directOperationId) {
         if (!input.reserveMessage) {
           const error = new Error('SOCIAL_AGENT_DM_FENCE_UNAVAILABLE');
           preflightFailures.add(error);
@@ -212,7 +229,7 @@ export function createOpenIMAgentChatSendPort(
         if (!reservation) throw new Error('SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED');
       }
       if (
-        history &&
+        (history || reservation) &&
         (await resolveOpenIMAgentChatRecipient(input, request, 'recheck')) !== recipientAgentId
       )
         throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
