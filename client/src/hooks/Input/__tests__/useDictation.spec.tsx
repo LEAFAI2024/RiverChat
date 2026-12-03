@@ -1,5 +1,8 @@
-import { act, renderHook } from '@testing-library/react';
-import type { TAskFunction } from '~/common';
+import { useEffect } from 'react';
+import { useForm } from 'react-hook-form';
+import { act, fireEvent, render, renderHook } from '@testing-library/react';
+import type { ChatFormValues, TAskFunction } from '~/common';
+import { ChatFormProvider, useChatFormContext } from '~/Providers/ChatFormContext';
 import { captureStream } from './captureStream';
 import useDictation from '../useDictation';
 
@@ -80,14 +83,28 @@ function setup({
   let text = draft;
   let uploading = filesLoading;
   let speechDisabled = disabled;
+  const watchers = new Set<
+    (values: { text: string }, info: { name?: string }) => void
+  >();
+  const notifyWatchers = (name?: string) => {
+    watchers.forEach((watcher) => watcher({ text }, { name }));
+  };
   const methods = {
     setValue: jest.fn((_name: string, value: string) => {
       text = value;
+      notifyWatchers(_name);
     }),
     reset: jest.fn((values: { text: string }) => {
       text = values.text;
+      notifyWatchers();
     }),
     getValues: jest.fn(() => text),
+    watch: jest.fn(
+      (callback: (values: { text: string }, info: { name?: string }) => void) => {
+        watchers.add(callback);
+        return { unsubscribe: () => watchers.delete(callback) };
+      },
+    ),
   };
   const view = renderHook(() => {
     const dictationOptions = {
@@ -142,40 +159,204 @@ describe('useDictation', () => {
     jest.useRealTimers();
   });
 
-  it('previews recognition revisions without replacing typed edits, then merges once', async () => {
-    const { result, rerender, currentText, methods } = setup({ draft: 'typed draft' });
+  it('forwards React Hook Form watch subscriptions through the chat form provider', () => {
+    const watched = jest.fn();
+
+    function WatchProbe() {
+      const { watch } = useChatFormContext();
+      useEffect(() => {
+        const subscription = watch(watched);
+        return () => subscription.unsubscribe();
+      }, [watch]);
+      return null;
+    }
+
+    function Form() {
+      const methods = useForm<ChatFormValues>({ defaultValues: { text: '' } });
+      return (
+        <ChatFormProvider {...methods}>
+          <WatchProbe />
+          <button onClick={() => methods.setValue('text', 'restored text')}>Update</button>
+        </ChatFormProvider>
+      );
+    }
+
+    const view = render(<Form />);
+    act(() => fireEvent.click(view.getByRole('button', { name: 'Update' })));
+
+    expect(watched).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'restored text' }),
+      expect.objectContaining({ name: 'text' }),
+    );
+  });
+
+  it('keeps recognition in the composer and freezes it when the user corrects the text', async () => {
+    const { result, rerender, currentText, methods } = setup({
+      draft: 'typed draft',
+      autoSendText: 0,
+    });
     act(() => result.current.start());
     mockIsListening = true;
     act(() => rerender());
     act(() => mockSetTextCallback('interim words'));
-    expect(result.current.transcript).toBe('interim words');
-    expect(currentText()).toBe('typed draft');
+    expect(currentText()).toBe('typed draft interim words');
 
-    act(() => methods.setValue('text', 'edited draft'));
     act(() => mockSetTextCallback('final words'));
-    expect(result.current.transcript).toBe('final words');
-    expect(currentText()).toBe('edited draft');
-    act(() => result.current.stopToComposer());
+    expect(currentText()).toBe('typed draft final words');
+    act(() => {
+      result.current.onComposerEdit('typed draft corrected words');
+      methods.setValue('text', 'typed draft corrected words');
+    });
+    expect(mockStop).toHaveBeenCalledTimes(1);
+    act(() => mockSetTextCallback('late interim words'));
+    act(() => mockOnTranscriptionComplete('late final words'));
     await settle(rerender);
-    expect(currentText()).toBe('edited draft final words');
-    expect(result.current.transcript).toBe('');
-    act(() => methods.setValue('text', 'corrected after stop'));
-    act(() => mockOnTranscriptionSettled());
-    expect(currentText()).toBe('corrected after stop');
+    expect(currentText()).toBe('typed draft corrected words');
     expect(ask).not.toHaveBeenCalled();
   });
 
-  it('discards the preview on cancel and ignores late results from that take', () => {
+  it('cancels an armed send when the user edits the live recognition', async () => {
+    const { result, rerender, methods, currentText } = setup({ autoSendText: 0 });
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+    act(() => mockSetTextCallback('first guess'));
+    act(() => result.current.stopAndSend());
+    act(() => {
+      result.current.onComposerEdit('corrected guess');
+      methods.setValue('text', 'corrected guess');
+    });
+    act(() => mockOnTranscriptionComplete('late final guess'));
+    await settle(rerender);
+    expect(currentText()).toBe('corrected guess');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('keeps an edit reviewable when it arrives before the first result after stop-and-send', async () => {
+    const { result, rerender, methods, currentText } = setup({
+      autoSendText: 0,
+      draft: 'typed draft',
+    });
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+    act(() => result.current.stopAndSend());
+
+    act(() => {
+      result.current.onComposerEdit('typed draft revised');
+      methods.setValue('text', 'typed draft revised');
+    });
+    act(() => mockSetTextCallback('spoken words'));
+    act(() => mockOnTranscriptionComplete('spoken words'));
+    await settle(rerender);
+
+    expect(currentText()).toBe('typed draft revised spoken words');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('restores the draft on cancel and ignores late results from that take', () => {
     const { result, methods, currentText } = setup({ draft: 'typed draft' });
     act(() => result.current.start());
     const takeId = mockStart.mock.calls.at(-1)?.[0];
     act(() => mockSetTextCallback('discard these words', takeId));
-    expect(result.current.transcript).toBe('discard these words');
+    expect(currentText()).toBe('typed draft discard these words');
     act(() => result.current.cancel());
     act(() => mockSetTextCallback('late words', takeId));
-    expect(result.current.transcript).toBe('');
     expect(currentText()).toBe('typed draft');
-    expect(methods.setValue).not.toHaveBeenCalled();
+    expect(methods.setValue).toHaveBeenLastCalledWith('text', 'typed draft', {
+      shouldValidate: true,
+    });
+  });
+
+  it('keeps a correction made to the live preview when the take is canceled', () => {
+    const { result, methods, currentText } = setup({ draft: 'typed draft' });
+    act(() => result.current.start());
+    act(() => mockSetTextCallback('recognition guess'));
+    act(() => {
+      result.current.onComposerEdit('typed draft corrected guess');
+      methods.setValue('text', 'typed draft corrected guess');
+    });
+    act(() => result.current.cancel());
+    expect(currentText()).toBe('typed draft corrected guess');
+  });
+
+  it('includes text entered before the first recognition result', () => {
+    const { result, methods, currentText } = setup({ draft: 'original draft' });
+    act(() => result.current.start());
+    act(() => {
+      result.current.onComposerEdit('updated draft');
+      methods.setValue('text', 'updated draft');
+    });
+    act(() => mockSetTextCallback('spoken words'));
+    expect(currentText()).toBe('updated draft spoken words');
+  });
+
+  it('does not auto-send when the user edits during recording before recognition starts', async () => {
+    const { result, rerender, methods, currentText } = setup({ autoSendText: 0 });
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+
+    act(() => {
+      result.current.onComposerEdit('manual correction');
+      methods.setValue('text', 'manual correction');
+    });
+    act(() => mockSetTextCallback('spoken words'));
+    act(() => mockOnTranscriptionComplete('spoken words'));
+    await settle(rerender);
+
+    expect(currentText()).toBe('manual correction spoken words');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('freezes an active take when the host consumes and clears its composer text', () => {
+    const { result, rerender, methods, currentText } = setup({ draft: 'consumed draft' });
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+    act(() => mockSetTextCallback('spoken words'));
+    expect(currentText()).toBe('consumed draft spoken words');
+
+    act(() => methods.reset({ text: '' }));
+    act(() => mockSetTextCallback('late interim words'));
+    act(() => mockOnTranscriptionComplete('late final words'));
+
+    expect(mockStop).toHaveBeenCalledTimes(1);
+    expect(currentText()).toBe('');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('preserves a host-restored answer before the first recognition result', () => {
+    const { result, rerender, methods, currentText } = setup();
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+
+    act(() => methods.setValue('text', 'restored answer'));
+    act(() => mockSetTextCallback('late interim words'));
+    act(() => mockOnTranscriptionComplete('late final words'));
+
+    expect(mockStop).toHaveBeenCalledTimes(1);
+    expect(currentText()).toBe('restored answer');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('freezes a take when the host restores text equal to the current recognition', () => {
+    const { result, rerender, methods, currentText } = setup();
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+
+    act(() => mockSetTextCallback('restored answer'));
+    expect(currentText()).toBe('restored answer');
+
+    act(() => methods.setValue('text', 'restored answer'));
+    act(() => mockSetTextCallback('later interim recognition'));
+    act(() => mockOnTranscriptionComplete('later final recognition'));
+
+    expect(mockStop).toHaveBeenCalledTimes(1);
+    expect(currentText()).toBe('restored answer');
+    expect(ask).not.toHaveBeenCalled();
   });
 
   it('passes the capture identity to the composer and clears it after stop', () => {
@@ -289,7 +470,7 @@ describe('useDictation', () => {
       await Promise.resolve();
     });
     expect(result.current.transcribing).toBe(true);
-    expect(currentText()).toBe('draft');
+    expect(currentText()).toBe('draft new words');
     expect(mockShowToast).not.toHaveBeenCalled();
     expect(ask).not.toHaveBeenCalled();
 
@@ -298,35 +479,40 @@ describe('useDictation', () => {
     expect(ask).toHaveBeenCalledWith({ text: 'draft new words' });
   });
 
-  it('keeps a typed link intact while a Chinese recording settles', async () => {
+  it('keeps a user edit intact when a Chinese recording settles', async () => {
     const { result, rerender, methods, currentText } = setup();
     act(() => result.current.start());
     mockIsListening = true;
     act(() => rerender());
 
     act(() => mockSetTextCallback('我要到'));
-    act(() => methods.setValue('text', '圖片：https://example.com/photo'));
+    act(() => {
+      result.current.onComposerEdit('圖片：https://example.com/photo');
+      methods.setValue('text', '圖片：https://example.com/photo');
+    });
     act(() => mockSetTextCallback('我要到吉隆坡。'));
     await settle(rerender);
 
-    expect(currentText()).toBe('圖片：https://example.com/photo 我要到吉隆坡。');
+    expect(currentText()).toBe('圖片：https://example.com/photo');
+    expect(mockStop).toHaveBeenCalledTimes(1);
   });
 
-  it('isolates recognition corrections from text typed while recording', async () => {
+  it('appends recognition after text entered before recognition begins', async () => {
     const { result, rerender, methods, currentText } = setup({ draft: 'typed draft' });
     act(() => result.current.start());
     mockIsListening = true;
     act(() => rerender());
     act(() => mockSetTextCallback('I need fly'));
-    expect(currentText()).toBe('typed draft');
-    act(() => methods.setValue('text', 'typed draft https://example.com/photo'));
+    expect(currentText()).toBe('typed draft I need fly');
+    act(() => {
+      result.current.onComposerEdit('typed draft I need fly https://example.com/photo');
+      methods.setValue('text', 'typed draft I need fly https://example.com/photo');
+    });
     act(() => mockSetTextCallback('I need to fly from Kuala Lumpur.'));
-    expect(currentText()).toBe('typed draft https://example.com/photo');
-    act(() => result.current.stopToComposer());
-    await settle(rerender);
     expect(currentText()).toBe(
-      'typed draft https://example.com/photo I need to fly from Kuala Lumpur.',
+      'typed draft I need fly https://example.com/photo',
     );
+    expect(mockStop).toHaveBeenCalledTimes(1);
     expect(ask).not.toHaveBeenCalled();
   });
 
@@ -343,7 +529,10 @@ describe('useDictation', () => {
   it('merges the final external transcript with the latest typed draft', () => {
     const { result, methods, currentText } = setup({ draft: 'old draft' });
     act(() => result.current.start());
-    act(() => methods.setValue('text', 'edited draft with a link'));
+    act(() => {
+      result.current.onComposerEdit('edited draft with a link');
+      methods.setValue('text', 'edited draft with a link');
+    });
     act(() => mockOnTranscriptionComplete('The complete recorded sentence.'));
     expect(currentText()).toBe('edited draft with a link The complete recorded sentence.');
     expect(ask).not.toHaveBeenCalled();

@@ -16,9 +16,9 @@ function take(overrides: Partial<Dictation> = {}): Dictation {
     transcribing: false,
     startDisabled: false,
     elapsed: 0,
-    transcript: '',
     captureStream: null,
     start: jest.fn(),
+    onComposerEdit: jest.fn(),
     cancel: jest.fn(),
     stopToComposer: jest.fn(),
     stopAndSend: jest.fn(),
@@ -45,23 +45,9 @@ describe('native capture feedback', () => {
     expect(screen.getByRole('status')).toHaveTextContent(expected);
   });
 
-  it('shows recognition revisions without placing them over the editable draft', () => {
-    const { rerender } = render(
-      <Capture dictation={take({ active: true, transcript: 'interim words' })} />,
-    );
-    expect(screen.getByText('interim words')).toBeVisible();
-    expect(screen.getByRole('status')).not.toHaveTextContent('interim words');
-    rerender(<Capture dictation={take({ active: true, transcript: 'corrected words' })} />);
-    expect(screen.queryByText('interim words')).toBeNull();
-    expect(screen.getByText('corrected words')).toBeVisible();
-  });
-
-  it('removes preview feedback after completion or cancel', () => {
-    const { rerender } = render(
-      <Capture dictation={take({ active: true, transcript: 'heard words' })} />,
-    );
-    rerender(<Capture dictation={take()} />);
-    expect(screen.queryByRole('status')).toBeNull();
-    expect(screen.queryByText('heard words')).toBeNull();
+  it('keeps recognition text in the composer, not in the capture status row', () => {
+    const { container } = render(<Capture dictation={take({ active: true })} />);
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_listening');
+    expect(container.querySelector('p')).toBeNull();
   });
 });

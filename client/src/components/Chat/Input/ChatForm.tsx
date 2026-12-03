@@ -1548,6 +1548,10 @@ const ChatForm = memo(function ChatForm({
                           >
                             <TextareaAutosize
                               {...registerProps}
+                              onChange={(event) => {
+                                dictation.onComposerEdit(event.currentTarget.value);
+                                registerProps.onChange(event);
+                              }}
                               ref={(e) => {
                                 ref(e);
                                 (

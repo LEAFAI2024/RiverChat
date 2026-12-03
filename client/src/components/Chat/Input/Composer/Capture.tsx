@@ -3,7 +3,7 @@ import type { Dictation } from '~/hooks/Input/useDictation';
 import useLocalize from '~/hooks/useLocalize';
 import Waveform from './Waveform';
 
-/** Capture feedback has its own row so it cannot cover the editable draft. */
+/** Capture status is separate; recognized words live in the editable composer. */
 export default function Capture({ dictation }: { dictation: Dictation }) {
   const localize = useLocalize();
   if (!dictation.active && !dictation.starting && !dictation.transcribing) return null;
@@ -24,11 +24,6 @@ export default function Capture({ dictation }: { dictation: Dictation }) {
           stream={dictation.captureStream}
           className="pointer-events-none h-8"
         />
-      )}
-      {dictation.transcript && (
-        <p className="mt-1 max-h-24 overflow-y-auto break-words whitespace-pre-wrap">
-          {dictation.transcript}
-        </p>
       )}
     </div>
   );
