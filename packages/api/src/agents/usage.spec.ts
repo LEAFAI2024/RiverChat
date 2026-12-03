@@ -2680,6 +2680,66 @@ describe('computeUsageCostUSD', () => {
     );
     expect(cost).toBeCloseTo((260000 * 8 + 5000 * 3.75 + 15000 * 0.3 + 500 * 40) / 1e6);
   });
+
+  it('does not price reported cache tokens at the ordinary input rate when cache rates are missing', () => {
+    const noCacheRates: PricingFns = {
+      getMultiplier: pricing.getMultiplier,
+      getCacheMultiplier: () => null,
+    };
+
+    expect(
+      computeUsageCostUSD(
+        {
+          input_tokens: 13000,
+          output_tokens: 500,
+          model: 'custom-model',
+          provider: 'openAI',
+          input_token_details: { cache_read: 10000 },
+        },
+        noCacheRates,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('does not price reported cache-write tokens at the ordinary input rate without a write rate', () => {
+    const readOnlyRates: PricingFns = {
+      getMultiplier: pricing.getMultiplier,
+      getCacheMultiplier: ({ cacheType }) => (cacheType === 'read' ? 0.3 : null),
+    };
+
+    expect(
+      computeUsageCostUSD(
+        {
+          input_tokens: 13000,
+          output_tokens: 500,
+          model: 'custom-model',
+          provider: 'anthropic',
+          input_token_details: { cache_creation: 2000 },
+        },
+        readOnlyRates,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('keeps base-rate estimates when cache counts are explicitly zero and cache rates are missing', () => {
+    const noCacheRates: PricingFns = {
+      getMultiplier: pricing.getMultiplier,
+      getCacheMultiplier: () => null,
+    };
+
+    expect(
+      computeUsageCostUSD(
+        {
+          input_tokens: 1000,
+          output_tokens: 500,
+          model: 'custom-model',
+          provider: 'openAI',
+          input_token_details: { cache_read: 0 },
+        },
+        noCacheRates,
+      ),
+    ).toBeCloseTo((1000 * 3 + 500 * 15) / 1e6);
+  });
 });
 
 describe('aggregateEmittedUsage', () => {

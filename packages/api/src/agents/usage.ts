@@ -223,8 +223,30 @@ export function computeUsageCostUSD(
   usage: UsageMetadata,
   pricing: PricingFns,
   endpointTokenConfig?: EndpointTokenConfig,
-): number {
+): number | undefined {
   const { inputOnly, cacheCreation, cacheRead, completion } = splitUsage(usage);
+  const totalInputTokens = inputOnly + cacheCreation + cacheRead;
+  if (
+    (cacheCreation > 0 &&
+      pricing.getCacheMultiplier({
+        cacheType: 'write',
+        model: usage.model,
+        endpointTokenConfig,
+        inputTokenCount: totalInputTokens,
+      }) == null) ||
+    (cacheRead > 0 &&
+      pricing.getCacheMultiplier({
+        cacheType: 'read',
+        model: usage.model,
+        endpointTokenConfig,
+        inputTokenCount: totalInputTokens,
+      }) == null)
+  ) {
+    // Do not substitute the ordinary input rate for a reported cache bucket:
+    // that would produce a plausible but unsupported provider-cost estimate.
+    return undefined;
+  }
+
   /** user/context/conversationId only populate the transaction doc, which is
    *  discarded here — only `tokenValue` (credits) is summed */
   const txData: TxMetadata = {
@@ -298,7 +320,9 @@ function resolveEstimatedCallCostUsd(
       pricing,
       endpointTokenConfig,
     );
-    return Number.isFinite(estimated) && estimated >= 0 ? estimated : undefined;
+    return estimated != null && Number.isFinite(estimated) && estimated >= 0
+      ? estimated
+      : undefined;
   } catch (error) {
     logger.warn('[packages/api #recordCollectedUsage] Could not estimate model call cost', {
       model: usage.model ?? fallbackModel,
