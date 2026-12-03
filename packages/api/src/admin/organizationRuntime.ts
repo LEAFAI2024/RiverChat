@@ -3,6 +3,8 @@ import { OrganizationDirectoryStore, OrganizationMembershipStore, OrganizationJo
 import type { OrganizationHandlersDeps } from './organizations';
 import type { AdministrationScope } from '@librechat/data-schemas';
 import type { AdministrationHandlersDeps } from './administration';
+import { findOnboardingPmsSuggestions } from '../user/onboardingPmsSuggestions';
+import type { OnboardingPmsSuggestion } from '../user/onboardingPmsSuggestions';
 
 /** Uses the existing business SQL database without requiring LEAF/PMS login or WhatsApp. */
 export function createOrganizationDirectoryRuntime(options: {
@@ -12,6 +14,7 @@ export function createOrganizationDirectoryRuntime(options: {
 }): {
   directory: OrganizationHandlersDeps['directory'];
   searchCompanyNames: (query: string) => Promise<Array<{ companyId: string; name: string }>>;
+  findPmsSuggestions: (profile: { name: string; email: string }) => Promise<OnboardingPmsSuggestion[]>;
   members: Pick<OrganizationMembershipStore, 'list' | 'save'>;
   joinRequests: Pick<OrganizationJoinRequestStore, 'submit' | 'listPending' | 'listForUser' | 'decide'>;
   founders: Pick<OrganizationFounderStore, 'create' | 'read' | 'complete'>;
@@ -79,6 +82,17 @@ export function createOrganizationDirectoryRuntime(options: {
   return {
     tenantId: configuredTenant,
     searchCompanyNames: async (query) => (await load()).searchNames(configuredTenant(), query),
+    findPmsSuggestions: async (profile) => {
+      await load();
+      if (!pool) throw new Error('ORGANIZATION_DATABASE_UNAVAILABLE');
+      const database = pool;
+      return findOnboardingPmsSuggestions({
+        query: async <Row extends object>(sql: string, values: string[]) => {
+          const result = await database.query(sql, values);
+          return { rows: result.rows as Row[] };
+        },
+      }, configuredTenant(), profile);
+    },
     founders: {
       create: async (input) => { await load(); if (!founders) throw new Error('ORGANIZATION_DATABASE_UNAVAILABLE'); return founders.create(input); },
       read: async (tenantId, companyId, userId, operationId) => { await load(); if (!founders) throw new Error('ORGANIZATION_DATABASE_UNAVAILABLE'); return founders.read(tenantId, companyId, userId, operationId); },

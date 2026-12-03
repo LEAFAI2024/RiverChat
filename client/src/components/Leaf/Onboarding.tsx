@@ -9,6 +9,7 @@ import OnboardingProjects from './OnboardingProjects';
 import store from '~/store';
 
 type Company = { companyId: string; name: string };
+type PmsSuggestion = { projectId: string; projectName: string; companyName: string | null };
 type FounderDraft = { companyId: string; operationId: string; name: string };
 
 export default function Onboarding() {
@@ -21,9 +22,21 @@ export default function Onboarding() {
   const [founderKey, setFounderKey] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [companies, setCompanies] = useState<Company[]>([]);
+  const [suggestions, setSuggestions] = useState<PmsSuggestion[]>([]);
+  const [suggestionError, setSuggestionError] = useState(false);
   const [requested, setRequested] = useState<Company[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  useEffect(() => {
+    if (step !== 'choice') return;
+    let active = true;
+    setSuggestions([]);
+    setSuggestionError(false);
+    dataService.getOnboardingPmsSuggestions().then((result) => {
+      if (active) setSuggestions(result.suggestions);
+    }).catch(() => { if (active) setSuggestionError(true); });
+    return () => { active = false; };
+  }, [step, user?.id]);
   useEffect(() => {
     if (step !== 'company') return;
     let active = true;
@@ -75,6 +88,20 @@ export default function Onboarding() {
     {step === 'profile' && <OnboardingProfile onComplete={(profile) => { setUser((current) => current ? { ...current, name: profile.name, contactPhone: profile.phone } : current); setStep('choice'); }} />}
     {step === 'choice' && <>
       <h1>{localize('com_onboarding_use_title')}</h1>
+      {suggestionError && <p role="alert">{localize('com_onboarding_pms_unavailable')}</p>}
+      {suggestions.length > 0 && <section aria-labelledby="onboarding-pms-heading">
+        <h2 id="onboarding-pms-heading">{localize('com_onboarding_pms_heading')}</h2>
+        <p>{localize('com_onboarding_pms_notice')}</p>
+        <ul>{suggestions.map((item) => <li key={`${item.projectId}:${item.companyName ?? ''}`}>
+          <span>{item.projectName}{item.companyName ? ` — ${item.companyName}` : ''}</span>
+          {item.companyName && <button type="button" disabled={busy} onClick={() => void run(async () => {
+            const name = item.companyName;
+            if (!name) return;
+            setQuery(name); setStep('company');
+            setCompanies((await dataService.searchOnboardingCompanies(name)).companies);
+          })}>{localize('com_onboarding_pms_find_company')}</button>}
+        </li>)}</ul>
+      </section>}
       <button disabled={busy} onClick={() => void run(() => choose({ mode: 'personal' }))}>{localize('com_onboarding_personal')}</button>
       <button disabled={busy} onClick={() => setStep('company')}>{localize('com_onboarding_company')}</button>
     </>}

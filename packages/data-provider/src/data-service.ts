@@ -645,6 +645,8 @@ export function saveOnboardingProfile(profile: { name: string; phone: string }):
 }
 export const searchOnboardingCompanies = (query: string): Promise<{ companies: Array<{ companyId: string; name: string }> }> =>
   request.get(`${endpoints.onboardingCompanies()}?q=${encodeURIComponent(query)}`);
+export const getOnboardingPmsSuggestions = (): Promise<{ suggestions: Array<{ projectId: string; projectName: string; companyName: string | null }> }> =>
+  request.get(endpoints.onboardingPmsSuggestions());
 export const requestOnboardingCompany = (companyId: string, requestId: string): Promise<{ request: { companyId: string; status: string } }> =>
   request.post(endpoints.onboardingJoinRequests(companyId), { requestId });
 export const getOnboardingMyRequests = (): Promise<{ requests: Array<{ companyId: string; status: 'pending' | 'approved' | 'rejected' }> }> =>

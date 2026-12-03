@@ -1,10 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import Onboarding from './Onboarding';
 
-const mockService = { searchOnboardingCompanies: jest.fn(), requestOnboardingCompany: jest.fn(), getOnboardingMyRequests: jest.fn(), registerOnboardingCompany: jest.fn(), completeOnboarding: jest.fn() };
+const mockService = { getOnboardingPmsSuggestions: jest.fn(), searchOnboardingCompanies: jest.fn(), requestOnboardingCompany: jest.fn(), getOnboardingMyRequests: jest.fn(), registerOnboardingCompany: jest.fn(), completeOnboarding: jest.fn() };
 const mockSetUser = jest.fn();
 const mockNavigate = jest.fn();
 jest.mock('librechat-data-provider', () => ({ dataService: {
+  getOnboardingPmsSuggestions: (...args: unknown[]) => mockService.getOnboardingPmsSuggestions(...args),
   searchOnboardingCompanies: (...args: unknown[]) => mockService.searchOnboardingCompanies(...args),
   requestOnboardingCompany: (...args: unknown[]) => mockService.requestOnboardingCompany(...args),
   getOnboardingMyRequests: (...args: unknown[]) => mockService.getOnboardingMyRequests(...args),
@@ -18,7 +19,25 @@ jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: '
 jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
 jest.mock('./OnboardingProfile', () => ({ __esModule: true, default: ({ onComplete }: { onComplete(profile: { name: string; phone: string }): void }) => <button onClick={() => onComplete({ name: 'User', phone: '123' })}>profile</button> }));
 jest.mock('./OnboardingProjects', () => ({ __esModule: true, default: () => <div>projects</div> }));
-beforeEach(() => { jest.clearAllMocks(); sessionStorage.clear(); mockService.getOnboardingMyRequests.mockResolvedValue({ requests: [] }); });
+beforeEach(() => { jest.clearAllMocks(); sessionStorage.clear(); mockService.getOnboardingMyRequests.mockResolvedValue({ requests: [] }); mockService.getOnboardingPmsSuggestions.mockResolvedValue({ suggestions: [] }); });
+it('shows PMS matches as suggestions and searches for the company without granting access', async () => {
+  mockService.getOnboardingPmsSuggestions.mockResolvedValue({ suggestions: [{ projectId: 'p1', projectName: 'Project One', companyName: 'Company A' }] });
+  mockService.searchOnboardingCompanies.mockResolvedValue({ companies: [{ companyId: 'company-a', name: 'Company A' }] });
+  render(<Onboarding />); fireEvent.click(screen.getByText('profile'));
+  expect(await screen.findByText('Project One — Company A')).toBeTruthy();
+  fireEvent.click(screen.getByText('com_onboarding_pms_find_company'));
+  await waitFor(() => expect(mockService.searchOnboardingCompanies).toHaveBeenCalledWith('Company A'));
+  expect(mockService.requestOnboardingCompany).not.toHaveBeenCalled();
+  expect(await screen.findByText('com_onboarding_request_join')).toBeTruthy();
+});
+it('reports a PMS lookup failure while allowing personal onboarding', async () => {
+  mockService.getOnboardingPmsSuggestions.mockRejectedValue(new Error('unavailable'));
+  mockService.completeOnboarding.mockResolvedValue({ status: 'complete', mode: 'personal' });
+  render(<Onboarding />); fireEvent.click(screen.getByText('profile'));
+  expect(await screen.findByText('com_onboarding_pms_unavailable')).toBeTruthy();
+  fireEvent.click(screen.getByText('com_onboarding_personal'));
+  await waitFor(() => expect(mockService.completeOnboarding).toHaveBeenCalledWith({ mode: 'personal' }));
+});
 it('completes a personal account without company authority', async () => {
   mockService.completeOnboarding.mockResolvedValue({ status: 'complete', mode: 'personal' });
   render(<Onboarding />); fireEvent.click(screen.getByText('profile')); fireEvent.click(screen.getByText('com_onboarding_personal'));

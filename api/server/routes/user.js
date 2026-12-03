@@ -7,6 +7,7 @@ const {
   createOnboardingProfileHandler,
   createOnboardingCompanyHandler,
   createOnboardingCompleteHandler,
+  createOnboardingPmsSuggestionsHandler,
 } = require('@librechat/api');
 const {
   updateUserPluginsController,
@@ -54,6 +55,11 @@ const saveOnboardingProfile = createOnboardingProfileHandler({
   save: (userId, profile) => updateUser(userId, profile, { agentTriggerDeletionStartedAt: { $exists: false } }, { preserveExpiresAt: true }),
   reportFailure: () => logger.error('[onboarding] Unable to save profile'),
 });
+const getOnboardingPmsSuggestions = createOnboardingPmsSuggestionsHandler({
+  readProfile: (id) => getUserById(id, 'name email onboardingStatus'),
+  find: (profile) => organizationRuntime.findPmsSuggestions(profile),
+  reportFailure: () => logger.error('[onboarding] Unable to find PMS suggestions'),
+});
 const createOnboardingCompany = createOnboardingCompanyHandler({
   tenantId: organizationRuntime.tenantId, founders: organizationRuntime.founders, readAdministrationAccess,
   bootstrap: bootstrapCompanyFounder, hasReceipt: hasCompanyFounderReceipt,
@@ -77,6 +83,7 @@ router.use('/settings', settings);
 router.get('/', readFailureTrace('/api/user', logger), requireJwtAuth, getUserController);
 router.patch('/preferences', requireJwtAuth, configMiddleware, updateUserPreferences);
 router.patch('/onboarding/profile', requireJwtAuth, saveOnboardingProfile);
+router.get('/onboarding/pms-suggestions', requireJwtAuth, getOnboardingPmsSuggestions);
 router.post('/onboarding/complete', requireJwtAuth, completeOnboarding);
 router.get('/onboarding/companies', requireJwtAuth, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');

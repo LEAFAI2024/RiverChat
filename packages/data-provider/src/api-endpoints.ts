@@ -79,6 +79,7 @@ export const userPreferences = () => `${user()}/preferences`;
 export const completeLeafWorkspaceSetup = () => `${user()}/leaf-workspace-setup/complete`;
 export const onboardingProfile = () => `${user()}/onboarding/profile`;
 export const onboardingCompanies = () => `${user()}/onboarding/companies`;
+export const onboardingPmsSuggestions = () => `${user()}/onboarding/pms-suggestions`;
 export const onboardingCompany = () => `${user()}/onboarding/company`;
 export const onboardingComplete = () => `${user()}/onboarding/complete`;
 export const onboardingJoinRequests = (companyId: string) => `${apiBaseUrl()}/api/admin/organizations/${encodeURIComponent(companyId)}/join-requests`;
