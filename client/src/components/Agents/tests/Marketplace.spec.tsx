@@ -55,11 +55,27 @@ jest.mock('~/hooks/AuthContext', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
+  activateCatalog: jest.fn(),
   useLocalize: () => mockLocalize,
   useDocumentTitle: jest.fn(),
   useHasAccess: jest.fn(() => mockHasAccess),
   useAgentCategories: jest.fn(() => ({ categories: mockCategories })),
   useDebounce: (value: string) => value,
+  useMCPServerManager: jest.fn(() => ({
+    availableMCPServers: [],
+    isLoading: false,
+    connectionStatus: {},
+    initializeServer: jest.fn(),
+    getOAuthUrl: jest.fn(),
+    isInitializing: jest.fn(() => false),
+  })),
+}));
+
+jest.mock('~/hooks/MCP/useMCPRefresh', () => ({ useMCPRefresh: jest.fn() }));
+
+jest.mock('~/components/MCP/McpOAuthDialog', () => ({
+  __esModule: true,
+  default: () => null,
 }));
 
 jest.mock('~/data-provider', () => ({
@@ -255,6 +271,10 @@ describe('Marketplace controls and agent results', () => {
     expect(
       await screen.findByRole('status', { name: 'No agents found in the Productivity category' }),
     ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'com_agents_integrations_heading' })).toBeVisible();
+    expect(screen.getByText('com_agents_integration_google_drive')).toBeVisible();
+    expect(screen.getByText('com_agents_integration_google_calendar')).toBeVisible();
+    expect(screen.getByText('com_agents_integration_google_contacts')).toBeVisible();
   });
 
   it('uses the account-wide mine empty state only on all', async () => {
