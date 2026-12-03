@@ -667,6 +667,46 @@ actions:
 
 # Example MCP Servers Object Structure
 # mcpServers:
+#   google-drive:
+#     type: streamable-http
+#     url: https://drivemcp.googleapis.com/mcp/v1self
+#     startup: false # connect only when the user chooses Google Drive
+#     requiresOAuth: true
+#     oauth:
+#       client_id: "${GOOGLE_WORKSPACE_OAUTH_CLIENT_ID}"
+#       client_secret: "${GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET}"
+#       authorization_url: https://accounts.google.com/o/oauth2/auth
+#       token_url: https://oauth2.googleapis.com/token
+#       scope: "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
+#   google-calendar:
+#     type: streamable-http
+#     url: https://calendarmcp.googleapis.com/mcp/v1self
+#     startup: false
+#     requiresOAuth: true
+#     oauth:
+#       client_id: "${GOOGLE_WORKSPACE_OAUTH_CLIENT_ID}"
+#       client_secret: "${GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET}"
+#       authorization_url: https://accounts.google.com/o/oauth2/auth
+#       token_url: https://oauth2.googleapis.com/token
+#       scope: "https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events.freebusy https://www.googleapis.com/auth/calendar.events.readonly https://www.googleapis.com/auth/calendar.events"
+#   google-contacts:
+#     type: streamable-http
+#     url: https://people.googleapis.com/mcp/v1
+#     startup: false
+#     requiresOAuth: true
+#     oauth:
+#       client_id: "${GOOGLE_WORKSPACE_OAUTH_CLIENT_ID}"
+#       client_secret: "${GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET}"
+#       authorization_url: https://accounts.google.com/o/oauth2/auth
+#       token_url: https://oauth2.googleapis.com/token
+#       scope: "https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/userinfo.profile"
+#
+# Keep these sources separate so users can connect or revoke each service independently.
+# Before enabling them, register each source and its allowed operations in Capability Hub.
+# The redirect URI is derived from DOMAIN_SERVER and the exact server name, for example:
+#   https://ai.leaf.com.my/api/mcp/google-drive/oauth/callback
+#   https://ai.leaf.com.my/api/mcp/google-calendar/oauth/callback
+#   https://ai.leaf.com.my/api/mcp/google-contacts/oauth/callback
 #   everything:
 #     # type: sse # type can optionally be omitted
 #     url: http://localhost:3001/sse

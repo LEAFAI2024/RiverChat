@@ -1,6 +1,6 @@
 # RiverChat Third-Party Services Capability Inventory
 
-Updated: 2026-12-01 (Asia/Singapore)
+Updated: 2026-12-04 (Asia/Singapore)
 
 ## Scope and current status
 
@@ -10,9 +10,9 @@ This page is an inventory and handoff record. It does not register tools in Capa
 
 | Service | Source found in this module | Current evidence | Capability Hub status |
 | --- | --- | --- | --- |
-| Google Drive | A card can match a configured MCP server by Google Drive name or its official `/mcp/v1` and `/mcp/v1self` endpoints. | The public `/mcp/v1self` `tools/list` returned 12 tools on 2026-12-01. Eight are annotated read-only; four can write (`copy_file`, `create_file`, `trash_file`, `update_file`). No Drive server was present in the inspected RiverChat runtime. | Endpoint and unauthenticated schema captured; not registered, OAuth-configured, or connected. Hub owner K must register operations and their permissions. |
-| Google Calendar | A card can match a configured MCP server by Google Calendar name or its official `/mcp/v1` and `/mcp/v1self` endpoints. | The public `/mcp/v1self` `tools/list` returned 8 tools on 2026-12-01. Five are annotated read-only; three can write (`create_event`, `update_event`, `respond_to_event`). No Calendar server was present in the inspected RiverChat runtime. | Endpoint and unauthenticated schema captured; not registered, OAuth-configured, or connected. Hub owner K must register operations and their permissions. |
-| Google Contacts | A card can match a configured MCP server by Google Contacts name or the `people.googleapis.com/mcp/v1` endpoint. | The public People MCP `tools/list` returned 3 tools on 2026-12-01. All are annotated read-only: `get_user_profile`, `search_contacts`, `search_directory_people`. Google documents `/mcp/v1` only; there is no `/mcp/v1self`. | Endpoint and unauthenticated schema captured; not registered, OAuth-configured, or connected. Hub owner K must register operations and their permissions. |
+| Google Drive | A card can match a configured MCP server by Google Drive name or its official `/mcp/v1` and `/mcp/v1self` endpoints. | The public `/mcp/v1self` `tools/list` returned 12 tools on 2026-12-01. Eight are annotated read-only; four can write (`copy_file`, `create_file`, `trash_file`, `update_file`). User-provided OAuth client metadata identifies project `leaf-liver-chat` and includes the production callback URI for this server. No Google Drive server was present in the inspected RiverChat runtime. | OAuth client metadata is present; live user consent, API enablement, Hub registration, and an authenticated call/receipt are not verified. |
+| Google Calendar | A card can match a configured MCP server by Google Calendar name or its official `/mcp/v1` and `/mcp/v1self` endpoints. | The public `/mcp/v1self` `tools/list` returned 8 tools on 2026-12-01. Five are annotated read-only; three can write (`create_event`, `update_event`, `respond_to_event`). User-provided OAuth client metadata identifies project `leaf-liver-chat` and includes the production callback URI for this server. No Calendar server was present in the inspected RiverChat runtime. | OAuth client metadata is present; live user consent, API enablement, Hub registration, and an authenticated call/receipt are not verified. |
+| Google Contacts | A card can match a configured MCP server by Google Contacts name or the `people.googleapis.com/mcp/v1` endpoint. | The public People MCP `tools/list` returned 3 tools on 2026-12-01. All are annotated read-only: `get_user_profile`, `search_contacts`, `search_directory_people`. Google documents `/mcp/v1` only; there is no `/mcp/v1self`. User-provided OAuth client metadata identifies project `leaf-liver-chat` and includes the production callback URI for this server. No Contacts server was present in the inspected RiverChat runtime. | OAuth client metadata is present; live user consent, People API enablement, Hub registration, and an authenticated call/receipt are not verified. |
 | Microsoft OneDrive | A card can match a configured MCP server whose name/title contains OneDrive and has a URL. | Microsoft documents Work IQ MCP access to OneDrive, but its OneDrive connector is marked Preview. Work IQ API remote MCP uses delegated user authentication. Separately, the documented Power Platform OneDrive preview connector lists Entra credentials using a PFX certificate and password. This module does not define or configure either service. No OneDrive server was present in the inspected live config. | Source identified; not registered or connected in RiverChat. Need to choose the supported Work IQ integration path, verify its tenant setup, live tools/schema, and user/resource authorization before formal registration. |
 
 ## Source code
@@ -27,7 +27,7 @@ This page is an inventory and handoff record. It does not register tools in Capa
 
 During a read-only runtime inventory on 2026-11-30, the live API image was observed at revision `976e578ddd540ab4c7bba6ae736922f916fa81a2`, and its configured MCP server list showed only `Leaf Browser Session`. This observation was not independently archived in this repository. The runtime was not changed.
 
-A Google Cloud Console view on 2026-12-01 showed no OAuth clients and did not list the Drive, Calendar, or People APIs, but the user confirmed that view was for the wrong project. The correct `LEAF liver Chat` project has not been verified, so its OAuth client and enabled API status are unknown. The local runtime's `DOMAIN_SERVER` is `http://127.0.0.1:33090`; that is not the production callback host. No provider credentials or account consent were created in this task.
+A Google OAuth client JSON was provided by the user. Its non-secret metadata was read without displaying or copying the client secret: project display name `LEAF liver Chat`, project ID `leaf-liver-chat`, Google authorization/token endpoints, and the three registered production callbacks for `google-drive`, `google-calendar`, and `google-contacts` on `https://ai.leaf.com.my`. The user reports that Google registration/setup is complete. This does not independently prove the three Google APIs are enabled, user consent has been completed in RiverChat, or an authenticated MCP call works. The local runtime's `DOMAIN_SERVER` was previously observed as `http://127.0.0.1:33090`; it is not the production callback host. The credential file remains outside the repository.
 
 ## Provider documentation and compatibility notes
 
@@ -39,9 +39,9 @@ A Google Cloud Console view on 2026-12-01 showed no OAuth clients and did not li
 
 ## Registration decision
 
-The providers publish real MCP services. Their public unauthenticated tool schemas were captured, but this RiverChat installation has not configured OAuth or connected a user account. Therefore this module does not assign Hub IDs from card labels or provider metadata alone, and does not claim any tool is registered, connected, deployed, or accepted.
+The providers publish real MCP services and the public unauthenticated tool schemas were captured. OAuth client metadata is now available, but no live RiverChat user connection or authenticated call has been verified. Therefore this module does not assign Hub IDs from card labels or provider metadata alone, and does not claim any tool is registered, connected, deployed, or accepted.
 
-K owns Capability Hub registration and shared authorization wiring. The attached snapshot provides the observed tool names, annotations, and input schemas for an initial mapping; K must verify these against Hub's registration contract and require per-operation authorization, especially for Drive and Calendar write tools. Authenticated behavior and any version drift remain unverified.
+K owns Capability Hub registration and shared authorization wiring. The source candidate contains fixed operation mappings and a Hub-authorize/dispatch/outcome path, but the production Google source descriptors/runtime composition and persistent end-to-end receipts are not verified. The attached snapshot provides observed tool names, annotations, and input schemas for registration; K must verify these against the Hub contract and require per-operation authorization, especially for Drive and Calendar write tools. Authenticated behavior and any version drift remain unverified.
 
 ## Google Cloud setup for the three services
 
@@ -71,15 +71,15 @@ https://ai.leaf.com.my/api/mcp/google-calendar/oauth/callback
 https://ai.leaf.com.my/api/mcp/google-contacts/oauth/callback
 ```
 
-These are proposed callback URIs, not yet verified against active AWS config or registered in Google Cloud. The actual server names and production `DOMAIN_SERVER` must match before OAuth setup.
+These callback URIs were confirmed in the user-provided OAuth client metadata. The active AWS configuration has not been read to verify its `DOMAIN_SERVER` or server names; those must match before the OAuth flow is considered ready.
 
 Official setup references: [Drive MCP setup](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server), [Calendar MCP setup](https://developers.google.com/calendar/api/guides/configure-mcp-server), and [People MCP setup](https://developers.google.com/people/v1/configure-mcp-server).
 
 ## Required next handoff
 
 1. K confirms the Hub schema and registers the three Google services from the captured tool inventory with separate operation-level permissions.
-2. The user/Google project owner enables the APIs, creates the AI-agent OAuth client, and supplies credentials through the approved secret/config path. The project currently has no OAuth client and no enabled Drive, Calendar, or People APIs.
-3. K confirms the server names; verify each callback against the actual production `DOMAIN_SERVER` before OAuth client setup. The local runtime uses `http://127.0.0.1:33090`, which is not the required production callback.
+2. The OAuth client and callback registrations are present in the user-provided project metadata. Verify that Drive, Calendar, and People APIs are enabled, then inject the client credentials into the deployed server through its protected configuration path; never commit the client secret.
+3. Keep the exact server names `google-drive`, `google-calendar`, and `google-contacts`. The registered callbacks match `https://ai.leaf.com.my`; confirm the deployed `DOMAIN_SERVER` uses that host before connecting. The previously inspected local runtime used `http://127.0.0.1:33090` and cannot complete the production callback flow.
 4. Keep Microsoft's Work IQ/OneDrive setup deferred. Its documented connector is Preview and needs separate tenant verification.
 5. Record integration/deployment separately. Each applicable chat entry point is accepted only after same-version authorization, successful calls, and denial checks.
 
