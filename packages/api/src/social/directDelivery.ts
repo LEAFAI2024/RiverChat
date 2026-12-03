@@ -67,6 +67,7 @@ async function atReceiveStage<T>(stage: ReceiveStage, run: () => Promise<T>): Pr
 /** Sender and receiver share a stored authenticated chat binding; neither invokes a model. */
 export function createDirectChatDelivery(deps: {
   tenantId: string | undefined;
+  reportSendRejection?: (reason: 'delivery_tenant_mismatch' | 'delivery_binding_missing') => void;
   inOwnerScope: <T>(userId: string, tenantId: string, fn: () => Promise<T>) => Promise<T>;
   inIdentityScope: <T>(tenantId: string, fn: () => Promise<T>) => Promise<T>;
   attempts: {
@@ -143,9 +144,19 @@ export function createDirectChatDelivery(deps: {
     parentMessageId: string | null;
   }) => Promise<void>;
 }) {
+  const reportSendRejection = (reason: 'delivery_tenant_mismatch' | 'delivery_binding_missing') => {
+    try {
+      deps.reportSendRejection?.(reason);
+    } catch {
+      // Logging must not alter the send outcome.
+    }
+  };
   return {
     async send(req: Request, message: Send): Promise<{ serverMsgID: string; clientMsgID: string }> {
-      if (message.tenantId !== deps.tenantId) throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
+      if (message.tenantId !== deps.tenantId) {
+        reportSendRejection('delivery_tenant_mismatch');
+        throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
+      }
       const selection = {
         tenantId: message.tenantId,
         sourceConversationId: req.body.conversationId,
@@ -158,6 +169,9 @@ export function createDirectChatDelivery(deps: {
           if (!resolved) throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
           return resolved;
         } catch (error) {
+          if (error instanceof Error && error.message === 'SOCIAL_AGENT_DM_UNAUTHORIZED') {
+            reportSendRejection('delivery_binding_missing');
+          }
           const failure = new Error(
             error instanceof Error && error.message === 'SOCIAL_AGENT_DM_UNAUTHORIZED'
               ? 'SOCIAL_AGENT_DM_UNAUTHORIZED'

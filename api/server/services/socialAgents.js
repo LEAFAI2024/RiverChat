@@ -807,6 +807,8 @@ async function persistOpenIMInput(input, parentMessageId) {
 }
 const directChatDelivery = createDirectChatDelivery({
   tenantId: configuredTenantId,
+  reportSendRejection: (reason) =>
+    tenantStorage.run({}, () => logger.warn('[social] Agent message rejected', { reason })),
   inOwnerScope: withSocialOwnerNativeScope,
   inIdentityScope: (tenantId, fn) => scoped(null, tenantId, fn),
   attempts: directAttempts,

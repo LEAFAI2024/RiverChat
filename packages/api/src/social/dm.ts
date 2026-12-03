@@ -253,6 +253,7 @@ export function parseDirectMessage(text: unknown):
 export function createDirectMessageHandler(deps: {
   enabled: boolean;
   tenantId: string | undefined;
+  reportAgentSendRejection?: SendDependencies['reportRejection'];
   getAccessibleAgentIds: (req: DirectMessageRequest) => Promise<string[] | null>;
   listAgents: (
     accessibleAgentIds: string[] | null,
@@ -364,6 +365,7 @@ export function createDirectMessageHandler(deps: {
               })
             : undefined;
         res.locals.agentCommunicationSend = createOpenIMAgentChatSendPort({
+          reportRejection: deps.reportAgentSendRejection,
           tenantId: deps.tenantId,
           senderAgentId: currentSenderId,
           masterAgentId: currentMasterAgentId,
@@ -745,6 +747,7 @@ export function createDirectMessageHandler(deps: {
 
       for (const { recipientAgentId, statusId } of deliveries) {
         const port = createOpenIMAgentChatSendPort({
+          reportRejection: deps.reportAgentSendRejection,
           tenantId: deps.tenantId,
           senderAgentId,
           turnId: messageId,

@@ -5,6 +5,78 @@ import {
   resolveOpenIMAgentSenderId,
 } from './openIMAgentSend';
 
+describe('Agent send rejection diagnostics', () => {
+  const request = {
+    senderAgentId: 'agent_staff',
+    recipientAgentName: 'Master Agent',
+    text: 'synthetic',
+  };
+  const setup = () => ({
+    tenantId: 'tenant',
+    senderAgentId: 'agent_staff',
+    masterAgentId: 'agent_master',
+    turnId: 'turn',
+    isSocialAgentTrigger: false,
+    getAgentTenantId: jest.fn().mockResolvedValue('tenant'),
+    findAgentsByName: jest.fn().mockResolvedValue([]),
+    authorizeAgentResource: jest.fn().mockResolvedValue(true),
+    send: jest.fn(),
+    reportRejection: jest.fn(),
+  });
+  it.each([
+    ['missing_tenant', { tenantId: '' }, {}],
+    ['invalid_turn', { turnId: '' }, {}],
+    ['social_trigger', { isSocialAgentTrigger: true }, {}],
+    ['sender_mismatch', {}, { senderAgentId: 'other' }],
+    ['master_binding_missing', { masterAgentId: '' }, {}],
+    ['recipient_missing', {}, { recipientAgentName: 'nonexistent' }],
+    ['recipient_same_sender', {}, { recipientAgentId: 'agent_staff' }],
+    ['recipient_invalid', {}, { recipientAgentId: ' invalid ' }],
+  ])('records %s only, without altering the public error', async (reason, overrides, changes) => {
+    const deps = { ...setup(), ...overrides };
+    await expect(resolveOpenIMAgentChatRecipient(deps, { ...request, ...changes })).rejects.toThrow(
+      'SOCIAL_AGENT_DM_UNAUTHORIZED',
+    );
+    expect(deps.reportRejection).toHaveBeenCalledWith(reason, 'initial');
+    expect(deps.send).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['sender_tenant_mismatch', 'other', 'tenant', true, true],
+    ['recipient_tenant_mismatch', 'tenant', 'other', true, true],
+    ['sender_edit_denied', 'tenant', 'tenant', false, true],
+    ['recipient_view_denied', 'tenant', 'tenant', true, false],
+  ])(
+    'records %s after authorization',
+    async (reason, senderTenant, recipientTenant, edit, view) => {
+      const deps = setup();
+      deps.getAgentTenantId
+        .mockResolvedValueOnce(senderTenant)
+        .mockResolvedValueOnce(recipientTenant);
+      deps.authorizeAgentResource.mockResolvedValueOnce(edit).mockResolvedValueOnce(view);
+      await expect(resolveOpenIMAgentChatRecipient(deps, request, 'recheck')).rejects.toThrow(
+        'SOCIAL_AGENT_DM_UNAUTHORIZED',
+      );
+      expect(deps.reportRejection).toHaveBeenCalledWith(reason, 'recheck');
+      expect(deps.send).not.toHaveBeenCalled();
+    },
+  );
+  it('does not report an authorized request', async () => {
+    const deps = setup();
+    await expect(resolveOpenIMAgentChatRecipient(deps, request)).resolves.toBe('agent_master');
+    expect(deps.reportRejection).not.toHaveBeenCalled();
+  });
+  it('preserves rejection when diagnostic logging fails', async () => {
+    const deps = setup();
+    deps.tenantId = '';
+    deps.reportRejection.mockImplementation(() => {
+      throw new Error('logger unavailable');
+    });
+    await expect(resolveOpenIMAgentChatRecipient(deps, request)).rejects.toThrow(
+      'SOCIAL_AGENT_DM_UNAUTHORIZED',
+    );
+  });
+});
+
 describe('Agent message history transport barrier', () => {
   const request = {
     senderAgentId: 'agent_staff',

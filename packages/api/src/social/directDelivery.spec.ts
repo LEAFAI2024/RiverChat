@@ -27,8 +27,10 @@ function setup() {
     conversationId: 'original-staff-chat',
     sessionHash: 'hash',
   });
+  const reportSendRejection = jest.fn();
   const delivery = createDirectChatDelivery({
     tenantId: 'tenant-1',
+    reportSendRejection,
     inOwnerScope: (_owner, _tenant, fn) => fn(),
     inIdentityScope: (_tenant, fn) => fn(),
     attempts: {
@@ -95,8 +97,45 @@ function setup() {
     getMessages,
     resolve,
     delivery,
+    reportSendRejection,
   };
 }
+it('reports a missing route binding without exposing request data or sending', async () => {
+  const s = setup();
+  s.resolve.mockResolvedValueOnce(null);
+  const error = await s.send().catch((cause: unknown) => cause);
+  expect(isDirectSendNotSentError(error)).toBe(true);
+  expect(s.reportSendRejection).toHaveBeenCalledWith('delivery_binding_missing');
+  expect(s.rawSend).not.toHaveBeenCalled();
+});
+
+it('reports a delivery tenant mismatch without sending', async () => {
+  const s = setup();
+  const error = await s.delivery
+    .send({ body: { conversationId: 'chat' } } as Request, {
+      tenantId: 'other',
+      senderAgentId: 'master',
+      recipientAgentId: 'staff',
+      clientMsgID: 'client',
+      text: 'synthetic',
+    })
+    .catch((cause: unknown) => cause);
+  expect(error).toMatchObject({ message: 'SOCIAL_AGENT_DM_UNAUTHORIZED' });
+  expect(isDirectSendNotSentError(error)).toBe(false);
+  expect(s.reportSendRejection).toHaveBeenCalledWith('delivery_tenant_mismatch');
+  expect(s.rawSend).not.toHaveBeenCalled();
+});
+
+it('does not change the not-sent result if diagnostic logging fails', async () => {
+  const s = setup();
+  s.resolve.mockResolvedValueOnce(null);
+  s.reportSendRejection.mockImplementation(() => {
+    throw new Error('logging unavailable');
+  });
+  const error = await s.send().catch((cause: unknown) => cause);
+  expect(isDirectSendNotSentError(error)).toBe(true);
+  expect(s.rawSend).not.toHaveBeenCalled();
+});
 it('sends via the Agent tool and continues the same received event after a busy conversation', async () => {
   const s = setup();
   const port = createOpenIMAgentChatSendPort({

@@ -146,6 +146,10 @@ router.use(
   createDirectMessageHandler({
     enabled: process.env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED === 'true',
     tenantId: getConfiguredSocialTenantId(process.env),
+    reportAgentSendRejection: (reason, stage) =>
+      tenantStorage.run({}, () =>
+        logger.warn('[agents/chat] Agent message rejected', { reason, stage }),
+      ),
     getAccessibleAgentIds: async (req) => {
       const canManageAgents = await hasManageAgentsCapability(req.user, { hasCapability });
       if (canManageAgents) return null;

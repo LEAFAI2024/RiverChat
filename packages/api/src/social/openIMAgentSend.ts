@@ -45,6 +45,7 @@ function makeClientMessageId(parts: readonly string[]): string {
 
 /** Resolves and authorizes the recipient before handing one direct text to OpenIM. */
 export type OpenIMAgentChatDependencies = {
+  reportRejection?: (reason: OpenIMAgentRejectionReason, stage: 'initial' | 'recheck') => void;
   prepareHistory?: AgentMessageHistoryPort;
   tenantId: string | undefined;
   senderAgentId: string;
@@ -73,24 +74,43 @@ export type OpenIMAgentChatDependencies = {
   }) => Promise<{ serverMsgID: string; clientMsgID: string }>;
 };
 
+export type OpenIMAgentRejectionReason =
+  | 'missing_tenant'
+  | 'invalid_turn'
+  | 'social_trigger'
+  | 'sender_mismatch'
+  | 'recipient_missing'
+  | 'master_binding_missing'
+  | 'recipient_same_sender'
+  | 'recipient_invalid'
+  | 'sender_tenant_mismatch'
+  | 'recipient_tenant_mismatch'
+  | 'sender_edit_denied'
+  | 'recipient_view_denied';
+
 export async function resolveOpenIMAgentChatRecipient(
   input: OpenIMAgentChatDependencies,
   request: Parameters<OpenIMAgentSendPort>[0],
+  stage: 'initial' | 'recheck' = 'initial',
 ): Promise<string> {
-  if (
-    !input.tenantId ||
-    !input.turnId ||
-    input.turnId.trim() !== input.turnId ||
-    input.isSocialAgentTrigger ||
-    request.senderAgentId !== input.senderAgentId
-  ) {
+  const reject = (reason: OpenIMAgentRejectionReason): never => {
+    try {
+      input.reportRejection?.(reason, stage);
+    } catch {
+      // Logging must not alter the send outcome.
+    }
     throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
-  }
+  };
+  if (!input.tenantId) reject('missing_tenant');
+  if (!input.turnId || input.turnId.trim() !== input.turnId) reject('invalid_turn');
+  if (input.isSocialAgentTrigger) reject('social_trigger');
+  if (request.senderAgentId !== input.senderAgentId) reject('sender_mismatch');
 
   let recipientAgentId = request.recipientAgentId;
   if (!recipientAgentId && request.recipientAgentName) {
     if (request.recipientAgentName.trim().toLocaleLowerCase('en-US') === 'master agent') {
       recipientAgentId = input.masterAgentId;
+      if (!recipientAgentId) reject('master_binding_missing');
     } else {
       const matches = await input.findAgentsByName(request.recipientAgentName);
       const exactMatches = matches.filter(
@@ -103,14 +123,10 @@ export async function resolveOpenIMAgentChatRecipient(
       recipientAgentId = exactMatches.length === 1 ? exactMatches[0].id : undefined;
     }
   }
-  if (
-    !recipientAgentId ||
-    recipientAgentId === request.senderAgentId ||
-    recipientAgentId.trim() !== recipientAgentId ||
-    isEphemeralAgentId(recipientAgentId)
-  ) {
-    throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
-  }
+  if (!recipientAgentId) return reject('recipient_missing');
+  if (recipientAgentId === request.senderAgentId) reject('recipient_same_sender');
+  if (recipientAgentId.trim() !== recipientAgentId || isEphemeralAgentId(recipientAgentId))
+    reject('recipient_invalid');
 
   const [senderTenantId, recipientTenantId, senderAllowed, recipientAllowed] = await Promise.all([
     input.getAgentTenantId(request.senderAgentId),
@@ -118,14 +134,10 @@ export async function resolveOpenIMAgentChatRecipient(
     input.authorizeAgentResource(request.senderAgentId, 'edit'),
     input.authorizeAgentResource(recipientAgentId, 'view'),
   ]);
-  if (
-    senderTenantId !== input.tenantId ||
-    recipientTenantId !== input.tenantId ||
-    !senderAllowed ||
-    !recipientAllowed
-  ) {
-    throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
-  }
+  if (senderTenantId !== input.tenantId) reject('sender_tenant_mismatch');
+  if (recipientTenantId !== input.tenantId) reject('recipient_tenant_mismatch');
+  if (!senderAllowed) reject('sender_edit_denied');
+  if (!recipientAllowed) reject('recipient_view_denied');
 
   return recipientAgentId;
 }
@@ -199,7 +211,10 @@ export function createOpenIMAgentChatSendPort(
         });
         if (!reservation) throw new Error('SOCIAL_AGENT_DM_OUTCOME_UNCONFIRMED');
       }
-      if (history && (await resolveOpenIMAgentChatRecipient(input, request)) !== recipientAgentId)
+      if (
+        history &&
+        (await resolveOpenIMAgentChatRecipient(input, request, 'recheck')) !== recipientAgentId
+      )
         throw new Error('SOCIAL_AGENT_DM_UNAUTHORIZED');
       await history?.assertCanSend();
       transportStarted = true;
