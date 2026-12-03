@@ -1,3 +1,5 @@
+import { organizationSchemaLockKey } from './organizationDirectory';
+
 export interface ProjectServicePool {
   connect(): Promise<ProjectServiceClient>;
 }
@@ -8,6 +10,13 @@ export interface ProjectServiceClient {
     values?: unknown[],
   ): Promise<{ rows: Row[]; rowCount: number | null }>;
   release(): void;
+}
+
+export interface ProjectServiceAudit {
+  auditId: string;
+  policyRevision: number;
+  authority: 'owner' | 'project';
+  assignmentRevision: number | null;
 }
 
 export interface ProjectFilexSetting {
@@ -107,6 +116,98 @@ function isSafeFilexRootPath(path: string): boolean {
 /** Stores project service switches independently from user roles and FileX identities. */
 export class ProjectServicesStore {
   constructor(private readonly pool: ProjectServicePool) {}
+
+  async initializeAudit(): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        organizationSchemaLockKey,
+      ]);
+      await client.query('CREATE SCHEMA IF NOT EXISTS leaf_whatsapp_company');
+      await client.query(`CREATE TABLE IF NOT EXISTS leaf_whatsapp_company.admin_audit_events (
+        tenant_id text NOT NULL CHECK (length(btrim(tenant_id)) > 0),
+        audit_id uuid NOT NULL,
+        action text NOT NULL CHECK (action ~ '^[a-z][a-z0-9_.-]{2,127}$'),
+        resource_id text NOT NULL CHECK (length(btrim(resource_id)) > 0),
+        changed_by_user_id text NOT NULL CHECK (length(btrim(changed_by_user_id)) > 0),
+        reason text NOT NULL CHECK (length(btrim(reason)) > 0),
+        occurred_at timestamptz NOT NULL,
+        PRIMARY KEY (tenant_id, audit_id)
+      )`);
+      await client.query('COMMIT');
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        throw new Error('PROJECT_SERVICE_TRANSACTION_FAILED');
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async recordScopedChange(
+    client: ProjectServiceClient,
+    input: {
+      tenantId: string;
+      groupId: string;
+      actorUserId: string;
+      enabled: boolean;
+      service: 'riverchat' | 'browser';
+      previous: boolean | null;
+      audit: ProjectServiceAudit;
+    },
+  ): Promise<void> {
+    const { audit } = input;
+    if (
+      !/^[a-f\d-]{36}$/i.test(audit.auditId) ||
+      !Number.isSafeInteger(audit.policyRevision) ||
+      audit.policyRevision < 1 ||
+      (audit.authority !== 'owner' && audit.authority !== 'project') ||
+      (audit.authority === 'project' &&
+        (!Number.isSafeInteger(audit.assignmentRevision) || (audit.assignmentRevision ?? 0) < 1))
+    ) {
+      throw new ProjectServicesError('PROJECT_SERVICE_SETTING_INVALID');
+    }
+    await client.query(
+      `INSERT INTO leaf_whatsapp_company.admin_audit_events
+        (tenant_id,audit_id,action,resource_id,changed_by_user_id,reason,occurred_at)
+       VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp())`,
+      [
+        input.tenantId,
+        audit.auditId,
+        `project.${input.service}_service`,
+        input.groupId,
+        input.actorUserId,
+        JSON.stringify({
+          previous: input.previous,
+          enabled: input.enabled,
+          policyRevision: audit.policyRevision,
+          authority: audit.authority,
+          assignmentRevision: audit.assignmentRevision,
+        }),
+      ],
+    );
+  }
+
+  private async readPrevious(
+    client: ProjectServiceClient,
+    input: { tenantId: string; groupId: string },
+    service: string,
+  ): Promise<boolean | null> {
+    const result = await client.query<{ enabled: boolean }>(
+      'SELECT enabled FROM leaf_foundation.project_services WHERE tenant_id=$1 AND group_id=$2 AND service_key=$3',
+      [input.tenantId, input.groupId, service],
+    );
+    if (
+      result.rows.length > 1 ||
+      (result.rows.length === 1 && typeof result.rows[0].enabled !== 'boolean')
+    )
+      throw new ProjectServicesError('PROJECT_SERVICE_RECORD_INVALID');
+    return result.rows.length === 0 ? null : result.rows[0].enabled;
+  }
 
   private assertIdentifier(value: string): void {
     if (
@@ -224,6 +325,7 @@ export class ProjectServicesStore {
     groupId: string;
     enabled: boolean;
     actorUserId: string;
+    audit?: ProjectServiceAudit;
   }): Promise<ProjectRiverchatSetting> {
     this.assertIdentifier(input.tenantId);
     this.assertIdentifier(input.groupId);
@@ -247,6 +349,8 @@ export class ProjectServicesStore {
       );
       if (project.rows[0]?.present !== true)
         throw new ProjectServicesError('PROJECT_SERVICE_PROJECT_NOT_FOUND');
+
+      const previous = input.audit ? await this.readPrevious(client, input, 'riverchat') : null;
 
       const result = await client.query<{
         group_id: string;
@@ -277,6 +381,13 @@ export class ProjectServicesStore {
       ) {
         throw new ProjectServicesError('PROJECT_SERVICE_RECORD_INVALID');
       }
+      if (input.audit)
+        await this.recordScopedChange(client, {
+          ...input,
+          service: 'riverchat',
+          previous,
+          audit: input.audit,
+        });
       await client.query('COMMIT');
       return {
         groupId: row.group_id,
@@ -344,6 +455,7 @@ export class ProjectServicesStore {
     groupId: string;
     enabled: boolean;
     actorUserId: string;
+    audit?: ProjectServiceAudit;
   }): Promise<ProjectBrowserSetting> {
     this.assertIdentifier(input.tenantId);
     this.assertIdentifier(input.groupId);
@@ -367,6 +479,7 @@ export class ProjectServicesStore {
       );
       if (project.rows[0]?.present !== true)
         throw new ProjectServicesError('PROJECT_SERVICE_PROJECT_NOT_FOUND');
+      const previous = input.audit ? await this.readPrevious(client, input, 'browser') : null;
       const result = await client.query<{
         group_id: string;
         service_key: string;
@@ -397,6 +510,13 @@ export class ProjectServicesStore {
       ) {
         throw new ProjectServicesError('PROJECT_SERVICE_RECORD_INVALID');
       }
+      if (input.audit)
+        await this.recordScopedChange(client, {
+          ...input,
+          service: 'browser',
+          previous,
+          audit: input.audit,
+        });
       await client.query('COMMIT');
       return {
         groupId: row.group_id,

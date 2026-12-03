@@ -15,6 +15,7 @@ export { createOrganizationHandlers } from './organizations';
 export { createOrganizationMemberHandlers } from './organizationMembers';
 export { createOrganizationJoinHandlers } from './organizationJoinRequests';
 export { createOrganizationDirectoryRuntime } from './organizationRuntime';
+export { createProjectServiceHandlers } from './projectServices';
 export { createAdminAuditLogHandlers } from './auditLog';
 export { createAdminUsageHandlers } from './usage';
 export { createAdminBrowserPayloadUsageHandler } from './browserPayloadUsage';

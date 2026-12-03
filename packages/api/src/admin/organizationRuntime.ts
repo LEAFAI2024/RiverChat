@@ -1,5 +1,5 @@
 import { Pool } from 'pg';
-import { OrganizationDirectoryStore, OrganizationMembershipStore, OrganizationJoinRequestStore, OrganizationFounderStore } from '@librechat/data-schemas';
+import { OrganizationDirectoryStore, OrganizationMembershipStore, OrganizationJoinRequestStore, OrganizationFounderStore, ProjectServicesStore } from '@librechat/data-schemas';
 import type { OrganizationHandlersDeps } from './organizations';
 import type { AdministrationScope } from '@librechat/data-schemas';
 import type { AdministrationHandlersDeps } from './administration';
@@ -19,6 +19,10 @@ export function createOrganizationDirectoryRuntime(options: {
   close: () => Promise<void>;
   listScopes: AdministrationHandlersDeps['listScopes'];
   scopeExists: AdministrationHandlersDeps['scopeExists'];
+  projectServices: {
+    read: (groupId: string) => Promise<{ riverchat: boolean | null; browser: boolean | null }>;
+    set: (input: { groupId: string; service: 'riverchat' | 'browser'; enabled: boolean; actorUserId: string; audit: { auditId: string; policyRevision: number; authority: 'owner' | 'project'; assignmentRevision: number | null } }) => Promise<void>;
+  };
   listProjectMemberUserIds: (scopes: readonly AdministrationScope[]) => Promise<readonly string[]>;
   listCompanyMemberUserIds: (scopes: readonly AdministrationScope[]) => Promise<readonly string[]>;
   listUserProjects: (
@@ -155,6 +159,28 @@ export function createOrganizationDirectoryRuntime(options: {
       return (
         (await pool.query<{ id: string }>(query, [scope.tenantId, scope.scopeId])).rows.length === 1
       );
+    },
+    projectServices: {
+      read: async (groupId) => {
+        await load();
+        if (!pool) throw new Error('ORGANIZATION_DATABASE_UNAVAILABLE');
+        const rows = await pool.query<{ service_key: string; enabled: boolean }>(
+          `SELECT service_key, enabled FROM leaf_foundation.project_services
+           WHERE tenant_id=$1 AND group_id=$2 AND service_key IN ('riverchat','browser')`,
+          [configuredTenant(), groupId],
+        );
+        const value = (key: string) => rows.rows.find((row) => row.service_key === key)?.enabled ?? null;
+        return { riverchat: value('riverchat'), browser: value('browser') };
+      },
+      set: async ({ groupId, service, enabled, actorUserId, audit }) => {
+        await load();
+        if (!pool) throw new Error('ORGANIZATION_DATABASE_UNAVAILABLE');
+        const store = new ProjectServicesStore(pool);
+        await store.initializeAudit();
+        const input = { tenantId: configuredTenant(), groupId, enabled, actorUserId, audit };
+        if (service === 'riverchat') await store.setRiverchatEnabled(input);
+        else await store.setBrowserEnabled(input);
+      },
     },
     listProjectMemberUserIds: async (scopes) => {
       const tenantId = configuredTenant();
