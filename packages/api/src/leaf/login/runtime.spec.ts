@@ -226,6 +226,7 @@ async function createWorkRuntimeFixture(
     actionGovernance?: ActionGovernanceDependencies;
     findNativeUser?: LeafRuntimeOptions['findNativeUser'];
     canUseSpecialAgent?: LeafRuntimeOptions['canUseSpecialAgent'];
+    authorizeAgentMessageSender?: LeafRuntimeOptions['authorizeAgentMessageSender'];
     getOwnedConversation?: LeafRuntimeOptions['getOwnedConversation'];
     reportFailure?: jest.Mock;
     skipWorkContext?: boolean;
@@ -717,6 +718,7 @@ async function createWorkRuntimeFixture(
       ? { whatsappCompanyLineAdmin: options.whatsappCompanyLineAdmin }
       : {}),
     canUseSpecialAgent: options.canUseSpecialAgent,
+    authorizeAgentMessageSender: options.authorizeAgentMessageSender,
     getOwnedConversation: options.getOwnedConversation,
     reportFailure,
   });
@@ -1038,6 +1040,150 @@ describe.each(['master', 'staff'] as const)('Social pinned %s sender authority',
     }
   });
 });
+
+describe.each(['master', 'staff'] as const)(
+  'Agent message.create action authority for %s',
+  (senderKind) => {
+    it('allows only the currently bound sender in an owned READY Group room with current USE+VIEW', async () => {
+      const authorizeAgentMessageSender = jest.fn(async () => true);
+      const getOwnedConversation = jest.fn(async () => true);
+      const fixture = await createWorkRuntimeFixture(() => true, {
+        authorizeAgentMessageSender,
+        getOwnedConversation,
+      });
+      const conversationId = randomUUID();
+      const room = { type: 'single' as const, groupIds: ['901'] };
+      const get = jest.spyOn(LeafConversationStore.prototype, 'get').mockResolvedValue({
+        ...room,
+        state: 'READY',
+        updatedAt: new Date().toISOString(),
+      });
+      const master = jest
+        .spyOn(LeafConversationStore.prototype, 'resolveMasterBinding')
+        .mockResolvedValue(
+          senderKind === 'master'
+            ? { isMaster: true, agentId: 'master' }
+            : { isMaster: false, agentId: null },
+        );
+      const special = jest
+        .spyOn(LeafConversationStore.prototype, 'resolveAgentBinding')
+        .mockResolvedValue(senderKind === 'staff' ? 'staff' : null);
+      try {
+        await expect(
+          fixture.runtime.authorizeAgentMessageAction(fixture.request, {
+            senderAgentId: senderKind,
+            conversationId,
+          }),
+        ).resolves.toBe(true);
+        expect(authorizeAgentMessageSender).toHaveBeenCalledWith(
+          fixture.request,
+          { senderAgentId: senderKind, tenantId: 'runtime-test-tenant' },
+          expect.any(Function),
+        );
+        expect(getOwnedConversation).toHaveBeenCalledTimes(2);
+        expect(get).toHaveBeenCalledWith(
+          expect.objectContaining({
+            tenantId: 'runtime-test-tenant',
+            riverUserId: 'authenticated-river-user-42',
+          }),
+          conversationId,
+        );
+        expect(master).toHaveBeenCalledWith(expect.any(Object), conversationId, room);
+        if (senderKind === 'staff')
+          expect(special).toHaveBeenCalledWith(expect.any(Object), conversationId, room);
+        else expect(special).not.toHaveBeenCalled();
+      } finally {
+        special.mockRestore();
+        master.mockRestore();
+        get.mockRestore();
+        await fixture.dispose();
+      }
+    });
+
+    it.each([
+      ['spoofed sender', { senderAgentId: 'forged' }, 'READY', true] as const,
+      ['wrong conversation owner', {}, 'READY', false] as const,
+      ['revoked Group readiness', {}, 'REVOKED', true] as const,
+    ])('denies %s before issuing action authority', async (_name, selection, state, owned) => {
+      const authorizeAgentMessageSender = jest.fn(async () => true);
+      const fixture = await createWorkRuntimeFixture(() => true, {
+        authorizeAgentMessageSender,
+        getOwnedConversation: async () => owned,
+      });
+      const conversationId = randomUUID();
+      const room = { type: 'single' as const, groupIds: ['901'] };
+      const get = jest.spyOn(LeafConversationStore.prototype, 'get').mockResolvedValue({
+        ...room,
+        state,
+        updatedAt: new Date().toISOString(),
+      });
+      const master = jest
+        .spyOn(LeafConversationStore.prototype, 'resolveMasterBinding')
+        .mockResolvedValue({ isMaster: senderKind === 'master', agentId: senderKind });
+      const special = jest
+        .spyOn(LeafConversationStore.prototype, 'resolveAgentBinding')
+        .mockResolvedValue(senderKind === 'staff' ? 'staff' : null);
+      try {
+        await expect(
+          fixture.runtime.authorizeAgentMessageAction(fixture.request, {
+            senderAgentId: senderKind,
+            conversationId,
+            ...selection,
+          }),
+        ).resolves.toBe(false);
+        expect(authorizeAgentMessageSender).not.toHaveBeenCalled();
+      } finally {
+        special.mockRestore();
+        master.mockRestore();
+        get.mockRestore();
+        await fixture.dispose();
+      }
+    });
+
+    it('rechecks the live sender grant on every invocation and rejects permission-read failures', async () => {
+      const authorizeAgentMessageSender = jest
+        .fn()
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false)
+        .mockRejectedValueOnce(new Error('ACL unavailable'));
+      const fixture = await createWorkRuntimeFixture(() => true, {
+        authorizeAgentMessageSender,
+        getOwnedConversation: async () => true,
+      });
+      const conversationId = randomUUID();
+      const room = { type: 'single' as const, groupIds: ['901'] };
+      const get = jest.spyOn(LeafConversationStore.prototype, 'get').mockResolvedValue({
+        ...room,
+        state: 'READY',
+        updatedAt: new Date().toISOString(),
+      });
+      const master = jest
+        .spyOn(LeafConversationStore.prototype, 'resolveMasterBinding')
+        .mockResolvedValue({ isMaster: senderKind === 'master', agentId: senderKind });
+      const special = jest
+        .spyOn(LeafConversationStore.prototype, 'resolveAgentBinding')
+        .mockResolvedValue(senderKind === 'staff' ? 'staff' : null);
+      try {
+        const input = { senderAgentId: senderKind, conversationId };
+        await expect(
+          fixture.runtime.authorizeAgentMessageAction(fixture.request, input),
+        ).resolves.toBe(true);
+        await expect(
+          fixture.runtime.authorizeAgentMessageAction(fixture.request, input),
+        ).resolves.toBe(false);
+        await expect(
+          fixture.runtime.authorizeAgentMessageAction(fixture.request, input),
+        ).rejects.toThrow('ACL unavailable');
+        expect(authorizeAgentMessageSender).toHaveBeenCalledTimes(3);
+      } finally {
+        special.mockRestore();
+        master.mockRestore();
+        get.mockRestore();
+        await fixture.dispose();
+      }
+    });
+  },
+);
 
 describe('report generation source API runtime configuration', () => {
   it('registers the source API in the Capability Hub and still checks Group scope', async () => {

@@ -394,6 +394,12 @@ export interface LeafRuntimeOptions
     agentId: string,
     readRole: (name: string) => Promise<IRole | null>,
   ) => Promise<boolean>;
+  /** Exact `AGENTS.USE` + sender Agent `VIEW` check for the single message.create action. */
+  authorizeAgentMessageSender?: (
+    request: Request,
+    input: { senderAgentId: string; tenantId: string },
+    readRole: (name: string) => Promise<IRole | null>,
+  ) => Promise<boolean>;
   getSpecialPresetAgentModel?: (req: Request, agentId: string) => Promise<string | null>;
   saveSpecialConversation?: (
     request: Request,
@@ -481,6 +487,11 @@ type SocialPinnedChatSelection = {
   recipientAgentId: string;
 };
 
+export type AgentMessageActionInput = {
+  senderAgentId: string;
+  conversationId: string;
+};
+
 export function createLeafRuntime(options: LeafRuntimeOptions): {
   resolveRegisteredNativeNamespace: (
     principal: Parameters<LeafNativeNamespaceAuthority['resolve']>[0],
@@ -498,6 +509,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     request: Request,
     input: SocialPinnedChatSelection,
   ) => Promise<{ userId: string; conversationId: string; sessionHash: string } | null>;
+  /**
+   * Authorizes only message.create for the server-bound sender in an owned READY room.
+   * False means denied; dependency/read failures reject and must be treated as denied by callers.
+   */
+  authorizeAgentMessageAction: (
+    request: Request,
+    input: AgentMessageActionInput,
+  ) => Promise<boolean>;
   verifySocialPinnedChat: (
     input: SocialPinnedChatSelection & {
       userId: string;
@@ -642,6 +661,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       verifySocialRoomInvitees: async () => false,
       resolveSocialPinnedChat: async () => null,
       verifySocialPinnedChat: async () => false,
+      authorizeAgentMessageAction: async () => false,
       withSocialRecipientSession: async () => {
         throw new FoundationError('SESSION_INVALID');
       },
@@ -1715,6 +1735,75 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       }
     }
     return conversations.agentConversation(owner, input.recipientAgentId, scope);
+  };
+
+  const authorizeAgentMessageAction = async (
+    request: Request,
+    input: AgentMessageActionInput,
+  ): Promise<boolean> => {
+    await ready;
+    if (
+      !options.isLeafUser(request) ||
+      typeof input.senderAgentId !== 'string' ||
+      !input.senderAgentId ||
+      input.senderAgentId.trim() !== input.senderAgentId ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        input.conversationId,
+      ) ||
+      typeof options.authorizeAgentMessageSender !== 'function'
+    )
+      return false;
+
+    const userId = options.getNativeUserId(request);
+    const sessionId = getLeafRequestSessionId(request);
+    if (!userId || !sessionId) return false;
+    const owner = await bridge.context(userId, sessionId);
+    if (owner.riverUserId !== userId || !owner.tenantId) return false;
+
+    const room = await conversations.get(owner, input.conversationId);
+    if (!room || room.state !== 'READY') return false;
+    if ((await options.getOwnedConversation?.(userId, input.conversationId)) !== true) return false;
+    const scope = { type: room.type, groupIds: room.groupIds };
+
+    const senderIsBound = async (context: AuthContext): Promise<boolean> => {
+      const master = await conversations.resolveMasterBinding(context, input.conversationId, scope);
+      if (master.isMaster) return master.agentId === input.senderAgentId;
+      const specialAgentId = await conversations.resolveAgentBinding(
+        context,
+        input.conversationId,
+        scope,
+      );
+      return specialAgentId === input.senderAgentId;
+    };
+
+    if (!(await senderIsBound(owner))) return false;
+    const allowed = await options.authorizeAgentMessageSender(
+      request,
+      { senderAgentId: input.senderAgentId, tenantId: owner.tenantId },
+      (name) => readRoleForRequest(request, name),
+    );
+    if (allowed !== true) return false;
+
+    // Re-resolve the session and re-read ownership, room readiness, Group scope and binding
+    // after the live ACL check so a changed identity or revoked session cannot be reused.
+    const currentOwner = await bridge.context(userId, sessionId);
+    if (
+      currentOwner.riverUserId !== owner.riverUserId ||
+      currentOwner.tenantId !== owner.tenantId ||
+      currentOwner.leafUserId !== owner.leafUserId ||
+      currentOwner.sessionId !== owner.sessionId
+    )
+      return false;
+    const currentRoom = await conversations.get(currentOwner, input.conversationId);
+    if (
+      !currentRoom ||
+      currentRoom.state !== 'READY' ||
+      JSON.stringify({ type: currentRoom.type, groupIds: currentRoom.groupIds }) !==
+        JSON.stringify(scope) ||
+      (await options.getOwnedConversation?.(userId, input.conversationId)) !== true
+    )
+      return false;
+    return senderIsBound(currentOwner);
   };
 
   const actionDependencies = options.actionGovernance;
@@ -4323,6 +4412,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         sessionHash: createHash('sha256').update(sessionId).digest('hex'),
       };
     },
+    authorizeAgentMessageAction,
     readRoleForRequest,
     workIdPushRouter,
     readMasterAgentSetting: async () => {

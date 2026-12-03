@@ -44,6 +44,9 @@ const {
   MAX_LEAF_PERSONAL_CONTACT_CARD_IMAGE_BYTES,
   checkOpenAIStorage,
   PermissionTypes,
+  PermissionBits,
+  Permissions,
+  ResourceType,
 } = require('librechat-data-provider');
 const {
   findUser,
@@ -88,9 +91,14 @@ const {
   createPrivateEmailConversation,
 } = require('~/models');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
+const { checkAccess } = require('~/middleware/access');
+const { checkPermission } = require('~/server/services/PermissionService');
 const { getModelsConfig } = require('~/server/controllers/ModelController');
 const { getAppConfig } = require('~/server/services/Config');
 const { createAgentAccessCheck } = require('~/server/controllers/agents/steer');
+const {
+  createAgentMessageActionAccess,
+} = require('~/server/controllers/agents/agentMessageActionAccess');
 const { loginController } = require('~/server/controllers/auth/LoginController');
 const getLogStores = require('~/cache/getLogStores');
 const middleware = require('~/server/middleware');
@@ -378,6 +386,24 @@ module.exports = createLeafRuntime({
     deleteConvos(req.user.id, { conversationId }),
   canUseSpecialAgent: (req, agentId, readRole) =>
     createAgentAccessCheck(req, readRole)({ agentId, endpoint: 'agents' }),
+  authorizeAgentMessageSender: createAgentMessageActionAccess({
+    checkUse: (user, readRole) =>
+      checkAccess({
+        user,
+        permissionType: PermissionTypes.AGENTS,
+        permissions: [Permissions.USE],
+        getRoleByName: readRole,
+      }),
+    getAgent: (id, tenantId) => getAgent({ id, tenantId }),
+    checkAgentView: ({ user, agent }) =>
+      checkPermission({
+        userId: user.id,
+        role: user.role,
+        resourceType: ResourceType.AGENT,
+        resourceId: agent._id,
+        requiredPermission: PermissionBits.VIEW,
+      }),
+  }),
   getSpecialPresetAgentModel: async (req, agentId) => {
     const tenantId = req.user?.tenantId;
     if (typeof tenantId !== 'string' || !tenantId) return null;
