@@ -77,6 +77,12 @@ export const health = () => `${BASE_URL}/health`;
 export const user = () => `${BASE_URL}/api/user`;
 export const userPreferences = () => `${user()}/preferences`;
 export const completeLeafWorkspaceSetup = () => `${user()}/leaf-workspace-setup/complete`;
+export const onboardingProfile = () => `${user()}/onboarding/profile`;
+export const onboardingCompanies = () => `${user()}/onboarding/companies`;
+export const onboardingCompany = () => `${user()}/onboarding/company`;
+export const onboardingComplete = () => `${user()}/onboarding/complete`;
+export const onboardingJoinRequests = (companyId: string) => `${apiBaseUrl()}/api/admin/organizations/${encodeURIComponent(companyId)}/join-requests`;
+export const onboardingMyRequests = () => `${apiBaseUrl()}/api/admin/organizations/join-requests/mine`;
 
 export const balance = () => `${BASE_URL}/api/balance`;
 

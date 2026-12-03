@@ -333,6 +333,9 @@ export type TUser = {
   username: string;
   email: string;
   name: string;
+  contactPhone?: string;
+  onboardingStatus?: 'required' | 'complete';
+  onboardingMode?: 'personal' | 'company';
   avatar: string;
   role: string;
   provider: string;

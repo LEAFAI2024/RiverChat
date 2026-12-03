@@ -4,12 +4,17 @@ const request = require('supertest');
 const mockHandlers = {
   listUsers: jest.fn((req, res) => res.status(200).json({ route: 'list' })),
   searchUsers: jest.fn((req, res) => res.status(200).json({ route: 'search' })),
+  getUserProjects: jest.fn((_req, res) => res.json({ projects: [] })),
   getUser: jest.fn((req, res) => res.status(200).json({ route: 'profile', id: req.params.id })),
   updateProfile: jest.fn((req, res) => res.status(200).json({ route: 'update' })),
   deleteUser: jest.fn((req, res) => res.status(200).json({ route: 'delete' })),
 };
 
 jest.mock('mongoose', () => ({}));
+jest.mock('./organizationRuntime', () => ({
+  listProjectMemberUserIds: jest.fn(),
+  listCompanyMemberUserIds: jest.fn(),
+}));
 jest.mock('@librechat/data-schemas', () => ({
   SystemCapabilities: {
     ACCESS_ADMIN: 'ACCESS_ADMIN',
@@ -23,6 +28,8 @@ jest.mock('@librechat/api', () => ({
   deleteAllSharedLinksWithCleanup: jest.fn(),
   createErasureResolver: jest.fn(() => jest.fn()),
   createAdminUsersHandlers: jest.fn(() => mockHandlers),
+  createUserDirectoryAccess: jest.fn(() => jest.fn()),
+  createUserProjectDirectoryAccess: jest.fn(() => jest.fn()),
   revokeUserCodeEnvironmentWorkers: jest.fn(),
 }));
 jest.mock('~/server/middleware', () => ({
@@ -102,8 +109,8 @@ beforeEach(() => {
   Object.values(mockHandlers).forEach((handler) => handler.mockClear());
 });
 
-test('exposes exact-ID profile reads to READ_USERS and keeps writes behind MANAGE_USERS', async () => {
-  const readable = 'ACCESS_ADMIN,READ_USERS';
+test('exposes scoped profile reads behind ACCESS_ADMIN and keeps global writes behind MANAGE_USERS', async () => {
+  const readable = 'ACCESS_ADMIN';
   const profile = await request(app)
     .get('/api/admin/users/aaaaaaaaaaaaaaaaaaaaaaaa')
     .set('x-capabilities', readable);

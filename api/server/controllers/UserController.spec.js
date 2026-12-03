@@ -8,7 +8,7 @@ jest.mock(
     (...args) =>
       mockResolveUserErasureScope(...args),
 );
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const { createIdentityTestMongoServer } = require('~/test/fixtures/identityMongo');
 
 const mockGetActiveJobIdsForUser = jest.fn().mockResolvedValue([]);
 const mockGetAgentJob = jest.fn().mockResolvedValue(null);
@@ -75,6 +75,7 @@ jest.mock('~/models', () => {
     deleteAssistants: jest.fn().mockResolvedValue(undefined),
     deleteUserById: jest.fn().mockResolvedValue({ deletedCount: 1 }),
     deleteAllUserPluginAuths: jest.fn().mockResolvedValue(undefined),
+    assertAccountErasureAllowed: jest.fn().mockResolvedValue(undefined),
     beginAgentTriggerUserDeletion: jest.fn().mockResolvedValue('acquired'),
     cancelAgentTriggerUserDeletion: jest.fn().mockResolvedValue(true),
     deleteUserPrompts: jest.fn().mockResolvedValue(undefined),
@@ -185,8 +186,9 @@ jest.mock('~/cache', () => ({
 let mongoServer;
 
 beforeAll(async () => {
-  mongoServer = await MongoMemoryServer.create({ instance: { launchTimeout: 30_000 } });
+  mongoServer = await createIdentityTestMongoServer('controller');
   await mongoose.connect(mongoServer.getUri());
+  await Promise.all(Object.values(mongoose.models).map(async (model) => await model.init()));
 }, 60_000);
 
 afterAll(async () => {
@@ -650,6 +652,28 @@ describe('deleteUserController', () => {
       expect(deleteUserById).not.toHaveBeenCalled();
     },
   );
+
+  it('returns retention conflict before cleanup or releasing an unacquired fence', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    getUserById.mockResolvedValueOnce({ role: 'USER', twoFactorEnabled: false });
+    beginAgentTriggerUserDeletion.mockRejectedValueOnce(
+      Object.assign(new Error('retention required'), {
+        code: 'ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN',
+      }),
+    );
+    await deleteUserController(
+      { user: { id: userId.toString(), _id: userId, role: 'USER' } },
+      mockRes,
+    );
+    expect(mockRes.status).toHaveBeenCalledWith(409);
+    expect(mockRes.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN' }),
+    );
+    expect(mockQuiesceUserSchedules).not.toHaveBeenCalled();
+    expect(mockPrepareAgentTriggerUserPurge).not.toHaveBeenCalled();
+    expect(deleteMessages).not.toHaveBeenCalled();
+    expect(deleteUserById).not.toHaveBeenCalled();
+  });
 
   it('maps an atomic ADMIN fence refusal to 503 before any user cleanup', async () => {
     const userId = new mongoose.Types.ObjectId();

@@ -1,5 +1,5 @@
 import { Types } from 'mongoose';
-import { ResourceType, SystemRoles } from 'librechat-data-provider';
+import { ResourceType } from 'librechat-data-provider';
 import type { AllMethods } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { ServerRequest } from '~/types';
@@ -10,16 +10,12 @@ export type AgentPermissionsRequest = ServerRequest & {
 
 type Middleware = (req: AgentPermissionsRequest, res: Response, next: NextFunction) => unknown;
 
-export function isAgentPermissionsAdmin(req: AgentPermissionsRequest): boolean {
-  return req.params.resourceType === ResourceType.AGENT && req.user?.role === SystemRoles.ADMIN;
-}
-
 export function createAgentAdminPermissionAccess({
   getAgent,
   fallback,
 }: Pick<AllMethods, 'getAgent'> & { fallback: Middleware }): Middleware {
   return async (req, res, next) => {
-    if (!isAgentPermissionsAdmin(req)) {
+    if (req.params.resourceType !== ResourceType.AGENT) {
       return fallback(req, res, next);
     }
     const { resourceId } = req.params;
@@ -42,6 +38,6 @@ export function createAgentAdminPermissionAccess({
     } catch (_error) {
       return res.status(500).json({ message: 'Failed to validate resource access' });
     }
-    return next();
+    return fallback(req, res, next);
   };
 }

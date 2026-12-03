@@ -18,7 +18,7 @@ export interface AdministrationEvent {
   operationId: string;
   actorUserId: Types.ObjectId;
   targetUserId: Types.ObjectId;
-  action: 'owner_initialized' | 'owner_transferred' | 'assignment_changed';
+  action: 'owner_initialized' | 'owner_transferred' | 'assignment_changed' | 'company_founder_initialized';
   reason: string;
   policyRevision: number;
   previousOwnerId?: Types.ObjectId;
@@ -63,7 +63,7 @@ const eventSchema: Schema<AdministrationEvent> = new Schema<AdministrationEvent>
     targetUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true, immutable: true },
     action: {
       type: String,
-      enum: ['owner_initialized', 'owner_transferred', 'assignment_changed'],
+      enum: ['owner_initialized', 'owner_transferred', 'assignment_changed', 'company_founder_initialized'],
       required: true,
       immutable: true,
     },

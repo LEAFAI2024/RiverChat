@@ -56,7 +56,11 @@ function createReqRes(
     params: overrides.params ?? {},
     query: overrides.query ?? {},
     body: overrides.body ?? {},
-    user: overrides.user ?? { _id: new Types.ObjectId(), role: 'admin' },
+    user: overrides.user ?? {
+      _id: new Types.ObjectId(),
+      id: new Types.ObjectId().toString(),
+      role: 'admin',
+    },
   } as unknown as ServerRequest;
 
   const json = jest.fn();
@@ -68,6 +72,8 @@ function createReqRes(
 
 function createDeps(overrides: Partial<AdminUsersDeps> = {}): AdminUsersDeps {
   return {
+    resolveReadableUserIds: jest.fn().mockResolvedValue(null),
+    listReadableUserProjects: jest.fn().mockResolvedValue([]),
     findUsers: jest.fn().mockResolvedValue([]),
     countUsers: jest.fn().mockResolvedValue(0),
     updateUser: jest.fn().mockResolvedValue(null),
@@ -161,7 +167,7 @@ describe('createAdminUsersHandlers', () => {
         offset: 20,
         sort: { createdAt: -1 },
       });
-      expect(countUsers).toHaveBeenCalledWith();
+      expect(countUsers).toHaveBeenCalledWith({});
     });
 
     it('returns empty list when no users', async () => {
@@ -446,7 +452,7 @@ describe('createAdminUsersHandlers', () => {
       await handlers.getUser(req, res);
 
       expect(findUsers).toHaveBeenCalledWith(
-        { _id: validUserId },
+        { $and: [{}, { _id: validUserId }] },
         '_id name email role username avatar',
         { limit: 1 },
       );
@@ -544,6 +550,27 @@ describe('createAdminUsersHandlers', () => {
   });
 
   describe('deleteUser', () => {
+    it('returns retention conflict before draining, purging or deleting any account data', async () => {
+      const deps = createDeleteUserDeps({
+        beginAgentTriggerUserDeletion: jest.fn().mockRejectedValue(
+          Object.assign(new Error('retention required'), {
+            code: 'ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN',
+          }),
+        ),
+      });
+      const { req, res, status, json } = createReqRes({ params: { id: validUserId } });
+      await createAdminUsersHandlers(deps).deleteUser(req, res);
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN' }),
+      );
+      expect(deps.prepareAgentTriggerUserPurge).not.toHaveBeenCalled();
+      expect(deps.drainAgentTriggerDeliveriesForUser).not.toHaveBeenCalled();
+      expect(deps.quiesceUserSchedules).not.toHaveBeenCalled();
+      expect(deps.cancelAgentTriggerUserDeletion).not.toHaveBeenCalled();
+      expect(deps.deleteUserById).not.toHaveBeenCalled();
+    });
+
     it('deletes user and returns 200', async () => {
       const result: UserDeleteResult = {
         deletedCount: 1,

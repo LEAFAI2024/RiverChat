@@ -127,16 +127,22 @@ describe('createPeoplePickerAccess', () => {
     expect(outcomeOf(test)).toEqual(forbidden('No permissions configured for user role'));
   });
 
-  it('allows a literal admin every type without loading the role', async () => {
+  it('resolves configured people-picker permissions for the legacy admin role', async () => {
     const test = setup({ role: SystemRoles.ADMIN });
     await test.run();
 
-    expect(outcomeOf(test)).toEqual(allowed([USER, GROUP, ROLE]));
-    expect(test.getRoleByName).not.toHaveBeenCalled();
+    expect(outcomeOf(test)).toEqual(
+      forbidden('Insufficient permissions to search for users, groups, or roles'),
+    );
+    expect(test.getRoleByName).toHaveBeenCalledWith(SystemRoles.ADMIN);
   });
 
   it('narrows a literal admin search to the requested types', async () => {
-    const test = setup({ role: SystemRoles.ADMIN, query: { type: GROUP } });
+    const test = setup({
+      role: SystemRoles.ADMIN,
+      query: { type: GROUP },
+      picker: permissionsFor([GROUP]),
+    });
     await test.run();
 
     expect(outcomeOf(test)).toEqual(allowed([GROUP]));

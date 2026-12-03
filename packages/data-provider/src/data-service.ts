@@ -640,6 +640,20 @@ export function completeLeafWorkspaceSetup(): Promise<{
   return request.post(endpoints.completeLeafWorkspaceSetup());
 }
 
+export function saveOnboardingProfile(profile: { name: string; phone: string }): Promise<{ name: string; phone: string }> {
+  return request.patch(endpoints.onboardingProfile(), profile);
+}
+export const searchOnboardingCompanies = (query: string): Promise<{ companies: Array<{ companyId: string; name: string }> }> =>
+  request.get(`${endpoints.onboardingCompanies()}?q=${encodeURIComponent(query)}`);
+export const requestOnboardingCompany = (companyId: string, requestId: string): Promise<{ request: { companyId: string; status: string } }> =>
+  request.post(endpoints.onboardingJoinRequests(companyId), { requestId });
+export const getOnboardingMyRequests = (): Promise<{ requests: Array<{ companyId: string; status: 'pending' | 'approved' | 'rejected' }> }> =>
+  request.get(endpoints.onboardingMyRequests());
+export const registerOnboardingCompany = (input: { companyId: string; operationId: string; name: string; profile: { kind: 'commercial'; legalName: null; registrationNumber: null; address: null; contactNumber: null; contactEmail: null; latitude: null; longitude: null; chairpersonName: null } }): Promise<{ companyId: string; operationId: string; status: string }> =>
+  request.post(endpoints.onboardingCompany(), input);
+export const completeOnboarding = (input: { mode: 'personal' } | { mode: 'company'; companyId: string; operationId?: string }): Promise<{ status: 'complete'; mode: 'personal' | 'company' }> =>
+  request.post(endpoints.onboardingComplete(), input);
+
 export function getUserBalance(): Promise<t.TBalanceResponse> {
   return request.get(endpoints.balance());
 }

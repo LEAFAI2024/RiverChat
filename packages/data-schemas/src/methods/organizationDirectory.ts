@@ -186,6 +186,21 @@ function values(profile: OrganizationProfile | null): Array<string | number | nu
 export class OrganizationDirectoryStore {
   constructor(private readonly pool: LeafProjectDirectoryPool) {}
 
+  async searchNames(tenantId: string, query: string): Promise<Array<{ companyId: string; name: string }>> {
+    tenant.parse(tenantId);
+    const search = z.string().trim().min(2).max(200).parse(query);
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<{ company_id: string; name: string }>(
+        `SELECT company_id::text, name FROM leaf_whatsapp_company.companies
+         WHERE tenant_id=$1 AND position(lower($2) in lower(name)) > 0
+         ORDER BY name, company_id LIMIT 50`,
+        [tenantId, search],
+      );
+      return result.rows.map((row) => ({ companyId: z.string().uuid().parse(row.company_id), name: name.parse(row.name) }));
+    } finally { client.release(); }
+  }
+
   async initialize(): Promise<void> {
     await this.transaction(async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
@@ -215,6 +230,7 @@ export class OrganizationDirectoryStore {
   async save(input: OrganizationWrite): Promise<OrganizationRecord> {
     const change = writeSchema.parse(input);
     return this.transaction(async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended('founder-company-name:' || $1 || ':' || lower($2), 0))", [change.tenantId, change.name]);
       const found = await client.query<OrganizationRow>(
         `SELECT c.company_id,c.name,c.revision,${qualifiedColumns}
         FROM leaf_whatsapp_company.companies c
@@ -225,6 +241,10 @@ export class OrganizationDirectoryStore {
       const previous = found.rows[0] ? record(found.rows[0]) : null;
       if ((previous?.revision ?? 0) !== change.expectedRevision)
         throw new OrganizationDirectoryError('ORGANIZATION_CONFLICT');
+      if (!previous || previous.name !== change.name) {
+        const sameName = await client.query('SELECT company_id FROM leaf_whatsapp_company.companies WHERE tenant_id=$1 AND lower(btrim(name))=lower($2) AND company_id<>$3 LIMIT 1', [change.tenantId, change.name, change.companyId]);
+        if (sameName.rows.length) throw new OrganizationDirectoryError('ORGANIZATION_CONFLICT');
+      }
       const revision = change.expectedRevision + 1;
       if (previous) {
         await client.query(

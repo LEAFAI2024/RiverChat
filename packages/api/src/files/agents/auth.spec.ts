@@ -48,6 +48,19 @@ describe('checkAgentUploadAuth', () => {
     expect(result).toMatchObject({ allowed: false, status: 404 });
   });
 
+  it.each([false, true])(
+    'requires an actual resource grant for an admin upload (grant=%s)',
+    async (granted) => {
+      checkPermission.mockResolvedValue(granted);
+      const result = await checkAgentUploadAuth(
+        { userId: 'admin-id', userRole: SystemRoles.ADMIN, agentId: 'agent_saved' },
+        { getAgent, checkPermission },
+      );
+      expect(result.allowed).toBe(granted);
+      expect(checkPermission).toHaveBeenCalled();
+    },
+  );
+
   it('allows the agent author without consulting permissions', async () => {
     const result = await checkAgentUploadAuth(
       { userId: 'owner-id', userRole: SystemRoles.USER, agentId: 'agent_own0001' },

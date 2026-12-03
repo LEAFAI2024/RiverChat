@@ -3469,6 +3469,7 @@ export type TStartupConfig = {
   passwordResetEnabled: boolean;
   twoFactorAuthenticationRequired?: boolean;
   emailEnabled: boolean;
+  allowUnverifiedEmailLogin?: boolean;
   allowEmailChange: boolean;
   showBirthdayIcon: boolean;
   helpAndFaqURL: string;

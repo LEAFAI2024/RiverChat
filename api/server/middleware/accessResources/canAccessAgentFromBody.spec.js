@@ -5,7 +5,7 @@ const {
   PrincipalType,
   PrincipalModel,
 } = require('librechat-data-provider');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const { createIdentityTestMongoServer } = require('~/test/fixtures/identityMongo');
 const { canAccessAgentFromBody } = require('./canAccessAgentFromBody');
 const { User, Role, AclEntry } = require('~/db/models');
 const { createAgent } = require('~/models');
@@ -16,8 +16,9 @@ describe('canAccessAgentFromBody middleware', () => {
   let testUser, otherUser;
 
   beforeAll(async () => {
-    mongoServer = await MongoMemoryServer.create();
+    mongoServer = await createIdentityTestMongoServer('agent-body');
     await mongoose.connect(mongoServer.getUri());
+    await Promise.all(Object.values(mongoose.models).map(async (model) => await model.init()));
   });
 
   afterAll(async () => {
@@ -450,15 +451,15 @@ describe('canAccessAgentFromBody middleware', () => {
       expect(req.resolvedAddedAgent._id.toString()).toBe(addedAgent._id.toString());
     });
 
-    test('ADMIN bypasses agent resource ACL for addedConvo', async () => {
+    test('ADMIN requires the added agent resource ACL', async () => {
       req.user.role = SystemRoles.ADMIN;
       req.body.addedConvo = { agent_id: addedAgent.id, endpoint: 'agents', model: 'gpt-4' };
 
       const middleware = canAccessAgentFromBody({ requiredPermission: 1 });
       await middleware(req, res, next);
 
-      expect(next).toHaveBeenCalled();
-      expect(res.status).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(403);
       expect(req.resolvedAddedAgent).toBeUndefined();
     });
   });

@@ -126,10 +126,6 @@ const checkAddedConvoAccess = (requiredPermission) => async (req, res, next) => 
       return next();
     }
 
-    if (req.user.role === SystemRoles.ADMIN) {
-      return next();
-    }
-
     const agent = await resolveAgentIdFromBody(addedAgentId);
     if (!agent) {
       return res.status(404).json({

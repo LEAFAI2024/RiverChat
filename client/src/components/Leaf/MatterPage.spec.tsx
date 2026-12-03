@@ -81,7 +81,8 @@ it('loads the active Project without another selector and reloads after Project 
   );
   await screen.findByText('Matter 766');
   expect(screen.queryByText('Project 766')).not.toBeInTheDocument();
-  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  expect(screen.getByRole('combobox', { name: 'com_ui_matter_search_by' })).toBeInTheDocument();
+  expect(screen.getByRole('combobox', { name: 'com_ui_matter_sort_by' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'com_ui_matter_create' })).not.toBeInTheDocument();
   mockActiveGroup = '767';
   view.rerender(
@@ -106,7 +107,11 @@ it('loads the active Project without another selector and reloads after Project 
   });
   expect(screen.queryByText('Matter 767')).not.toBeInTheDocument();
   await screen.findByText('Personal matter');
-  expect(get).toHaveBeenLastCalledWith({ mode: 'personal' }, undefined, expect.any(AbortSignal));
+  expect(get).toHaveBeenLastCalledWith({ mode: 'personal' }, undefined, expect.any(AbortSignal), {
+    search: '',
+    searchBy: 'name',
+    sortBy: 'date',
+  });
 });
 
 it('prefetches a detail in the active project when its list row is approached', async () => {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { detailMatterCandidate, paginateMatterItems, projectMatterCandidates } from './candidates';
+import { detailMatterCandidate, paginateMatterItems, projectMatterCandidates, projectMatterCandidatePages } from './candidates';
 const text = 'real source';
 const revision = createHash('sha256').update(text).digest('hex');
 const candidate = (n: string) => ({
@@ -38,6 +38,26 @@ const opts = {
     isCreatedByUser: true,
   }),
 };
+test('projects more than 500 paged candidates while excluding denied sources', async () => {
+  const rows = Array.from({ length: 510 }, (_, i) => ({
+    ...candidate('1'), id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+    title: `Title ${i}`, sources: [{ ...candidate('1').sources[0], conversationId: `conversation${i}`, messageId: `message${i}` }],
+  }));
+  const fetchPage = jest.fn(async (cursor?: string) => {
+    const offset = cursor ? Number(cursor) : 0;
+    return { status: 200, body: { items: rows.slice(offset, offset + 100), nextCursor: offset + 100 < rows.length ? String(offset + 100) : null } };
+  });
+  const visible = await projectMatterCandidatePages(fetchPage, {
+    ...opts, authorizeSource: async (c) => c === 'conversation3' ? 'denied' : 'allowed',
+  });
+  expect(fetchPage).toHaveBeenCalledTimes(6);
+  expect(visible).toHaveLength(509);
+  expect(visible.some((entry) => entry.item.title === 'Title 509')).toBe(true);
+  expect(visible.some((entry) => entry.item.title === 'Title 3')).toBe(false);
+});
+test('rejects a repeated page cursor instead of looping', async () => {
+  await expect(projectMatterCandidatePages(async () => ({ status: 200, body: { items: [], nextCursor: 'repeat' } }), opts)).rejects.toThrow('MATTER_CURSOR_INVALID');
+});
 test('only authorized unmodified real sources enter totals and pagination', async () => {
   const visible = await projectMatterCandidates([candidate('1'), candidate('2'), candidate('3')], {
     ...opts,
@@ -178,6 +198,88 @@ test('orders the Matter list by importance, then descending display number', () 
     'M-000009',
     'M-000010',
     'M-000015',
+  ]);
+});
+
+test('searches the projected list and sorts by date, number, importance, and name', () => {
+  const projected = [
+    {
+      item: {
+        id: candidate('1').id,
+        displayNumber: 'M-000015',
+        title: 'Vendor partnership',
+        status: 'open' as const,
+        version: 1,
+        createdAt: '2026-12-01T10:00:00.000Z',
+        importanceScore: 5,
+      },
+      intentSummary: 'Vendor partnership',
+      metaScore: 4,
+      importanceScore: 5,
+    },
+    {
+      item: {
+        id: candidate('2').id,
+        displayNumber: 'M-000009',
+        title: 'Invoice review',
+        status: 'open' as const,
+        version: 1,
+        createdAt: '2026-12-03T10:00:00.000Z',
+        importanceScore: 2,
+      },
+      intentSummary: 'Invoice review',
+      metaScore: 4,
+      importanceScore: 2,
+    },
+    {
+      item: {
+        id: candidate('3').id,
+        displayNumber: 'M-000010',
+        title: 'Printer fault',
+        status: 'open' as const,
+        version: 1,
+        createdAt: '2026-12-02T10:00:00.000Z',
+        importanceScore: 3,
+      },
+      intentSummary: 'Printer fault',
+      metaScore: 4,
+      importanceScore: 3,
+    },
+  ];
+  const query = (
+    searchBy: 'number' | 'name' | 'importance',
+    search = '',
+    sortBy: 'date' | 'number' | 'importance' | 'name' = 'date',
+  ) => paginateMatterItems([], projected, undefined, 50, { searchBy, search, sortBy });
+
+  expect(query('name').items.map(({ title }) => title)).toEqual([
+    'Invoice review',
+    'Printer fault',
+    'Vendor partnership',
+  ]);
+  expect(query('number', '0010').items.map(({ displayNumber }) => displayNumber)).toEqual([
+    'M-000010',
+  ]);
+  expect(query('name', 'printer').items.map(({ displayNumber }) => displayNumber)).toEqual([
+    'M-000010',
+  ]);
+  expect(query('importance', '5').items.map(({ displayNumber }) => displayNumber)).toEqual([
+    'M-000015',
+  ]);
+  expect(query('name', '', 'number').items.map(({ displayNumber }) => displayNumber)).toEqual([
+    'M-000009',
+    'M-000010',
+    'M-000015',
+  ]);
+  expect(query('name', '', 'name').items.map(({ title }) => title)).toEqual([
+    'Invoice review',
+    'Printer fault',
+    'Vendor partnership',
+  ]);
+  expect(query('name', '', 'importance').items.map(({ displayNumber }) => displayNumber)).toEqual([
+    'M-000015',
+    'M-000010',
+    'M-000009',
   ]);
 });
 test('all three observation sources are checked and a denied historical source hides the item', async () => {

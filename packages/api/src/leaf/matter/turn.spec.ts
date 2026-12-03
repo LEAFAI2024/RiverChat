@@ -97,6 +97,30 @@ it('admits multiple distinct observations from one user response in a single pen
   expect(fixture.finish).toHaveBeenCalledTimes(1);
 });
 
+it('collects every observation returned by final-response parsing and deduplicates streamed copies', async () => {
+  const fixture = setup();
+  const turn = await admitMatterTurn({
+    ...base,
+    req: fixture.req as never,
+    res: fixture.res as never,
+    report: jest.fn(),
+  });
+  const second = {
+    ...observation,
+    title: 'Resolve a billing complaint',
+    intentSummary: 'Resolve a disputed duplicate charge',
+  };
+  const sink = fixture.res.locals.leafMatterObservationSink as (value: unknown) => void;
+  sink(observation);
+  turn.observe([observation, second]);
+  await turn.start(true, { messageId: 'r' });
+
+  expect(fixture.admit).toHaveBeenCalledWith(
+    fixture.req,
+    expect.objectContaining({ observations: [observation, second] }),
+  );
+});
+
 it('does not admit greetings, weak observations, or disallowed agent-source turns', async () => {
   for (const { body, locals, metaScore, turnOverrides } of [
     { body: {}, locals: {}, metaScore: undefined, turnOverrides: {} },

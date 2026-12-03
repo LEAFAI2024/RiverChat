@@ -6,6 +6,8 @@ const {
   deleteAllSharedLinksWithCleanup,
   createErasureResolver,
   createAdminUsersHandlers,
+  createUserDirectoryAccess,
+  createUserProjectDirectoryAccess,
   revokeCommittedBrowserAccess,
   revokeUserCodeEnvironmentWorkers,
 } = require('@librechat/api');
@@ -50,10 +52,19 @@ const resolveErasure = createErasureResolver({
 });
 
 const requireAdminAccess = requireCapability(SystemCapabilities.ACCESS_ADMIN);
-const requireReadUsers = requireCapability(SystemCapabilities.READ_USERS);
+const directory = require('./organizationRuntime');
 const requireManageUsers = requireCapability(SystemCapabilities.MANAGE_USERS);
 
 const handlers = createAdminUsersHandlers({
+  resolveReadableUserIds: createUserDirectoryAccess({
+    readAdministrationAccess: db.readAdministrationAccess,
+    listProjectMemberUserIds: directory.listProjectMemberUserIds,
+    listCompanyMemberUserIds: directory.listCompanyMemberUserIds,
+  }),
+  listReadableUserProjects: createUserProjectDirectoryAccess({
+    readAdministrationAccess: db.readAdministrationAccess,
+    listUserProjects: directory.listUserProjects,
+  }),
   onBrowserAccessDeleted: revokeCommittedBrowserAccess,
   findUsers: db.findUsers,
   countUsers: db.countUsers,
@@ -87,9 +98,10 @@ const handlers = createAdminUsersHandlers({
 
 router.use(requireJwtAuth, requireAdminAccess);
 
-router.get('/', requireReadUsers, handlers.listUsers);
-router.get('/search', requireReadUsers, handlers.searchUsers);
-router.get('/:id', requireReadUsers, handlers.getUser);
+router.get('/', handlers.listUsers);
+router.get('/search', handlers.searchUsers);
+router.get('/:id/projects', handlers.getUserProjects);
+router.get('/:id', handlers.getUser);
 router.patch('/:id', requireManageUsers, handlers.updateProfile);
 router.delete('/:id', requireManageUsers, handlers.deleteUser);
 

@@ -11,6 +11,7 @@ import {
 
 type ErasureMethods = Pick<
   AllMethods,
+  | 'assertAccountErasureAllowed'
   | 'deleteConvos'
   | 'deleteMessages'
   | 'deleteAllUserSessions'
@@ -265,6 +266,7 @@ export async function eraseUserData(
       ? { kind: 'absent' }
       : { kind: 'tenant', tenantId: suppliedScope.tenantId };
   Object.freeze(nativeDataScope);
+  await deps.assertAccountErasureAllowed();
   // Snapshot target authority rather than inheriting the caller's identity/native scope.
   // Never use system scope here: it takes precedence over nativeDataScope in model policy.
   return tenantStorage.run({ tenantId, userId, nativeDataScope }, async () =>

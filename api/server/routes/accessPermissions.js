@@ -12,7 +12,6 @@ const {
   createAgentAdminPermissionAccess,
   createLeafAgentAdminScope,
   createLeafAgentViewerGuard,
-  isAgentPermissionsAdmin,
 } = require('@librechat/api');
 const {
   getUserEffectivePermissions,
@@ -154,12 +153,7 @@ const leafAgentViewerGuard = createLeafAgentViewerGuard({
   findRolesByNames: db.findRolesByNames,
 });
 
-const checkShareAccessUnlessAgentAdmin = (req, res, next) => {
-  if (isAgentPermissionsAdmin(req)) {
-    return next();
-  }
-  return checkShareAccess(req, res, next);
-};
+const checkShareAccessUnlessAgentAdmin = checkShareAccess;
 
 const rejectSharedLinkOwnerPermissionChanges = async (req, res, next) => {
   if (req.params.resourceType !== ResourceType.SHARED_LINK) {

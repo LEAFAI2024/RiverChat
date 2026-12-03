@@ -5,6 +5,23 @@ const context = {
   scope: { type: 'personal' as const, id: 'user' },
 };
 
+it('forwards the opaque candidate page cursor without exposing it as identity', async () => {
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }));
+  const call = createMatterClient({ serviceUrl: 'https://matter.example', serviceKey: 'r'.repeat(32), captureKey: 'c'.repeat(32), timeoutMs: 1000, fetch: globalThis.fetch });
+  await call({ method: 'CANDIDATES', context, cursor: 'opaque-cursor' });
+  const url = new URL(String(fetch.mock.calls[0][0]));
+  expect(url.pathname).toBe('/v1/captures/chat/candidates');
+  expect([...url.searchParams]).toEqual([['cursor', 'opaque-cursor']]);
+});
+
+it('forwards Center opaque cursors and the bound search and sort', async () => {
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }));
+  const call = createMatterClient({ serviceUrl: 'https://matter.example', serviceKey: 'r'.repeat(32), timeoutMs: 1000, fetch: globalThis.fetch });
+  await call({ method: 'GET', context, cursor: 'opaque_cursor-123', searchBy: 'name', search: 'Target', sortBy: 'name' });
+  const url = new URL(String(fetch.mock.calls[0][0]));
+  expect(Object.fromEntries(url.searchParams)).toEqual({ cursor: 'opaque_cursor-123', searchBy: 'name', search: 'Target', sortBy: 'name' });
+});
+
 it('sends capture only through the dedicated service endpoint and key', async () => {
   const fetch = jest
     .spyOn(globalThis, 'fetch')

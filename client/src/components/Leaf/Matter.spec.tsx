@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps, ReactNode } from 'react';
+import { formatDisplayDateTime } from '~/utils/date';
 import MatterWorkspace from './Matter';
 
 jest.mock('~/hooks/useLocalize', () => ({
@@ -53,7 +54,15 @@ describe('Matter workspace', () => {
       />,
     );
     expect(screen.getByText('com_ui_matter_created_event')).toBeInTheDocument();
-    expect(screen.getByText('2026-11-25T00:00:00Z')).toBeInTheDocument();
+    const time = screen.getByText(
+      formatDisplayDateTime(new Date('2026-11-25T00:00:00Z'), {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      }),
+    );
+    expect(time).toHaveAttribute('datetime', '2026-11-25T00:00:00Z');
+    expect(time).toHaveAttribute('title', '2026-11-25T00:00:00Z');
+    expect(time).not.toHaveTextContent('2026-11-25T00:00:00Z');
   });
   it('renders an AI observation and its score in the timeline', () => {
     render(
@@ -94,6 +103,44 @@ describe('Matter workspace', () => {
     expect(screen.getByText('com_ui_matter_observation_meta_score 4/5')).toBeInTheDocument();
     expect(screen.getByText('com_ui_matter_observation_importance 5/5')).toBeInTheDocument();
   });
+  it('submits Matter search and sort selections to the authorized host', () => {
+    const onListQueryChange = jest.fn();
+    render(
+      <MatterWorkspace
+        scopes={[]}
+        selectedScopeId="g"
+        scopeDisplay="Project A"
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'g', data: [] }}
+        listQuery={{ searchBy: 'name', search: '', sortBy: 'date' }}
+        onListQueryChange={onListQueryChange}
+        selectedId={null}
+        detail={null}
+        selectMatter={selectMatter}
+        openEvidence={openEvidence}
+      />,
+    );
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'com_ui_matter_search_by' }), {
+      target: { value: 'number' },
+    });
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'M-000032' } });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_matter_search' }));
+    expect(onListQueryChange).toHaveBeenLastCalledWith({
+      searchBy: 'number',
+      search: 'M-000032',
+      sortBy: 'date',
+    });
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'com_ui_matter_sort_by' }), {
+      target: { value: 'importance' },
+    });
+    expect(onListQueryChange).toHaveBeenLastCalledWith({
+      searchBy: 'name',
+      search: '',
+      sortBy: 'importance',
+    });
+  });
   it('displays the active shell scope without another selector', () => {
     render(
       <MatterWorkspace
@@ -109,7 +156,8 @@ describe('Matter workspace', () => {
       />,
     );
     expect(screen.queryByText('Project A')).not.toBeInTheDocument();
-    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'com_ui_matter_search_by' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'com_ui_matter_sort_by' })).toBeInTheDocument();
   });
   it('requests a host-authorized scope and displays supplied aggregate counts', () => {
     const selectScope = jest.fn();

@@ -27,6 +27,29 @@ it('uses the current project as a fence and rejects a different returned scope',
   });
 });
 
+it('sends search, sort, cursor, and project fence together for Matter pagination', async () => {
+  get.mockResolvedValue({
+    scope: { type: 'community', id: '766' },
+    items: [],
+    nextCursor: null,
+    total: 0,
+    open: 0,
+  });
+  const controller = new AbortController();
+  await getMatterList(selection, '00000000-0000-4000-8000-000000000001', controller.signal, {
+    searchBy: 'importance',
+    search: '5',
+    sortBy: 'date',
+  });
+  expect(get).toHaveBeenCalledWith(
+    '/api/auth/leaf/matters/project?searchBy=importance&cursor=00000000-0000-4000-8000-000000000001&search=5',
+    {
+      signal: controller.signal,
+      headers: { 'X-Matter-Expected-Project': '766' },
+    },
+  );
+});
+
 it('sends the idempotency key and project fence when creating a matter', async () => {
   post.mockResolvedValue({ scope: { type: 'community', id: '766' }, matterId: 'one', version: 1 });
   await createMatter(selection, { title: 'Vendor' }, 'request-1');

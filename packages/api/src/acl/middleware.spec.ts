@@ -31,22 +31,26 @@ describe('agent admin permission access', () => {
     };
   };
 
-  it.each(['tenant-a', undefined])('scopes the admin lookup to %s', async (tenantId) => {
-    const test = setup(SystemRoles.ADMIN, ResourceType.AGENT, tenantId);
-    await test.run();
-    expect(test.getAgent).toHaveBeenCalledWith(
-      { _id: resourceId, tenantId: tenantId ?? { $exists: false } },
-      '_id',
-    );
-    expect(test.next).toHaveBeenCalledTimes(1);
-    expect(test.fallback).not.toHaveBeenCalled();
-  });
+  it.each(['tenant-a', undefined])(
+    'scopes the lookup and requires resource ACL for %s',
+    async (tenantId) => {
+      const test = setup(SystemRoles.ADMIN, ResourceType.AGENT, tenantId);
+      await test.run();
+      expect(test.getAgent).toHaveBeenCalledWith(
+        { _id: resourceId, tenantId: tenantId ?? { $exists: false } },
+        '_id',
+      );
+      expect(test.next).not.toHaveBeenCalled();
+      expect(test.fallback).toHaveBeenCalledWith(test.req, test.res, test.next);
+    },
+  );
 
-  it('uses the ordinary permission check for non-admins', async () => {
+  it('also validates the tenant before the ordinary user resource ACL', async () => {
     const test = setup(SystemRoles.USER);
     await test.run();
     expect(test.fallback).toHaveBeenCalled();
-    expect(test.getAgent).not.toHaveBeenCalled();
+    expect(test.getAgent).toHaveBeenCalled();
+    expect(test.next).not.toHaveBeenCalled();
   });
 
   it('uses the ordinary permission check for other resource types', async () => {

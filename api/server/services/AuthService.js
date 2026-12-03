@@ -416,6 +416,7 @@ const registerUser = async (user, additionalData = {}) => {
 
     const salt = bcrypt.genSaltSync(10);
     const newUserData = {
+      onboardingStatus: 'required',
       provider: provider ?? 'local',
       email,
       username,
@@ -431,13 +432,13 @@ const registerUser = async (user, additionalData = {}) => {
 
     const newUser = await createUser(newUserData, appConfig.balance, disableTTL, true);
     newUserId = newUser._id;
-    if (emailEnabled && !newUser.emailVerified) {
+    if (!disableTTL && emailEnabled && !newUser.emailVerified) {
       await sendVerificationEmail({
         _id: newUserId,
         email,
         name,
       });
-    } else {
+    } else if (!disableTTL) {
       await updateUser(newUserId, { emailVerified: true });
     }
 

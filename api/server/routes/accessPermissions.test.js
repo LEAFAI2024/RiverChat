@@ -3,7 +3,7 @@ const request = require('supertest');
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
 const { createMethods } = require('@librechat/data-schemas');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const { createIdentityTestMongoServer } = require('~/test/fixtures/identityMongo');
 const { ResourceType, PermissionBits } = require('librechat-data-provider');
 const { createAgent } = require('~/models');
 
@@ -51,9 +51,10 @@ describe('Access Permissions Routes - Security Tests (SBA-ADV-20251203-02)', () 
   let modelsToCleanup = [];
 
   beforeAll(async () => {
-    mongoServer = await MongoMemoryServer.create();
+    mongoServer = await createIdentityTestMongoServer('permission-routes');
     const mongoUri = mongoServer.getUri();
     await mongoose.connect(mongoUri);
+    await Promise.all(Object.values(mongoose.models).map(async (model) => await model.init()));
 
     // Initialize models
     const { createModels } = require('@librechat/data-schemas');

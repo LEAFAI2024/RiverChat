@@ -325,6 +325,14 @@ export { createWorkspaceHandlers } from './workspace/handlers';
 
 export { SocialSendStageError, withSocialSendStage } from './social/sendStage';
 export { createUserAgentMiddleware } from './middleware/userAgent';
+export { createCapabilityCatalogService } from './mcp/catalog';
+export type { CapabilityCatalogOptions, CapabilityCatalogService } from './mcp/catalog';
+export { createCapabilityCatalogHttpHandlers } from './mcp/catalogHttp';
+export type { CapabilityCatalogHttpOptions } from './mcp/catalogHttp';
+export { createCapabilityCatalogRouter } from './mcp/catalogRouter';
+export { createCatalogOwnerPolicies } from './mcp/catalogOwner';
+export type { CapabilityCatalogOwnerPolicies } from './mcp/catalogOwner';
+export { createOwnerCatalogRouter } from './mcp/catalogOwnerRouter';
 export { createOpenIMRecoveryHost } from './social/openIMRecoveryHost';
 export {
   createBrowserAccessMutationHandler,

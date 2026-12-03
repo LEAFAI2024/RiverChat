@@ -24,6 +24,7 @@ import { scoreSearchMatch, buildUserSearchFilter } from '~/utils/search';
 import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { signPayload } from '~/crypto';
 import logger from '~/config/winston';
+import { createAdministrationModels } from '~/models/administration';
 
 /** Default JWT session expiry: 15 minutes in milliseconds */
 export const DEFAULT_SESSION_EXPIRY: number = 1000 * 60 * 15;
@@ -306,6 +307,7 @@ export function createUserMethods(
   >;
   getUserById: (userId: string, fieldsToSelect?: string | string[] | null) => Promise<IUser | null>;
   generateToken: (user: IUser, expiresIn?: number) => Promise<string>;
+  assertAccountErasureAllowed: () => Promise<void>;
   beginAgentTriggerUserDeletion: (
     userId: string,
     startedAt: Date,
@@ -1224,6 +1226,16 @@ export function createUserMethods(
     return { deletedCount: result.deletedCount, message: 'User was deleted successfully.' };
   }
 
+  /** Organization-owned records require a retention/handover plan before account erasure. */
+  async function assertAccountErasureAllowed(): Promise<void> {
+    const { SystemAdministration } = createAdministrationModels(mongoose);
+    if (await SystemAdministration.exists({ _id: 'system' })) {
+      throw Object.assign(new Error('ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN'), {
+        code: 'ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN',
+      });
+    }
+  }
+
   /** Establishes the durable admission fence used while account deletion drains triggers. */
   async function beginAgentTriggerUserDeletion(
     userId: string,
@@ -1232,6 +1244,7 @@ export function createUserMethods(
     if (!(startedAt instanceof Date) || !Number.isFinite(startedAt.getTime())) {
       throw new TypeError('startedAt must be a valid Date');
     }
+    await assertAccountErasureAllowed();
     const User = mongoose.models.User;
     const result = await attemptUserMutation(userId, () =>
       User.updateOne(
@@ -1267,6 +1280,7 @@ export function createUserMethods(
       throw new TypeError('recoveredAt must be a valid Date');
     }
     const User = mongoose.models.User;
+    await assertAccountErasureAllowed();
     const staleBefore = new Date(recoveredAt.getTime() - USER_DELETION_FENCE_STALE_MS);
     const result = await attemptUserMutation(userId, () =>
       User.updateOne(
@@ -1736,6 +1750,7 @@ export function createUserMethods(
     searchUsers,
     getUserById,
     generateToken,
+    assertAccountErasureAllowed,
     beginAgentTriggerUserDeletion,
     recoverStaleAgentTriggerUserDeletion,
     cancelAgentTriggerUserDeletion,

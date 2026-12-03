@@ -36,7 +36,7 @@ function AccountLifecycle({ accountId, children }: { accountId: string; children
     return () => window.removeEventListener('leaf:remote-ready', recheck);
   }, []);
   const value = { accountId, context, refresh };
-  const isSetupRoute = pathname.replace(/\/+$/, '') === '/setup';
+  const isSetupRoute = ['/setup', '/onboarding'].includes(pathname.replace(/\/+$/, ''));
   if (
     isSetupRoute &&
     (!context.locked || getLeafSessionState() === 'uninitialized') &&

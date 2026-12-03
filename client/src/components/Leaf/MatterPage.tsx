@@ -8,7 +8,7 @@ import {
   getMatterList,
   QueryKeys,
 } from 'librechat-data-provider';
-import type { MatterSelection } from 'librechat-data-provider';
+import type { MatterListQuery, MatterSelection } from 'librechat-data-provider';
 import type { MatterDetail, MatterLoad, MatterListItem } from './Matter';
 import {
   captureMatterTarget,
@@ -218,15 +218,27 @@ function MatterPageScope({
   scopeDisplay: string;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [listQuery, setListQuery] = useState<MatterListQuery>({
+    searchBy: 'name',
+    search: '',
+    sortBy: 'date',
+  });
   const [accessLost, setAccessLost] = useState(false);
   const queryClient = useQueryClient();
   const session = captureLeafSession(accountId);
-  const queryKey = [QueryKeys.leafMatters, accountId, session.generation, selection.mode, scopeId];
+  const scopeQueryKey = [
+    QueryKeys.leafMatters,
+    accountId,
+    session.generation,
+    selection.mode,
+    scopeId,
+  ];
+  const listQueryKey = [...scopeQueryKey, 'list', listQuery];
   const list = useInfiniteQuery(
-    queryKey,
+    listQueryKey,
     async ({ pageParam, signal }) => {
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
-      const result = await getMatterList(selection, pageParam, signal);
+      const result = await getMatterList(selection, pageParam, signal, listQuery);
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
       return result;
     },
@@ -239,7 +251,7 @@ function MatterPageScope({
     },
   );
   const detail = useQuery(
-    [...queryKey, selectedId],
+    [...scopeQueryKey, selectedId],
     async ({ signal }) => {
       if (!selectedId || !isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
       const result = await getMatterDetail(selection, selectedId, signal);
@@ -251,7 +263,7 @@ function MatterPageScope({
   const prefetchMatter = (matterId: string) => {
     if (!isLeafSessionCurrent(session) || accessLost) return;
     void queryClient.prefetchQuery(
-      [...queryKey, matterId],
+      [...scopeQueryKey, matterId],
       async ({ signal }) => {
         if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
         const result = await getMatterDetail(selection, matterId, signal);
@@ -338,6 +350,8 @@ function MatterPageScope({
           : null
       }
       list={listState}
+      listQuery={listQuery}
+      onListQueryChange={setListQuery}
       selectedId={selectedId}
       detail={selectedId ? detailState : null}
       selectMatter={(id) => setSelectedId(id || null)}

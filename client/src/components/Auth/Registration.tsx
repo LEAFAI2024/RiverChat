@@ -138,7 +138,9 @@ const Registration: React.FC = () => {
           role="alert"
         >
           {localize(
-            startupConfig?.emailEnabled
+            startupConfig?.allowUnverifiedEmailLogin
+              ? 'com_onboarding_registration_login'
+              : startupConfig?.emailEnabled
               ? 'com_auth_registration_success_generic'
               : 'com_auth_registration_success_insecure',
           ) +

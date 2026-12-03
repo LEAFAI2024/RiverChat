@@ -8,11 +8,11 @@ export interface MatterClientOptions {
   fetch: typeof fetch;
 }
 export type MatterClientCall =
-  | { method: 'GET'; context: MatterContext; matterId?: string; cursor?: string }
+  | { method: 'GET'; context: MatterContext; matterId?: string; cursor?: string; searchBy?: 'number' | 'name' | 'importance'; search?: string; sortBy?: 'date' | 'number' | 'importance' | 'name' }
   | { method: 'PATCH'; context: MatterContext; matterId: string; body: unknown }
   | { method: 'POST'; context: MatterContext; idempotencyKey: string; body: unknown }
   | { method: 'CAPTURE'; context: MatterContext; body: unknown }
-  | { method: 'CANDIDATES'; context: MatterContext };
+  | { method: 'CANDIDATES'; context: MatterContext; cursor?: string };
 export type MatterClient = (call: MatterClientCall) => Promise<{ status: number; body: unknown }>;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
@@ -49,11 +49,14 @@ export function createMatterClient(options: MatterClientOptions): MatterClient {
     if (
       call.method === 'GET' &&
       ((call.matterId && !uuid.test(call.matterId)) ||
-        (call.cursor && !uuid.test(call.cursor)) ||
-        (call.matterId && call.cursor))
+        (call.cursor && (call.cursor.length > 2048 || /[\x00-\x1f\x7f]/u.test(call.cursor))) ||
+        (call.matterId && (call.cursor || call.search || call.searchBy || call.sortBy)))
     )
       throw new Error('MATTER_INPUT_INVALID');
     if (call.method === 'PATCH' && !uuid.test(call.matterId))
+      throw new Error('MATTER_INPUT_INVALID');
+    if (call.method === 'CANDIDATES' && call.cursor &&
+        (call.cursor.length > 2048 || /[\x00-\x1f\x7f]/u.test(call.cursor)))
       throw new Error('MATTER_INPUT_INVALID');
     if (call.method === 'POST' && !/^[\x21-\x2b\x2d-\x7e]{1,256}$/u.test(call.idempotencyKey))
       throw new Error('MATTER_INPUT_INVALID');
@@ -73,6 +76,13 @@ export function createMatterClient(options: MatterClientOptions): MatterClient {
       base,
     );
     if (call.method === 'GET' && call.cursor) url.searchParams.set('cursor', call.cursor);
+    if (call.method === 'CANDIDATES' && call.cursor) url.searchParams.set('cursor', call.cursor);
+    if (call.method === 'GET' && call.sortBy) url.searchParams.set('sortBy', call.sortBy);
+    if (call.method === 'GET' && call.search) {
+      if (!call.searchBy || call.search.length > 128 || /[\x00-\x1f\x7f]/u.test(call.search)) throw new Error('MATTER_INPUT_INVALID');
+      url.searchParams.set('searchBy', call.searchBy);
+      url.searchParams.set('search', call.search);
+    }
     const context = Buffer.from(
       JSON.stringify({
         actor: { tenantId: owner.tenantId, userId: owner.riverUserId, sessionId: owner.sessionId },

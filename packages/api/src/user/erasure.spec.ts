@@ -194,6 +194,26 @@ async function finishSkillCleanup(skillId: mongoose.Types.ObjectId) {
 }
 
 describe('eraseUserData', () => {
+  it('checks retention admission before any cascade or external cleanup', async () => {
+    const { deps } = createDeps();
+    const admission = jest
+      .spyOn(deps, 'assertAccountErasureAllowed')
+      .mockRejectedValue(new Error('ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN'));
+    const conversations = jest.spyOn(deps, 'deleteConvos');
+    const files = jest.spyOn(deps, 'getFiles');
+    await expect(
+      eraseUserData(
+        { userId: new mongoose.Types.ObjectId().toString(), nativeDataScope: { kind: 'absent' } },
+        deps,
+      ),
+    ).rejects.toThrow('ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN');
+    expect(admission).toHaveBeenCalledTimes(1);
+    expect(deps.openCheckpointDeletion).not.toHaveBeenCalled();
+    expect(conversations).not.toHaveBeenCalled();
+    expect(files).not.toHaveBeenCalled();
+    expect(deps.deleteStoredFiles).not.toHaveBeenCalled();
+  });
+
   it('rejects missing target authority before cleanup even when an admin native scope exists in ALS', async () => {
     const { deps } = createDeps();
     const params: UserErasureParams = {

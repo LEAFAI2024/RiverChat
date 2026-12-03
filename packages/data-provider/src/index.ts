@@ -34,6 +34,7 @@ export * from './models';
 export * from './families';
 /* mcp */
 export * from './mcp';
+export * from './capabilityCatalog';
 export * from './mcp/appMime';
 export * from './mcp/csp';
 /* RBAC */
@@ -156,3 +157,9 @@ export * from './actionConfig';
 export * from './rcAccounts';
 
 export * from './social';
+export type {
+  OrganizationMembership,
+  OrganizationMemberDirectoryEntry,
+  OrganizationMembersResponse,
+  OrganizationMembershipChange,
+} from './organizations';

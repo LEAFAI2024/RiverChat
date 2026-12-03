@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { OrganizationDirectoryStore } from './organizationDirectory';
+import { OrganizationMembershipStore } from './organizationMembership';
 import type { OrganizationWrite } from './organizationDirectory';
 
 let pool: Pool;
@@ -41,6 +42,7 @@ beforeAll(async () => {
   pool = new Pool({ connectionString: uri, max: 4 });
   directory = new OrganizationDirectoryStore(pool);
   await Promise.all([directory.initialize(), directory.initialize()]);
+  await new OrganizationMembershipStore(pool).initialize();
   await pool.query(
     'CREATE TABLE IF NOT EXISTS public.synchronized_project_guard (project_id text PRIMARY KEY, sop text NOT NULL)',
   );
@@ -50,7 +52,7 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   await pool.query(
-    'TRUNCATE leaf_directory.organization_events,leaf_directory.organization_profiles,leaf_whatsapp_company.companies',
+    'TRUNCATE leaf_directory.organization_membership_events,leaf_directory.organization_memberships,leaf_directory.organization_events,leaf_directory.organization_profiles,leaf_whatsapp_company.companies',
   );
 });
 afterAll(async () => {
@@ -105,6 +107,16 @@ it('isolates identical organization IDs by their trusted tenant', async () => {
   expect(await directory.list('other-fixture-tenant')).toEqual([]);
   await directory.save(write({ tenantId: 'other-fixture-tenant', name: 'Other Organization' }));
   expect((await directory.list(tenantId))[0].name).toBe('Fixture Community Organization');
+});
+
+it('returns only matching company names in the trusted tenant without treating search text as a pattern', async () => {
+  await directory.save(write());
+  await directory.save(write({ tenantId: 'other-fixture-tenant', name: 'Fixture Other' }));
+  expect(await directory.searchNames(tenantId, '  fixture  ')).toEqual([
+    { companyId, name: 'Fixture Community Organization' },
+  ]);
+  expect(await directory.searchNames(tenantId, '%_')).toEqual([]);
+  await expect(directory.searchNames(tenantId, 'x')).rejects.toThrow();
 });
 
 it('allows only one concurrent edit at the same company revision', async () => {

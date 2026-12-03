@@ -28,6 +28,7 @@ import Assistant from './Assistant';
 import Root from './Root';
 import LeafWorkspaceGate from './LeafWorkspaceGate';
 import WorkspaceSetup from '~/components/Leaf/WorkspaceSetup';
+import Onboarding from '~/components/Leaf/Onboarding';
 
 const loadInlinePromptsView = () =>
   importWithRecovery(() => import('~/components/Prompts/layouts/InlinePromptsView')).then((m) => ({
@@ -181,6 +182,11 @@ export const router = createBrowserRouter(
       element: <AuthLayout />,
       errorElement: <RouteErrorBoundary />,
       children: [
+        {
+          path: 'onboarding',
+          element: <Onboarding />,
+          errorElement: <RouteErrorBoundary />,
+        },
         {
           path: 'setup',
           element: <WorkspaceSetup />,

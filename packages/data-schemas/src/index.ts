@@ -2,6 +2,10 @@ export * from './app';
 export * from './admin';
 export * from './common';
 export { AdministrationError, createAdministrationMethods } from './methods/administration';
+export { OrganizationJoinRequestError, OrganizationJoinRequestStore } from './methods/organizationJoinRequests';
+export type { OrganizationJoinRequest } from './methods/organizationJoinRequests';
+export { FounderError, OrganizationFounderStore } from './methods/organizationFounder';
+export type { FounderCreateInput, FounderIntent } from './methods/organizationFounder';
 export type {
   AdministrationAccess,
   AdministrationScope,
@@ -24,6 +28,13 @@ export { createPrivateDraftJournal } from './methods/privateDraftJournal';
 export { createPrivateDraftReadGrantStore } from './methods/privateDraftReadGrant';
 export type { DraftReadScope, DraftReadProof } from './methods/privateDraftReadGrant';
 export { createPrivateEmailSendJournal } from './methods/privateEmailSendJournal';
+export { createCapabilityCatalogMethods } from './methods/capabilityCatalog';
+export type {
+  CapabilityCatalogMethods,
+  CapabilityCatalogKey,
+  CapabilityCatalogWriteResult,
+  CapabilityModuleWriteResult,
+} from './methods/capabilityCatalog';
 export { createPrivateEmailApprovalStore } from './methods/privateEmailApproval';
 export type {
   PrivateEmailStoredApproval,
@@ -491,6 +502,15 @@ export {
   organizationCompanyTableSql,
   organizationSchemaLockKey,
 } from './methods/organizationDirectory';
+export {
+  OrganizationMembershipStore,
+  OrganizationMembershipError,
+  organizationMembershipSchema,
+} from './methods/organizationMembership';
+export type {
+  OrganizationMembership,
+  OrganizationMembershipWrite,
+} from './methods/organizationMembership';
 export type {
   OrganizationProfile,
   OrganizationRecord,

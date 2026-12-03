@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
 import type { FormEvent, ReactNode } from 'react';
 import useLocalize from '~/hooks/useLocalize';
+import { formatDisplayDateTime } from '~/utils/date';
 
 /** Presentation-only contracts. A trusted host supplies authorized results and actions. */
 export type MatterLoad<T> =
@@ -15,6 +16,13 @@ export interface MatterListItem {
   title: string;
   status: string;
   priority?: string | null;
+  createdAt?: string;
+  importanceScore?: number | null;
+}
+export interface MatterListQuery {
+  searchBy: 'number' | 'name' | 'importance';
+  search: string;
+  sortBy: 'date' | 'number' | 'importance' | 'name';
 }
 
 export interface MatterIntentItem {
@@ -75,6 +83,8 @@ export interface MatterWorkspaceProps {
   /** Counts must be supplied by the authorized host, never inferred from one page. */
   statistics?: { scopeId: string; total: number; open: number } | null;
   list: MatterLoad<MatterListItem[]>;
+  listQuery?: MatterListQuery;
+  onListQueryChange?: (query: MatterListQuery) => void;
   selectedId: string | null;
   detail: MatterLoad<MatterDetail> | null;
   selectMatter: (id: string) => void;
@@ -197,6 +207,8 @@ export default function MatterWorkspace({
   projectsCoverage,
   selectScope,
   list,
+  listQuery,
+  onListQueryChange,
   selectedId,
   detail,
   selectMatter,
@@ -208,10 +220,29 @@ export default function MatterWorkspace({
   chat,
 }: MatterWorkspaceProps) {
   const localize = useLocalize();
+  const [localListQuery, setLocalListQuery] = useState<MatterListQuery>({
+    searchBy: 'name',
+    search: '',
+    sortBy: 'date',
+  });
+  const activeListQuery = listQuery ?? localListQuery;
+  const updateListQuery = onListQueryChange ?? setLocalListQuery;
+  const [searchField, setSearchField] = useState<MatterListQuery['searchBy']>(
+    activeListQuery.searchBy,
+  );
+  const [searchValue, setSearchValue] = useState(activeListQuery.search);
+  const sortBy = activeListQuery.sortBy;
   const previousSelection = useRef<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const detailHeadingRef = useRef<HTMLHeadingElement>(null);
   const detailId = detail?.status === 'ready' ? detail.data.id : null;
+  useEffect(() => {
+    setSearchField(activeListQuery.searchBy);
+    setSearchValue(activeListQuery.search);
+  }, [activeListQuery.searchBy, activeListQuery.search]);
+  // The server sorts and searches the full authorized result before cursor pagination.
+  // Sorting or filtering this page locally would hide matches on later pages and reorder only one page.
+  const visibleItems = list.status === 'ready' && list.scopeId === selectedScopeId ? list.data : [];
   useEffect(() => {
     if (selectedId && detailId === selectedId) {
       detailHeadingRef.current?.focus({ preventScroll: true });
@@ -276,38 +307,135 @@ export default function MatterWorkspace({
             </Button>
           </div>
         )}
-        {list.status === 'ready' && list.scopeId === selectedScopeId && list.data.length === 0 && (
-          <p>{localize('com_ui_matter_empty')}</p>
-        )}
-        {list.status === 'ready' && list.scopeId === selectedScopeId && list.data.length > 0 && (
-          <ul className="space-y-1">
-            {list.data.map((item) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  ref={(node) => {
-                    if (node) rowRefs.current.set(item.id, node);
-                    else rowRefs.current.delete(item.id);
-                  }}
-                  aria-current={selectedId === item.id ? 'true' : undefined}
-                  onClick={() => selectMatter(item.id)}
-                  onMouseEnter={() => prefetchMatter?.(item.id)}
-                  onFocus={() => prefetchMatter?.(item.id)}
-                  className="border-border-light hover:bg-surface-hover flex w-full items-center justify-between gap-3 border-b px-2 py-2 text-left font-normal focus-visible:outline focus-visible:outline-2"
+        {list.status === 'ready' && list.scopeId === selectedScopeId && (
+          <>
+            <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <label className="text-text-secondary text-sm">
+                {localize('com_ui_matter_search_by')}
+                <select
+                  aria-label={localize('com_ui_matter_search_by')}
+                  value={searchField}
+                  onChange={(event) => setSearchField(event.target.value as typeof searchField)}
+                  className="border-border-light bg-surface-primary text-text-primary mt-1 w-full rounded-lg border p-2"
                 >
-                  <span className="min-w-0 truncate font-normal">
-                    {item.displayNumber && (
-                      <span className="text-text-secondary mr-2 text-sm font-normal">
-                        {item.displayNumber}
+                  <option value="number">{localize('com_ui_matter_search_number')}</option>
+                  <option value="name">{localize('com_ui_matter_search_name')}</option>
+                  <option value="importance">{localize('com_ui_matter_search_importance')}</option>
+                </select>
+              </label>
+              <form
+                className="text-text-secondary text-sm"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  updateListQuery({
+                    ...activeListQuery,
+                    searchBy: searchField,
+                    search: searchValue.trim(),
+                  });
+                }}
+              >
+                <label htmlFor="matter-search">{localize('com_ui_matter_search')}</label>
+                <input
+                  id="matter-search"
+                  type="search"
+                  value={searchValue}
+                  onChange={(event) => setSearchValue(event.target.value)}
+                  className="border-border-light bg-surface-primary text-text-primary mt-1 w-full rounded-lg border p-2"
+                />
+                <div className="mt-1 flex gap-2">
+                  <Button type="submit" variant="outline">
+                    {localize('com_ui_matter_search')}
+                  </Button>
+                  {searchValue && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setSearchValue('');
+                        updateListQuery({ ...activeListQuery, search: '' });
+                      }}
+                    >
+                      {localize('com_ui_matter_search_clear')}
+                    </Button>
+                  )}
+                </div>
+              </form>
+              <label className="text-text-secondary text-sm">
+                {localize('com_ui_matter_sort_by')}
+                <select
+                  aria-label={localize('com_ui_matter_sort_by')}
+                  value={sortBy}
+                  onChange={(event) =>
+                    updateListQuery({
+                      ...activeListQuery,
+                      sortBy: event.target.value as MatterListQuery['sortBy'],
+                    })
+                  }
+                  className="border-border-light bg-surface-primary text-text-primary mt-1 w-full rounded-lg border p-2"
+                >
+                  <option value="date">{localize('com_ui_matter_sort_date')}</option>
+                  <option value="number">{localize('com_ui_matter_sort_number')}</option>
+                  <option value="importance">{localize('com_ui_matter_sort_importance')}</option>
+                  <option value="name">{localize('com_ui_matter_sort_name')}</option>
+                </select>
+              </label>
+            </div>
+            {visibleItems.length === 0 ? (
+              <p role="status">
+                {activeListQuery.search
+                  ? localize('com_ui_matter_search_empty')
+                  : localize('com_ui_matter_empty')}
+              </p>
+            ) : (
+              <ul className="space-y-1">
+                {visibleItems.map((item) => (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      ref={(node) => {
+                        if (node) rowRefs.current.set(item.id, node);
+                        else rowRefs.current.delete(item.id);
+                      }}
+                      aria-current={selectedId === item.id ? 'true' : undefined}
+                      onClick={() => selectMatter(item.id)}
+                      onMouseEnter={() => prefetchMatter?.(item.id)}
+                      onFocus={() => prefetchMatter?.(item.id)}
+                      className="border-border-light hover:bg-surface-hover flex w-full items-center justify-between gap-3 border-b px-2 py-2 text-left font-normal focus-visible:outline focus-visible:outline-2"
+                    >
+                      <span className="min-w-0 truncate font-normal">
+                        {item.displayNumber && (
+                          <span className="text-text-secondary mr-2 text-sm font-normal">
+                            {item.displayNumber}
+                          </span>
+                        )}
+                        {item.title}
                       </span>
-                    )}
-                    {item.title}
-                  </span>
-                  <span className="text-text-secondary text-sm">{item.status}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+                      <span className="text-text-secondary shrink-0 text-right text-sm">
+                        <span className="block">{item.status}</span>
+                        {item.createdAt && (
+                          <time dateTime={item.createdAt} title={item.createdAt}>
+                            {formatDisplayDateTime(new Date(item.createdAt), {
+                              dateStyle: 'medium',
+                            })}
+                          </time>
+                        )}
+                        {!item.createdAt && (
+                          <span>{localize('com_ui_matter_date_unavailable')}</span>
+                        )}
+                        {item.importanceScore != null && (
+                          <span className="block">
+                            {localize('com_ui_matter_observation_importance', {
+                              score: item.importanceScore,
+                            })}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
         )}
         {loadMore && list.status === 'ready' && list.scopeId === selectedScopeId && (
           <Button type="button" variant="outline" disabled={loadingMore} onClick={loadMore}>
@@ -440,7 +568,12 @@ export default function MatterWorkspace({
                       return (
                         <li key={event.id}>
                           <span>{localize(eventLabel)}</span>{' '}
-                          <time dateTime={event.occurredAt}>{event.occurredAt}</time>
+                          <time dateTime={event.occurredAt} title={event.occurredAt}>
+                            {formatDisplayDateTime(new Date(event.occurredAt), {
+                              dateStyle: 'medium',
+                              timeStyle: 'short',
+                            })}
+                          </time>
                           {event.type === 'observation_recorded' && event.intentSummary && (
                             <p>{event.intentSummary}</p>
                           )}

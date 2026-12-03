@@ -12,6 +12,8 @@ const item = z
     title: z.string(),
     status: z.enum(['open', 'closed']),
     version: z.number().int().positive(),
+    createdAt: z.string().datetime({ offset: true }).optional(),
+    importanceScore: z.number().int().min(1).max(5).nullable().optional(),
   })
   .strict();
 const candidate = item
@@ -48,6 +50,12 @@ type MatterCandidatePage = {
   open: number;
   nextCursor: string | null;
 };
+export type MatterListQuery = {
+  searchBy: 'number' | 'name' | 'importance';
+  search: string;
+  sortBy: 'date' | 'number' | 'importance' | 'name';
+  includeManual?: boolean;
+};
 type MatterCandidateDetail = Item & {
   origin: 'ai';
   summary: null;
@@ -78,6 +86,35 @@ export interface MatterCandidateOptions {
     conversationId: string;
     messageId: string;
   }): Promise<MatterSourceRow | null>;
+}
+
+/** Each service page is validated and source-authorized before it enters the visible snapshot. */
+export async function projectMatterCandidatePages(
+  fetchPage: (cursor?: string) => Promise<{ status: number; body: unknown }>,
+  options: MatterCandidateOptions,
+): Promise<ProjectedMatterCandidate[]> {
+  const pageSchema = z.object({
+    items: z.array(candidate).max(100),
+    nextCursor: z.string().min(1).max(2048).nullable(),
+  }).strict();
+  const seenCursors = new Set<string>();
+  const seenIds = new Set<string>();
+  const visible: ProjectedMatterCandidate[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const response = await fetchPage(cursor);
+    if (response.status !== 200) throw new Error('MATTER_SERVICE_UNAVAILABLE');
+    const page = pageSchema.parse(response.body);
+    for (const entry of page.items) {
+      if (seenIds.has(entry.id)) throw new Error('MATTER_CANDIDATE_INVALID');
+      seenIds.add(entry.id);
+    }
+    visible.push(...(await projectMatterCandidates(page.items, options)));
+    if (page.nextCursor === null) return visible;
+    if (seenCursors.has(page.nextCursor)) throw new Error('MATTER_CURSOR_INVALID');
+    seenCursors.add(page.nextCursor);
+    cursor = page.nextCursor;
+  }
 }
 /** Internal candidates must come from the credential-protected Matter service. The host
  * revalidates feature/session before and after this operation and supplies the complete
@@ -147,6 +184,8 @@ export async function projectMatterCandidates(
         title: c.title,
         status: c.status,
         version: c.version,
+        ...(c.createdAt ? { createdAt: c.createdAt } : {}),
+        importanceScore: c.importanceScore,
       },
       intentSummary: c.intentSummary,
       metaScore: c.metaScore,
@@ -166,6 +205,7 @@ export function paginateMatterItems(
   ai: ProjectedMatterCandidate[],
   cursor?: string,
   limit = 50,
+  query: MatterListQuery = { searchBy: 'name', search: '', sortBy: 'importance' },
 ): MatterCandidatePage {
   if (
     !Number.isInteger(limit) ||
@@ -179,27 +219,45 @@ export function paginateMatterItems(
     const number = value.displayNumber?.match(/^M-([0-9]{6,})$/)?.[1];
     return number ? Number(number) : null;
   };
-  const items = [...ai]
-    .sort((a, b) => {
-      const aImportance = a.importanceScore ?? 0;
-      const bImportance = b.importanceScore ?? 0;
-      if (aImportance !== bImportance) return bImportance - aImportance;
-      const aSequence = displaySequence(a.item);
-      const bSequence = displaySequence(b.item);
-      if (aSequence !== null && bSequence !== null && aSequence !== bSequence)
-        return bSequence - aSequence;
-      if (aSequence !== null && bSequence === null) return -1;
-      if (aSequence === null && bSequence !== null) return 1;
-      return a.item.id.localeCompare(b.item.id);
-    })
-    .map((entry) => entry.item);
+  const manualItems = query.includeManual ? z.array(item).max(500).parse(manual) : [];
+  const items = [...manualItems, ...ai.map((entry) => entry.item)];
   if (new Set(items.map((entry) => entry.id)).size !== items.length)
     throw new Error('MATTER_CANDIDATE_INVALID');
-  const total = items.length,
-    open = items.filter((entry) => entry.status === 'open').length;
-  const start = cursor ? items.findIndex((entry) => entry.id === cursor) + 1 : 0;
+  const search = query.search.trim().toLocaleLowerCase();
+  const filtered = items.filter((entry) => {
+    if (!search) return true;
+    if (query.searchBy === 'number')
+      return (entry.displayNumber ?? '').toLocaleLowerCase().includes(search);
+    if (query.searchBy === 'importance')
+      return String(entry.importanceScore ?? '').includes(search);
+    return entry.title.toLocaleLowerCase().includes(search);
+  });
+  const sequenceOrder = (left: Item, right: Item) => {
+    const a = displaySequence(left);
+    const b = displaySequence(right);
+    if (a !== null && b !== null && a !== b) return a - b;
+    if (a !== null && b === null) return -1;
+    if (a === null && b !== null) return 1;
+    return left.id.localeCompare(right.id);
+  };
+  const sorted = filtered.sort((left, right) => {
+    if (query.sortBy === 'number') return sequenceOrder(left, right);
+    if (query.sortBy === 'importance') {
+      const byImportance = (right.importanceScore ?? 0) - (left.importanceScore ?? 0);
+      return byImportance || sequenceOrder(left, right);
+    }
+    if (query.sortBy === 'name')
+      return left.title.localeCompare(right.title) || left.id.localeCompare(right.id);
+    const leftDate = left.createdAt ? Date.parse(left.createdAt) : Number.NEGATIVE_INFINITY;
+    const rightDate = right.createdAt ? Date.parse(right.createdAt) : Number.NEGATIVE_INFINITY;
+    const byDate = rightDate - leftDate;
+    return (Number.isNaN(byDate) ? 0 : byDate) || sequenceOrder(right, left);
+  });
+  const total = sorted.length,
+    open = sorted.filter((entry) => entry.status === 'open').length;
+  const start = cursor ? sorted.findIndex((entry) => entry.id === cursor) + 1 : 0;
   if (cursor && start === 0) throw new Error('MATTER_CURSOR_INVALID');
-  const page = items.slice(start, start + limit);
+  const page = sorted.slice(start, start + limit);
   return {
     items: page,
     total,

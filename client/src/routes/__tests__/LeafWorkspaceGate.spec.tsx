@@ -28,6 +28,7 @@ function renderGate(path = '/assistant') {
           }
         />
         <Route path="/setup" element={<div data-testid="setup" />} />
+        <Route path="/onboarding" element={<div data-testid="onboarding" />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -41,6 +42,13 @@ describe('LeafWorkspaceGate', () => {
       context: { data: { room: { state: 'PENDING' } } },
     });
     mockCurrentContext.mockImplementation((value) => value);
+  });
+
+  it.each(['local', 'leaf'])('sends a new %s user to onboarding before workspace setup', async (provider) => {
+    mockAuth.mockReturnValue({ user: { id: 'new-user', provider, onboardingStatus: 'required' } });
+    renderGate();
+    expect(await screen.findByTestId('onboarding')).toBeInTheDocument();
+    expect(screen.queryByTestId('assistant')).not.toBeInTheDocument();
   });
 
   it('sends a newly provisioned user to setup even when a workspace is already ready', async () => {

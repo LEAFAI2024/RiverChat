@@ -8,6 +8,7 @@ import { useAuthContext } from '~/hooks/AuthContext';
 export default function LeafWorkspaceGate({ children }: { children: ReactNode }) {
   const { user } = useAuthContext();
   const lifecycle = useOptionalLeafLifecycle();
+  if (user?.onboardingStatus === 'required') return <Navigate to="/onboarding" replace />;
   if (user?.provider !== 'leaf' || !user.id || !lifecycle) return children;
   if (
     user.leafWorkspaceSetupStatus !== undefined &&

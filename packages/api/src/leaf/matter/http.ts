@@ -22,10 +22,12 @@ const list = z
           title: z.string(),
           status: z.enum(['open', 'closed']),
           version: z.number().int().positive(),
+          createdAt: z.string().datetime({ offset: true }).optional(),
+          importanceScore: z.number().int().min(1).max(5).nullable().optional(),
         })
         .strict(),
     ),
-    nextCursor: id.nullable(),
+    nextCursor: z.string().min(1).max(2048).nullable(),
     total: z.number().int().nonnegative(),
     open: z.number().int().nonnegative(),
   })
@@ -117,8 +119,13 @@ export function createMatterReadRouter(options: {
         res.status(400).json({ error_code: 'MATTER_INPUT_INVALID' });
         return;
       }
-      const query = z.object({ cursor: id.optional() }).strict().safeParse(req.query);
-      if (!query.success || (req.params.matterId && query.data.cursor)) {
+      const query = z.object({
+        cursor: z.string().min(1).max(2048).optional(),
+        searchBy: z.enum(['number', 'name', 'importance']).default('name'),
+        search: z.string().trim().max(128).default(''),
+        sortBy: z.enum(['date', 'number', 'importance', 'name']).default('date'),
+      }).strict().safeParse(req.query);
+      if (!query.success || (req.params.matterId && (query.data.cursor || query.data.search || query.data.searchBy !== 'name' || query.data.sortBy !== 'date'))) {
         res.status(400).json({ error_code: 'MATTER_INPUT_INVALID' });
         return;
       }
@@ -131,6 +138,9 @@ export function createMatterReadRouter(options: {
         context,
         ...(req.params.matterId ? { matterId: req.params.matterId } : {}),
         ...(!options.projectCandidates && query.data.cursor ? { cursor: query.data.cursor } : {}),
+        ...(!options.projectCandidates && !req.params.matterId ? {
+          ...(query.data.search ? { searchBy: query.data.searchBy, search: query.data.search } : {}), sortBy: query.data.sortBy,
+        } : {}),
       });
       if (
         options.projectCandidates &&
@@ -142,25 +152,10 @@ export function createMatterReadRouter(options: {
           const found = detailMatterCandidate(ai, req.params.matterId);
           response = found ? { status: 200, body: found } : response;
         } else if (!req.params.matterId && response.status === 200) {
-          const manual: z.infer<typeof list>['items'] = [];
-          const cursors = new Set<string>();
-          let page = list.parse(response.body);
-          const total = page.total;
-          if (total > 500) throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
-          for (;;) {
-            if (page.total !== total || manual.length + page.items.length > 500)
-              throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
-            manual.push(...page.items);
-            if (!page.nextCursor) break;
-            if (cursors.has(page.nextCursor))
-              throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
-            cursors.add(page.nextCursor);
-            const next = await options.call({ method: 'GET', context, cursor: page.nextCursor });
-            if (next.status !== 200) throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
-            page = list.parse(next.body);
-          }
-          if (manual.length !== total) throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
-          response = { status: 200, body: paginateMatterItems(manual, ai, query.data.cursor) };
+          list.parse(response.body);
+          response = { status: 200, body: paginateMatterItems([], ai, query.data.cursor, 50, {
+            searchBy: query.data.searchBy, search: query.data.search, sortBy: query.data.sortBy,
+          }) };
         }
       }
       const current = await options.resolve(req, mode.data, expected);

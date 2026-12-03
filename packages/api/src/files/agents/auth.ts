@@ -1,6 +1,5 @@
 import { logger } from '@librechat/data-schemas';
 import {
-  SystemRoles,
   ResourceType,
   PermissionBits,
   isMessageFileUpload,
@@ -60,14 +59,10 @@ export async function checkAgentUploadAuth(
   }
   const requiredPermission = isMessageAttachment ? PermissionBits.VIEW : PermissionBits.EDIT;
 
-  /* Privilege can waive an ACL check, but it cannot make a missing agent valid. */
+  /* Resolve the saved resource before checking its author or ACL. */
   const agent = await getAgent({ id: agentId });
   if (!agent) {
     return { allowed: false, status: 404, error: 'Not Found', message: 'Agent not found' };
-  }
-
-  if (userRole === SystemRoles.ADMIN) {
-    return { allowed: true };
   }
 
   if (agent.author?.toString() === userId) {

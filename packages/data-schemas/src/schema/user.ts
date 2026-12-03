@@ -30,6 +30,9 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
     name: {
       type: String,
     },
+    contactPhone: { type: String, maxlength: 64 },
+    onboardingStatus: { type: String, enum: ['required', 'complete'] },
+    onboardingMode: { type: String, enum: ['personal', 'company'] },
     username: {
       type: String,
       lowercase: true,

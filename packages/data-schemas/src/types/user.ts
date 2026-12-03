@@ -17,6 +17,9 @@ export interface IUser extends Document {
    */
   id: string;
   name?: string;
+  contactPhone?: string;
+  onboardingStatus?: 'required' | 'complete';
+  onboardingMode?: 'personal' | 'company';
   username?: string;
   email: string;
   emailVerified: boolean;

@@ -79,6 +79,9 @@ const PUBLIC_USER_RESPONSE_FIELDS = [
   '_id',
   'id',
   'name',
+  'contactPhone',
+  'onboardingStatus',
+  'onboardingMode',
   'username',
   'email',
   'emailVerified',
@@ -372,6 +375,7 @@ const deleteUserController = async (req, res) => {
   let userDeleted = false;
   let userDocumentDeleteAttempted = false;
   let destructiveCleanupStarted = false;
+  let deletionAdmissionAcquired = false;
   let adminRoleChangedDuringCleanup = false;
 
   try {
@@ -411,6 +415,7 @@ const deleteUserController = async (req, res) => {
     if (fenceState === 'missing') {
       triggerDeletionFence = undefined;
     }
+    deletionAdmissionAcquired = fenceState === 'acquired';
     if (triggerDeletionFence != null) {
       await prepareAgentTriggerUserPurge(user.id, triggerDeletionFence, tenantId);
     }
@@ -498,6 +503,12 @@ const deleteUserController = async (req, res) => {
     logger.info(`User deleted account. ID: ${user.id} Tenant: ${tenantId ?? 'none'}`);
     return sendDeletedAccountBrowserResult(res, browserAccessReceipt);
   } catch (err) {
+    if (err?.code === 'ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN' && !deletionAdmissionAcquired) {
+      return res.status(409).json({
+        code: 'ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN',
+        message: 'Account erasure requires a verified retention and handover plan.',
+      });
+    }
     if (err?.code === 'ADMIN_USER_DELETE_BLOCKED' && !destructiveCleanupStarted) {
       // The role-aware Mongo fence rejected the request before any personal-data cleanup.
       // It did not acquire this attempt's fence, so do not cancel another owner's fence.

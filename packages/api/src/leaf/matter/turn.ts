@@ -13,6 +13,7 @@ type MatterTurnStatus = 'pending' | 'complete' | 'unavailable';
 type MatterTurnAdmission = {
   status(): MatterTurnStatus | undefined;
   captureId(): string | undefined;
+  observe(value: unknown): void;
   start(finished: boolean, response: unknown): Promise<void>;
   recover(): void;
 };
@@ -67,7 +68,7 @@ export async function admitMatterTurn(input: {
     host != null;
 
   if (eligible) {
-    input.res.locals.leafMatterObservationSink = (value: unknown) => {
+    const sink = (value: unknown) => {
       if (observations.length >= MAX_MATTER_OBSERVATIONS_PER_TURN) return;
       const observation = parseMatterObservation(value);
       if (
@@ -76,12 +77,19 @@ export async function admitMatterTurn(input: {
       )
         observations = [...observations, observation];
     };
+    input.res.locals.leafMatterObservationSink = sink;
   }
   if (configuredPolicy && !savedScoreValid) input.report('MATTER_CAPTURE_POLICY_INVALID');
 
   return {
     status: () => status,
     captureId: () => pending?.pendingId,
+    observe: (value: unknown) => {
+      const sink = input.res.locals.leafMatterObservationSink;
+      if (typeof sink !== 'function') return;
+      const values = Array.isArray(value) ? value : value == null ? [] : [value];
+      for (const observation of values) sink(observation);
+    },
     start: async (finished: boolean, response: unknown) => {
       if (
         !eligible ||

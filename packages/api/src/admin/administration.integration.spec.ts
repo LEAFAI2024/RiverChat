@@ -162,8 +162,9 @@ it('stores a scoped assignment and its original authenticated actor atomically',
   expect(status.body.administration.assignments).toHaveLength(1);
 });
 
-it('exposes only trusted scoped IDs to the Owner and rejects directory query overrides', async () => {
-  await app(ids.admin).get('/directory').expect(403);
+it('returns only assigned native scopes to administrators and rejects query overrides', async () => {
+  const empty = await app(ids.admin).get('/directory').expect(200);
+  expect(empty.body.scopes).toEqual([]);
   await app(ids.owner).get('/directory?tenantId=client-claim').expect(400);
   const result = await app(ids.owner).get('/directory').expect(200);
   expect(result.body.scopes).toEqual([
@@ -225,4 +226,25 @@ it('keeps exactly one Owner after transfer and rejects the former Owner immediat
   await app(ids.owner).get('/events').expect(403);
   await app(ids.next).get('/events').expect(200);
   expect(await models.SystemAdministration.countDocuments()).toBe(1);
+});
+
+it('limits the project directory after grant and immediately after revocation', async () => {
+  await app(ids.owner).put('/assignments').send(assignment()).expect(200);
+  const granted = await app(ids.admin).get('/directory?scopeType=project').expect(200);
+  expect(granted.body.scopes).toHaveLength(1);
+  await app(ids.admin)
+    .put('/assignments')
+    .send({ ...assignment(), operationId: 'admin-self-grant', expectedPolicyRevision: 2 })
+    .expect(403);
+  await app(ids.owner)
+    .put('/assignments')
+    .send({
+      ...assignment(),
+      operationId: 'owner-revoke-http',
+      expectedPolicyRevision: 2,
+      expectedAssignmentRevision: 1,
+      active: false,
+    })
+    .expect(200);
+  expect((await app(ids.admin).get('/directory').expect(200)).body.scopes).toEqual([]);
 });

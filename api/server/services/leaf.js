@@ -428,6 +428,7 @@ module.exports = createLeafRuntime({
         tenantId,
         role: SystemRoles.USER,
         leafWorkspaceSetupStatus,
+        onboardingStatus: 'required',
       }),
     );
   },

@@ -89,16 +89,13 @@ export function createAdministrationHandlers(deps: AdministrationHandlersDeps): 
           return;
         }
         if (error instanceof AdministrationError) {
-          const status =
-            error.code === 'ADMINISTRATION_TARGET_INVALID'
-              ? 400
-              : error.code === 'ADMINISTRATION_USER_NOT_FOUND'
-                ? 404
-                : error.code === 'OWNER_REQUIRED'
-                  ? 403
-                  : error.code === 'ADMINISTRATION_NOT_INITIALIZED'
-                    ? 503
-                    : 409;
+          const statusByCode: Partial<Record<AdministrationError['code'], number>> = {
+            ADMINISTRATION_TARGET_INVALID: 400,
+            ADMINISTRATION_USER_NOT_FOUND: 404,
+            OWNER_REQUIRED: 403,
+            ADMINISTRATION_NOT_INITIALIZED: 503,
+          };
+          const status = statusByCode[error.code] ?? 409;
           res.status(status).json({ code: error.code });
           return;
         }
@@ -113,12 +110,26 @@ export function createAdministrationHandlers(deps: AdministrationHandlersDeps): 
       z.object({}).strict().parse(req.query);
       return { administration: await deps.readAdministrationAccess(actor) };
     }),
-    directory: boundary(true, async (req) => {
+    directory: boundary(false, async (req, actor) => {
       const input = z
         .object({ scopeType: z.enum(['company', 'project']).optional() })
         .strict()
         .parse(req.query);
-      return { scopes: await deps.listScopes(input.scopeType) };
+      const access = await deps.readAdministrationAccess(actor);
+      const scopes = await deps.listScopes(input.scopeType);
+      return {
+        scopes: access.isOwner
+          ? scopes
+          : scopes.filter((scope) =>
+              access.assignments.some(
+                (grant) =>
+                  grant.active &&
+                  grant.tenantId === scope.tenantId &&
+                  grant.scopeType === scope.scopeType &&
+                  grant.scopeId === scope.scopeId,
+              ),
+            ),
+      };
     }),
     assignments: boundary(true, async (req) => {
       const input = target.parse(req.query);

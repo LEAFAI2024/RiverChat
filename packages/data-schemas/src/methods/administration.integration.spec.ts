@@ -9,6 +9,7 @@ import { createSystemGrantMethods } from './systemGrant';
 import { createUserModel } from '../models/user';
 import { createRoleModel } from '../models/role';
 import { createRoleMethods } from './role';
+import { createUserMethods } from './user';
 
 // Logging is an external sink; all persistence, grants and transaction logic remain real.
 jest.mock('../config/winston', () => ({
@@ -117,6 +118,27 @@ const assignment = (revision = 1) => ({
 });
 
 describe('single administration authority with real replica-set transactions', () => {
+  it('retains all Owner privileges when the Owner is also a company founder', async () => {
+    await initialize();
+    const input = { tenantId: 'fixture-tenant', companyId: 'abcdefab-cdef-4abc-8def-abcdefabcdef', userId: ids.owner.toString(), operationId: 'owner-founder-001' };
+    await methods.bootstrapCompanyFounder(input, async () => true);
+    const grants = createSystemGrantMethods(mongoose);
+    expect(await grants.hasCapabilityForPrincipals({ principals: [{ principalType: PrincipalType.USER, principalId: ids.owner }], capability: SystemCapabilities.MANAGE_USERS })).toBe(true);
+    expect((await methods.readAdministrationAccess(ids.owner.toString())).isOwner).toBe(true);
+  });
+  it('creates only the verified founder company assignment and never regrants after revocation', async () => {
+    await initialize();
+    const input = { tenantId: 'fixture-tenant', companyId: 'abcdefab-cdef-4abc-8def-abcdefabcdef', userId: ids.user.toString(), operationId: 'founder-fixture-001' };
+    await expect(methods.bootstrapCompanyFounder(input, async () => false)).rejects.toMatchObject({ code: 'ADMINISTRATION_TARGET_INVALID' });
+    expect((await methods.listAdministrationAssignments(ids.user.toString()))).toEqual([]);
+    await methods.bootstrapCompanyFounder(input, async () => true);
+    expect(await methods.hasCompanyFounderReceipt(input)).toBe(true);
+    expect(await methods.listAdministrationAssignments(ids.user.toString())).toMatchObject([{ scopeType: 'company', scopeId: input.companyId, active: true }]);
+    await methods.changeAdministrationAssignment({ operationId: 'founder-revoke-001', actorUserId: ids.owner.toString(), targetUserId: ids.user.toString(), expectedPolicyRevision: 2, reason: 'Fixture revoke', tenantId: input.tenantId, scopeType: 'company', scopeId: input.companyId, active: false, expectedAssignmentRevision: 1 });
+    await methods.bootstrapCompanyFounder(input, async () => true);
+    expect(await methods.listAdministrationAssignments(ids.user.toString())).toMatchObject([{ scopeType: 'company', active: false, revision: 2 }]);
+    await expect(methods.bootstrapCompanyFounder({ ...input, userId: ids.admin.toString() }, async () => true)).rejects.toMatchObject({ code: 'ADMINISTRATION_OPERATION_CONFLICT' });
+  });
   it('blocks Owner demotion through the existing role writer and preserves its authority', async () => {
     await initialize();
     await expect(
@@ -485,5 +507,96 @@ describe('single administration authority with real replica-set transactions', (
         capability: SystemCapabilities.ACCESS_ADMIN,
       }),
     ).toBe(false);
+  });
+});
+
+describe('multiple project administrators', () => {
+  it('lets only the Owner grant two independent administrators and revoke one', async () => {
+    await initialize();
+    await methods.changeAdministrationAssignment(assignment());
+    await methods.changeAdministrationAssignment({
+      ...assignment(2),
+      targetUserId: ids.next.toString(),
+    });
+    expect((await methods.readAdministrationAccess(ids.admin.toString())).assignments).toHaveLength(
+      1,
+    );
+    expect((await methods.readAdministrationAccess(ids.next.toString())).assignments).toHaveLength(
+      1,
+    );
+    await expect(
+      methods.changeAdministrationAssignment({
+        ...assignment(3),
+        actorUserId: ids.admin.toString(),
+        targetUserId: ids.user.toString(),
+      }),
+    ).rejects.toMatchObject({ code: 'ADMINISTRATION_CONFLICT' });
+    expect((await methods.readAdministrationAccess(ids.owner.toString())).policyRevision).toBe(3);
+    expect((await methods.readAdministrationAccess(ids.user.toString())).assignments).toHaveLength(
+      0,
+    );
+    await methods.changeAdministrationAssignment({
+      ...assignment(3),
+      active: false,
+      expectedAssignmentRevision: 1,
+    });
+    expect((await methods.readAdministrationAccess(ids.admin.toString())).assignments).toHaveLength(
+      0,
+    );
+    expect((await methods.readAdministrationAccess(ids.next.toString())).assignments).toHaveLength(
+      1,
+    );
+  });
+});
+
+describe('organization retention admission', () => {
+  it('refuses bootstrap while an existing account erasure is in progress', async () => {
+    await runAsSystem(
+      async () =>
+        await mongoose.models.User.updateOne(
+          { _id: ids.user },
+          { $set: { tenantId: 'target-tenant', agentTriggerDeletionStartedAt: new Date() } },
+        ),
+    );
+    await expect(
+      tenantStorage.run({ tenantId: 'different-tenant' }, initialize),
+    ).rejects.toMatchObject({ code: 'ACCOUNT_ERASURE_IN_PROGRESS' });
+    expect(await models.SystemAdministration.countDocuments()).toBe(0);
+  });
+
+  it('leaves registration rollback available before organization administration is initialized', async () => {
+    await expect(
+      createUserMethods(mongoose).assertAccountErasureAllowed(),
+    ).resolves.toBeUndefined();
+  });
+
+  it('blocks new and recovered deletion fences without mutating the retained account', async () => {
+    await initialize();
+    const users = createUserMethods(mongoose);
+    for (const operation of [
+      () => users.assertAccountErasureAllowed(),
+      () => users.beginAgentTriggerUserDeletion(ids.user.toString(), new Date()),
+      () => users.recoverStaleAgentTriggerUserDeletion(ids.user.toString(), new Date()),
+    ]) {
+      await expect(operation()).rejects.toMatchObject({
+        code: 'ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN',
+      });
+    }
+    const user = await runAsSystem(() => mongoose.models.User.findById(ids.user).lean());
+    expect(user).not.toBeNull();
+    expect(user).not.toHaveProperty('agentTriggerDeletionStartedAt');
+  });
+
+  it('does not admit erasure when the policy database read fails', async () => {
+    const read = jest
+      .spyOn(models.SystemAdministration, 'exists')
+      .mockRejectedValueOnce(new Error('policy unavailable'));
+    try {
+      await expect(createUserMethods(mongoose).assertAccountErasureAllowed()).rejects.toThrow(
+        'policy unavailable',
+      );
+    } finally {
+      read.mockRestore();
+    }
   });
 });

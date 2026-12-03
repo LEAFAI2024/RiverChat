@@ -3,28 +3,12 @@ import { toJsonSchema } from '@librechat/agents';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { CapabilityDescriptor, CapabilityResolutionContext } from '../capabilities/catalog';
+import type { RequestCapabilityRegistration } from '../capabilities/catalog';
 import type { MatterClientCall } from './client';
 import type { MatterContext } from './context';
 import { FoundationError } from '../foundation/types';
 
-export interface MatterCapabilityRegistration {
-  readonly id: string;
-  readonly revision: number;
-  readonly source: string;
-  readonly authorization: { readonly feature: string; readonly permissions: readonly string[] };
-  readonly schema: {
-    readonly jsonSchema: Record<string, unknown>;
-    parse(value: unknown): unknown;
-  };
-  resolve(context: {
-    readonly groupId: string;
-    readonly authorization?: CapabilityResolutionContext;
-  }): Promise<
-    Omit<CapabilityDescriptor, 'id' | 'revision' | 'source' | 'parameters' | 'authorization'>
-  >;
-  invoke(context: { readonly groupId: string }, input: unknown): Promise<unknown>;
-}
+export type MatterCapabilityRegistration = RequestCapabilityRegistration;
 
 const scopeSchema = z.enum(['project', 'personal']);
 type MatterScope = z.infer<typeof scopeSchema>;

@@ -210,7 +210,7 @@ import { filexActionApprovalSatisfied } from '../filex/approval';
 import { createMatterContextResolver } from '../matter/context';
 import { whatsappActionInputs } from '../whatsapp/action-tools';
 import { VoiceCredentialsStore } from '../../voice/credentials';
-import { projectMatterCandidates } from '../matter/candidates';
+import { projectMatterCandidatePages } from '../matter/candidates';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
 import { LeafCompanyFormClient } from '../company-data/client';
 import { getSocialContinuationClaim } from '../../crypto/jwt';
@@ -2259,17 +2259,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   ) => {
     if (!matterCaptureCall || !matterSourceAccess || !options.matterPending)
       throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
-    const candidateResponse = await matterCaptureCall({ method: 'CANDIDATES', context });
-    const body = candidateResponse.body;
-    if (
-      candidateResponse.status !== 200 ||
-      !body ||
-      typeof body !== 'object' ||
-      !('items' in body) ||
-      !Array.isArray(body.items)
-    )
-      throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
-    return projectMatterCandidates(body.items, {
+    const captureCall = matterCaptureCall;
+    return projectMatterCandidatePages((cursor) => captureCall({ method: 'CANDIDATES', context, cursor }), {
       tenantId: context.owner.tenantId,
       actorId: context.owner.riverUserId,
       sourceInstance,

@@ -2987,12 +2987,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             ? stripMatterObservationMessage(rawResponse)
             : { message: rawResponse };
         const response = sanitizedResponse.message;
-        if (
-          sanitizedResponse.observation &&
-          typeof res.locals?.leafMatterObservationSink === 'function'
-        ) {
-          res.locals.leafMatterObservationSink(sanitizedResponse.observation);
-        }
+        matterTurn.observe(sanitizedResponse.observations ?? sanitizedResponse.observation);
 
         // HITL: the turn paused for human review (see AgentClient.handleRunInterrupt).
         // The job is already `requires_action` with the pending action persisted and

@@ -15,6 +15,8 @@ const itemSchema = z.object({
   title: z.string(),
   status: z.string(),
   version: z.number().int().nonnegative(),
+  createdAt: z.string().datetime({ offset: true }).optional(),
+  importanceScore: z.number().int().min(1).max(5).nullable().optional(),
 });
 const listSchema = z.object({
   scope: scopeSchema,
@@ -54,6 +56,11 @@ export type MatterScope = z.infer<typeof scopeSchema>;
 export type MatterList = z.infer<typeof listSchema>;
 export type MatterDetailResponse = z.infer<typeof detailSchema>;
 export type MatterSelection = { mode: 'project'; expectedProject: string } | { mode: 'personal' };
+export type MatterListQuery = {
+  searchBy: 'number' | 'name' | 'importance';
+  search: string;
+  sortBy: 'date' | 'number' | 'importance' | 'name';
+};
 export type MatterCreateInput = {
   title: string;
   summary?: string;
@@ -79,8 +86,15 @@ export async function getMatterList(
   selection: MatterSelection,
   cursor?: string,
   signal?: AbortSignal,
+  query: MatterListQuery = { searchBy: 'name', search: '', sortBy: 'date' },
 ) {
-  const suffix = cursor ? `?${new URLSearchParams({ cursor }).toString()}` : '';
+  const params = new URLSearchParams();
+  if (query.sortBy !== 'date') params.set('sortBy', query.sortBy);
+  if (query.searchBy !== 'name') params.set('searchBy', query.searchBy);
+  if (cursor) params.set('cursor', cursor);
+  if (query.search.trim()) params.set('search', query.search.trim());
+  const encoded = params.toString();
+  const suffix = encoded ? `?${encoded}` : '';
   const result = listSchema.parse(
     await request.get(`${matterUrl(selection)}${suffix}`, {
       signal,

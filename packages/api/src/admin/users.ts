@@ -2,7 +2,12 @@ import { z } from 'zod';
 import { Types } from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { PrincipalType, SystemRoles } from 'librechat-data-provider';
-import { logger, isValidObjectIdString, buildUserSearchFilter } from '@librechat/data-schemas';
+import {
+  logger,
+  isValidObjectIdString,
+  buildUserSearchFilter,
+  runAsSystem,
+} from '@librechat/data-schemas';
 import type {
   IUser,
   IConfig,
@@ -21,6 +26,7 @@ import type { RecordAuditEntry } from './audit';
 import { stopUserGenerations } from '~/user/generations';
 import { createAdminAuditEmitter } from './audit';
 import { parsePagination } from './pagination';
+import { UserDirectoryAccessDenied } from './userDirectoryAccess';
 import { eraseUserData } from '~/user/erasure';
 
 const MAX_SEARCH_LENGTH = 200;
@@ -71,6 +77,12 @@ export interface AdminErasureContext {
 }
 
 export interface AdminUsersDeps {
+  /** null is reserved for the fresh DB Owner; every other read uses exact trusted User IDs. */
+  resolveReadableUserIds: (actorUserId: string) => Promise<readonly string[] | null>;
+  listReadableUserProjects: (
+    actorUserId: string,
+    targetUserId: string,
+  ) => Promise<readonly { groupId: string; name: string }[]>;
   onBrowserAccessDeleted?: (req: ServerRequest, actorIds: readonly string[]) => Promise<void>;
   findUsers: (
     searchCriteria: FilterQuery<IUser>,
@@ -136,6 +148,7 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
   listUsers: (req: ServerRequest, res: Response) => Promise<Response>;
   searchUsers: (req: ServerRequest, res: Response) => Promise<Response>;
   getUser: (req: ServerRequest, res: Response) => Promise<Response>;
+  getUserProjects: (req: ServerRequest, res: Response) => Promise<Response>;
   updateProfile: (req: ServerRequest, res: Response) => Promise<Response>;
   deleteUser: (req: ServerRequest, res: Response) => Promise<Response>;
 } {
@@ -179,16 +192,33 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
     };
   }
 
+  function actorId(req: ServerRequest): string {
+    const id = req.user?.id;
+    if (!id || !isValidObjectIdString(id)) throw new UserDirectoryAccessDenied();
+    return id;
+  }
+
+  async function readFilter(req: ServerRequest): Promise<FilterQuery<IUser>> {
+    const ids = await deps.resolveReadableUserIds(actorId(req));
+    if (ids === null) return {};
+    if (ids.some((id) => !isValidObjectIdString(id))) throw new Error('USER_DIRECTORY_ID_INVALID');
+    return { _id: { $in: ids.map((id) => new Types.ObjectId(id)) } };
+  }
+
   async function listUsersHandler(req: ServerRequest, res: Response) {
     try {
       const { limit, offset } = parsePagination(req.query);
+      const scopeFilter = await readFilter(req);
       const [users, total] = await Promise.all([
-        findUsers({}, USER_LIST_FIELDS, {
-          limit,
-          offset,
-          sort: { createdAt: -1 },
-        }),
-        countUsers(),
+        runAsSystem(
+          async () =>
+            await findUsers(scopeFilter, USER_LIST_FIELDS, {
+              limit,
+              offset,
+              sort: { createdAt: -1 },
+            }),
+        ),
+        runAsSystem(async () => await countUsers(scopeFilter)),
       ]);
 
       const mapped: AdminUserListItem[] = users.map((u) => ({
@@ -205,6 +235,8 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
 
       return res.status(200).json({ users: mapped, total, limit, offset });
     } catch (error) {
+      if (error instanceof UserDirectoryAccessDenied)
+        return res.status(403).json({ code: error.code });
       logger.error('[adminUsers] listUsers error:', error);
       return res.status(500).json({ error: 'Failed to list users' });
     }
@@ -234,11 +266,19 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
 
       const searchLimit = Math.min(Math.max(1, parseInt(limitStr, 10) || 20), 50);
       const filter = buildUserSearchFilter(trimmed, { legacyPrefix: true });
+      const scopeFilter = await readFilter(req);
       const users = filter
-        ? await findUsers(filter, '_id name email role username avatar', {
-            limit: searchLimit,
-            sort: { name: 1 },
-          })
+        ? await runAsSystem(
+            async () =>
+              await findUsers(
+                { ...filter, ...scopeFilter },
+                '_id name email role username avatar',
+                {
+                  limit: searchLimit,
+                  sort: { name: 1 },
+                },
+              ),
+          )
         : [];
 
       const results: AdminUserSearchResult[] = users.map((u) => ({
@@ -256,6 +296,8 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         capped: results.length >= searchLimit,
       });
     } catch (error) {
+      if (error instanceof UserDirectoryAccessDenied)
+        return res.status(403).json({ code: error.code });
       logger.error('[adminUsers] searchUsers error:', error);
       return res.status(500).json({ error: 'Failed to search users' });
     }
@@ -267,14 +309,45 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
       return res.status(400).json({ error: 'Invalid user ID format' });
     }
     try {
-      const [user] = await findUsers({ _id: id }, '_id name email role username avatar', {
-        limit: 1,
-      });
+      const scopeFilter = await readFilter(req);
+      const [user] = await runAsSystem(
+        async () =>
+          await findUsers(
+            { $and: [scopeFilter, { _id: id }] },
+            '_id name email role username avatar',
+            {
+              limit: 1,
+            },
+          ),
+      );
       if (!user) return res.status(404).json({ error: 'User not found' });
       return res.status(200).json({ user: serializeUser(user) });
     } catch (error) {
+      if (error instanceof UserDirectoryAccessDenied)
+        return res.status(403).json({ code: error.code });
       logger.error('[adminUsers] getUser error:', error);
       return res.status(500).json({ error: 'Failed to fetch user' });
+    }
+  }
+
+  async function getUserProjectsHandler(req: ServerRequest, res: Response) {
+    const { id } = req.params as { id?: string };
+    if (!id || !isValidObjectIdString(id))
+      return res.status(400).json({ error: 'Invalid user ID format' });
+    try {
+      const scopeFilter = await readFilter(req);
+      const users = await runAsSystem(
+        async () => await findUsers({ $and: [scopeFilter, { _id: id }] }, '_id', { limit: 1 }),
+      );
+      if (users.length !== 1) return res.status(404).json({ error: 'User not found' });
+      return res
+        .status(200)
+        .json({ userId: id, projects: await deps.listReadableUserProjects(actorId(req), id) });
+    } catch (error) {
+      if (error instanceof UserDirectoryAccessDenied)
+        return res.status(403).json({ code: error.code });
+      logger.error('[adminUsers] project directory unavailable:', error);
+      return res.status(503).json({ code: 'USER_PROJECT_DIRECTORY_UNAVAILABLE' });
     }
   }
 
@@ -328,6 +401,7 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
     let scheduleSuspensionToken: string | undefined;
     let userDeleted = false;
     let userDocumentDeleteAttempted = false;
+    let deletionAdmissionAcquired = false;
 
     try {
       const { id } = req.params as { id: string };
@@ -385,6 +459,7 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         triggerDeletionFence = undefined;
         return res.status(404).json({ error: 'User not found' });
       }
+      deletionAdmissionAcquired = true;
       await prepareAgentTriggerUserPurge(id, triggerDeletionFence, targetUser.tenantId);
       await drainAgentTriggerDeliveriesForUser(id);
 
@@ -604,6 +679,15 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
 
       return res.status(200).json({ message: result.message || 'User deleted successfully' });
     } catch (error) {
+      if (
+        (error as { code?: string })?.code === 'ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN' &&
+        !deletionAdmissionAcquired
+      ) {
+        return res.status(409).json({
+          code: 'ACCOUNT_ERASURE_REQUIRES_RETENTION_PLAN',
+          error: 'Account erasure requires a verified retention and handover plan.',
+        });
+      }
       const mutationMayHaveCommitted =
         userDocumentDeleteAttempted &&
         ((error as { mutationMayHaveCommitted?: boolean })?.mutationMayHaveCommitted === true ||
@@ -713,6 +797,7 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
     listUsers: listUsersHandler,
     searchUsers: searchUsersHandler,
     getUser: getUserHandler,
+    getUserProjects: getUserProjectsHandler,
     updateProfile: updateProfileHandler,
     deleteUser: deleteUserHandler,
   };

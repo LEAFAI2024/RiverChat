@@ -111,6 +111,7 @@ function buildPreLoginPayload() {
     registrationEnabled: !ldap?.enabled && isEnabled(process.env.ALLOW_REGISTRATION),
     socialLoginEnabled: isEnabled(process.env.ALLOW_SOCIAL_LOGIN),
     emailEnabled: checkEmailConfig(),
+    allowUnverifiedEmailLogin: isEnabled(process.env.ALLOW_UNVERIFIED_EMAIL_LOGIN),
     passwordResetEnabled,
     twoFactorAuthenticationRequired: isEnabled(process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION),
   };

@@ -8,6 +8,7 @@ import {
   type MatterAssistantPort,
 } from './assistantTools';
 import { installRequestCapabilityScope } from '../capabilities/request';
+import { FoundationError } from '../foundation/types';
 
 const context = {
   owner: { tenantId: 'tenant', riverUserId: 'actor', leafUserId: 'leaf', sessionId: 'session' },
@@ -269,6 +270,36 @@ it('resolves project Matter capabilities only when project authorization succeed
   });
   expect(authorize).toHaveBeenNthCalledWith(1, 'read', 'personal');
   expect(authorize).toHaveBeenNthCalledWith(2, 'read', 'project');
+});
+
+it('rechecks project Matter permission at invocation after discovery', async () => {
+  let projectAllowed = true;
+  const port = createPort({
+    authorize: jest.fn(async (_action: string, scope: string) => {
+      if (scope === 'project' && !projectAllowed) throw new FoundationError('GROUP_NOT_AUTHORIZED');
+    }),
+  });
+  const locals = {};
+  const requestScope = installRequestCapabilityScope(locals, (groupId) => {
+    if (groupId !== '764') throw new FoundationError('GROUP_NOT_AUTHORIZED');
+  });
+  createMatterCapabilityRegistrations(port, { read: true, create: false, update: false }).forEach(
+    requestScope.register,
+  );
+
+  await expect(requestScope.hub('764', matterCapabilityIds.project.read)).resolves.toMatchObject({
+    id: matterCapabilityIds.project.read,
+  });
+  projectAllowed = false;
+
+  await expect(
+    requestScope.invoke('764', matterCapabilityIds.project.read, 1, {
+      scope: 'project',
+      matterId,
+    }),
+  ).rejects.toMatchObject({ code: 'GROUP_NOT_AUTHORIZED' });
+  expect(port.read).not.toHaveBeenCalled();
+  expect(port.list).not.toHaveBeenCalled();
 });
 
 it('registers and dispatches all scope-specific Matter capabilities through the request Hub', async () => {

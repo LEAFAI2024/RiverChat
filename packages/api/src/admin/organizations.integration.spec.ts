@@ -2,10 +2,11 @@ import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
-import { OrganizationDirectoryStore } from '@librechat/data-schemas';
+import { OrganizationDirectoryStore, OrganizationMembershipStore, OrganizationJoinRequestStore, OrganizationFounderStore } from '@librechat/data-schemas';
 import type { AdministrationAccess, OrganizationWrite } from '@librechat/data-schemas';
 import { createOrganizationHandlers } from './organizations';
 import { createOrganizationDirectoryRuntime } from './organizationRuntime';
+import { bootstrapSQL } from '../leaf/foundation/migration';
 
 const owner = 'aaaaaaaaaaaaaaaaaaaaaaaa';
 const admin = 'bbbbbbbbbbbbbbbbbbbbbbbb';
@@ -46,10 +47,13 @@ beforeAll(async () => {
   pool = new Pool({ connectionString, max: 4 });
   directory = new OrganizationDirectoryStore(pool);
   await directory.initialize();
+  await new OrganizationMembershipStore(pool).initialize();
+  await new OrganizationJoinRequestStore(pool).initialize();
+  await new OrganizationFounderStore(pool).initialize();
 });
 beforeEach(async () => {
   await pool.query(
-    'TRUNCATE leaf_directory.organization_events,leaf_directory.organization_profiles,leaf_whatsapp_company.companies',
+    'TRUNCATE leaf_directory.organization_founder_intents,leaf_directory.organization_join_requests,leaf_directory.organization_membership_events,leaf_directory.organization_memberships,leaf_directory.organization_events,leaf_directory.organization_profiles,leaf_whatsapp_company.companies',
   );
   assignments = [];
   unavailable.mockClear();
@@ -211,6 +215,53 @@ it('initializes company storage without a LEAF login or WhatsApp service', async
       (await pool.query("SELECT to_regclass('leaf_whatsapp_company.company_numbers') AS channels"))
         .rows[0].channels,
     ).toBeNull();
+  } finally {
+    await runtime.close();
+  }
+});
+
+it('reads exact native member IDs and target Projects without identity-tenant or channel inference', async () => {
+  await pool.query(bootstrapSQL);
+  const other = 'cccccccccccccccccccccccc';
+  for (const tenant of [tenantId, 'foreign-business']) {
+    await pool.query(
+      `INSERT INTO leaf_foundation.identities (tenant_id,river_user_id,leaf_user_id,email,name,verified_at)
+      VALUES ($1,$2,$2,'member@fixture.invalid','Fixture member',clock_timestamp()),($1,$3,$3,'other@fixture.invalid','Other member',clock_timestamp())`,
+      [tenant, admin, other],
+    );
+    await pool.query(
+      `INSERT INTO leaf_foundation.projects (tenant_id,group_id,source_name) VALUES ($1,'project-a','Project A'),($1,'project-b','Project B')`,
+      [tenant],
+    );
+    await pool.query(
+      `INSERT INTO leaf_foundation.memberships (tenant_id,river_user_id,group_id,name,roles,verified_at,revoked_at)
+      VALUES ($1,$2,'project-a','Fixture member','[]',clock_timestamp(),NULL),($1,$3,'project-a','Revoked member','[]',clock_timestamp(),clock_timestamp()),($1,$2,'project-b','Other Project','[]',clock_timestamp(),NULL)`,
+      [tenant, admin, other],
+    );
+  }
+  const runtime = createOrganizationDirectoryRuntime({
+    connectionString: process.env.IDENTITY_TEST_POSTGRES_URI,
+    tenantId,
+    reportUnavailable: unavailable,
+  });
+  try {
+    expect(
+      await runtime.listProjectMemberUserIds([
+        { tenantId, scopeType: 'project', scopeId: 'project-a' },
+      ]),
+    ).toEqual([admin]);
+    expect(await runtime.listUserProjects(admin)).toEqual([
+      { tenantId, scopeType: 'project', scopeId: 'project-a', name: 'Project A' },
+      { tenantId, scopeType: 'project', scopeId: 'project-b', name: 'Project B' },
+    ]);
+    await expect(
+      runtime.listProjectMemberUserIds([
+        { tenantId: 'foreign-business', scopeType: 'project', scopeId: 'project-a' },
+      ]),
+    ).rejects.toThrow('PROJECT_USER_DIRECTORY_SCOPE_INVALID');
+    await expect(
+      runtime.listProjectMemberUserIds([{ tenantId, scopeType: 'company', scopeId: 'project-a' }]),
+    ).rejects.toThrow('PROJECT_USER_DIRECTORY_SCOPE_INVALID');
   } finally {
     await runtime.close();
   }

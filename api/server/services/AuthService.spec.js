@@ -744,6 +744,16 @@ describe('registerUser', () => {
     );
   });
 
+  it('does not send verification or mark the address verified when unverified login is enabled', async () => {
+    process.env.ALLOW_UNVERIFIED_EMAIL_LOGIN = 'true';
+    checkEmailConfig.mockReturnValue(true);
+    const result = await registerUser(registrationPayload);
+    expect(result.status).toBe(200);
+    expect(createUser.mock.calls[0][0]).toEqual(expect.objectContaining({ onboardingStatus: 'required' }));
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(updateUser).not.toHaveBeenCalledWith('new-user-id', { emailVerified: true });
+  });
+
   it('allows trusted callers to set provider through additional data', async () => {
     const result = await registerUser(registrationPayload, {
       emailVerified: true,

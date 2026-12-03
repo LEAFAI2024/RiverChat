@@ -1,6 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { createHash } from 'node:crypto';
+import type { MatterClientCall } from './client';
 import { projectMatterCandidates } from './candidates';
 import { createMatterReadRouter } from './http';
 
@@ -8,6 +9,28 @@ const owner = { tenantId: 't', riverUserId: 'u', leafUserId: 'l', sessionId: 's'
 const scope = { type: 'personal' as const, id: 'u' };
 const first = '00000000-0000-4000-8000-000000000001';
 const second = '00000000-0000-4000-8000-000000000002';
+
+it('searches authorized AI items without draining a large manual list and rechecks access', async () => {
+  const authorize = jest.fn(async () => {});
+  const call = jest.fn(async (input: MatterClientCall) => ({
+    status: 200,
+    body: input.method === 'GET' && input.cursor
+      ? { items: [{ id: second, title: 'Manual', status: 'open', version: 1 }], nextCursor: null, total: 2, open: 2 }
+      : { items: [{ id: first, title: 'Other', status: 'open', version: 1 }], nextCursor: second, total: 1001, open: 1001 },
+  }));
+  const app = express();
+  app.use(createMatterReadRouter({
+    requireAuth: (_req, _res, next) => next(), authorize,
+    resolve: async () => ({ owner, scope }), call, projectCandidates: async () => [{
+      item: { id: '00000000-0000-4000-8000-000000000003', title: 'Target', status: 'open', version: 1 },
+      intentSummary: 'Fixture', metaScore: 4, importanceScore: 3,
+    }],
+  }));
+  const response = await request(app).get('/personal?searchBy=name&search=Target&sortBy=name').expect(200);
+  expect(response.body.items.map((item: { title: string }) => item.title)).toEqual(['Target']);
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(authorize).toHaveBeenCalledTimes(2);
+});
 
 it('projects and counts only AI matters whose source remains authorized', async () => {
   const source = {

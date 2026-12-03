@@ -85,7 +85,10 @@ export async function createUserOnce({
   createUserIfAbsent: CreateUserIfAbsent;
   findBalanceByUser: FindBalanceByUser;
 }): Promise<FirstLoginResult> {
-  const created = await createUserIfAbsent(newUser, getBalanceConfig(appConfig) ?? undefined);
+  const created = await createUserIfAbsent(
+    { ...newUser, onboardingStatus: 'required' },
+    getBalanceConfig(appConfig) ?? undefined,
+  );
   if (created.ok) return { user: created.value, appConfig, created: true, error: null };
 
   const resolution = await lookup();

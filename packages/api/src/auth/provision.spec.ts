@@ -91,6 +91,14 @@ describe('createUserOnce', () => {
     expect(await User.countDocuments({ email })).toBe(1);
     expect(results.map((result) => result.created).sort()).toEqual([false, true]);
     expect(results[0].user?._id.toString()).toBe(results[1].user?._id.toString());
+    expect((await User.findOne({ email }).lean())?.onboardingStatus).toBe('required');
+  });
+
+  it('does not add onboarding status to an existing account during a concurrent login', async () => {
+    await User.create(newUser);
+    const result = await firstLogin();
+    expect(result.created).toBe(false);
+    expect((await User.findOne({ email }).lean())?.onboardingStatus).toBeUndefined();
   });
 
   it("returns the lookup's error when it rejects the account that won", async () => {

@@ -7,6 +7,8 @@ const mockAuth = jest.fn();
 const mockLogout = jest.fn();
 const mockSetup = jest.fn();
 const mockSessionState = jest.fn();
+const mockPathname = jest.fn(() => '/assistant');
+jest.mock('react-router-dom', () => ({ useLocation: () => ({ pathname: mockPathname() }) }));
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => mockAuth() }));
 jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
 jest.mock('@librechat/client', () => ({
@@ -34,6 +36,8 @@ jest.mock('~/components/Leaf/RcAutoSetup', () => ({
 }));
 // The separate provider.rc-flow suite exercises the real selection bootstrap.
 jest.mock('./RcSelectionBootstrap', () => ({ __esModule: true, default: () => null }));
+
+afterEach(() => { mockPathname.mockReturnValue('/assistant'); mockSessionState.mockReset(); });
 
 it('mounts one RC setup for the authenticated LEAF context and follows the selected site', () => {
   mockAuth.mockReturnValue({ isAuthenticated: true, user: { provider: 'leaf', id: 'B' } });
@@ -140,4 +144,18 @@ it('shows the LEAF context failure with a working retry and does not mount the w
   expect(screen.queryByTestId('workspace')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
   expect(refetch).toHaveBeenCalledTimes(1);
+});
+
+it('allows onboarding when context is unavailable while still blocking a locked session', () => {
+  mockPathname.mockReturnValue('/onboarding');
+  mockAuth.mockReturnValue({ isAuthenticated: true, user: { provider: 'leaf', id: 'B' }, logout: mockLogout });
+  mockSessionState.mockReturnValue('ready');
+  mockContext.mockReturnValue({ locked: false, data: undefined, isError: true });
+  const view = render(<LeafLifecycleProvider><div>onboarding</div></LeafLifecycleProvider>);
+  expect(screen.getByText('onboarding')).toBeTruthy();
+  mockSessionState.mockReturnValue('locked');
+  mockContext.mockReturnValue({ locked: true, data: undefined });
+  view.rerender(<LeafLifecycleProvider><div>onboarding</div></LeafLifecycleProvider>);
+  expect(screen.queryByText('onboarding')).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_session_locked');
 });

@@ -12,6 +12,8 @@ export { createAdminSkillsSyncAccess, createAdminSkillsSyncHandlers } from './sk
 export { createAdminUsersHandlers } from './users';
 export { createAdministrationHandlers } from './administration';
 export { createOrganizationHandlers } from './organizations';
+export { createOrganizationMemberHandlers } from './organizationMembers';
+export { createOrganizationJoinHandlers } from './organizationJoinRequests';
 export { createOrganizationDirectoryRuntime } from './organizationRuntime';
 export { createAdminAuditLogHandlers } from './auditLog';
 export { createAdminUsageHandlers } from './usage';
@@ -46,3 +48,5 @@ export type { AdminCodeEnvironmentDeps } from './code';
 export type { AdminAuditEmitter, AdminAuditEvent, RecordAuditEntry } from './audit';
 
 export { sendRoleReadError } from './roleReadError';
+
+export { createUserDirectoryAccess, createUserProjectDirectoryAccess } from './userDirectoryAccess';

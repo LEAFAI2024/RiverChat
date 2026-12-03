@@ -40,6 +40,7 @@ export type AdministrationEventRecord = Omit<
 export class AdministrationError extends Error {
   constructor(
     readonly code:
+      | 'ACCOUNT_ERASURE_IN_PROGRESS'
       | 'ADMINISTRATION_NOT_INITIALIZED'
       | 'OWNER_REQUIRED'
       | 'OWNER_ALREADY_INITIALIZED'
@@ -68,6 +69,8 @@ export interface AdministrationMethods {
   changeAdministrationAssignment: (
     input: Change & AdministrationScope & { active: boolean; expectedAssignmentRevision: number },
   ) => Promise<void>;
+  bootstrapCompanyFounder: (input: { tenantId: string; companyId: string; userId: string; operationId: string }, verifyIntent: () => Promise<boolean>) => Promise<void>;
+  hasCompanyFounderReceipt: (input: { tenantId: string; companyId: string; userId: string; operationId: string }) => Promise<boolean>;
   listAdministrationAssignments: (userId?: string) => Promise<AdministrationAssignmentRecord[]>;
   listAdministrationEvents: (targetUserId?: string) => Promise<AdministrationEventRecord[]>;
   prepareAdministrationIndexes: () => Promise<void>;
@@ -223,6 +226,15 @@ export function createAdministrationMethods(
       await verifyTarget(input.actorUserId, session);
       if (await SystemAdministration.exists({ _id: 'system' }).session(session))
         throw new AdministrationError('OWNER_ALREADY_INITIALIZED');
+      if (
+        await runAsSystem(
+          async () =>
+            await User.exists({ agentTriggerDeletionStartedAt: { $exists: true } }).session(
+              session,
+            ),
+        )
+      )
+        throw new AdministrationError('ACCOUNT_ERASURE_IN_PROGRESS');
       await SystemAdministration.create(
         [{ _id: 'system', ownerUserId: objectId(input.targetUserId), revision: 1 }],
         { session },
@@ -277,6 +289,43 @@ export function createAdministrationMethods(
     ).lean();
     if (!policy) throw new AdministrationError('ADMINISTRATION_CONFLICT');
     return policy.revision;
+  }
+
+  /** The server supplies a fresh verifier bound to the SQL creation intent, never client input. */
+  async function bootstrapCompanyFounder(
+    input: { tenantId: string; companyId: string; userId: string; operationId: string },
+    verifyIntent: () => Promise<boolean>,
+  ): Promise<void> {
+    validateChange({ operationId: input.operationId, reason: 'New company founder' });
+    if (!input.tenantId.trim() || input.tenantId !== input.tenantId.trim() || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(input.companyId) || typeof verifyIntent !== 'function') throw new AdministrationError('ADMINISTRATION_TARGET_INVALID');
+    await withTransaction(async (session) => {
+      const target = objectId(input.userId);
+      const previous = await AdministrationEvent.findOne({ operationId: input.operationId }).session(session).lean();
+      if (previous) {
+        if (previous.action !== 'company_founder_initialized' || !previous.targetUserId.equals(target) || previous.tenantId !== input.tenantId || previous.scopeType !== 'company' || previous.scopeId !== input.companyId) throw new AdministrationError('ADMINISTRATION_OPERATION_CONFLICT');
+        return;
+      }
+      if (!(await verifyIntent())) throw new AdministrationError('ADMINISTRATION_TARGET_INVALID');
+      await verifyTarget(input.userId, session);
+      const policy = await SystemAdministration.findOne({ _id: 'system' }).session(session).lean();
+      if (!policy) throw new AdministrationError('ADMINISTRATION_NOT_INITIALIZED');
+      const updated = await SystemAdministration.findOneAndUpdate({ _id: 'system', revision: policy.revision }, { $inc: { revision: 1 } }, { new: true, session }).lean();
+      if (!updated) throw new AdministrationError('ADMINISTRATION_CONFLICT');
+      const existing = await AdministrationAssignment.exists({ tenantId: input.tenantId, scopeType: 'company', scopeId: input.companyId }).session(session);
+      if (existing) throw new AdministrationError('ADMINISTRATION_CONFLICT');
+      await AdministrationAssignment.create([{ userId: target, tenantId: input.tenantId, scopeType: 'company', scopeId: input.companyId, active: true, revision: 1 }], { session });
+      const adoptedCapabilities = await replaceAdministrationGrants(input.userId, policy.ownerUserId.equals(target), true, session);
+      await AdministrationEvent.create([{ operationId: input.operationId, actorUserId: target, targetUserId: target,
+        action: 'company_founder_initialized', reason: 'New company founder', policyRevision: updated.revision,
+        tenantId: input.tenantId, scopeType: 'company', scopeId: input.companyId, active: true,
+        assignmentRevision: 1, adoptedCapabilities, createdAt: new Date() }], { session });
+    });
+  }
+  async function hasCompanyFounderReceipt(input: { tenantId: string; companyId: string; userId: string; operationId: string }): Promise<boolean> {
+    const event = await AdministrationEvent.findOne({ operationId: input.operationId }).lean();
+    if (!event) return false;
+    if (event.action !== 'company_founder_initialized' || !event.targetUserId.equals(objectId(input.userId)) || event.tenantId !== input.tenantId || event.scopeType !== 'company' || event.scopeId !== input.companyId) throw new AdministrationError('ADMINISTRATION_OPERATION_CONFLICT');
+    return true;
   }
 
   async function transferAdministrationOwner(input: Change): Promise<void> {
@@ -415,6 +464,8 @@ export function createAdministrationMethods(
 
   return {
     readAdministrationAccess,
+    bootstrapCompanyFounder,
+    hasCompanyFounderReceipt,
     initializeAdministration,
     transferAdministrationOwner,
     changeAdministrationAssignment,
