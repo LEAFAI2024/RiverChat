@@ -13,6 +13,7 @@ function setup(
   createMessageFenceStore?: Parameters<
     typeof createDirectMessageHandler
   >[0]['createMessageFenceStore'],
+  authorizeSenderAction?: Parameters<typeof createDirectMessageHandler>[0]['authorizeSenderAction'],
 ) {
   const send: jest.MockedFunction<Parameters<typeof createDirectMessageHandler>[0]['send']> =
     jest.fn(async (_req, message) => ({
@@ -107,6 +108,7 @@ function setup(
       findAgentsByName,
       getAgentTenantId,
       authorize,
+      authorizeSenderAction,
       send,
       claim,
       getMessages,
@@ -146,6 +148,119 @@ const body = {
   messageId: 'user-message-1',
   conversationId,
 };
+it('retains the existing EDIT requirement when no action authority is configured', async () => {
+  const s = setup();
+  s.authorize.mockImplementation(async (_req, _id, permission) => permission !== 'edit');
+  await request(s.app).post('/').send(body).expect(403);
+  expect(s.send).not.toHaveBeenCalled();
+});
+
+it('allows the sender action without granting Agent configuration EDIT', async () => {
+  const action = jest.fn().mockResolvedValue(true);
+  const s = setup(undefined, action);
+  s.authorize.mockImplementation(async (_req, _id, permission) => permission !== 'edit');
+  await request(s.app).post('/').send(body).expect(200);
+  expect(action).toHaveBeenCalled();
+  expect(s.send).toHaveBeenCalledTimes(1);
+});
+
+it('denies #DM when the request-bound sender action policy denies', async () => {
+  const action = jest.fn().mockResolvedValue(false);
+  const s = setup(undefined, action);
+  await request(s.app).post('/').send(body).expect(403);
+  expect(action).toHaveBeenCalledWith(
+    expect.objectContaining({ user: expect.objectContaining({ id: 'user-1' }) }),
+    { senderAgentId: 'agent_master', conversationId },
+  );
+  expect(s.send).not.toHaveBeenCalled();
+});
+
+it('rechecks the allowed sender action before #DM transport', async () => {
+  const action = jest.fn().mockResolvedValue(true);
+  const s = setup(undefined, action);
+  await request(s.app).post('/').send(body).expect(200);
+  expect(action).toHaveBeenCalledTimes(2);
+  expect(s.send).toHaveBeenCalledTimes(1);
+});
+
+it('rechecks the request-bound action policy when the agent tool sends', async () => {
+  const action = jest.fn().mockResolvedValue(false);
+  const s = setup(undefined, action);
+  await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .send({ ...body, text: 'ordinary message' })
+    .expect(204);
+  const port = s.initializeModel.mock.calls[0][1].locals.agentCommunicationSend;
+  await expect(
+    port({ senderAgentId: 'agent_staff', recipientAgentName: 'Master Agent', text: 'test' }),
+  ).rejects.toThrow('SOCIAL_AGENT_DM_UNAUTHORIZED');
+  expect(action).toHaveBeenCalledWith(expect.anything(), {
+    senderAgentId: 'agent_staff',
+    conversationId,
+  });
+  expect(s.send).not.toHaveBeenCalled();
+});
+
+it('uses the server-validated conversation for a resume with no body conversation ID', async () => {
+  const action = jest.fn().mockResolvedValue(true);
+  const s = setup(undefined, action);
+  await request(s.app)
+    .post('/resume')
+    .set('x-test-special', '1')
+    .send({ text: 'resume', messageId: body.messageId })
+    .expect(204);
+  const locals = s.initializeModel.mock.calls[0][1].locals;
+  await locals.bindResumedAgentCommunication({
+    ownerUserId: 'user-1',
+    conversationId,
+    agentId: 'agent_staff',
+    turnId: body.messageId,
+  });
+  await expect(
+    locals.agentCommunicationSend({
+      senderAgentId: 'agent_staff',
+      recipientAgentName: 'Master Agent',
+      text: 'test',
+      toolCallId: 'call-1',
+    }),
+  ).rejects.toThrow('SOCIAL_AGENT_DM_FENCE_UNAVAILABLE');
+  expect(action).toHaveBeenCalledWith(expect.anything(), {
+    senderAgentId: 'agent_staff',
+    conversationId,
+  });
+  expect(s.send).not.toHaveBeenCalled();
+});
+
+it('rechecks the action when reserving the fence after authorization is revoked', async () => {
+  const action = jest.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+  const store: NonNullable<
+    Parameters<typeof createDirectMessageHandler>[0]['createMessageFenceStore']
+  > = (authorize) => ({
+    reserve: async (key) => {
+      if (!(await authorize(key))) throw new Error('AGENT_MESSAGE_FENCE_FORBIDDEN');
+      return { status: 'reserved', reservationId: 'reservation' };
+    },
+    release: async () => true,
+  });
+  const s = setup(store, action);
+  await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .send({ ...body, text: 'ordinary message' })
+    .expect(204);
+  const port = s.initializeModel.mock.calls[0][1].locals.agentCommunicationSend;
+  await expect(
+    port({
+      senderAgentId: 'agent_staff',
+      recipientAgentName: 'Master Agent',
+      text: 'test',
+      toolCallId: 'call-1',
+    }),
+  ).rejects.toThrow();
+  expect(action).toHaveBeenCalledTimes(2);
+  expect(s.send).not.toHaveBeenCalled();
+});
 it('binds the message fence to the authenticated request and retains it after transport acceptance', async () => {
   const reserve = jest.fn().mockResolvedValue({ status: 'reserved', reservationId: 'reservation' });
   const release = jest.fn().mockImplementation(async (_key, id) => id === 'reservation');

@@ -208,6 +208,13 @@ router.use(
         id,
         permission === 'edit' ? PermissionBits.EDIT : PermissionBits.VIEW,
       ),
+    authorizeSenderAction:
+      typeof leaf?.authorizeAgentMessageAction === 'function'
+        ? (req, context) =>
+            req.user?.provider === 'leaf'
+              ? leaf.authorizeAgentMessageAction(req, context)
+              : authorizeAgentResource(req, context.senderAgentId, PermissionBits.EDIT)
+        : undefined,
     send: socialAgents.sendOpenIMChatMessage,
     getMessages,
     saveStatus: (context, message) => saveDirectMessageDeliveryStatus(context, message),

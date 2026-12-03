@@ -12,6 +12,8 @@ const mockLogger = {
   warn: jest.fn(),
 };
 const mockCaptureConversation = jest.fn();
+const mockAuthorizeAgentMessageAction = jest.fn();
+const mockCanAccessAgentResource = jest.fn(() => (_req, _res, next) => next());
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: mockLogger,
@@ -40,6 +42,7 @@ jest.mock('~/server/middleware', () => ({
   validateConvoAccess: (_req, _res, next) => next(),
   buildEndpointOption: mockBuildEndpointOption,
   canAccessAgentFromBody: jest.fn(() => (_req, _res, next) => next()),
+  canAccessAgentResource: mockCanAccessAgentResource,
 }));
 
 jest.mock('~/server/middleware/validate/subagentThreadTurn', () => (_req, _res, next) => next());
@@ -64,6 +67,7 @@ jest.mock('~/server/controllers/agents/resume', () => jest.fn());
 jest.mock('~/server/services/Endpoints/agents/title', () => jest.fn());
 jest.mock('~/server/services/leaf', () => ({
   captureConversation: (...args) => mockCaptureConversation(...args),
+  authorizeAgentMessageAction: (...args) => mockAuthorizeAgentMessageAction(...args),
 }));
 jest.mock('~/models', () => ({
   getFiles: mockGetFiles,
@@ -72,6 +76,7 @@ jest.mock('~/models', () => ({
 
 describe('agents chat content filtering', () => {
   const previousLeafLoginEnabled = process.env.LEAF_LOGIN_ENABLED;
+  let directMessageConfig;
 
   beforeAll(() => {
     process.env.LEAF_LOGIN_ENABLED = 'true';
@@ -94,6 +99,7 @@ describe('agents chat content filtering', () => {
     });
     const { createDirectMessageHandler } = require('@librechat/api');
     const config = createDirectMessageHandler.mock.calls[0][0];
+    directMessageConfig = config;
     const authorize = jest.fn();
     const authorizeRelease = jest.fn();
     config.createMessageFenceStore(authorize, authorizeRelease);
@@ -105,6 +111,31 @@ describe('agents chat content filtering', () => {
     expect(config.inMessageFenceOwnerScope).toBe(
       require('~/server/services/socialAgents').withSocialOwnerNativeScope,
     );
+  });
+
+  it('passes the authenticated request and conversation binding to the sender action authority', async () => {
+    const req = { user: { id: 'user-1', provider: 'leaf' } };
+    const context = { senderAgentId: 'agent-1', conversationId: 'conversation-1' };
+    mockAuthorizeAgentMessageAction.mockResolvedValueOnce(true);
+
+    await expect(directMessageConfig.authorizeSenderAction(req, context)).resolves.toBe(true);
+    expect(mockAuthorizeAgentMessageAction).toHaveBeenCalledWith(req, context);
+  });
+
+  it('retains Agent EDIT authorization for a non-LEAF user', async () => {
+    const { PermissionBits } = require('librechat-data-provider');
+    const req = { user: { id: 'user-1', provider: 'local' }, params: {} };
+
+    await expect(
+      directMessageConfig.authorizeSenderAction(req, {
+        senderAgentId: 'agent-1',
+        conversationId: 'convo-1',
+      }),
+    ).resolves.toBe(true);
+    expect(mockCanAccessAgentResource).toHaveBeenCalledWith({
+      requiredPermission: PermissionBits.EDIT,
+      resourceIdParam: 'agentId',
+    });
   });
 
   it('keeps OpenIM DM ahead of external moderation and normal model setup', () => {

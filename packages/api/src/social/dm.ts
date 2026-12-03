@@ -290,6 +290,11 @@ export function createDirectMessageHandler(deps: {
     agentId: string,
     permission: 'edit' | 'view',
   ) => Promise<boolean>;
+  /** Authorizes message.create using the server-verified conversation binding. */
+  authorizeSenderAction?: (
+    req: DirectMessageRequest,
+    context: { senderAgentId: string; conversationId: string },
+  ) => Promise<boolean>;
   send: (
     req: DirectMessageRequest,
     message: Parameters<SendDependencies['send']>[0],
@@ -334,7 +339,23 @@ export function createDirectMessageHandler(deps: {
       res.locals.leafMasterConversation === true
         ? res.locals.leafMasterAgentId
         : res.locals.leafCanonicalMasterRecipientId;
-    const bindCommunication = async (turnId: string | undefined): Promise<void> => {
+    const authorizeSender = async (
+      senderAgentId: string,
+      conversationId: unknown,
+    ): Promise<boolean> => {
+      if (!deps.authorizeSenderAction) return deps.authorize(req, senderAgentId, 'edit');
+      if (
+        typeof conversationId !== 'string' ||
+        !conversationId ||
+        conversationId.trim() !== conversationId
+      )
+        return false;
+      return deps.authorizeSenderAction(req, { senderAgentId, conversationId });
+    };
+    const bindCommunication = async (
+      turnId: string | undefined,
+      resumedConversationId?: string,
+    ): Promise<void> => {
       if (
         deps.enabled &&
         currentSenderId &&
@@ -344,7 +365,7 @@ export function createDirectMessageHandler(deps: {
       ) {
         res.locals.agentCommunicationSenderId = currentSenderId;
         const fenceKey = deps.getMessageFenceKey?.();
-        const conversationId = req.body?.conversationId;
+        const conversationId = resumedConversationId ?? req.body?.conversationId;
         const reserveMessage =
           deps.createMessageFenceStore &&
           deps.inMessageFenceOwnerScope &&
@@ -359,7 +380,7 @@ export function createDirectMessageHandler(deps: {
                 conversationId,
                 senderAgentId: currentSenderId,
                 signingKey: fenceKey,
-                authorize: () => deps.authorize(req, currentSenderId, 'edit'),
+                authorize: () => authorizeSender(currentSenderId, conversationId),
                 createStore: deps.createMessageFenceStore,
                 inOwnerScope: deps.inMessageFenceOwnerScope,
               })
@@ -373,7 +394,10 @@ export function createDirectMessageHandler(deps: {
           isSocialAgentTrigger: false,
           getAgentTenantId: deps.getAgentTenantId,
           findAgentsByName: deps.findAgentsByName,
-          authorizeAgentResource: (id, permission) => deps.authorize(req, id, permission),
+          authorizeAgentResource: (id, permission) =>
+            id === currentSenderId && permission === 'edit'
+              ? authorizeSender(id, conversationId)
+              : deps.authorize(req, id, permission),
           reserveMessage,
           prepareHistory: deps.prepareMessageHistory
             ? (payload) => deps.prepareMessageHistory!(req, payload)
@@ -450,7 +474,7 @@ export function createDirectMessageHandler(deps: {
           input.turnId.trim() !== input.turnId
         )
           throw new Error('SOCIAL_AGENT_DM_RESUME_BINDING_INVALID');
-        await bindCommunication(input.turnId);
+        await bindCommunication(input.turnId, input.conversationId);
       };
     }
     // Report the exact initialization gate without recording content or identifiers.
@@ -614,7 +638,7 @@ export function createDirectMessageHandler(deps: {
         return;
       }
       const permissionResults = await Promise.all([
-        deps.authorize(req, senderAgentId, 'edit'),
+        authorizeSender(senderAgentId, conversationId),
         ...recipientAgentIds.map((recipientAgentId) =>
           deps.authorize(req, recipientAgentId, 'view'),
         ),
@@ -754,7 +778,10 @@ export function createDirectMessageHandler(deps: {
           isSocialAgentTrigger: false,
           getAgentTenantId: deps.getAgentTenantId,
           findAgentsByName: deps.findAgentsByName,
-          authorizeAgentResource: (id, permission) => deps.authorize(req, id, permission),
+          authorizeAgentResource: (id, permission) =>
+            id === senderAgentId && permission === 'edit'
+              ? authorizeSender(id, conversationId)
+              : deps.authorize(req, id, permission),
           send: async (message) => {
             remoteAttemptRecipientId = recipientAgentId;
             return deps.send(req, message);
