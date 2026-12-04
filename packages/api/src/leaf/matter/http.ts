@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Router } from 'express';
+import { matterSourceLocatorSchema } from 'librechat-data-provider';
 import type { Request, RequestHandler } from 'express';
 import type { MatterClientCall } from './client';
 import type { MatterContext } from './context';
@@ -25,6 +26,7 @@ const list = z
           createdAt: z.string().datetime({ offset: true }).optional(),
           updatedAt: z.string().datetime({ offset: true }).optional(),
           sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
+          sourceLocators: z.array(matterSourceLocatorSchema).max(100).optional(),
           importanceScore: z.number().int().min(1).max(5).nullable().optional(),
         })
         .strict(),
@@ -45,6 +47,11 @@ const detail = z
     title: z.string(),
     status: z.enum(['open', 'closed']),
     version: z.number().int().positive(),
+    createdAt: z.string().datetime({ offset: true }).optional(),
+    updatedAt: z.string().datetime({ offset: true }).optional(),
+    sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
+    sourceLocators: z.array(matterSourceLocatorSchema).max(100).optional(),
+    importanceScore: z.number().int().min(1).max(5).nullable().optional(),
     origin: z.enum(['manual', 'ai', 'ai_inferred']).optional(),
     summary: z.string().nullable(),
     intentSummary: z.string().nullable(),
@@ -60,6 +67,8 @@ const detail = z
           metaScore: z.number().int().min(1).max(5).nullable().optional(),
           importanceScore: z.number().int().min(1).max(5).nullable().optional(),
           sourceKinds: z.array(z.string()).optional(),
+          sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
+          sourceLocators: z.array(matterSourceLocatorSchema).max(100).optional(),
         })
         .strict(),
     ),

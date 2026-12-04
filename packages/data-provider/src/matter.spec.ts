@@ -75,6 +75,107 @@ it('preserves Matter source and last-updated timestamps from the API', async () 
   expect(result.items[0]).toMatchObject({ sourceOccurredAt, updatedAt });
 });
 
+it('preserves verified history and stored-chat locators from list and detail responses', async () => {
+  const historyLocator = {
+    kind: 'email_message',
+    sourceInstance: 'mailbox-1',
+    reference: 'message-42',
+    revision: 'a'.repeat(64),
+    occurredAt: '2026-11-25T00:00:00.000Z',
+  };
+  const chatLocator = {
+    kind: 'riverchat_message',
+    sourceInstance: 'riverchat-1',
+    conversationId: 'conversation-1',
+    messageId: 'message-1',
+    responseMessageId: 'response-1',
+    sourceCreatedAt: '2026-11-25T00:00:00.000Z',
+    responseCreatedAt: '2026-11-25T00:01:00.000Z',
+    revision: 'b'.repeat(64),
+    responseRevision: 'c'.repeat(64),
+    segmentKey: 'segment-1',
+  };
+  const id = '00000000-0000-4000-8000-000000000001';
+  get.mockResolvedValueOnce({
+    scope: { type: 'personal' },
+    items: [
+      {
+        id,
+        displayNumber: 'M-000001',
+        title: 'Matter',
+        status: 'open',
+        version: 1,
+        createdAt: '2026-11-25T00:00:00.000Z',
+        updatedAt: '2026-11-25T00:01:00.000Z',
+        sourceOccurredAt: historyLocator.occurredAt,
+        sourceLocators: [historyLocator, chatLocator],
+        importanceScore: 3,
+      },
+    ],
+    nextCursor: null,
+    total: 1,
+    open: 1,
+  });
+  const list = await getMatterList({ mode: 'personal' });
+  expect(list.items[0].sourceLocators).toEqual([historyLocator, chatLocator]);
+
+  get.mockResolvedValueOnce({
+    scope: { type: 'personal' },
+    item: {
+      id,
+      displayNumber: 'M-000001',
+      title: 'Matter',
+      status: 'open',
+      version: 1,
+      createdAt: '2026-11-25T00:00:00.000Z',
+      updatedAt: '2026-11-25T00:01:00.000Z',
+      sourceOccurredAt: historyLocator.occurredAt,
+      sourceLocators: [historyLocator],
+      importanceScore: 3,
+      origin: 'manual',
+      summary: null,
+      intentSummary: 'Follow up',
+      sourceRef: null,
+      timeline: [
+        {
+          id,
+          type: 'observation_recorded',
+          sequence: 1,
+          occurredAt: '2026-11-25T00:01:00.000Z',
+          intentSummary: 'Follow up',
+          metaScore: 4,
+          importanceScore: 3,
+          sourceKinds: ['email_message'],
+          sourceOccurredAt: historyLocator.occurredAt,
+          sourceLocators: [historyLocator],
+        },
+      ],
+    },
+  });
+  const detail = await getMatterDetail({ mode: 'personal' }, id);
+  expect(detail.item.sourceLocators).toEqual([historyLocator]);
+  expect(detail.item.timeline[0].sourceLocators).toEqual([historyLocator]);
+});
+
+it('rejects unverified or malformed Matter source locators', async () => {
+  get.mockResolvedValue({
+    scope: { type: 'personal' },
+    items: [
+      {
+        id: '00000000-0000-4000-8000-000000000001',
+        title: 'Matter',
+        status: 'open',
+        version: 1,
+        sourceLocators: [{ kind: 'unverified_user_reference', reference: 'email 42' }],
+      },
+    ],
+    nextCursor: null,
+    total: 1,
+    open: 1,
+  });
+  await expect(getMatterList({ mode: 'personal' })).rejects.toThrow();
+});
+
 it('sends the idempotency key and project fence when creating a matter', async () => {
   post.mockResolvedValue({ scope: { type: 'community', id: '766' }, matterId: 'one', version: 1 });
   await createMatter(selection, { title: 'Vendor' }, 'request-1');

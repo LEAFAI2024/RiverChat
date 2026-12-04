@@ -2,6 +2,64 @@ import { z } from 'zod';
 import { apiBaseUrl } from './api-endpoints';
 import request from './request';
 
+const sourceInstanceSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^[\x20-\x7e]+$/u)
+  .refine((value) => value.trim() === value);
+const segmentKeySchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[\x20-\x7e]+$/u)
+  .refine((value) => value.trim() === value);
+const revisionSchema = z.string().regex(/^[a-f0-9]{64}$/u);
+const canonicalIsoSchema = z
+  .string()
+  .datetime({ offset: true })
+  .refine((value) => new Date(value).toISOString() === value);
+const storedChatLocatorSchema = z
+  .object({
+    kind: z.literal('riverchat_message'),
+    sourceInstance: sourceInstanceSchema,
+    conversationId: sourceInstanceSchema,
+    messageId: sourceInstanceSchema,
+    responseMessageId: sourceInstanceSchema,
+    sourceCreatedAt: canonicalIsoSchema,
+    responseCreatedAt: canonicalIsoSchema,
+    revision: revisionSchema,
+    responseRevision: revisionSchema,
+    segmentKey: segmentKeySchema,
+  })
+  .strict()
+  .refine(
+    (locator) => Date.parse(locator.responseCreatedAt) >= Date.parse(locator.sourceCreatedAt),
+  );
+const historyLocatorSchema = z
+  .object({
+    kind: z.enum([
+      'riverchat_message',
+      'diary_entry',
+      'action_log',
+      'email_message',
+      'whatsapp_message',
+      'filex_object',
+    ]),
+    sourceInstance: sourceInstanceSchema,
+    reference: z
+      .string()
+      .min(1)
+      .max(1024)
+      .regex(/^[\x20-\x7e]+$/u)
+      .refine((value) => value.trim() === value),
+    revision: revisionSchema,
+    occurredAt: canonicalIsoSchema,
+  })
+  .strict();
+export const matterSourceLocatorSchema = z.union([storedChatLocatorSchema, historyLocatorSchema]);
+export type MatterSourceLocator = z.infer<typeof matterSourceLocatorSchema>;
+
 const scopeSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('personal') }),
   z.object({ type: z.literal('community'), id: z.string().min(1) }),
@@ -18,6 +76,7 @@ const itemSchema = z.object({
   createdAt: z.string().datetime({ offset: true }).optional(),
   updatedAt: z.string().datetime({ offset: true }).optional(),
   sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
+  sourceLocators: z.array(matterSourceLocatorSchema).max(100).optional(),
   importanceScore: z.number().int().min(1).max(5).nullable().optional(),
 });
 const listSchema = z.object({
@@ -44,6 +103,8 @@ const detailSchema = z.object({
         metaScore: z.number().int().min(1).max(5).nullable().optional(),
         importanceScore: z.number().int().min(1).max(5).nullable().optional(),
         sourceKinds: z.array(z.string()).optional(),
+        sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
+        sourceLocators: z.array(matterSourceLocatorSchema).max(100).optional(),
       }),
     ),
   }),

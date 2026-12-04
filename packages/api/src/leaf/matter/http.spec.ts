@@ -14,19 +14,46 @@ it('searches authorized AI items without draining a large manual list and rechec
   const authorize = jest.fn(async () => {});
   const call = jest.fn(async (input: MatterClientCall) => ({
     status: 200,
-    body: input.method === 'GET' && input.cursor
-      ? { items: [{ id: second, title: 'Manual', status: 'open', version: 1 }], nextCursor: null, total: 2, open: 2 }
-      : { items: [{ id: first, title: 'Other', status: 'open', version: 1 }], nextCursor: second, total: 1001, open: 1001 },
+    body:
+      input.method === 'GET' && input.cursor
+        ? {
+            items: [{ id: second, title: 'Manual', status: 'open', version: 1 }],
+            nextCursor: null,
+            total: 2,
+            open: 2,
+          }
+        : {
+            items: [{ id: first, title: 'Other', status: 'open', version: 1 }],
+            nextCursor: second,
+            total: 1001,
+            open: 1001,
+          },
   }));
   const app = express();
-  app.use(createMatterReadRouter({
-    requireAuth: (_req, _res, next) => next(), authorize,
-    resolve: async () => ({ owner, scope }), call, projectCandidates: async () => [{
-      item: { id: '00000000-0000-4000-8000-000000000003', title: 'Target', status: 'open', version: 1 },
-      intentSummary: 'Fixture', metaScore: 4, importanceScore: 3,
-    }],
-  }));
-  const response = await request(app).get('/personal?searchBy=name&search=Target&sortBy=name').expect(200);
+  app.use(
+    createMatterReadRouter({
+      requireAuth: (_req, _res, next) => next(),
+      authorize,
+      resolve: async () => ({ owner, scope }),
+      call,
+      projectCandidates: async () => [
+        {
+          item: {
+            id: '00000000-0000-4000-8000-000000000003',
+            title: 'Target',
+            status: 'open',
+            version: 1,
+          },
+          intentSummary: 'Fixture',
+          metaScore: 4,
+          importanceScore: 3,
+        },
+      ],
+    }),
+  );
+  const response = await request(app)
+    .get('/personal?searchBy=name&search=Target&sortBy=name')
+    .expect(200);
   expect(response.body.items.map((item: { title: string }) => item.title)).toEqual(['Target']);
   expect(call).toHaveBeenCalledTimes(1);
   expect(authorize).toHaveBeenCalledTimes(2);
@@ -254,4 +281,82 @@ it('passes through a service-assigned number for manual list and detail', async 
   expect((await request(app).get(`/personal/${first}`).expect(200)).body.item.displayNumber).toBe(
     'M-000001',
   );
+});
+
+it('accepts the Center source-locator contract for list and detail reads', async () => {
+  const historyLocator = {
+    kind: 'email_message',
+    sourceInstance: 'mailbox-1',
+    reference: 'message-42',
+    revision: 'a'.repeat(64),
+    occurredAt: '2026-11-25T00:00:00.000Z',
+  };
+  const chatLocator = {
+    kind: 'riverchat_message',
+    sourceInstance: 'riverchat-1',
+    conversationId: 'conversation-1',
+    messageId: 'message-1',
+    responseMessageId: 'response-1',
+    sourceCreatedAt: '2026-11-25T00:00:00.000Z',
+    responseCreatedAt: '2026-11-25T00:01:00.000Z',
+    revision: 'b'.repeat(64),
+    responseRevision: 'c'.repeat(64),
+    segmentKey: 'segment-1',
+  };
+  const item = {
+    id: first,
+    displayNumber: 'M-000001',
+    createdAt: '2026-11-25T00:00:00.000Z',
+    updatedAt: '2026-11-25T00:01:00.000Z',
+    importanceScore: 3,
+    sourceOccurredAt: historyLocator.occurredAt,
+    sourceLocators: [historyLocator, chatLocator],
+    title: 'Matter',
+    status: 'open',
+    version: 1,
+  };
+  const app = express();
+  app.use(
+    createMatterReadRouter({
+      requireAuth: (_req, _res, next) => next(),
+      authorize: async () => {},
+      resolve: async () => ({ owner, scope }),
+      call: async (input) =>
+        input.method === 'GET' && input.matterId
+          ? {
+              status: 200,
+              body: {
+                ...item,
+                origin: 'manual',
+                summary: null,
+                intentSummary: 'Follow up',
+                sourceRef: null,
+                timeline: [
+                  {
+                    id: first,
+                    type: 'observation_recorded',
+                    sequence: 1,
+                    occurredAt: '2026-11-25T00:01:00.000Z',
+                    intentSummary: 'Follow up',
+                    metaScore: 4,
+                    importanceScore: 3,
+                    sourceKinds: ['email_message'],
+                    sourceOccurredAt: historyLocator.occurredAt,
+                    sourceLocators: [historyLocator],
+                  },
+                ],
+              },
+            }
+          : {
+              status: 200,
+              body: { items: [item], total: 1, open: 1, nextCursor: null },
+            },
+    }),
+  );
+
+  const listResponse = await request(app).get('/personal').expect(200);
+  expect(listResponse.body.items[0].sourceLocators).toEqual([historyLocator, chatLocator]);
+  const detailResponse = await request(app).get(`/personal/${first}`).expect(200);
+  expect(detailResponse.body.item.sourceLocators).toEqual([historyLocator, chatLocator]);
+  expect(detailResponse.body.item.timeline[0].sourceLocators).toEqual([historyLocator]);
 });
