@@ -50,6 +50,31 @@ it('sends search, sort, cursor, and project fence together for Matter pagination
   );
 });
 
+it('preserves Matter source and last-updated timestamps from the API', async () => {
+  const sourceOccurredAt = '2026-11-25T00:00:00Z';
+  const updatedAt = '2026-12-04T09:10:00.000Z';
+  get.mockResolvedValue({
+    scope: { type: 'community', id: '766' },
+    items: [
+      {
+        id: '00000000-0000-4000-8000-000000000001',
+        displayNumber: 'M-000001',
+        title: 'Matter',
+        status: 'open',
+        version: 1,
+        sourceOccurredAt,
+        updatedAt,
+      },
+    ],
+    nextCursor: null,
+    total: 1,
+    open: 1,
+  });
+
+  const result = await getMatterList(selection);
+  expect(result.items[0]).toMatchObject({ sourceOccurredAt, updatedAt });
+});
+
 it('sends the idempotency key and project fence when creating a matter', async () => {
   post.mockResolvedValue({ scope: { type: 'community', id: '766' }, matterId: 'one', version: 1 });
   await createMatter(selection, { title: 'Vendor' }, 'request-1');

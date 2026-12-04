@@ -16,6 +16,8 @@ const itemSchema = z.object({
   status: z.string(),
   version: z.number().int().nonnegative(),
   createdAt: z.string().datetime({ offset: true }).optional(),
+  updatedAt: z.string().datetime({ offset: true }).optional(),
+  sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
   importanceScore: z.number().int().min(1).max(5).nullable().optional(),
 });
 const listSchema = z.object({

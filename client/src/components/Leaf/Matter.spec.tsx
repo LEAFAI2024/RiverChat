@@ -141,6 +141,53 @@ describe('Matter workspace', () => {
       sortBy: 'importance',
     });
   });
+  it('shows compact Matter rows with source dates and paginates in groups of twenty', async () => {
+    const sourceOccurredAt = '2026-11-25T00:00:00Z';
+    const updatedAt = '2026-12-04T09:10:00.000Z';
+    const items = Array.from({ length: 25 }, (_, index) => ({
+      id: `matter-${index + 1}`,
+      displayNumber: `M-${String(index + 1).padStart(6, '0')}`,
+      title: `Matter ${index + 1}`,
+      status: 'open',
+      ...(index === 0 ? { createdAt: '2026-11-20T00:00:00Z', sourceOccurredAt, updatedAt } : {}),
+      importanceScore: 3,
+    }));
+    render(
+      <MatterWorkspace
+        scopes={[]}
+        selectedScopeId="g"
+        scopeDisplay="Project A"
+        statistics={{ scopeId: 'g', total: items.length, open: items.length }}
+        selectScope={jest.fn()}
+        list={{ status: 'ready', scopeId: 'g', data: items }}
+        selectedId={null}
+        detail={null}
+        selectMatter={selectMatter}
+      />,
+    );
+
+    expect(screen.getByText('Matter 1')).toBeInTheDocument();
+    expect(screen.getByText('M-000001')).toBeInTheDocument();
+    expect(screen.getAllByText('3/5')).toHaveLength(20);
+    expect(screen.queryByText('open')).not.toBeInTheDocument();
+    expect(
+      screen.getByText(formatDisplayDateTime(new Date(sourceOccurredAt), { dateStyle: 'medium' })),
+    ).toHaveAttribute('datetime', sourceOccurredAt);
+    expect(
+      screen.getByText(formatDisplayDateTime(new Date(updatedAt), { dateStyle: 'medium' })),
+    ).toHaveAttribute('datetime', updatedAt);
+    expect(screen.queryByText('Matter 21')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('2'));
+    expect(await screen.findByText('Matter 21')).toBeInTheDocument();
+    expect(screen.queryByText('Matter 1')).not.toBeInTheDocument();
+    expect(
+      screen.getAllByRole('button').filter((button) => button.textContent?.startsWith('Matter ')),
+    ).toHaveLength(5);
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_matter_previous_page' }));
+    expect(await screen.findByText('Matter 1')).toBeInTheDocument();
+  });
   it('displays the active shell scope without another selector', () => {
     render(
       <MatterWorkspace
@@ -365,9 +412,10 @@ describe('Matter workspace', () => {
     );
     const number = screen.getByText('M-000001');
     expect(number).toBeInTheDocument();
-    expect(number).toHaveClass('text-sm', 'font-normal');
-    expect(screen.getByRole('button', { name: /M-000001 Matter/ })).toHaveClass('font-normal');
-    fireEvent.mouseEnter(screen.getByRole('button', { name: /M-000001 Matter/ }));
+    expect(number).toHaveClass('text-xs', 'font-normal');
+    const row = screen.getByRole('button', { name: /Matter.*M-000001/ });
+    expect(row).toHaveClass('font-normal');
+    fireEvent.mouseEnter(row);
     expect(prefetchMatter).toHaveBeenCalledWith('a');
     view.rerender(
       <MatterWorkspace

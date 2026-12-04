@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
 import type { FormEvent, ReactNode } from 'react';
-import useLocalize from '~/hooks/useLocalize';
 import { formatDisplayDateTime } from '~/utils/date';
+import useLocalize from '~/hooks/useLocalize';
 
 /** Presentation-only contracts. A trusted host supplies authorized results and actions. */
 export type MatterLoad<T> =
@@ -17,6 +17,8 @@ export interface MatterListItem {
   status: string;
   priority?: string | null;
   createdAt?: string;
+  updatedAt?: string;
+  sourceOccurredAt?: string | null;
   importanceScore?: number | null;
 }
 export interface MatterListQuery {
@@ -90,8 +92,7 @@ export interface MatterWorkspaceProps {
   selectMatter: (id: string) => void;
   /** Prefetches a scoped detail when a row receives pointer or keyboard focus. */
   prefetchMatter?: (id: string) => void;
-  loadMore?: () => void;
-  loadingMore?: boolean;
+  loadPage?: (page: number) => Promise<void>;
   /** Host performs authorized mutation, scoped idempotency, and query invalidation. */
   createMatter?: (scopeId: string, input: ManualMatterInput, requestId: string) => Promise<void>;
   openEvidence?: (evidenceId: string) => void;
@@ -213,8 +214,7 @@ export default function MatterWorkspace({
   detail,
   selectMatter,
   prefetchMatter,
-  loadMore,
-  loadingMore,
+  loadPage,
   createMatter,
   openEvidence,
   chat,
@@ -231,6 +231,9 @@ export default function MatterWorkspace({
     activeListQuery.searchBy,
   );
   const [searchValue, setSearchValue] = useState(activeListQuery.search);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [loadingPage, setLoadingPage] = useState(false);
+  const [failedPage, setFailedPage] = useState<number | null>(null);
   const sortBy = activeListQuery.sortBy;
   const previousSelection = useRef<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -239,10 +242,38 @@ export default function MatterWorkspace({
   useEffect(() => {
     setSearchField(activeListQuery.searchBy);
     setSearchValue(activeListQuery.search);
+    setCurrentPage(1);
+    setFailedPage(null);
   }, [activeListQuery.searchBy, activeListQuery.search]);
+  useEffect(() => {
+    setCurrentPage(1);
+    setFailedPage(null);
+  }, [selectedScopeId, activeListQuery.sortBy]);
   // The server sorts and searches the full authorized result before cursor pagination.
   // Sorting or filtering this page locally would hide matches on later pages and reorder only one page.
   const visibleItems = list.status === 'ready' && list.scopeId === selectedScopeId ? list.data : [];
+  const totalItems =
+    statistics?.scopeId === selectedScopeId ? statistics.total : visibleItems.length;
+  const pageSize = 20;
+  const pageCount = Math.max(1, Math.ceil(totalItems / pageSize));
+  const pageItems = visibleItems.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const changePage = async (page: number) => {
+    if (page < 1 || page > pageCount || page === currentPage || loadingPage) return;
+    setLoadingPage(true);
+    setFailedPage(null);
+    try {
+      await loadPage?.(page);
+      setCurrentPage(page);
+    } catch {
+      setFailedPage(page);
+    } finally {
+      setLoadingPage(false);
+    }
+  };
+  const pageNumbers = Array.from(
+    { length: Math.min(5, pageCount) },
+    (_, index) => Math.max(1, Math.min(currentPage - 2, pageCount - 4)) + index,
+  );
   useEffect(() => {
     if (selectedId && detailId === selectedId) {
       detailHeadingRef.current?.focus({ preventScroll: true });
@@ -309,41 +340,42 @@ export default function MatterWorkspace({
         )}
         {list.status === 'ready' && list.scopeId === selectedScopeId && (
           <>
-            <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <form
+              role="search"
+              className="mb-4 grid grid-cols-1 items-end gap-2 md:grid-cols-[minmax(8rem,0.8fr)_minmax(15rem,1.7fr)_minmax(11rem,1fr)]"
+              onSubmit={(event) => {
+                event.preventDefault();
+                updateListQuery({
+                  ...activeListQuery,
+                  searchBy: searchField,
+                  search: searchValue.trim(),
+                });
+              }}
+            >
               <label className="text-text-secondary text-sm">
                 {localize('com_ui_matter_search_by')}
                 <select
                   aria-label={localize('com_ui_matter_search_by')}
                   value={searchField}
                   onChange={(event) => setSearchField(event.target.value as typeof searchField)}
-                  className="border-border-light bg-surface-primary text-text-primary mt-1 w-full rounded-lg border p-2"
+                  className="border-border-light bg-surface-primary text-text-primary mt-1 h-10 w-full rounded-lg border px-3"
                 >
                   <option value="number">{localize('com_ui_matter_search_number')}</option>
                   <option value="name">{localize('com_ui_matter_search_name')}</option>
                   <option value="importance">{localize('com_ui_matter_search_importance')}</option>
                 </select>
               </label>
-              <form
-                className="text-text-secondary text-sm"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  updateListQuery({
-                    ...activeListQuery,
-                    searchBy: searchField,
-                    search: searchValue.trim(),
-                  });
-                }}
-              >
+              <div className="text-text-secondary text-sm">
                 <label htmlFor="matter-search">{localize('com_ui_matter_search')}</label>
-                <input
-                  id="matter-search"
-                  type="search"
-                  value={searchValue}
-                  onChange={(event) => setSearchValue(event.target.value)}
-                  className="border-border-light bg-surface-primary text-text-primary mt-1 w-full rounded-lg border p-2"
-                />
                 <div className="mt-1 flex gap-2">
-                  <Button type="submit" variant="outline">
+                  <input
+                    id="matter-search"
+                    type="search"
+                    value={searchValue}
+                    onChange={(event) => setSearchValue(event.target.value)}
+                    className="border-border-light bg-surface-primary text-text-primary h-10 min-w-0 flex-1 rounded-lg border px-3"
+                  />
+                  <Button type="submit" variant="outline" className="h-10 shrink-0">
                     {localize('com_ui_matter_search')}
                   </Button>
                   {searchValue && (
@@ -359,7 +391,7 @@ export default function MatterWorkspace({
                     </Button>
                   )}
                 </div>
-              </form>
+              </div>
               <label className="text-text-secondary text-sm">
                 {localize('com_ui_matter_sort_by')}
                 <select
@@ -371,7 +403,7 @@ export default function MatterWorkspace({
                       sortBy: event.target.value as MatterListQuery['sortBy'],
                     })
                   }
-                  className="border-border-light bg-surface-primary text-text-primary mt-1 w-full rounded-lg border p-2"
+                  className="border-border-light bg-surface-primary text-text-primary mt-1 h-10 w-full rounded-lg border px-3"
                 >
                   <option value="date">{localize('com_ui_matter_sort_date')}</option>
                   <option value="number">{localize('com_ui_matter_sort_number')}</option>
@@ -379,7 +411,7 @@ export default function MatterWorkspace({
                   <option value="name">{localize('com_ui_matter_sort_name')}</option>
                 </select>
               </label>
-            </div>
+            </form>
             {visibleItems.length === 0 ? (
               <p role="status">
                 {activeListQuery.search
@@ -387,60 +419,135 @@ export default function MatterWorkspace({
                   : localize('com_ui_matter_empty')}
               </p>
             ) : (
-              <ul className="space-y-1">
-                {visibleItems.map((item) => (
-                  <li key={item.id}>
-                    <button
+              <>
+                <div className="text-text-secondary border-border-light grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-b px-3 py-2 text-xs font-medium md:grid-cols-[minmax(0,1fr)_9rem_9rem_6rem]">
+                  <span>{localize('com_ui_matter_column_matter')}</span>
+                  <span className="flex flex-col items-end md:contents">
+                    <span className="text-right">{localize('com_ui_matter_column_date')}</span>
+                    <span className="text-right">{localize('com_ui_matter_column_updated')}</span>
+                    <span className="text-right">
+                      {localize('com_ui_matter_column_importance')}
+                    </span>
+                  </span>
+                </div>
+                <ul>
+                  {pageItems.map((item) => {
+                    const date = item.sourceOccurredAt ?? item.createdAt;
+                    return (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          ref={(node) => {
+                            if (node) rowRefs.current.set(item.id, node);
+                            else rowRefs.current.delete(item.id);
+                          }}
+                          aria-current={selectedId === item.id ? 'true' : undefined}
+                          onClick={() => selectMatter(item.id)}
+                          onMouseEnter={() => prefetchMatter?.(item.id)}
+                          onFocus={() => prefetchMatter?.(item.id)}
+                          className="border-border-light hover:bg-surface-hover grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-3 py-2 text-left font-normal focus-visible:outline focus-visible:outline-2 md:grid-cols-[minmax(0,1fr)_9rem_9rem_6rem]"
+                        >
+                          <span className="flex min-w-0 flex-col items-start">
+                            <span className="max-w-full truncate font-medium">{item.title}</span>
+                            {item.displayNumber && (
+                              <span className="text-text-secondary text-xs font-normal">
+                                {item.displayNumber}
+                              </span>
+                            )}
+                          </span>
+                          <span className="text-text-secondary flex shrink-0 flex-col items-end text-xs md:contents">
+                            <span className="md:text-right">
+                              <span className="sr-only">
+                                {localize('com_ui_matter_column_date')}:{' '}
+                              </span>
+                              {date ? (
+                                <time dateTime={date} title={date}>
+                                  {formatDisplayDateTime(new Date(date), { dateStyle: 'medium' })}
+                                </time>
+                              ) : (
+                                '—'
+                              )}
+                            </span>
+                            <span className="md:text-right">
+                              <span className="sr-only">
+                                {localize('com_ui_matter_column_updated')}:{' '}
+                              </span>
+                              {item.updatedAt ? (
+                                <time dateTime={item.updatedAt} title={item.updatedAt}>
+                                  {formatDisplayDateTime(new Date(item.updatedAt), {
+                                    dateStyle: 'medium',
+                                  })}
+                                </time>
+                              ) : (
+                                '—'
+                              )}
+                            </span>
+                            <span className="md:text-right">
+                              <span className="sr-only">
+                                {localize('com_ui_matter_column_importance')}:{' '}
+                              </span>
+                              {item.importanceScore != null ? `${item.importanceScore}/5` : '—'}
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {pageCount > 1 && (
+                  <nav
+                    aria-label={localize('com_ui_matter_pagination')}
+                    className="border-border-light flex flex-wrap items-center justify-center gap-1 border-t py-3"
+                  >
+                    <Button
                       type="button"
-                      ref={(node) => {
-                        if (node) rowRefs.current.set(item.id, node);
-                        else rowRefs.current.delete(item.id);
-                      }}
-                      aria-current={selectedId === item.id ? 'true' : undefined}
-                      onClick={() => selectMatter(item.id)}
-                      onMouseEnter={() => prefetchMatter?.(item.id)}
-                      onFocus={() => prefetchMatter?.(item.id)}
-                      className="border-border-light hover:bg-surface-hover flex w-full items-center justify-between gap-3 border-b px-2 py-2 text-left font-normal focus-visible:outline focus-visible:outline-2"
+                      variant="outline"
+                      disabled={currentPage === 1 || loadingPage}
+                      onClick={() => void changePage(currentPage - 1)}
                     >
-                      <span className="min-w-0 truncate font-normal">
-                        {item.displayNumber && (
-                          <span className="text-text-secondary mr-2 text-sm font-normal">
-                            {item.displayNumber}
-                          </span>
-                        )}
-                        {item.title}
-                      </span>
-                      <span className="text-text-secondary shrink-0 text-right text-sm">
-                        <span className="block">{item.status}</span>
-                        {item.createdAt && (
-                          <time dateTime={item.createdAt} title={item.createdAt}>
-                            {formatDisplayDateTime(new Date(item.createdAt), {
-                              dateStyle: 'medium',
-                            })}
-                          </time>
-                        )}
-                        {!item.createdAt && (
-                          <span>{localize('com_ui_matter_date_unavailable')}</span>
-                        )}
-                        {item.importanceScore != null && (
-                          <span className="block">
-                            {localize('com_ui_matter_observation_importance', {
-                              score: item.importanceScore,
-                            })}
-                          </span>
-                        )}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+                      {localize('com_ui_matter_previous_page')}
+                    </Button>
+                    {pageNumbers.map((page) => (
+                      <Button
+                        key={page}
+                        type="button"
+                        variant="outline"
+                        aria-label={localize('com_ui_matter_go_to_page', { page })}
+                        aria-current={currentPage === page ? 'page' : undefined}
+                        disabled={loadingPage}
+                        onClick={() => void changePage(page)}
+                      >
+                        {page}
+                      </Button>
+                    ))}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={currentPage === pageCount || loadingPage}
+                      onClick={() => void changePage(currentPage + 1)}
+                    >
+                      {localize('com_ui_matter_next_page')}
+                    </Button>
+                    <span className="text-text-secondary px-2 text-sm" aria-live="polite">
+                      {localize('com_ui_matter_page_of', { page: currentPage, total: pageCount })}
+                    </span>
+                  </nav>
+                )}
+                {failedPage !== null && (
+                  <div role="alert" className="flex items-center justify-center gap-2 py-2">
+                    <span>{localize('com_ui_matter_page_failed')}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void changePage(failedPage)}
+                    >
+                      {localize('com_ui_matter_retry')}
+                    </Button>
+                  </div>
+                )}
+              </>
             )}
           </>
-        )}
-        {loadMore && list.status === 'ready' && list.scopeId === selectedScopeId && (
-          <Button type="button" variant="outline" disabled={loadingMore} onClick={loadMore}>
-            {localize(loadingMore ? 'com_ui_matter_loading' : 'com_ui_matter_load_more')}
-          </Button>
         )}
         {createMatter && selectedScopeId && (
           <ManualMatterForm

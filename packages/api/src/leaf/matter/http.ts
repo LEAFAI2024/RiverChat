@@ -23,6 +23,8 @@ const list = z
           status: z.enum(['open', 'closed']),
           version: z.number().int().positive(),
           createdAt: z.string().datetime({ offset: true }).optional(),
+          updatedAt: z.string().datetime({ offset: true }).optional(),
+          sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
           importanceScore: z.number().int().min(1).max(5).nullable().optional(),
         })
         .strict(),
@@ -119,13 +121,23 @@ export function createMatterReadRouter(options: {
         res.status(400).json({ error_code: 'MATTER_INPUT_INVALID' });
         return;
       }
-      const query = z.object({
-        cursor: z.string().min(1).max(2048).optional(),
-        searchBy: z.enum(['number', 'name', 'importance']).default('name'),
-        search: z.string().trim().max(128).default(''),
-        sortBy: z.enum(['date', 'number', 'importance', 'name']).default('date'),
-      }).strict().safeParse(req.query);
-      if (!query.success || (req.params.matterId && (query.data.cursor || query.data.search || query.data.searchBy !== 'name' || query.data.sortBy !== 'date'))) {
+      const query = z
+        .object({
+          cursor: z.string().min(1).max(2048).optional(),
+          searchBy: z.enum(['number', 'name', 'importance']).default('name'),
+          search: z.string().trim().max(128).default(''),
+          sortBy: z.enum(['date', 'number', 'importance', 'name']).default('date'),
+        })
+        .strict()
+        .safeParse(req.query);
+      if (
+        !query.success ||
+        (req.params.matterId &&
+          (query.data.cursor ||
+            query.data.search ||
+            query.data.searchBy !== 'name' ||
+            query.data.sortBy !== 'date'))
+      ) {
         res.status(400).json({ error_code: 'MATTER_INPUT_INVALID' });
         return;
       }
@@ -138,9 +150,14 @@ export function createMatterReadRouter(options: {
         context,
         ...(req.params.matterId ? { matterId: req.params.matterId } : {}),
         ...(!options.projectCandidates && query.data.cursor ? { cursor: query.data.cursor } : {}),
-        ...(!options.projectCandidates && !req.params.matterId ? {
-          ...(query.data.search ? { searchBy: query.data.searchBy, search: query.data.search } : {}), sortBy: query.data.sortBy,
-        } : {}),
+        ...(!options.projectCandidates && !req.params.matterId
+          ? {
+              ...(query.data.search
+                ? { searchBy: query.data.searchBy, search: query.data.search }
+                : {}),
+              sortBy: query.data.sortBy,
+            }
+          : {}),
       });
       if (
         options.projectCandidates &&
@@ -153,9 +170,14 @@ export function createMatterReadRouter(options: {
           response = found ? { status: 200, body: found } : response;
         } else if (!req.params.matterId && response.status === 200) {
           list.parse(response.body);
-          response = { status: 200, body: paginateMatterItems([], ai, query.data.cursor, 50, {
-            searchBy: query.data.searchBy, search: query.data.search, sortBy: query.data.sortBy,
-          }) };
+          response = {
+            status: 200,
+            body: paginateMatterItems([], ai, query.data.cursor, 50, {
+              searchBy: query.data.searchBy,
+              search: query.data.search,
+              sortBy: query.data.sortBy,
+            }),
+          };
         }
       }
       const current = await options.resolve(req, mode.data, expected);

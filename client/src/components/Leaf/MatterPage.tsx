@@ -356,8 +356,22 @@ function MatterPageScope({
       detail={selectedId ? detailState : null}
       selectMatter={(id) => setSelectedId(id || null)}
       prefetchMatter={prefetchMatter}
-      loadMore={list.hasNextPage ? () => void list.fetchNextPage() : undefined}
-      loadingMore={list.isFetchingNextPage}
+      loadPage={async (page) => {
+        let pages = list.data?.pages ?? [];
+        const targetItems = page * 20;
+        let loadedItems = pages.reduce((count, result) => count + result.items.length, 0);
+        while (loadedItems < targetItems && pages[pages.length - 1]?.nextCursor) {
+          const result = await list.fetchNextPage();
+          if (result.isError) throw result.error;
+          pages = result.data?.pages ?? pages;
+          const nextLoadedItems = pages.reduce((count, current) => count + current.items.length, 0);
+          if (nextLoadedItems <= loadedItems) throw new Error('MATTER_PAGE_DID_NOT_ADVANCE');
+          loadedItems = nextLoadedItems;
+        }
+        if (loadedItems < Math.min(targetItems, list.data?.pages[0]?.total ?? 0)) {
+          throw new Error('MATTER_PAGE_INCOMPLETE');
+        }
+      }}
     />
   );
 }
