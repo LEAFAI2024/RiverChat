@@ -1,0 +1,39 @@
+import React from 'react';
+import { render, screen, within } from '@testing-library/react';
+import '@testing-library/jest-dom';
+import ThirdPartyIntegrations from '../ThirdPartyIntegrations';
+
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string, values?: Record<string, string>) => {
+    const translations: Record<string, string> = {
+      com_agents_integrations_heading: 'Third-party services',
+      com_agents_integrations_description:
+        'Google services are listed here. Connection setup is not available yet.',
+      com_agents_integration_connect: `Connect ${values?.[0] ?? ''}`,
+      com_agents_integration_google_calendar: 'Google Calendar',
+      com_agents_integration_google_calendar_description: 'Calendar events and availability.',
+      com_agents_integration_google_contacts: 'Google Contacts',
+      com_agents_integration_google_contacts_description: 'People and contact details.',
+      com_agents_integration_google_drive: 'Google Drive',
+      com_agents_integration_google_drive_description: 'Files and documents stored in Google Drive.',
+      com_agents_integration_setup_required: 'Setup required',
+      com_agents_integration_setup_pending:
+        'Connection setup is required before this service can be connected.',
+    };
+    return translations[key] ?? key;
+  },
+}));
+
+describe('ThirdPartyIntegrations', () => {
+  it('shows each Google service as not connected with an unavailable Connect button', () => {
+    render(<ThirdPartyIntegrations />);
+
+    const section = screen.getByRole('region', { name: 'Third-party services' });
+    for (const service of ['Google Drive', 'Google Calendar', 'Google Contacts']) {
+      const card = within(section).getByRole('article', { name: service });
+      expect(within(card).getByRole('status')).toHaveTextContent('Setup required');
+      expect(within(card).getByRole('button', { name: `Connect ${service}` })).toBeDisabled();
+      expect(within(card).getByText(/Connection setup is required/)).toBeInTheDocument();
+    }
+  });
+});

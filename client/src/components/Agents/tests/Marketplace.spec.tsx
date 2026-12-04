@@ -13,39 +13,54 @@ const mockCategories = [
   { value: 'productivity', label: 'Productivity', description: 'Get things done' },
 ];
 
-const mockLocalize = jest.fn((key: string, options?: { count?: number; category?: string }) => {
-  const translations: Record<string, string> = {
-    com_ui_back: 'Back',
-    com_ui_forward: 'Forward',
-    com_nav_toggle_nav: 'Open sidebar',
-    com_agents_marketplace: 'Agent Marketplace',
-    com_agents_filter_mine: 'Only Agents I created',
-    com_agents_my_agents: 'My agents',
-    com_agents_sort_label: 'Sort by',
-    com_agents_sort_newest: 'Newest first',
-    com_agents_sort_oldest: 'Oldest first',
-    com_agents_sort_popular: 'Popular',
-    com_agents_sort_author: 'By creator name',
-    com_agents_top_picks: 'Top Picks',
-    com_agents_recommended: 'Our recommended agents',
-    com_agents_all: 'All Agents',
-    com_agents_all_category: 'All',
-    com_agents_all_description: 'Browse all shared agents across all categories',
-    com_agents_category_empty: `No agents found in the ${options?.category ?? ''} category`,
-    com_agents_empty_state_heading: 'No agents found',
-    com_agents_mine_empty_state_heading: "You haven't created any Agents yet",
-    com_agents_search_empty_heading: 'No search results',
-    com_agents_grid_announcement: `Showing ${options?.count ?? 0} agents in ${options?.category ?? ''} category`,
-    com_agents_category_tabs_label: 'Agent Categories',
-    com_agents_category_tab_label: `${options?.category ?? ''} category`,
-    com_agents_loading: 'Loading...',
-    com_agents_no_more_results: "You've reached the end of the results",
-    com_agents_search_aria: 'Search agents',
-    com_agents_search_instructions: 'Type to search agents by name or description',
-    com_agents_clear_search: 'Clear search',
-  };
-  return translations[key] || key;
-});
+const mockLocalize = jest.fn(
+  (key: string, options?: { count?: number; category?: string; 0?: string }) => {
+    const translations: Record<string, string> = {
+      com_ui_back: 'Back',
+      com_ui_forward: 'Forward',
+      com_nav_toggle_nav: 'Open sidebar',
+      com_agents_marketplace: 'Agent Marketplace',
+      com_agents_filter_mine: 'Only Agents I created',
+      com_agents_my_agents: 'My agents',
+      com_agents_sort_label: 'Sort by',
+      com_agents_sort_newest: 'Newest first',
+      com_agents_sort_oldest: 'Oldest first',
+      com_agents_sort_popular: 'Popular',
+      com_agents_sort_author: 'By creator name',
+      com_agents_top_picks: 'Top Picks',
+      com_agents_recommended: 'Our recommended agents',
+      com_agents_all: 'All Agents',
+      com_agents_all_category: 'All',
+      com_agents_all_description: 'Browse all shared agents across all categories',
+      com_agents_category_empty: `No agents found in the ${options?.category ?? ''} category`,
+      com_agents_empty_state_heading: 'No agents found',
+      com_agents_integrations_heading: 'Third-party services',
+      com_agents_integrations_description:
+        'Google services are listed here. Connection setup is not available yet.',
+      com_agents_integration_connect: `Connect ${options?.[0] ?? ''}`,
+      com_agents_integration_google_calendar: 'Google Calendar',
+      com_agents_integration_google_calendar_description: 'Calendar events and availability.',
+      com_agents_integration_google_contacts: 'Google Contacts',
+      com_agents_integration_google_contacts_description: 'People and contact details.',
+      com_agents_integration_google_drive: 'Google Drive',
+      com_agents_integration_google_drive_description: 'Files and documents stored in Google Drive.',
+      com_agents_integration_setup_required: 'Setup required',
+      com_agents_integration_setup_pending:
+        'Connection setup is required before this service can be connected.',
+      com_agents_mine_empty_state_heading: "You haven't created any Agents yet",
+      com_agents_search_empty_heading: 'No search results',
+      com_agents_grid_announcement: `Showing ${options?.count ?? 0} agents in ${options?.category ?? ''} category`,
+      com_agents_category_tabs_label: 'Agent Categories',
+      com_agents_category_tab_label: `${options?.category ?? ''} category`,
+      com_agents_loading: 'Loading...',
+      com_agents_no_more_results: "You've reached the end of the results",
+      com_agents_search_aria: 'Search agents',
+      com_agents_search_instructions: 'Type to search agents by name or description',
+      com_agents_clear_search: 'Clear search',
+    };
+    return translations[key] || key;
+  },
+);
 
 let mockHasAccess = true;
 let mockProvider = 'leaf';
@@ -263,6 +278,16 @@ describe('Marketplace controls and agent results', () => {
     expect(
       await screen.findByRole('status', { name: "You haven't created any Agents yet" }),
     ).toBeInTheDocument();
+  });
+
+  it('shows the disconnected Google service cards when the marketplace has no agents', async () => {
+    renderMarketplace('/agents/all', []);
+
+    const section = await screen.findByRole('region', { name: 'Third-party services' });
+    for (const service of ['Google Drive', 'Google Calendar', 'Google Contacts']) {
+      expect(screen.getByRole('button', { name: `Connect ${service}` })).toBeDisabled();
+      expect(section).toHaveTextContent(service);
+    }
   });
 
   it('filters the rendered results when the mine button is toggled', async () => {
