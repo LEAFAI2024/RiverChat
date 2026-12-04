@@ -9,19 +9,21 @@ import {
 } from '~/data-provider/Leaf/session';
 import { useAgentsMapContext } from '~/Providers/AgentsMapContext';
 
+const OFFICE_ASSISTANT_CANDIDATE_NAME = 'graphic design assistant';
+
 export function resolveStaffAgentId(agents: TAgentsMap | undefined): string | null {
-  const matches = Object.values(agents ?? {}).filter(
-    (agent) =>
-      typeof agent?.name === 'string' &&
-      agent.name.trim().toLowerCase() === 'staff agent' &&
-      typeof agent.id === 'string' &&
-      agent.id.length > 0,
+  const matches = Object.entries(agents ?? {}).filter(
+    ([agentId, agent]) =>
+      agentId.length > 0 &&
+      agent?.id === agentId &&
+      typeof agent.name === 'string' &&
+      agent.name.trim().toLowerCase() === OFFICE_ASSISTANT_CANDIDATE_NAME,
   );
   if (matches.length !== 1) return null;
-  return matches[0]?.id ?? null;
+  return matches[0]?.[0] ?? null;
 }
 
-/** Resolve the authenticated user's fixed Staff Agent conversation for the FileX Group. */
+/** Resolve the authenticated user's Graphic Design Assistant conversation for the FileX Group. */
 export function useOfficeStaff(groupId: string, accountId: string, enabled: boolean) {
   const agentId = resolveStaffAgentId(useAgentsMapContext());
   const activation = useRef({ enabled, generation: 0 });

@@ -12,7 +12,9 @@ let mockPanelRenderCount = 0;
 const mockFilexSave = jest.fn();
 let mockLeaf = false;
 let mockIsAuthenticated = true;
-let mockAgentsMap: Record<string, { id: string; name: string }> | undefined;
+let mockAgentsMap:
+  | Record<string, { id: string; name: string; avatar?: { filepath?: string } }>
+  | undefined;
 let mockSessionGeneration = 0;
 const mockSessionListeners = new Set<() => void>();
 const mockUseGetEndpointsQuery = jest.fn();
@@ -162,7 +164,7 @@ it('skips repeated Office selection renders while keeping the latest selection r
   );
 });
 
-it('resolves the Staff Agent after its catalog loads in the standalone Office preview route', async () => {
+it('binds the visible Graphic Design Assistant ID after the catalog loads', async () => {
   mockLeaf = true;
   const actualUseOfficeStaff =
     jest.requireActual<typeof import('./useOfficeStaff')>('./useOfficeStaff').useOfficeStaff;
@@ -187,27 +189,36 @@ it('resolves the Staff Agent after its catalog loads in the standalone Office pr
   expect(mockUseGetEndpointsQuery).toHaveBeenCalledWith({ enabled: true });
   expect(resolve).not.toHaveBeenCalled();
   mockAgentsMap = {
-    staff: { id: 'staff', name: 'Staff Agent', avatar: { filepath: '/images/staff-agent.png' } },
+    'agent-visible-test-id': {
+      id: 'agent-visible-test-id',
+      name: 'Graphic Design Assistant',
+      avatar: { filepath: '/images/graphic-design-assistant.png' },
+    },
   };
   rerender(route());
 
   await waitFor(() =>
     expect(resolve).toHaveBeenCalledWith({
-      agentId: 'staff',
+      agentId: 'agent-visible-test-id',
       room: { type: 'single', groupIds: ['764'] },
     }),
   );
   await waitFor(() =>
-    expect(mockHostProps).toMatchObject({ agentId: 'staff', conversationId: 'staff-room' }),
+    expect(mockHostProps).toMatchObject({
+      agentId: 'agent-visible-test-id',
+      conversationId: 'staff-room',
+    }),
   );
   expect(mockPanelProps?.connected).toBe(true);
-  expect(mockPanelProps?.agentAvatarUrl).toBe('/images/staff-agent.png');
+  expect(mockPanelProps?.agentAvatarUrl).toBe('/images/graphic-design-assistant.png');
 });
 
 it('does not resolve a Staff conversation for an unauthenticated Office preview', () => {
   mockLeaf = true;
   mockIsAuthenticated = false;
-  mockAgentsMap = { staff: { id: 'staff', name: 'Staff Agent' } };
+  mockAgentsMap = {
+    'agent-visible-test-id': { id: 'agent-visible-test-id', name: 'Graphic Design Assistant' },
+  };
   const actualUseOfficeStaff =
     jest.requireActual<typeof import('./useOfficeStaff')>('./useOfficeStaff').useOfficeStaff;
   jest.mocked(useOfficeStaff).mockImplementation((...args) => actualUseOfficeStaff(...args));
@@ -324,7 +335,7 @@ it('keeps the existing save handler for a chat attachment', () => {
   expect(mockPanelProps?.onSave).toBe(save);
 });
 
-it('binds a FileX assistant to the source Group Staff Agent, not a supplied conversation', () => {
+it('binds a FileX assistant to the source Group Graphic Design Assistant, not a supplied conversation', () => {
   jest.mocked(useOfficeStaff).mockReturnValue({
     agentId: 'staff-agent-1',
     conversationId: 'staff-764',
