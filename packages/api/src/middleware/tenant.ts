@@ -126,7 +126,7 @@ function sameNativeScope(left?: NativeDataScope, right?: NativeDataScope): boole
   );
 }
 
-function requestNativeScope(req: RequestTenantSource): NativeDataScope | undefined {
+export function getBoundNativeDataScope(req: RequestTenantSource): NativeDataScope | undefined {
   const binding = nativeScopeBindings.get(req);
   if (!binding) return undefined;
   if (
@@ -152,7 +152,7 @@ export function buildTenantContext(
   req: ContextRequest,
   tenantId: string | undefined = resolveRequestTenantId(req),
 ): TenantContext {
-  const nativeDataScope = requestNativeScope(req);
+  const nativeDataScope = getBoundNativeDataScope(req);
   return {
     ...buildRequestContext(req),
     tenantId: normalizeContextValue(tenantId),
@@ -270,7 +270,7 @@ export function resolveRequestTenantId(req: RequestTenantSource): string | undef
 
 /** Native content and execution ownership use their verified namespace, never business identity as a fallback. */
 export function resolveNativeRequestTenantId(req: RequestTenantSource): string | undefined {
-  const scope = requestNativeScope(req);
+  const scope = getBoundNativeDataScope(req);
   if (scope) return scope.kind === 'tenant' ? scope.tenantId : undefined;
   return resolveRequestTenantId(req);
 }

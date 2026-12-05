@@ -14,6 +14,7 @@ import { registerOutboundCapability } from '../capabilities/outbound';
 import { createPrivateEmailAssistantDraftTool } from './draftMcp';
 import { safeText, imapIdentity, emailSearchDate } from './input';
 import { createPrivateEmailAssistantSendTool } from './sendMcp';
+import { PRIVATE_EMAIL_READ_TOOL_NAMES } from './toolNames';
 import { FoundationError } from '../foundation/types';
 import { privateEmailDraftSchema } from './draft';
 
@@ -35,6 +36,22 @@ type CapabilityDescriptor = {
 
 type EmailCapabilityResolver = HubCapabilityResolver;
 
+type EmailExecutionConfig = Parameters<StructuredToolInterface['invoke']>[1];
+
+export const privateEmailHubBatchReadRevision = 3;
+export const privateEmailHubBatchReadInputSchema = z
+  .strictObject({
+    folder: safeText(255),
+    uids: z.array(imapIdentity).min(1).max(50),
+    uidValidity: imapIdentity,
+    bodyMaxBytes: z.number().int().min(1).max(16384).optional(),
+  })
+  .superRefine(({ uids }, ctx) => {
+    if (new Set(uids).size !== uids.length) {
+      ctx.addIssue({ code: 'custom', path: ['uids'], message: 'Supply unique message UIDs' });
+    }
+  });
+
 /** Request-owned capability descriptors; actual reads use the same reauthorizing MCP tool. */
 export function createPrivateEmailReadCapabilities(options: {
   port: PrivateEmailAssistantPort;
@@ -49,6 +66,7 @@ export function createPrivateEmailReadCapabilities(options: {
     projectId: string | null;
     conversationId: string;
   }) => Promise<boolean>;
+  hubReadOnly?: boolean;
 }): {
   tools: readonly [StructuredToolInterface, StructuredToolInterface];
   resolvers: Map<string, EmailCapabilityResolver>;
@@ -61,7 +79,7 @@ export function createPrivateEmailReadCapabilities(options: {
     conversationId,
     options.maxResultChars,
   );
-  const execute = async (input: PrivateEmailToolInput) => {
+  const execute = async (input: PrivateEmailToolInput, config?: EmailExecutionConfig) => {
     const capabilityId =
       input.operation === 'search' ? privateEmailSearchCapabilityId : privateEmailReadCapabilityId;
     let identity: AuthContext;
@@ -73,7 +91,7 @@ export function createPrivateEmailReadCapabilities(options: {
     } catch {
       return 'EMAIL_ACCESS_DENIED';
     }
-    const result = await readTool.invoke(input);
+    const result = await readTool.invoke(input, config);
     try {
       await options.authorizeDispatch(capabilityId, identity);
       if (!(await options.isGroupAllowed(scope))) return 'EMAIL_ACCESS_DENIED';
@@ -83,48 +101,61 @@ export function createPrivateEmailReadCapabilities(options: {
     return result;
   };
   const searchTool = tool(
-    async (input) => execute({ operation: 'search', includeSourceIdentity: true, ...input }),
+    async (input, config) =>
+      execute({ operation: 'search', includeSourceIdentity: true, ...input }, config),
     {
-      name: 'leaf_private_email_search',
+      name: PRIVATE_EMAIL_READ_TOOL_NAMES[0],
       description:
-        'Search the current user’s private mailbox by optional text and/or calendar dates. Use since (inclusive) and before (exclusive), both YYYY-MM-DD, for last week or any date range; omit query for all mail in that range. Never put date operators into query: it is literal subject/sender/body text. To identify important mail, search the date range then read relevant messages; importance is an analysis, not a required keyword. The response includes uidValidity: pass it to the first and subsequent batch reads; on EMAIL_SOURCE_STALE re-search instead of retrying old UIDs. Report searchSummary.returnedCount and searchSummary.hasMore; do not recount or claim a total when hasMore is true.',
+        'Search the current user’s private mailbox by optional text and/or calendar dates. Use since (inclusive) and before (exclusive), both YYYY-MM-DD, for last week or any date range; omit query for all mail in that range. Never put date operators into query: it is literal subject/sender/body text. To retrieve every matching message, pass nextCursor as cursor until nextCursor is null; a stale cursor requires a fresh search. To identify important mail, search the date range then read relevant messages; importance is an analysis, not a required keyword. The response includes uidValidity: pass it to the first and subsequent batch reads; on EMAIL_SOURCE_STALE re-search instead of retrying old UIDs. Report searchSummary.returnedCount and searchSummary.hasMore; do not recount or claim a total when hasMore is true.',
       schema: z.strictObject({
         folder: safeText(255),
         query: safeText(256).optional(),
         since: emailSearchDate.optional(),
         before: emailSearchDate.optional(),
+        cursor: z.string().min(1).max(2048).optional(),
       }),
     },
   );
-  const messageTool = tool(
-    async (input) => execute({ operation: input.uids ? 'read_many' : 'read', ...input }),
-    {
-      name: 'leaf_private_email_message_read',
-      description:
-        'Read messages in the current user’s private mailbox. Supply exactly one of uid (single full message) or uids (batch). Multiple selected messages should use one uids call and one mailbox session. For importance triage, prefer small batches with bodyMaxBytes=2048; bodyTruncated marks incomplete evidence, so read a full individual message when needed. Use the search response uidValidity on the first batch; batch returns uidValidity, so pass it on later batches to reject a reset folder. bodyMaxBytes and uidValidity are batch-only. Do not repeat an unchanged Hub contract lookup in the same turn.',
-      schema: z
-        .strictObject({
-          folder: safeText(255),
-          uid: imapIdentity.optional(),
-          uids: z.array(imapIdentity).min(1).max(50).optional(),
-          bodyMaxBytes: z.number().int().min(1).max(16384).optional(),
-          uidValidity: imapIdentity.optional(),
-        })
-        .superRefine((input, ctx) => {
-          if (
-            (input.uid === undefined) === (input.uids === undefined) ||
-            (input.uids !== undefined && input.uidValidity === undefined) ||
-            (input.uids && new Set(input.uids).size !== input.uids.length) ||
-            (!input.uids && (input.bodyMaxBytes !== undefined || input.uidValidity !== undefined))
-          )
-            ctx.addIssue({
-              code: 'custom',
-              message:
-                'Supply exactly one of uid or unique uids; batches require the search UID epoch',
-            });
-        }),
-    },
-  );
+  const legacyMessageTool = () =>
+    tool(
+      async (input, config) =>
+        execute({ operation: input.uids ? 'read_many' : 'read', ...input }, config),
+      {
+        name: PRIVATE_EMAIL_READ_TOOL_NAMES[1],
+        description:
+          'Read messages in the current user’s private mailbox. Supply exactly one of uid (single full message) or uids (batch). Multiple selected messages should use one uids call and one mailbox session. For importance triage, prefer small batches with bodyMaxBytes=2048; bodyTruncated marks incomplete evidence, so read a full individual message when needed. Use the search response uidValidity on the first batch; batch returns uidValidity, so pass it on later batches to reject a reset folder. bodyMaxBytes and uidValidity are batch-only. Do not repeat an unchanged Hub contract lookup in the same turn.',
+        schema: z
+          .strictObject({
+            folder: safeText(255),
+            uid: imapIdentity.optional(),
+            uids: z.array(imapIdentity).min(1).max(50).optional(),
+            bodyMaxBytes: z.number().int().min(1).max(16384).optional(),
+            uidValidity: imapIdentity.optional(),
+          })
+          .superRefine((input, ctx) => {
+            if (
+              (input.uid === undefined) === (input.uids === undefined) ||
+              (input.uids !== undefined && input.uidValidity === undefined) ||
+              (input.uids && new Set(input.uids).size !== input.uids.length) ||
+              (!input.uids && (input.bodyMaxBytes !== undefined || input.uidValidity !== undefined))
+            )
+              ctx.addIssue({
+                code: 'custom',
+                message:
+                  'Supply exactly one of uid or unique uids; batches require the search UID epoch',
+              });
+          }),
+      },
+    );
+  const messageTool = options.hubReadOnly
+    ? tool(async (input, config) => execute({ ...input, operation: 'read_many' }, config), {
+        name: PRIVATE_EMAIL_READ_TOOL_NAMES[1],
+        description:
+          'Read 1 to 50 selected messages in the current user’s private mailbox. Use unique uids and the folder and uidValidity from the current search result. For one message, provide a one-element uids list. On EMAIL_SOURCE_STALE, search again before reading. Optionally bound each body with bodyMaxBytes.',
+        schema: privateEmailHubBatchReadInputSchema,
+      })
+    : legacyMessageTool();
+  const readRevision = options.hubReadOnly ? privateEmailHubBatchReadRevision : 2;
   const resolve =
     (id: string, selectedTool: typeof searchTool | typeof messageTool) =>
     async (
@@ -179,20 +210,21 @@ export function createPrivateEmailReadCapabilities(options: {
       if (!(await options.isGroupAllowed(scope))) throw new FoundationError('LEAF_FEATURE_DENIED');
       return {
         id,
-        revision: id === privateEmailSearchCapabilityId ? 4 : 2,
-        source: 'private-email:mcp',
+        revision: id === privateEmailSearchCapabilityId ? 4 : readRevision,
+        source: options.hubReadOnly ? 'private-email:local' : 'private-email:mcp',
         groupId,
         tool: selectedTool.name,
         description: selectedTool.description,
         parameters: toJsonSchema(selectedTool.schema),
       };
     };
+  const resolvers = new Map<string, EmailCapabilityResolver>([
+    [privateEmailSearchCapabilityId, resolve(privateEmailSearchCapabilityId, searchTool)],
+    [privateEmailReadCapabilityId, resolve(privateEmailReadCapabilityId, messageTool)],
+  ]);
   return {
     tools: [searchTool, messageTool] as const,
-    resolvers: new Map<string, EmailCapabilityResolver>([
-      [privateEmailSearchCapabilityId, resolve(privateEmailSearchCapabilityId, searchTool)],
-      [privateEmailReadCapabilityId, resolve(privateEmailReadCapabilityId, messageTool)],
-    ]),
+    resolvers,
   };
 }
 

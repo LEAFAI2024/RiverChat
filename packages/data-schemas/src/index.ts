@@ -2,7 +2,10 @@ export * from './app';
 export * from './admin';
 export * from './common';
 export { AdministrationError, createAdministrationMethods } from './methods/administration';
-export { OrganizationJoinRequestError, OrganizationJoinRequestStore } from './methods/organizationJoinRequests';
+export {
+  OrganizationJoinRequestError,
+  OrganizationJoinRequestStore,
+} from './methods/organizationJoinRequests';
 export type { OrganizationJoinRequest } from './methods/organizationJoinRequests';
 export { FounderError, OrganizationFounderStore } from './methods/organizationFounder';
 export type { FounderCreateInput, FounderIntent } from './methods/organizationFounder';
@@ -27,6 +30,11 @@ export { createPrivateMailboxMethods } from './methods/privateMailbox';
 export { createPrivateDraftJournal } from './methods/privateDraftJournal';
 export { createPrivateDraftReadGrantStore } from './methods/privateDraftReadGrant';
 export type { DraftReadScope, DraftReadProof } from './methods/privateDraftReadGrant';
+export { createPrivateEmailReadEvidence } from './methods/privateEmailReadEvidence';
+export type {
+  PrivateEmailReadEvidenceBinding,
+  PrivateEmailReadOutcome,
+} from './methods/privateEmailReadEvidence';
 export { createPrivateEmailSendJournal } from './methods/privateEmailSendJournal';
 export { createCapabilityCatalogMethods } from './methods/capabilityCatalog';
 export type {
@@ -35,6 +43,36 @@ export type {
   CapabilityCatalogWriteResult,
   CapabilityModuleWriteResult,
 } from './methods/capabilityCatalog';
+export { createCapabilityRegistryMethods } from './methods/capabilityRegistry';
+export { createCapabilityWorkTransactionMethods } from './methods/capabilityWorkTransaction';
+export { createCapabilityWorkSessionRuntime } from './methods/capabilityWorkSessionRuntime';
+export type {
+  CapabilityWorkSessionRequestAuthorities,
+  CapabilityWorkSessionRuntime,
+  CapabilityWorkSessionRuntimeLimits,
+} from './methods/capabilityWorkSessionRuntime';
+export type {
+  CapabilityEmailReadAclDescriptor,
+  CapabilityEmailReadAclResolution,
+  CapabilityEmailReadAclResolutionInput,
+  CapabilityEmailReadWorkEnrollmentInput,
+  CapabilityWorkDispatchPermit,
+  CapabilityWorkDispatchPermitInput,
+  CapabilityEmailReadAclAuthority,
+  CapabilityWorkRawCompletionRecord,
+  CapabilityWorkOperationReservationInput,
+  CapabilityWorkTransactionMethods,
+} from './methods/capabilityWorkTransaction';
+export type { CapabilityWorkExecutionAuthority } from './methods/capabilityWork';
+export type {
+  CapabilityOperationAuthority,
+  CapabilityWorkAuthority,
+} from './methods/capabilityWork';
+export type {
+  CapabilityRegistrationMethods,
+  CapabilityRegistryMethods,
+  CapabilityRegistryWriteResult,
+} from './methods/capabilityRegistry';
 export { createPrivateEmailApprovalStore } from './methods/privateEmailApproval';
 export type {
   PrivateEmailStoredApproval,

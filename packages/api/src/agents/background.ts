@@ -105,6 +105,7 @@ import { registerShutdownTask, getRemainingShutdownMs } from '~/app/shutdown';
 import { SubagentTaskOwnerUnavailableError } from './subagentTaskRouting';
 import { SET_MEMORY_TOOL_NAME, DELETE_MEMORY_TOOL_NAME } from './memory';
 import { ASK_USER_QUESTION_TOOL_NAME } from './hitl/askUserQuestionTool';
+import { PRIVATE_EMAIL_HUB_TOOL_NAMES } from '~/leaf/email/toolNames';
 import { normalizeActionToolName } from '~/actions/tools';
 import { truncateMiddle } from '~/utils';
 
@@ -143,6 +144,7 @@ export const CHECK_BACKGROUND_TASK_NAME: string = Constants.CHECK_BACKGROUND_TAS
  * back into the run's shared code session on poll.
  */
 const EXCLUDED_BACKGROUND_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
+  ...PRIVATE_EMAIL_HUB_TOOL_NAMES,
   AgentConstants.READ_FILE,
   AgentConstants.SKILL_TOOL,
   AgentConstants.TOOL_SEARCH,

@@ -51,8 +51,25 @@ export function privateEmailEnvelope(
   const data = parsed.data;
   let searchSummary: { returnedCount: number; hasMore: boolean } | undefined;
   if (input.operation === 'search') {
-    if (!Array.isArray(data.messages) || typeof data.truncated !== 'boolean') return null;
-    searchSummary = { returnedCount: data.messages.length, hasMore: data.truncated };
+    if (
+      !Array.isArray(data.messages) ||
+      typeof data.truncated !== 'boolean' ||
+      (typeof data.nextCursor !== 'string' && data.nextCursor !== null) ||
+      data.truncated !== (data.nextCursor !== null)
+    )
+      return null;
+    if (
+      input.includeSourceIdentity &&
+      data.messages.some(
+        (message: { revision?: unknown; occurredAt?: unknown }) =>
+          typeof message.revision !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(message.revision) ||
+          typeof message.occurredAt !== 'string' ||
+          !Number.isFinite(Date.parse(message.occurredAt)),
+      )
+    )
+      return null;
+    searchSummary = { returnedCount: data.messages.length, hasMore: data.nextCursor !== null };
   }
   const responseSha256 = createHash('sha256').update(JSON.stringify(data)).digest('hex');
   return {

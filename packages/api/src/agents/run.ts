@@ -53,6 +53,7 @@ import type { CallbackHandlerMethods } from '@langchain/core/callbacks/base';
 import type { ToolApprovalGrantStorage } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Callbacks } from '@langchain/core/callbacks/manager';
+import type { AgentCapabilityExecutionPort, CapabilityExecutionHaltError } from './continuation';
 import type { TerminalSteerHook, SteerPreemption } from '~/agents/steering/runtime';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import type { ScheduledMCPPolicyError } from '~/schedules/authorization/policy';
@@ -70,6 +71,7 @@ import type { ReviewedToolApprovals } from './hitl/modes';
 import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
 import type { RunFileSession } from './files/session';
+import type { WorkSession } from '~/mcp/workSession';
 import type { RunFadingTiers } from './fading';
 import type * as t from '~/types';
 import {
@@ -116,11 +118,13 @@ import { resolveToolApprovalPolicy, exemptAskUserQuestionFromApproval } from '~/
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { createHistoryDiagnosticCallbacks, formatHistoryDiagnostic } from './historyDiagnostic';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
+import { createAgentCapabilityExecution, isCapabilityExecutionHalt } from './continuation';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
 import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
 import { extractDefaultParams, resolveReasoningParams } from '~/endpoints/openai/llm';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
+import { bindCapabilityExecutionHandler } from './capabilityExecutionBinding';
 import { createScheduledMCPRunPolicy } from '~/schedules/authorization/run';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
@@ -128,6 +132,7 @@ import { PERSONAL_CONTACT_CARD_TOOL_NAME } from './personalContactTools';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
+import { PRIVATE_EMAIL_HUB_TOOL_NAMES } from '~/leaf/email/toolNames';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { getBuiltInBaseURL } from '~/endpoints/openai/initialize';
 import { getProviderConfig } from '~/endpoints/config/providers';
@@ -234,6 +239,92 @@ export function extractDiscoveredToolsFromHistory(messages: BaseMessage[]): Set<
 
 /** MCP key-spelling aliases each run knows, including those its lazy subagents reported. */
 const runMCPToolAliases = new WeakMap<object, readonly MCPToolAlias[]>();
+export interface AgentRunExecutionPort extends AgentCapabilityExecutionPort {
+  /** The one server-owned WorkSession invocation path for managed tools. */
+  invoke: WorkSession['invoke'];
+  /** Opaque request-owned native adapter handle; never derived from model arguments. */
+  readonly nativeInvocation?: unknown;
+}
+
+interface CapabilityRunSignals {
+  producer: AbortSignal;
+  domainHalt: AbortSignal;
+}
+const capabilityRunSignals = new WeakMap<object, CapabilityRunSignals>();
+
+export { CapabilityExecutionHaltError, isCapabilityExecutionHalt } from './continuation';
+
+function capabilityStreamConfig(run: object, config: Parameters<Run<IState>['processStream']>[1]) {
+  const signal = capabilityRunSignals.get(run)?.producer;
+  if (!signal) return config;
+  signal.throwIfAborted();
+  return {
+    ...config,
+    signal: config.signal ? AbortSignal.any([config.signal, signal]) : signal,
+  };
+}
+
+function ownedCapabilityHalt(
+  signals: CapabilityRunSignals,
+): CapabilityExecutionHaltError | undefined {
+  return signals.domainHalt.aborted &&
+    signals.producer.aborted &&
+    signals.producer.reason === signals.domainHalt.reason &&
+    isCapabilityExecutionHalt(signals.domainHalt.reason)
+    ? signals.domainHalt.reason
+    : undefined;
+}
+
+async function settleCapabilityStream<T>(
+  run: object,
+  effectiveSignal: AbortSignal | undefined,
+  invoke: () => Promise<T>,
+): Promise<T> {
+  const signals = capabilityRunSignals.get(run);
+  if (!signals) return invoke();
+  const signal = effectiveSignal ?? signals.producer;
+  try {
+    const result = await invoke();
+    // The SDK can stop gracefully; a domain halt must not reach the host's success tail.
+    signal.throwIfAborted();
+    return result;
+  } catch (error) {
+    const halt = ownedCapabilityHalt(signals);
+    if (halt && error === halt && signal.aborted && signal.reason !== halt) throw signal.reason;
+    if (
+      error instanceof Error &&
+      error.name === 'AbortError' &&
+      halt &&
+      signal.aborted &&
+      signal.reason === halt &&
+      error.cause === halt
+    )
+      throw halt;
+    throw error;
+  }
+}
+
+/** Keep cancellation on the producer's caller config until the SDK stream settles. */
+export async function processAgentRunStream(
+  run: Run<IState>,
+  ...[inputs, config, options]: Parameters<Run<IState>['processStream']>
+): ReturnType<Run<IState>['processStream']> {
+  const streamConfig = capabilityStreamConfig(run, config);
+  return settleCapabilityStream(run, streamConfig.signal, () =>
+    run.processStream(inputs, streamConfig, options),
+  );
+}
+
+/** Resume uses the same run-bound signal contract; an unknown run cannot be resumed to resend. */
+export async function resumeAgentRunStream(
+  run: Run<IState>,
+  ...[value, config, options, command]: Parameters<Run<IState>['resume']>
+): ReturnType<Run<IState>['resume']> {
+  const streamConfig = capabilityStreamConfig(run, config);
+  return settleCapabilityStream(run, streamConfig.signal, () =>
+    run.resume(value, streamConfig, options, command),
+  );
+}
 
 /** The run's live alias list, so a pause can be judged against the aliases the run used. */
 export function getRunMCPToolAliases(run: object | null | undefined): readonly MCPToolAlias[] {
@@ -2164,6 +2255,7 @@ export async function createRun({
   eventActorCheckpointing = false,
   hitlCapable = false,
   resolvedToolApprovalHooks,
+  capabilityExecution,
   toolApprovalStorage,
   reviewedToolApprovals,
   scheduledMCPExecution,
@@ -2315,6 +2407,8 @@ export async function createRun({
    * Reuse them here so a context-aware factory is evaluated exactly once for the run.
    */
   resolvedToolApprovalHooks?: readonly ResolvedToolApprovalHook[];
+  /** Authenticated Hub session for this exact run, supplied by the owning ingress. */
+  capabilityExecution?: AgentRunExecutionPort;
   toolApprovalStorage?: ToolApprovalGrantStorage;
   reviewedToolApprovals?: ReviewedToolApprovals;
   scheduledMCPExecution?: ScheduleMCPExecution;
@@ -2328,6 +2422,25 @@ export async function createRun({
   'tokenCounter' | 'customHandlers' | 'indexTokenCountMap' | 'initialSessions'
 >): Promise<Run<IState>> {
   const resolvedRunId = runId ?? randomUUID();
+  const producerSignal = signal;
+  const capabilityHubExecutionEnabled =
+    appConfig?.config?.capabilityHub?.execution?.enabled === true;
+  if (capabilityExecution && capabilityExecution.runId !== resolvedRunId) {
+    throw new Error('CAPABILITY_RUN_MISMATCH');
+  }
+  if (
+    capabilityExecution &&
+    (!capabilityHubExecutionEnabled ||
+      typeof capabilityExecution.requestId !== 'string' ||
+      capabilityExecution.requestId.length === 0 ||
+      typeof capabilityExecution.invoke !== 'function')
+  ) {
+    throw new Error('CAPABILITY_EXECUTION_UNAVAILABLE');
+  }
+  const executionCancellation = capabilityExecution ? new AbortController() : undefined;
+  if (executionCancellation) {
+    signal = AbortSignal.any([signal, executionCancellation.signal]);
+  }
   const historyDiagnostics = createHistoryDiagnosticCallbacks({
     conversationIds: appConfig?.endpoints?.agents?.historyDiagnostics?.conversationIds,
     conversationId: conversationId ?? requestBody?.conversationId,
@@ -2939,6 +3052,17 @@ export async function createRun({
    * this guard is defense in depth).
    */
   let hooks = approvalWiring?.hooks;
+  if (capabilityExecution) {
+    const execution = createAgentCapabilityExecution(capabilityExecution, (reason) => {
+      executionCancellation?.abort(reason);
+    });
+    hooks ??= new HookRegistry();
+    // Execution integrity is independent of approval. CRS exemptions must not skip these gates.
+    hooks.register('PreToolUse', { hooks: [execution.before], internal: true });
+    hooks.register('PostToolUse', { hooks: [execution.completed], internal: true });
+    hooks.register('PostToolUseFailure', { hooks: [execution.failed], internal: true });
+    hooks.register('PostToolBatch', { hooks: [execution.after], internal: true });
+  }
   if (scheduledPolicy) {
     hooks ??= new HookRegistry();
     hooks.register('PreToolUse', { hooks: [scheduledPolicy.hook, scheduledPolicy.receipt] });
@@ -3042,14 +3166,24 @@ export async function createRun({
     await preemption.disable?.();
     preemption = undefined;
   }
-  const toolHandler = customHandlers?.[GraphEvents.ON_TOOL_EXECUTE];
+  let toolHandler = customHandlers?.[GraphEvents.ON_TOOL_EXECUTE];
+  if (capabilityHubExecutionEnabled || capabilityExecution) {
+    if (!toolHandler) throw new Error('CAPABILITY_HANDLER_BINDING_UNAVAILABLE');
+    toolHandler = bindCapabilityExecutionHandler(toolHandler, {
+      enabled: capabilityHubExecutionEnabled,
+      ...(capabilityExecution && { workSession: capabilityExecution }),
+    });
+  }
   const runHandlers =
-    toolHandler != null && preemption != null && isSteerPreemptSupported()
-      ? {
+    toolHandler == null
+      ? customHandlers
+      : {
           ...customHandlers,
-          [GraphEvents.ON_TOOL_EXECUTE]: interruptToolHandler(toolHandler, preemption),
-        }
-      : customHandlers;
+          [GraphEvents.ON_TOOL_EXECUTE]:
+            preemption != null && isSteerPreemptSupported()
+              ? interruptToolHandler(toolHandler, preemption)
+              : toolHandler,
+        };
 
   const runConfig = {
     runId: resolvedRunId,
@@ -3081,6 +3215,7 @@ export async function createRun({
     eagerEventToolExecution: {
       enabled: true,
       excludeToolNames: [
+        ...PRIVATE_EMAIL_HUB_TOOL_NAMES,
         CREATE_FILE_TOOL_NAME,
         EDIT_FILE_TOOL_NAME,
         Constants.EXECUTE_CODE,
@@ -3156,6 +3291,12 @@ export async function createRun({
     ...(streamLimits && { streamLimits }),
   };
   const run = await Run.create(runConfig);
+  if (capabilityExecution && executionCancellation) {
+    capabilityRunSignals.set(run, {
+      producer: producerSignal,
+      domainHalt: executionCancellation.signal,
+    });
+  }
   if (approvalWiring != null) bindRunToolApprovalSession(run, agentApprovalSession);
   runMCPToolAliases.set(run, mcpToolAliases);
 

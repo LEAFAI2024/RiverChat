@@ -22,6 +22,7 @@ export type PrivateEmailAssistantPort = {
     projectId: string | null,
     conversationId: string,
   ) => Promise<{ actor: PrivateEmailActor; mailboxId: string }>;
+  resolveMailboxRevision?: (actor: PrivateEmailActor, mailboxId: string) => Promise<number | null>;
   /** Re-resolve the authenticated LEAF identity at Hub/dispatch authorization boundaries. */
   resolveAuthContext?: () => Promise<AuthContext>;
   read: (

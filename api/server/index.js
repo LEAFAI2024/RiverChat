@@ -12,7 +12,12 @@ const passport = require('passport');
 const compression = require('compression');
 const cookieParser = require('cookie-parser');
 const mongoSanitize = require('express-mongo-sanitize');
-const { logger, runAsSystem } = require('@librechat/data-schemas');
+const {
+  logger,
+  runAsSystem,
+  createCapabilityWorkSessionRuntime,
+  createPrivateEmailReadEvidence,
+} = require('@librechat/data-schemas');
 const {
   isEnabled,
   issueCsp,
@@ -53,6 +58,7 @@ const {
   requestContextMiddleware,
   capabilityHubMCPCompositionMiddleware,
   createCapabilityHubLocalBootstrap,
+  createCapabilityWorkSessionBootstrap,
   registerShutdownTask,
   getRemainingShutdownMs,
   registerBackgroundTaskShutdown,
@@ -271,6 +277,14 @@ const startServer = async () => {
     appConfig,
     mode: process.env.NODE_ENV,
   });
+  const capabilityHubWorkSession = createCapabilityWorkSessionBootstrap({
+    app,
+    appConfig,
+    createRuntime: (limits) => createCapabilityWorkSessionRuntime(mongoose, limits),
+    createEmailReadEvidence: (authorizeRead) =>
+      createPrivateEmailReadEvidence(mongoose.connection, authorizeRead),
+  });
+  await runAsSystem(() => capabilityHubWorkSession.initialize());
   await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
   registerBackgroundTaskShutdown({
     interruptGraceMs: appConfig?.endpoints?.agents?.backgroundTasks?.shutdownInterruptGraceMs,

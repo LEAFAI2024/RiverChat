@@ -50,6 +50,7 @@ import type {
   ToolExecuteBatchRequest,
 } from '@librechat/agents';
 import type { FunctionTool, Tool } from './types';
+import { wrapCapabilityExecutionHandler } from '../capabilityExecutionBinding';
 
 /** JSON Schema stand-in for a tool that declares no parameters. */
 const EMPTY_PARAMETERS = { type: 'object', properties: {} } as const;
@@ -354,7 +355,7 @@ export function createClientToolExecuteHandler({
     return delegate;
   }
 
-  return {
+  return wrapCapabilityExecutionHandler(delegate, (boundDelegate) => ({
     handle: (event, data) => {
       const executable: ToolCallRequest[] = [];
       const results: ToolExecuteResult[] = [];
@@ -375,7 +376,7 @@ export function createClientToolExecuteHandler({
       }
 
       if (results.length === 0) {
-        return delegate.handle(event, data);
+        return boundDelegate.handle(event, data);
       }
 
       logger.warn(
@@ -390,13 +391,13 @@ export function createClientToolExecuteHandler({
         return;
       }
 
-      return delegate.handle(event, {
+      return boundDelegate.handle(event, {
         ...data,
         toolCalls: executable,
         resolve: (executed: ToolExecuteResult[]): void => data.resolve([...executed, ...results]),
       });
     },
-  };
+  }));
 }
 
 /** Everything a run needs in order to honor the caller's function tools. */

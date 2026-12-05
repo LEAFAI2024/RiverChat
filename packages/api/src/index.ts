@@ -346,3 +346,6 @@ export {
   revokeDeletedAccountBrowserAccess,
   sendDeletedAccountBrowserResult,
 } from './browser/access';
+
+export { createAgentEmailCapabilityExecution } from './agents/emailCapabilityExecution';
+export { createCapabilityWorkSessionBootstrap } from './mcp/capabilityWorkSessionBootstrap';

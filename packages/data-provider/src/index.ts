@@ -35,6 +35,8 @@ export * from './families';
 /* mcp */
 export * from './mcp';
 export * from './capabilityCatalog';
+export * from './capabilityExecution';
+export * from './capabilityWork';
 export * from './mcp/appMime';
 export * from './mcp/csp';
 /* RBAC */

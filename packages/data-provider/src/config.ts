@@ -39,6 +39,7 @@ import {
   scheduledMCPResourceBindingSchema,
   scheduledMCPReadOnlyPolicySchema,
 } from './types/scheduleConsent';
+import { capabilityRegistryConfigSchema } from './capabilityExecution';
 import { actionGovernanceConfigSchema } from './actionConfig';
 import { workspaceConfigSchema } from './workspace';
 
@@ -131,6 +132,8 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.agents.pullRequests.oauth',
   'endpoints.agents.pullRequests.sharedCacheSlots',
   'capabilityHub.browserTransport',
+  'capabilityHub.execution',
+  'capabilityHub.registry',
   'capabilityHub.localTest.enabled',
   'capabilityHub.localTest.maxOutcomeRecords',
   'capabilityHub.localTest.cleanupTimeoutMs',
@@ -4559,6 +4562,19 @@ export const configSchema = z.object({
   /** Process-local Browser authorities. localTest stays non-production; localPoc is explicit and operator-owned. */
   capabilityHub: z
     .object({
+      registry: capabilityRegistryConfigSchema,
+      execution: z
+        .object({
+          enabled: z.boolean().default(false),
+          maxOperationsPerRun: z.number().int().min(1).max(1_000).default(1_000),
+          maxRunBindingsPerWork: z.number().int().min(1).max(1_000).default(128),
+          maxOperationsPerWork: z.number().int().min(1).max(1_000).default(128),
+          maxAttemptsPerWork: z.number().int().min(1).max(1_000).default(1_000),
+          maxWorkDocumentBytes: z.number().int().min(65_536).max(12_582_912).default(8_388_608),
+          cleanupReserve: z.number().int().min(1).max(128).default(16),
+        })
+        .strict()
+        .default(() => ({ enabled: false, maxOperationsPerRun: 1_000, cleanupReserve: 16 })),
       browserTransport: z
         .object({
           maximumLifetimeMs: z.number().int().positive().default(300_000),

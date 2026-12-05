@@ -36,6 +36,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { CodeEnvRef, CodeWorkspaceOperation, PtcToolCallEvent } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { BaseCallbackHandler } from '@langchain/core/callbacks/base';
 import type { CodeEnvFile, CodeSessionContext } from '@librechat/agents';
 import type {
   WorkspaceAdmissionOptions,
@@ -53,6 +54,10 @@ import type {
   BackgroundToolWakeupRegistration,
   PendingBackgroundCompletionControls,
 } from './backgroundCompletion';
+import type {
+  CapabilityExecutionHandlerBinding,
+  CapabilityWorkSessionBinding,
+} from './capabilityExecutionBinding';
 import type { ScheduleMCPExecution } from '~/schedules/authorization/execution';
 import type { SkillFileRecord, PrimeSkillFilesResult } from './skillFiles';
 import type { InterruptibleToolBatchRequest } from './steering/tools';
@@ -149,9 +154,11 @@ import {
 } from './intent';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
+import { registerCapabilityExecutionHandler } from './capabilityExecutionBinding';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
+import { isPrivateEmailHubToolName } from '~/leaf/email/toolNames';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { toolValidationFeedback } from './validationFeedback';
 import { explainWorkspacePathRejection } from '~/code/paths';
@@ -287,6 +294,10 @@ export function createOwnedToolEndHandler(
 }
 
 export interface ToolExecuteOptions {
+  /** Set from the server config. When enabled, managed Email tools never use the legacy invoke path. */
+  capabilityHubExecutionEnabled?: boolean;
+  /** Bound by createRun to this handler closure; never comes from SDK metadata or model args. */
+  capabilityExecution?: CapabilityWorkSessionBinding;
   /** Host-captured authority ceiling, never runnable/model metadata. */
   scheduledMCPExecution?: Pick<ScheduleMCPExecution, 'enrolled' | 'identity'>;
   /**
@@ -1232,6 +1243,10 @@ function errorResult(tc: ToolCallRequest, errorMessage: string): ToolExecuteResu
     content: '',
     errorMessage,
   };
+}
+
+function isToolArgumentRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function modelBoundContentFilterErrorMessage(
@@ -5648,6 +5663,8 @@ function getToolFailureFeedback(content: ToolExecuteResult['content']): string {
 
 export function createToolExecuteHandler(options: ToolExecuteOptions): EventHandler {
   const {
+    capabilityHubExecutionEnabled = false,
+    capabilityExecution,
     scheduledMCPExecution,
     runSignal: hostRunSignal,
     foregroundRunId,
@@ -5666,7 +5683,7 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
     provisionFiles,
   } = options;
 
-  return {
+  const handler: EventHandler = {
     handle: async (_event: string, data: ToolExecuteBatchRequest) => {
       const {
         toolCalls,
@@ -7223,6 +7240,10 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                   }
                 }
 
+                if (isPrivateEmailHubToolName(tc.name) && isBackgroundRequested(tc.args)) {
+                  return reportResult(errorResult(tc, 'Email tools require foreground execution.'));
+                }
+
                 if (
                   scheduledMCPExecution?.enrolled !== true &&
                   backgroundToolSet.has(tc.name) &&
@@ -7516,6 +7537,11 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                       const ptcToolMap = mergedConfigurable?.ptcToolMap as
                         | Map<string, StructuredToolInterface>
                         | undefined;
+                      if (ptcToolMap && mergedConfigurable) {
+                        mergedConfigurable.ptcToolMap = new Map(
+                          [...ptcToolMap].filter(([name]) => !isPrivateEmailHubToolName(name)),
+                        );
+                      }
                       if (toolRegistry) {
                         const activeCodeExecutionToolNames = callerCapabilityProjection
                           ? new Set(callerCapabilityProjection.codeExecutionToolNames)
@@ -7535,6 +7561,10 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                             toolDef.name !== CHECK_BACKGROUND_TASK_NAME &&
                             !fileAuthoringToolNames.has(toolDef.name);
                           if (!isInnerTool) {
+                            continue;
+                          }
+                          if (isPrivateEmailHubToolName(toolDef.name)) {
+                            disallowedToolDefs.push({ name: toolDef.name });
                             continue;
                           }
                           const allowsCodeExecution = (
@@ -7639,18 +7669,68 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                     if (filtered != null) {
                       return filtered;
                     }
-                    const result = await tool.invoke(normalizedArgs, {
-                      toolCall: toolCallConfig,
-                      configurable: mergedConfigurable,
-                      metadata: { ...metadata, executingAgentId: agentId },
-                      /** The run's cancellation signal. Without it a foreground
-                       *  tool call keeps running after Stop: an MCP call never
-                       *  sends `notifications/cancelled`, and every other
-                       *  signal-aware tool keeps burning quota on a turn the
-                       *  user already abandoned. Detached background calls
-                       *  intentionally use their own controller instead. */
-                      ...(runSignal != null && { signal: runSignal }),
-                    } as Record<string, unknown>);
+                    const invoke = (callbacks?: BaseCallbackHandler[]) =>
+                      tool.invoke(normalizedArgs, {
+                        ...(callbacks && { callbacks }),
+                        toolCall: toolCallConfig,
+                        configurable: mergedConfigurable,
+                        metadata: { ...metadata, executingAgentId: agentId },
+                        /** The run's cancellation signal. Without it a foreground
+                         *  tool call keeps running after Stop: an MCP call never
+                         *  sends `notifications/cancelled`, and every other
+                         *  signal-aware tool keeps burning quota on a turn the
+                         *  user already abandoned. Detached background calls
+                         *  intentionally use their own controller instead. */
+                        ...(runSignal != null && { signal: runSignal }),
+                      } as Record<string, unknown>);
+                    let result: ToolExecuteResult;
+                    if (isPrivateEmailHubToolName(tc.name) && capabilityHubExecutionEnabled) {
+                      if (!capabilityExecution || !agentId || runSignal?.aborted) {
+                        return errorResult(
+                          tc,
+                          'Private Email authorization could not be verified.',
+                        );
+                      }
+                      if (!isToolArgumentRecord(normalizedArgs)) {
+                        return errorResult(tc, 'Private Email arguments are invalid.');
+                      }
+                      const outcome = await capabilityExecution.invoke({
+                        toolName: tc.name,
+                        toolCallId: tc.id,
+                        executingAgentId: agentId,
+                        arguments: normalizedArgs,
+                        ...(capabilityExecution.nativeInvocation !== undefined && {
+                          nativeInvocation: capabilityExecution.nativeInvocation,
+                        }),
+                        ...(runSignal !== undefined && { signal: runSignal }),
+                      });
+                      if (!outcome.ok) {
+                        return errorResult(
+                          tc,
+                          'Private Email authorization or source evidence could not be verified.',
+                        );
+                      }
+                      const value = outcome.value;
+                      if (typeof value === 'string') {
+                        result = { toolCallId: tc.id, status: 'success', content: value };
+                      } else if (
+                        value !== null &&
+                        typeof value === 'object' &&
+                        'content' in value &&
+                        (typeof value.content === 'string' || Array.isArray(value.content))
+                      ) {
+                        result = {
+                          toolCallId: tc.id,
+                          status: 'success',
+                          content: value.content,
+                          ...('artifact' in value ? { artifact: value.artifact } : {}),
+                        };
+                      } else {
+                        return errorResult(tc, 'Private Email result could not be read safely.');
+                      }
+                    } else {
+                      result = await invoke();
+                    }
 
                     if (runSignal?.reason instanceof SteerToolInterrupt) {
                       return interruptedToolResult(tc.id);
@@ -7862,4 +7942,11 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
       }
     },
   };
+  return registerCapabilityExecutionHandler(handler, (binding: CapabilityExecutionHandlerBinding) =>
+    createToolExecuteHandler({
+      ...options,
+      capabilityHubExecutionEnabled: binding.enabled,
+      capabilityExecution: binding.workSession,
+    }),
+  );
 }

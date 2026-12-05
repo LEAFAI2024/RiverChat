@@ -5,6 +5,7 @@ const { logger, MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH } = require('@librechat/da
 const { getBufferString, HumanMessage } = require('@librechat/agents/langchain/messages');
 const {
   createRun,
+  createAgentEmailCapabilityExecution,
   isEnabled,
   checkAccess,
   buildRunToolSet,
@@ -5210,6 +5211,17 @@ class AgentClient extends BaseClient {
         const activityHandlers =
           activityPhase?.handlers(offsetHandlers) ??
           (activityLabel ? createAssistantPhaseStampingHandlers(offsetHandlers) : offsetHandlers);
+        const capabilityExecution = await createAgentEmailCapabilityExecution({
+          enabled: this.options.req?.config?.config?.capabilityHub?.execution?.enabled === true,
+          request: this.options.req,
+          responseLocals: this.options.res?.locals,
+          runtime: this.options.req?.app?.locals?.capabilityHubWorkSessionRuntime,
+          createEvidence: this.options.req?.app?.locals?.createCapabilityHubEmailReadEvidence,
+          runId: this.responseMessageId,
+          conversationId: this.conversationId,
+          projectId: this.options.req?.chatProjectContext?.projectId ?? null,
+          agents,
+        });
         const createRunPromise = createRun({
           scheduledMCPExecution: getScheduleMCPExecution(getMCPRequestContext(this.options.req)),
           recordScheduledMCPDenial: createScheduledMCPPolicyRecorder(
@@ -5272,6 +5284,7 @@ class AgentClient extends BaseClient {
           fadingTier,
           fadingTiers,
           runId: this.responseMessageId,
+          ...(capabilityExecution ? { capabilityExecution } : {}),
           signal: abortController.signal,
           /** The phase wrapper stays outermost: it claims and offsets the
            *  parent slot before the text step reaches the normal handlers. */
@@ -6061,6 +6074,17 @@ class AgentClient extends BaseClient {
       const activityHandlers =
         activityPhase?.handlers(offsetHandlers) ??
         (activityLabel ? createAssistantPhaseStampingHandlers(offsetHandlers) : offsetHandlers);
+      const capabilityExecution = await createAgentEmailCapabilityExecution({
+        enabled: this.options.req?.config?.config?.capabilityHub?.execution?.enabled === true,
+        request: this.options.req,
+        responseLocals: this.options.res?.locals,
+        runtime: this.options.req?.app?.locals?.capabilityHubWorkSessionRuntime,
+        createEvidence: this.options.req?.app?.locals?.createCapabilityHubEmailReadEvidence,
+        runId: this.responseMessageId,
+        conversationId: this.conversationId,
+        projectId: this.options.req?.chatProjectContext?.projectId ?? null,
+        agents,
+      });
       run = await createRun({
         scheduledMCPExecution: getScheduleMCPExecution(getMCPRequestContext(this.options.req)),
         recordScheduledMCPDenial: createScheduledMCPPolicyRecorder(
@@ -6117,6 +6141,7 @@ class AgentClient extends BaseClient {
         initialSessions,
         ...resolveRunSeeds(this),
         runId: this.responseMessageId,
+        ...(capabilityExecution ? { capabilityExecution } : {}),
         signal: abortController.signal,
         // The rebuilt graph numbers content indices from 0, but the aggregator was
         // just seeded with the pre-pause parts at those same indices — shift every

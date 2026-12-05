@@ -1,9 +1,9 @@
+import { logger } from '@librechat/data-schemas';
 import type {
   AppConfig,
   PrivateEmailConversationCreateResult,
   PrivateMailboxIdentity,
 } from '@librechat/data-schemas';
-import { logger } from '@librechat/data-schemas';
 import type { PrivateEmailDraftPreview, PrivateEmailSentPreview } from 'librechat-data-provider';
 import type { Request, RequestHandler, Router } from 'express';
 import type {
@@ -352,6 +352,43 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
     return {
       maxResponseBytes: deps.maxResponseBytes,
       authorizeRead: () => deps.authorizeResponse(request),
+      resolveMailboxRevision: async (actor, mailboxId) => {
+        const mailbox = await readDependencies.findMailbox(actor, mailboxId);
+        return mailbox?.id === mailboxId &&
+          mailbox.active === true &&
+          mailbox.tenantId === actor.tenantId &&
+          mailbox.ownerUserId === actor.userId
+          ? mailbox.revision
+          : null;
+      },
+      read: async (actor, mailboxId, input) => {
+        const denied = { ok: false as const, error: { code: 'EMAIL_ACCESS_DENIED' as const } };
+        if (
+          actor.surface !== 'ai' ||
+          (actor.projectId !== null &&
+            (typeof actor.projectId !== 'string' ||
+              !actor.projectId.trim() ||
+              actor.projectId.trim() !== actor.projectId)) ||
+          !actor.conversationId
+        )
+          return denied;
+        const { projectId, conversationId } = actor;
+        const matchesRequest = async () => {
+          const current = await resolveAiActor(projectId, conversationId);
+          return (
+            current.userId === actor.userId &&
+            current.tenantId === actor.tenantId &&
+            current.sessionId === actor.sessionId
+          );
+        };
+        if (!(await matchesRequest())) return denied;
+        if (!(await ensurePrivateConversation(projectId, conversationId))) return denied;
+        await deps.authorizeResponse(request);
+        const result = await assistantRead(actor, mailboxId, input);
+        await deps.authorizeResponse(request);
+        if (!(await matchesRequest())) return denied;
+        return result;
+      },
       resolveAuthContext: () => resolveAuthContext(request),
       protectConversation: ensurePrivateConversation,
       canUseContext: canUseOwnerConversation,
@@ -497,11 +534,11 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
   return {
     createAssistantPort,
     createChatResolver: (port) =>
-        createPrivateEmailChatResolver({
-          key: deps.sourceReferenceKey,
-          port,
-          diagnostic: (event) => logger.warn('[PrivateEmailShare] chat resolution failed', event),
-        }),
+      createPrivateEmailChatResolver({
+        key: deps.sourceReferenceKey,
+        port,
+        diagnostic: (event) => logger.warn('[PrivateEmailShare] chat resolution failed', event),
+      }),
     ...(deps.readReviewMode &&
       deps.writeReviewMode && {
         reviewModeRouter: createPrivateEmailReviewModeRouter({
