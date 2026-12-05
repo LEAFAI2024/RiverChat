@@ -1084,6 +1084,7 @@ export class WhatsAppManualSend {
           // Stop can complete while the final ledger authorization is awaiting.
           // Recheck the scoped receiver immediately before entering native dispatch.
           await assertReady(binding);
+          await audit?.beforeExternalDispatch?.();
           dispatched = true;
         },
         attachment,

@@ -43,6 +43,7 @@ import type {
   WhatsAppCompanyLineReadPort,
 } from '../whatsapp/assistant-tools';
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
+import type { WhatsAppCapabilityRequestServices } from '../whatsapp/capabilityModule';
 import type { WhatsAppActionTerminalHandler } from '../../actionGovernance/terminal';
 import type { FilexDependencies, FilexActorRequest, FilexPrincipal } from '../filex';
 import type { ActionGovernanceDependencies } from '../../actionGovernance/runtime';
@@ -65,8 +66,10 @@ import type { LeafPrivateEmailHostOptions } from '../email/runtime';
 import type { VoiceConversationIdentity } from '../../voice/http';
 import type { CapabilityResolver } from '../capabilities/catalog';
 import type { CommunityToolPort } from '../work/community-tools';
+import type { SpecialConversationDependencies } from './special';
 import type { LeafWorkAssistantSummary } from '../work/service';
 import type { LeafWorkToolPort } from '../work/assistant-tools';
+import type { LeafNativeNamespaceAuthority } from './namespace';
 import type { VoiceInputRepository } from '../../voice/input';
 import type { FilexOperations } from '../filex/operations';
 import type { LeafTenantContextStorage } from './session';
@@ -170,9 +173,12 @@ import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from 
 import { createFilexCapabilityTools, requireFilexConversationGroup } from '../filex/runtime';
 import { createPrivateEmailStatusRouter, privateEmailStatusNoStore } from '../email/status';
 import { ProjectAssistantAssignmentStore } from '../foundation/projectAssistantAssignments';
+import { createLeafNativeScopeResolver, assertDbNativeScopeMode } from './scopeResolution';
 import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
+import { createWhatsAppWorkSessionAuthorities } from '../whatsapp/workSessionAuthority';
+import { LeafConversationStore, requireAgentBindingNativeScope } from './conversations';
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
 import { createVerifiedLeafIntegrationContextResolver } from './integrationPrincipal';
 import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
@@ -180,6 +186,7 @@ import { canOpenOnlyOfficeFilex, createFilexIdentitySynchronizer } from '../file
 import { createTodoReminderCapabilityResolver } from '../../todo/assistant-tools';
 import { createWhatsAppActionGovernance } from '../../actionGovernance/whatsapp';
 import { createCalendarCapabilityResolvers } from '../calendar/assistant-tools';
+import { whatsappCapabilityModuleIdentity } from '../whatsapp/capabilityModule';
 import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
 import { createMatterCapabilityRegistrations } from '../matter/assistantTools';
 import { createMatterAssistantRuntimePort } from '../matter/assistantRuntime';
@@ -200,6 +207,8 @@ import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
 import { createAvailableProjectLister } from './available-projects';
 import { validateEffectiveFilexResources } from './filexResources';
+import { projectMatterCandidatePages } from '../matter/candidates';
+import { withWhatsAppDispatchFence } from '../whatsapp/sendAudit';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { LeafLoginBridge, leafSessionTtlFromEnv } from './bridge';
 import { HttpLeafLoginAuthorityClient } from './authority-client';
@@ -207,25 +216,21 @@ import { readOwnedWhatsAppPhoto } from '../whatsapp/photoSource';
 import { LeafTaskMutationService } from '../work/task-mutations';
 import { createLeafPrivateEmailRuntime } from '../email/runtime';
 import { filexActionApprovalSatisfied } from '../filex/approval';
+import { LeafNativeScopeStore } from '../foundation/nativeScope';
 import { createMatterContextResolver } from '../matter/context';
 import { whatsappActionInputs } from '../whatsapp/action-tools';
 import { VoiceCredentialsStore } from '../../voice/credentials';
-import { projectMatterCandidatePages } from '../matter/candidates';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
 import { LeafCompanyFormClient } from '../company-data/client';
+import { createLeafScopeProvisioning } from './scopeProvision';
 import { getSocialContinuationClaim } from '../../crypto/jwt';
 import { createLeafNativeUserProvisioner } from './provision';
-import { createLeafScopeProvisioning } from './scopeProvision';
-import { LeafNativeScopeStore } from '../foundation/nativeScope';
-import type { LeafNativeNamespaceAuthority } from './namespace';
-import { createLeafNativeScopeResolver, assertDbNativeScopeMode } from './scopeResolution';
 import { VoiceAdmissionsStore } from '../../voice/admissions';
 import { WorkOrderSearchService } from '../workorders/search';
 import { describeWorkOrderCapability } from '../work/catalog';
 import { createVoiceReadiness } from '../../voice/readiness';
 import { createRcAdminWriteRouter } from '../rc/writeRouter';
 import { createSpecialConversationHandler } from './special';
-import type { SpecialConversationDependencies } from './special';
 import { createMatterStatusRouter } from '../matter/status';
 import { createFilexOperations } from '../filex/operations';
 import { ContactProfileReader } from '../contacts/profiles';
@@ -242,7 +247,6 @@ import { AccessRightClient } from '../foundation/client';
 import { LeafSystemWorkSync } from '../work/system-sync';
 import { WorkOrderService } from '../workorders/service';
 import { createMatterReadRouter } from '../matter/http';
-import { LeafConversationStore, requireAgentBindingNativeScope } from './conversations';
 import { createContactsRouter } from '../contacts/http';
 import { parseFilexDocument } from '../filex/document';
 import { LeafFoundation } from '../foundation/service';
@@ -2349,28 +2353,31 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     if (!matterCaptureCall || !matterSourceAccess || !options.matterPending)
       throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
     const captureCall = matterCaptureCall;
-    return projectMatterCandidatePages((cursor) => captureCall({ method: 'CANDIDATES', context, cursor }), {
-      tenantId: context.owner.tenantId,
-      actorId: context.owner.riverUserId,
-      sourceInstance,
-      getMatterSource: options.matterPending.getMatterSource,
-      authorizeSource: async (conversationId) => {
-        try {
-          const source = await matterSourceAccess(request, conversationId);
-          if (
-            source.owner.tenantId !== context.owner.tenantId ||
-            source.owner.riverUserId !== context.owner.riverUserId ||
-            (context.scope.type === 'community' && context.scope.id !== source.projectId)
-          )
-            return 'denied';
-          return 'allowed';
-        } catch (error) {
-          if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS')
-            return 'denied';
-          throw error;
-        }
+    return projectMatterCandidatePages(
+      (cursor) => captureCall({ method: 'CANDIDATES', context, cursor }),
+      {
+        tenantId: context.owner.tenantId,
+        actorId: context.owner.riverUserId,
+        sourceInstance,
+        getMatterSource: options.matterPending.getMatterSource,
+        authorizeSource: async (conversationId) => {
+          try {
+            const source = await matterSourceAccess(request, conversationId);
+            if (
+              source.owner.tenantId !== context.owner.tenantId ||
+              source.owner.riverUserId !== context.owner.riverUserId ||
+              (context.scope.type === 'community' && context.scope.id !== source.projectId)
+            )
+              return 'denied';
+            return 'allowed';
+          } catch (error) {
+            if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS')
+              return 'denied';
+            throw error;
+          }
+        },
       },
-    });
+    );
   };
   const captureConversation = async (
     req: Request,
@@ -3632,7 +3639,15 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           resolveOutboundLink: createAuthorizedWhatsAppConversationLinkResolver(actionLineReadPort),
           reportOutboundDiagnostic: (code) => options.reportFailure(code),
           read: actionLineReadPort,
-          send: async (input, clientRequestId, audit, assertReady, photo, photoReplayEvidence) => {
+          send: async (
+            input,
+            clientRequestId,
+            audit,
+            assertReady,
+            photo,
+            photoReplayEvidence,
+            beforeExternalDispatch,
+          ) => {
             if (!('text' in input)) throw new FoundationError('WHATSAPP_ACTION_INPUT_INVALID');
             const actor = await authorize('send', input.groupId);
             return whatsapp.sendAssignedCompanyLineAction({
@@ -3654,7 +3669,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
                 : {}),
               ...(photoReplayEvidence ? { photoReplayEvidence } : {}),
               clientRequestId,
-              audit,
+              audit: withWhatsAppDispatchFence(audit, beforeExternalDispatch),
               authorizeWrite: async (client) => {
                 const current = await authorize('send', input.groupId, client);
                 await assertReady({ authorize: async () => current });
@@ -3668,6 +3683,106 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             });
           },
         });
+        const authorizeWhatsAppPublication = async (input: {
+          identityTenantId: string;
+          nativeTenantId: string | undefined;
+          userId: string;
+          agentIds: readonly string[];
+        }) => {
+          if (
+            !nativeTenantId ||
+            input.identityTenantId !== generationTenantId ||
+            input.nativeTenantId !== nativeTenantId ||
+            input.userId !== options.getNativeUserId(req) ||
+            input.agentIds.length < 1 ||
+            input.agentIds.length > 128 ||
+            input.agentIds.some((id) => !id.trim())
+          )
+            return null;
+          await authorizeFeature(PermissionTypes.LEAF_WHATSAPP, Permissions.UPDATE);
+          const settings = await whatsAppActions.settings();
+          if (!settings.enabled) return null;
+          await ready;
+          initialization.assertReady();
+          const native = await options.findNativeUser(input.userId);
+          if (
+            !native ||
+            native.provider !== 'leaf' ||
+            !native.role ||
+            native._id.toString() !== input.userId ||
+            !principalUnchanged(native)
+          )
+            return null;
+          const sessionId = getLeafRequestSessionId(req);
+          if (typeof sessionId !== 'string') return null;
+          const owner = await bridge.context(input.userId, sessionId);
+          return owner.tenantId === input.nativeTenantId && owner.riverUserId === input.userId
+            ? owner
+            : null;
+        };
+        const whatsAppWorkSessionAuthorities = createWhatsAppWorkSessionAuthorities({
+          identity: whatsappCapabilityModuleIdentity,
+          authorizePublication: async ({ scope, agentIds }) =>
+            authorizeWhatsAppPublication({
+              identityTenantId: scope.tenantId,
+              nativeTenantId:
+                scope.nativeDataScope.kind === 'tenant'
+                  ? scope.nativeDataScope.tenantId
+                  : undefined,
+              userId: scope.userId,
+              agentIds,
+            }),
+          authorizeGroup: async ({ identityTenantId, userId, groupId }) => {
+            if (identityTenantId !== generationTenantId || userId !== options.getNativeUserId(req))
+              return null;
+            return await authorize('send', groupId);
+          },
+          resolveEvidence: async (input) => {
+            const resolved =
+              await whatsAppActions.execution.resolveWorkSessionCapabilityEvidence(input);
+            return resolved
+              ? { eventType: resolved.event.eventType, status: resolved.event.status }
+              : undefined;
+          },
+        });
+        (
+          res.locals as typeof res.locals & {
+            leafWhatsAppCapabilityRequestServices?: {
+              identity: typeof whatsappCapabilityModuleIdentity;
+              createServices(maxResultChars: number): WhatsAppCapabilityRequestServices;
+              whatsAppSendAclAuthority: typeof whatsAppWorkSessionAuthorities.whatsAppSendAclAuthority;
+              executionAuthority: typeof whatsAppWorkSessionAuthorities.executionAuthority;
+            };
+          }
+        ).leafWhatsAppCapabilityRequestServices = {
+          identity: whatsappCapabilityModuleIdentity,
+          createServices(maxResultChars): WhatsAppCapabilityRequestServices {
+            if (!Number.isSafeInteger(maxResultChars) || maxResultChars <= 0)
+              throw new FoundationError('WHATSAPP_CAPABILITY_RESULT_LIMIT_INVALID');
+            return {
+              maxResultChars,
+              authorizePublication: async ({ tenantId: targetTenant, userId, agentIds }) =>
+                authorizeWhatsAppPublication({
+                  identityTenantId: targetTenant,
+                  nativeTenantId,
+                  userId,
+                  agentIds,
+                }),
+              authorizeGroup: async ({ tenantId: targetTenant, userId, groupId }) => {
+                if (targetTenant !== generationTenantId || userId !== options.getNativeUserId(req))
+                  return null;
+                return authorize('send', groupId);
+              },
+              invoke: res.locals.leafWhatsAppActionPort,
+              withDispatchContext: (input) =>
+                whatsAppWorkSessionAuthorities.withDispatchContext(input),
+              readEvidence: ({ identity, binding }) =>
+                whatsAppActions.execution.readWorkSessionEvidence(identity, undefined, binding),
+            };
+          },
+          whatsAppSendAclAuthority: whatsAppWorkSessionAuthorities.whatsAppSendAclAuthority,
+          executionAuthority: whatsAppWorkSessionAuthorities.executionAuthority,
+        };
       }
       res.locals.leafWhatsAppCompanyLineContext = [
         'Company WhatsApp tools are read-only and limited to assigned, verified company numbers linked to the current conversation Group.',

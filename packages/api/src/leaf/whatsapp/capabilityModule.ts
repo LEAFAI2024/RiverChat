@@ -2,6 +2,7 @@ import { toJsonSchema } from '@librechat/agents';
 import type {
   CapabilityExecutionDescriptor,
   CapabilityExecutionScope,
+  CapabilityExecutionWorkScope,
 } from 'librechat-data-provider';
 import type {
   WhatsAppWorkSessionBinding,
@@ -27,7 +28,7 @@ export interface WhatsAppCapabilityRequestServices {
   authorizePublication(input: {
     tenantId: string;
     userId: string;
-    executingAgentId: string;
+    agentIds: readonly string[];
   }): Promise<AuthContext | null>;
   authorizeGroup(input: {
     stage: 'invocation' | 'dispatch';
@@ -38,6 +39,14 @@ export interface WhatsAppCapabilityRequestServices {
     nativeInvocation: unknown;
   }): Promise<AuthContext | null>;
   invoke: WhatsAppActionPort;
+  withDispatchContext<T>(input: {
+    scope: CapabilityExecutionWorkScope;
+    binding: WhatsAppWorkSessionBinding;
+    groupId: string;
+    executingAgentId: string;
+    nativeInvocation: unknown;
+    run(): Promise<T>;
+  }): Promise<T>;
   readEvidence(input: {
     identity: WhatsAppExecutionIdentity;
     binding: WhatsAppWorkSessionBinding;
@@ -52,6 +61,25 @@ export interface WhatsAppModuleIdentity {
   /** Comes from the canonical registry owner; this module validates rather than inventing it. */
   descriptor: CapabilityExecutionDescriptor;
 }
+
+export const whatsappCapabilityModuleIdentity: WhatsAppModuleIdentity = {
+  moduleId: 'riverchat.whatsapp.assigned-company-line',
+  sourceRef: 'whatsapp_assigned_company_line',
+  sourceRevision: 'whatsapp-assigned-line-worksession-v2',
+  descriptor: {
+    capabilityId: whatsappMessageSendCapabilityId,
+    revision: '1',
+    operation: 'send',
+    effect: 'write',
+    executionRole: 'normal',
+    sourceKind: 'api',
+    sourceRef: 'whatsapp_assigned_company_line',
+    sourceRevision: 'whatsapp-assigned-line-worksession-v2',
+    toolName: 'leaf_company_whatsapp_send',
+    description: 'Send a WhatsApp message through an authorized assigned line.',
+    inputSchema: toJsonSchema(whatsappActionInputs.send),
+  },
+};
 
 function requestServices(context: CapabilityModuleContext): WhatsAppCapabilityRequestServices {
   const value = context.requestServices as Partial<WhatsAppCapabilityRequestServices>;
@@ -106,7 +134,6 @@ function adapter(
   descriptor: CapabilityExecutionDescriptor,
 ): WorkSessionAdapter {
   const services = requestServices(context);
-  const executingAgents = new WeakMap<object, string>();
   const buildInvocation = (
     nativeInvocation: unknown,
     executingAgentId: string,
@@ -131,7 +158,7 @@ function adapter(
           await services.authorizePublication({
             tenantId: context.tenantId,
             userId: context.scope.userId,
-            executingAgentId,
+            agentIds: [executingAgentId],
           }),
         );
       if (!isArguments(args) || !nativeInvocation || typeof nativeInvocation !== 'object')
@@ -152,28 +179,39 @@ function adapter(
         nativeInvocation,
       });
       if (!sameNativeOwner(context, owner)) return false;
-      executingAgents.set(nativeInvocation, executingAgentId);
       return true;
     },
     execute: async ({
       arguments: args,
+      workId,
+      argumentsDigest,
       operationId,
       attemptId,
       toolCallId,
+      executingAgentId,
       nativeInvocation,
       signal,
       beforeDispatch,
     }) => {
       if (!isArguments(args) || !nativeInvocation || typeof nativeInvocation !== 'object')
         throw new Error('WHATSAPP_CAPABILITY_NATIVE_INVOCATION_REQUIRED');
-      const executingAgentId = executingAgents.get(nativeInvocation);
-      if (!executingAgentId) throw new Error('WHATSAPP_CAPABILITY_AUTHORIZATION_REQUIRED');
+      if (!workId?.trim() || !/^[a-f0-9]{64}$/i.test(argumentsDigest) || !executingAgentId?.trim())
+        throw new Error('WHATSAPP_CAPABILITY_AUTHORIZATION_REQUIRED');
       const input = parse(args);
       const current = buildInvocation(nativeInvocation, executingAgentId);
       if (current.toolCallId !== toolCallId)
         throw new Error('WHATSAPP_CAPABILITY_TOOL_CALL_MISMATCH');
       const identity = executionIdentity(context.scope, current);
-      const binding: WhatsAppWorkSessionBinding = { operationId, attemptId, toolCallId };
+      const binding: WhatsAppWorkSessionBinding = {
+        workId,
+        runId: context.scope.runId,
+        conversationId: context.scope.conversationId,
+        argumentsDigest,
+        operationId,
+        attemptId,
+        toolCallId,
+        executingAgentId,
+      };
       const invocation: WhatsAppActionInvocation = {
         ...current,
         beforeExternalDispatch: beforeDispatch,
@@ -182,10 +220,26 @@ function adapter(
       const findEvidence = () => services.readEvidence({ identity, binding });
       let result: object;
       try {
-        result = await services.invoke('send', input, invocation, services.maxResultChars, signal);
+        result = await services.withDispatchContext({
+          scope: {
+            ...context.scope,
+            work: {
+              reference: {
+                sourceRef: 'riverchat.whatsapp.send-work',
+                referenceId: workId,
+              },
+              revision: '1',
+            },
+          },
+          binding,
+          groupId: input.groupId,
+          executingAgentId,
+          nativeInvocation,
+          run: () => services.invoke('send', input, invocation, services.maxResultChars, signal),
+        });
       } catch (cause) {
         const evidence = await findEvidence();
-        if (evidence && evidence.status !== 'unconfirmed')
+        if (evidence && ['completed', 'unconfirmed'].includes(evidence.status))
           throw new WorkSessionSourceEvidenceError(
             {
               operationId,
@@ -214,7 +268,8 @@ function adapter(
       return {
         outcomeEvidenceRef: evidence.outcomeEvidenceRef,
         rawEvidenceRef: evidence.rawEvidenceRef,
-        value: result,
+        // Match the native StructuredTool contract consumed by the Agent host.
+        value: JSON.stringify(result),
       };
     },
   };

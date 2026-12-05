@@ -1,27 +1,12 @@
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
-import type {
-  CapabilityExecutionDescriptor,
-  CapabilityExecutionScope,
-} from 'librechat-data-provider';
+import type { CapabilityExecutionScope } from 'librechat-data-provider';
 import type { WhatsAppWorkSessionEvidenceRefs } from './workSessionEvidence';
 import type { WhatsAppCapabilityRequestServices } from './capabilityModule';
 import type { WhatsAppActionInput } from './action-tools';
-import { createWhatsAppCapabilityModuleDefinition } from './capabilityModule';
-import { whatsappMessageSendCapabilityId } from '../capabilities/catalog';
-
-const descriptor: CapabilityExecutionDescriptor = {
-  capabilityId: whatsappMessageSendCapabilityId,
-  revision: '1',
-  operation: 'send',
-  effect: 'write',
-  executionRole: 'normal',
-  sourceKind: 'api',
-  sourceRef: 'whatsapp_assigned_company_line',
-  sourceRevision: 'source-revision',
-  toolName: 'leaf_company_whatsapp_send',
-  description: 'Send an approved WhatsApp message through an assigned native line.',
-  inputSchema: { type: 'object' },
-};
+import {
+  createWhatsAppCapabilityModuleDefinition,
+  whatsappCapabilityModuleIdentity,
+} from './capabilityModule';
 
 const scope: CapabilityExecutionScope = {
   tenantId: 'tenant-a',
@@ -46,9 +31,14 @@ const args: WhatsAppActionInput = {
 };
 
 const references: WhatsAppWorkSessionEvidenceRefs = {
+  workId: 'persisted-work',
+  runId: 'run-a',
+  conversationId: 'conversation-a',
+  argumentsDigest: 'a'.repeat(64),
   operationId: 'persisted-operation',
   attemptId: 'persisted-attempt',
   toolCallId: 'sdk-call',
+  executingAgentId: 'agent-a',
   outcomeEvidenceRef: 'source-outcome-ref',
   rawEvidenceRef: 'source-raw-ref',
   eventId: 'event-1',
@@ -59,10 +49,7 @@ const references: WhatsAppWorkSessionEvidenceRefs = {
 
 function moduleInput(services: WhatsAppCapabilityRequestServices) {
   return createWhatsAppCapabilityModuleDefinition({
-    moduleId: 'whatsapp',
-    sourceRef: descriptor.sourceRef,
-    sourceRevision: descriptor.sourceRevision,
-    descriptor,
+    ...whatsappCapabilityModuleIdentity,
   }).operations[0].createAdapter({
     tenantId: scope.tenantId,
     requestId: 'request-a',
@@ -93,6 +80,7 @@ function services(sequence: string[] = []) {
       sequence.push('provider');
       return { status: 'sent', actionId: references.actionId };
     }),
+    withDispatchContext: jest.fn(async ({ run }) => run()),
     readEvidence: jest.fn(async () => references),
     maxResultChars: 10000,
   };
@@ -114,9 +102,12 @@ describe('WhatsApp Capability Hub module adapter', () => {
 
     const result = await adapter.execute({
       arguments: args,
+      workId: references.workId,
+      argumentsDigest: references.argumentsDigest,
       operationId: references.operationId,
       attemptId: references.attemptId,
       toolCallId: references.toolCallId,
+      executingAgentId: 'agent-a',
       nativeInvocation,
       beforeDispatch: async () => {
         const allowed = await adapter.authorize({
@@ -138,9 +129,14 @@ describe('WhatsApp Capability Hub module adapter', () => {
         toolCallId: 'sdk-call',
         beforeExternalDispatch: expect.any(Function),
         workSession: {
+          workId: references.workId,
+          runId: references.runId,
+          conversationId: references.conversationId,
+          argumentsDigest: references.argumentsDigest,
           operationId: references.operationId,
           attemptId: references.attemptId,
           toolCallId: references.toolCallId,
+          executingAgentId: 'agent-a',
         },
       }),
       10000,
@@ -149,11 +145,11 @@ describe('WhatsApp Capability Hub module adapter', () => {
     expect(result).toEqual({
       outcomeEvidenceRef: references.outcomeEvidenceRef,
       rawEvidenceRef: references.rawEvidenceRef,
-      value: { status: 'sent', actionId: references.actionId },
+      value: JSON.stringify({ status: 'sent', actionId: references.actionId }),
     });
   });
 
-  test('returns a terminal source failure through the WorkSession evidence error', async () => {
+  test('does not turn a failed native event into a verified no-effect WorkSession receipt', async () => {
     const source = services();
     source.invoke = jest.fn(async () => {
       throw new Error('native send rejected');
@@ -170,22 +166,16 @@ describe('WhatsApp Capability Hub module adapter', () => {
     await expect(
       adapter.execute({
         arguments: args,
+        workId: references.workId,
+        argumentsDigest: references.argumentsDigest,
         operationId: references.operationId,
         attemptId: references.attemptId,
         toolCallId: references.toolCallId,
+        executingAgentId: 'agent-a',
         nativeInvocation,
         beforeDispatch: async () => undefined,
       }),
-    ).rejects.toMatchObject({
-      name: 'WorkSessionSourceEvidenceError',
-      evidence: {
-        operationId: references.operationId,
-        attemptId: references.attemptId,
-        toolCallId: references.toolCallId,
-        outcomeEvidenceRef: references.outcomeEvidenceRef,
-        rawEvidenceRef: references.rawEvidenceRef,
-      },
-    });
+    ).rejects.toThrow('native send rejected');
   });
 
   test('fails closed when the SDK call ID does not match the persisted WorkSession call', async () => {
@@ -199,9 +189,12 @@ describe('WhatsApp Capability Hub module adapter', () => {
     await expect(
       adapter.execute({
         arguments: args,
+        workId: references.workId,
+        argumentsDigest: references.argumentsDigest,
         operationId: references.operationId,
         attemptId: references.attemptId,
         toolCallId: 'different-call',
+        executingAgentId: 'agent-a',
         nativeInvocation,
         beforeDispatch: async () => undefined,
       }),

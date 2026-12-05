@@ -339,9 +339,14 @@ it('requires durable WorkSession evidence after the terminal outbox event', asyn
   const { invoke, call, read, events, execution } = setup();
   read.mockResolvedValue({ messages: [{ text: 'hello' }] });
   const binding = {
+    workId: 'persisted-work',
+    runId: 'persisted-run',
+    conversationId: generation.conversationId,
+    argumentsDigest: 'a'.repeat(64),
     operationId: 'persisted-operation',
     attemptId: 'persisted-attempt',
     toolCallId: call.toolCallId,
+    executingAgentId: call.agentId,
   };
   await expect(
     invoke('messages', raw, { ...call, workSession: binding }, 10000),
@@ -364,8 +369,8 @@ it('requires durable WorkSession evidence after the terminal outbox event', asyn
     operationId: binding.operationId,
     attemptId: binding.attemptId,
     toolCallId: binding.toolCallId,
-    outcomeEvidenceRef: expect.stringContaining('whatsapp-action-outbox:v1:outcome:'),
-    rawEvidenceRef: expect.stringContaining('whatsapp-action-outbox:v1:raw:'),
+    outcomeEvidenceRef: expect.stringContaining('whatsapp-action-outbox:v2:outcome:'),
+    rawEvidenceRef: expect.stringContaining('whatsapp-action-outbox:v2:raw:'),
   });
 });
 it('does not reclassify an audit persistence outage as a failed WhatsApp read', async () => {

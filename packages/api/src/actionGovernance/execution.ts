@@ -5,6 +5,7 @@ import type {
   WhatsAppReviewScope,
 } from '@librechat/data-schemas';
 import type { ActionGovernanceMethods, ActionLogItem, ActionPolicy } from 'librechat-data-provider';
+import type { CapabilityWorkExecutionAuthority } from '@librechat/data-schemas';
 import type { WhatsAppWorkSessionBinding } from '../leaf/whatsapp/workSessionEvidence';
 import type { WhatsAppPhotoEvidence } from '../leaf/whatsapp/photoEvidence';
 import type { WhatsAppCrsFactorAssessment } from './whatsappCrsScoring';
@@ -16,6 +17,7 @@ import type { CrsFactors, CrsAssessment } from './crs';
 import {
   parseWhatsAppWorkSessionBinding,
   readWhatsAppWorkSessionEvidence,
+  resolveWhatsAppWorkSessionCapabilityEvidence,
   resolveWhatsAppWorkSessionEvidenceRef,
   workSessionExecutionEvidence,
 } from '../leaf/whatsapp/workSessionEvidence';
@@ -198,7 +200,12 @@ export class WhatsAppActionExecution {
       previous &&
       (priorBinding?.operationId !== plan.workSessionBinding?.operationId ||
         priorBinding?.attemptId !== plan.workSessionBinding?.attemptId ||
-        priorBinding?.toolCallId !== plan.workSessionBinding?.toolCallId)
+        priorBinding?.toolCallId !== plan.workSessionBinding?.toolCallId ||
+        priorBinding?.workId !== plan.workSessionBinding?.workId ||
+        priorBinding?.runId !== plan.workSessionBinding?.runId ||
+        priorBinding?.conversationId !== plan.workSessionBinding?.conversationId ||
+        priorBinding?.argumentsDigest !== plan.workSessionBinding?.argumentsDigest ||
+        priorBinding?.executingAgentId !== plan.workSessionBinding?.executingAgentId)
     )
       throw new FoundationError('WHATSAPP_WORK_SESSION_BINDING_CONFLICT');
     await this.dependencies.outbox.enqueueEvents({
@@ -720,6 +727,17 @@ export class WhatsAppActionExecution {
       actionId,
       binding,
       reference,
+    });
+  }
+
+  async resolveWorkSessionCapabilityEvidence(
+    input: Parameters<CapabilityWorkExecutionAuthority['resolveOutcome']>[0] & {
+      kind: 'outcome' | 'raw';
+    },
+  ) {
+    return resolveWhatsAppWorkSessionCapabilityEvidence({
+      outbox: this.dependencies.outbox,
+      ...input,
     });
   }
 
