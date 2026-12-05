@@ -57,7 +57,16 @@ function toolNames(agent: AgentWithTools): Set<string> {
     if (typeof entry?.name === 'string') names.add(entry.name);
   }
   for (const item of agent.tools ?? []) {
-    if (typeof item === 'string') names.add(item);
+    if (typeof item === 'string') {
+      names.add(item);
+    } else if (
+      item &&
+      typeof item === 'object' &&
+      'name' in item &&
+      typeof item.name === 'string'
+    ) {
+      names.add(item.name);
+    }
   }
   for (const name of agent.toolRegistry?.keys?.() ?? []) {
     if (typeof name === 'string') names.add(name);

@@ -1,4 +1,6 @@
+import { z } from 'zod';
 import mongoose from 'mongoose';
+import { tool } from '@librechat/agents/langchain/tools';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { CapabilityExecutionWorkScope } from 'librechat-data-provider';
 import {
@@ -437,7 +439,19 @@ describe('Capability WorkSession runtime replica-set integration', () => {
         runtime,
         createEvidence: (authorizeRead) =>
           createPrivateEmailReadEvidence(mongoose.connection, authorizeRead),
-        agents: [{ id: agentId, tools: descriptors.map(({ toolName }) => toolName) }],
+        agents: [
+          {
+            id: agentId,
+            tools: descriptors.map(({ toolName }) =>
+              tool(
+                async () => {
+                  throw new Error('Managed tools must execute through WorkSession');
+                },
+                { name: toolName, description: 'Test Email tool', schema: z.object({}) },
+              ),
+            ),
+          },
+        ],
       });
       expect(execution).toBeDefined();
       if (!execution) throw new Error('Expected authenticated Email execution');
