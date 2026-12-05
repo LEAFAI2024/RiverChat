@@ -80,6 +80,7 @@ export type PrivateEmailSendWorkSessionEvidenceScope = Pick<
   toolCallId: string;
   nativeAttemptId: string;
   evidenceRef: string;
+  workScope?: { workId: string; argumentsDigest: string };
 };
 
 export type PrivateEmailSendWorkSessionLookupScope = Pick<
@@ -671,6 +672,7 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
       return racedBinding?.evidenceRef ?? null;
     },
     async readWorkSessionEvidence(scope) {
+      if (scope.workScope) validateRawCompletionScope(scope.workScope);
       const bindingIds = [scope.operationId, scope.attemptId, scope.toolCallId];
       if (
         bindingIds.some(
@@ -717,6 +719,10 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
               toolCallId: scope.toolCallId,
               nativeAttemptId: scope.nativeAttemptId,
               evidenceRef: scope.evidenceRef,
+              ...(scope.workScope && {
+                'workScope.workId': scope.workScope.workId,
+                'workScope.argumentsDigest': scope.workScope.argumentsDigest,
+              }),
             },
           },
         },

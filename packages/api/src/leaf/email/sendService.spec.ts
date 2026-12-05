@@ -17,6 +17,8 @@ import { createPrivateEmailSendAuthority } from './sendAuthority';
 import { createPrivateEmailSendIntentVault } from './sendIntent';
 import { createPrivateEmailCrsAssessor } from './sendCrs';
 import { buildPrivateEmailSendMime } from './sendMime';
+import { privateEmailCapabilityModule } from './workSessionModule';
+import { createPrivateEmailWorkSessionSendEvidenceAuthority } from './workSessionSendEvidence';
 
 const owner = { tenantId: 'tenant', userId: 'user' };
 const session = 'a'.repeat(64);
@@ -173,12 +175,53 @@ describe('private email send service candidate', () => {
         mailboxRevision: content.mailboxRevision,
         ...binding,
       };
+      const descriptor = privateEmailCapabilityModule.operations.find(
+        (item) => item.descriptor.capabilityId === 'rc.email.message.send',
+      )?.descriptor;
+      if (!descriptor) throw new Error('Expected the send descriptor');
+      const scope = {
+        ...owner,
+        conversationId: content.conversationId,
+        runId: 'run',
+        nativeDataScope: { kind: 'absent' as const },
+      };
+      const admission = {
+        scope: {
+          ...scope,
+          work: { reference: { sourceRef: 'email', referenceId: binding.workId }, revision: '1' },
+        },
+        operation: {
+          operationId: binding.operationId,
+          stepReferenceId: 'step',
+          descriptor,
+          nativeRetry: { kind: 'unsupported' as const },
+        },
+        attempt: {
+          ...binding,
+          registrationVersion: 1,
+          requestId: 'request',
+          runId: scope.runId,
+          dispatched: false,
+          rawCompletion: { state: 'pending' as const },
+        },
+        authorityRef: 'authority',
+      };
+      let authorized = outcome !== 'denied';
+      const verifier = createPrivateEmailWorkSessionSendEvidenceAuthority({
+        scope,
+        projectId: content.projectId,
+        journal,
+        resolveAuthorizedMailbox: async () => (authorized ? coordinates : null),
+      });
       const beforeDispatch = jest.fn(async () => {
         expect(await journal.resolveWorkSessionEvidence(coordinates)).toMatchObject({
           state: 'dispatching',
           nativeAttemptId: binding.attemptId,
         });
-        if (outcome === 'denied') throw new Error('CAPABILITY_DISPATCH_DENIED');
+        const permit = await verifier.authorizeDispatch(admission);
+        expect(permit.ok).toBe(outcome !== 'denied');
+        await expect(verifier.authorizeDispatch(admission)).resolves.toMatchObject({ ok: false });
+        if (!permit.ok) throw new Error('CAPABILITY_DISPATCH_DENIED');
       });
       const service = retryService(async (_envelope, _mime, dispatch) => {
         await dispatch.beforeDispatch();
@@ -198,6 +241,45 @@ describe('private email send service candidate', () => {
         expect(await journal.resolveWorkSessionEvidence(coordinates)).toMatchObject({
           state: { accepted: 'sent', denied: 'released', unknown: 'dispatching' }[outcome],
         });
+        const nativeEvidence = await journal.resolveWorkSessionEvidence(coordinates);
+        if (!nativeEvidence) throw new Error('Expected bound send evidence');
+        const proof = {
+          ...admission,
+          attempt: { ...admission.attempt, dispatched: outcome !== 'denied' },
+          evidenceRef: nativeEvidence.evidenceRef,
+        };
+        const verified = await verifier.resolveOutcome(proof);
+        if (outcome === 'accepted') {
+          expect(verified).toMatchObject({
+            ok: true,
+            value: { disposition: { status: 'succeeded', effect: 'accepted' } },
+          });
+          const rawRef = await journal.recordWorkSessionRawCompletion({
+            ...coordinates,
+            nativeAttemptId: nativeEvidence.nativeAttemptId,
+            evidenceRef: nativeEvidence.evidenceRef,
+          });
+          if (!rawRef) throw new Error('Expected distinct raw evidence');
+          await expect(
+            verifier.resolveRawCompletion({ ...proof, evidenceRef: rawRef }),
+          ).resolves.toMatchObject({ ok: true });
+          await expect(verifier.resolveRawCompletion(proof)).resolves.toMatchObject({ ok: false });
+        } else if (outcome === 'unknown') {
+          expect(verified).toMatchObject({
+            ok: true,
+            value: { disposition: { status: 'uncertain', retry: 'reconcile_only' } },
+          });
+        } else {
+          expect(verified).toMatchObject({ ok: false });
+        }
+        await expect(
+          verifier.resolveOutcome({
+            ...proof,
+            attempt: { ...proof.attempt, argumentsDigest: 'f'.repeat(64) },
+          }),
+        ).resolves.toMatchObject({ ok: false });
+        authorized = false;
+        await expect(verifier.resolveOutcome(proof)).resolves.toMatchObject({ ok: false });
         if (outcome === 'unknown') {
           await expect(
             service(content, session, operation, undefined, false, undefined, {
