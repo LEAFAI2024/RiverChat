@@ -50,7 +50,7 @@ describe('Capability WorkSession persistent runtime', () => {
     expect(mongo.collection).toHaveBeenCalledWith('capability_work_attempts');
     expect(mongo.collection).toHaveBeenCalledWith('capability_work_receipts');
     expect(mongo.collection).toHaveBeenCalledWith('capability_work_raw_completions');
-    expect(mongo.createIndex).toHaveBeenCalledTimes(16);
+    expect(mongo.createIndex).toHaveBeenCalledTimes(17);
   });
 
   it('rejects a request store without fresh source ACL and evidence verifiers', async () => {

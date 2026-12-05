@@ -1,23 +1,35 @@
 import { isDeepStrictEqual } from 'node:util';
-import { capabilityExecutionDescriptorSchema } from 'librechat-data-provider';
+import {
+  capabilityExecutionDescriptorSchema,
+  capabilityExecutionScopeSchema,
+} from 'librechat-data-provider';
 import type {
   CapabilityExecutionDescriptor,
   CapabilityRegistryEntry,
 } from 'librechat-data-provider';
 import type {
+  CapabilityEmailReadAclAuthority,
+  CapabilityWhatsAppSendWorkEnrollmentInput,
+  CapabilityWhatsAppSendPublicationAuthority,
+  CapabilityWhatsAppSendAclAuthority,
+  CapabilityWorkTransactionMethods,
+} from './capabilityWorkTransaction';
+import type {
   CapabilityOperationAuthority,
   CapabilityWorkAuthority,
   CapabilityWorkExecutionAuthority,
 } from './capabilityWork';
-import type {
-  CapabilityEmailReadAclAuthority,
-  CapabilityWorkTransactionMethods,
-} from './capabilityWorkTransaction';
 import type { CapabilityRegistrationMethods } from './capabilityRegistry';
 import {
   createCapabilityWorkTransactionMethods,
   initializeCapabilityWorkTransactionIndexes,
 } from './capabilityWorkTransaction';
+import {
+  getNativeDataScope,
+  getTenantId,
+  getUserId,
+  SYSTEM_TENANT_ID,
+} from '../config/tenantContext';
 import { createCapabilityRegistryMethods } from './capabilityRegistry';
 
 type TransactionOptions = Parameters<typeof createCapabilityWorkTransactionMethods>[1];
@@ -27,11 +39,18 @@ export type CapabilityWorkSessionRuntimeLimits = Pick<
   'maxRuns' | 'maxOperations' | 'maxAttempts' | 'cleanupReserve'
 >;
 
-/** Request-bound source authorities. No identity or evidence callback is process-global. */
-export type CapabilityWorkSessionRequestAuthorities = {
-  emailReadAclAuthority: CapabilityEmailReadAclAuthority;
-  executionAuthority: CapabilityWorkExecutionAuthority;
-};
+/** One request-bound source ACL authority plus shared source evidence; no callback is global. */
+export type CapabilityWorkSessionRequestAuthorities =
+  | {
+      emailReadAclAuthority: CapabilityEmailReadAclAuthority;
+      whatsAppSendAclAuthority?: never;
+      executionAuthority: CapabilityWorkExecutionAuthority;
+    }
+  | {
+      emailReadAclAuthority?: never;
+      whatsAppSendAclAuthority: CapabilityWhatsAppSendAclAuthority;
+      executionAuthority: CapabilityWorkExecutionAuthority;
+    };
 
 export interface CapabilityWorkSessionRuntime {
   /** The single canonical Mongo registration table used by publication and dispatch readback. */
@@ -46,6 +65,12 @@ export interface CapabilityWorkSessionRuntime {
     tenantId: string,
     descriptors: readonly CapabilityExecutionDescriptor[],
   ): Promise<CapabilityRegistryEntry[]>;
+  /** Source-authorized opt-in bootstrap; only missing exact WA send rows are created enabled. */
+  ensureWhatsAppSendPilotRegistration(
+    input: CapabilityWhatsAppSendWorkEnrollmentInput & {
+      publicationAuthority: CapabilityWhatsAppSendPublicationAuthority;
+    },
+  ): Promise<CapabilityRegistryEntry>;
   /** A fresh method set captures only the current authenticated run's source authorities. */
   createRequestStore(
     authorities: CapabilityWorkSessionRequestAuthorities,
@@ -71,8 +96,8 @@ function unavailableOperationAuthority(): CapabilityOperationAuthority {
 }
 
 /**
- * Creates a Mongo-backed composition for the current Email read WorkSession slice. Work and
- * operation bindings for enrolled Email runs are resolved from the persisted ledger inside the
+ * Creates a Mongo-backed composition for Email read and WhatsApp send WorkSession slices. Work
+ * and operation bindings for enrolled runs are resolved from the persisted ledger inside the
  * transaction methods. Other source kinds remain fail-closed until they provide an explicit
  * persisted source authority. Callers must supply request-bound source ACL and evidence verifiers.
  */
@@ -94,6 +119,17 @@ export function createCapabilityWorkSessionRuntime(
       ],
     ] as const,
   );
+  const whatsAppSendPilot = {
+    capabilityId: 'rc.whatsapp.message.send',
+    revision: '1',
+    operation: 'send',
+    effect: 'write',
+    executionRole: 'normal',
+    sourceKind: 'api',
+    sourceRef: 'whatsapp_assigned_company_line',
+    sourceRevision: 'whatsapp-assigned-line-worksession-v2',
+    toolName: 'leaf_company_whatsapp_send',
+  } as const;
 
   async function initializeIndexes(): Promise<void> {
     if (!indexInitialization) {
@@ -175,10 +211,89 @@ export function createCapabilityWorkSessionRuntime(
       }
       return entries;
     },
-    async createRequestStore(authorities) {
+    async ensureWhatsAppSendPilotRegistration(input) {
+      const parsedScope = capabilityExecutionScopeSchema.safeParse({
+        tenantId: input.tenantId,
+        userId: input.userId,
+        nativeDataScope: input.nativeDataScope,
+        conversationId: input.conversationId,
+        runId: input.runId,
+      });
+      const descriptorResult = capabilityExecutionDescriptorSchema.safeParse(input.descriptor);
       if (
-        !authorities?.emailReadAclAuthority ||
-        typeof authorities.emailReadAclAuthority.resolve !== 'function' ||
+        !parsedScope.success ||
+        !descriptorResult.success ||
+        !Array.isArray(input.agentIds) ||
+        input.agentIds.length < 1 ||
+        input.agentIds.length > 128
+      )
+        throw new Error('CAPABILITY_WHATSAPP_SEND_REGISTRATION_MISMATCH');
+      const descriptor = descriptorResult.data;
+      if (
+        descriptor.capabilityId !== whatsAppSendPilot.capabilityId ||
+        descriptor.revision !== whatsAppSendPilot.revision ||
+        descriptor.operation !== whatsAppSendPilot.operation ||
+        descriptor.effect !== whatsAppSendPilot.effect ||
+        descriptor.executionRole !== whatsAppSendPilot.executionRole ||
+        descriptor.sourceKind !== whatsAppSendPilot.sourceKind ||
+        descriptor.sourceRef !== whatsAppSendPilot.sourceRef ||
+        descriptor.sourceRevision !== whatsAppSendPilot.sourceRevision ||
+        descriptor.toolName !== whatsAppSendPilot.toolName
+      )
+        throw new Error('CAPABILITY_WHATSAPP_SEND_REGISTRATION_MISMATCH');
+      const scope = parsedScope.data;
+      if (
+        scope.tenantId === SYSTEM_TENANT_ID ||
+        scope.tenantId !== getTenantId() ||
+        scope.userId !== getUserId() ||
+        !isDeepStrictEqual(scope.nativeDataScope, getNativeDataScope())
+      )
+        throw new Error('CAPABILITY_EXECUTION_SCOPE_INVALID');
+      const agentIds = input.agentIds
+        .map((agentId) => capabilityExecutionScopeSchema.shape.userId.parse(agentId))
+        .sort((a, b) => {
+          if (a < b) return -1;
+          if (a > b) return 1;
+          return 0;
+        });
+      if (new Set(agentIds).size !== agentIds.length)
+        throw new Error('CAPABILITY_WHATSAPP_SEND_REGISTRATION_MISMATCH');
+      if (typeof input.publicationAuthority?.authorizePublication !== 'function')
+        throw new Error('CAPABILITY_WORK_AUTHORITY_UNAVAILABLE');
+      const authorization = await input.publicationAuthority.authorizePublication({
+        scope,
+        agentIds,
+        descriptor,
+      });
+      if (!authorization.ok) throw new Error(authorization.error.code);
+      if (authorization.value !== true) throw new Error('CAPABILITY_DISPATCH_DENIED');
+
+      await initializeIndexes();
+      const key = { capabilityId: descriptor.capabilityId, operation: descriptor.operation };
+      const current = await registry.readRegistryEntry(scope.tenantId, key);
+      if (current === null) {
+        await registry.publishRegistration({
+          tenantId: scope.tenantId,
+          descriptor,
+          enabled: true,
+          expectedVersion: null,
+        });
+      }
+      const entry = await registry.readRegistryEntry(scope.tenantId, key);
+      if (!entry || !isDeepStrictEqual(entry.descriptor, descriptor))
+        throw new Error('CAPABILITY_WHATSAPP_SEND_REGISTRATION_MISMATCH');
+      // An existing disabled row is deliberately preserved and returned as disabled. Callers
+      // must require enabled=true before mount/enrollment.
+      return entry;
+    },
+    async createRequestStore(authorities) {
+      const hasEmailReadAuthority =
+        typeof authorities?.emailReadAclAuthority?.resolve === 'function';
+      const hasWhatsAppSendAuthority =
+        typeof authorities?.whatsAppSendAclAuthority?.resolve === 'function';
+      const authorityCount = Number(hasEmailReadAuthority) + Number(hasWhatsAppSendAuthority);
+      if (
+        authorityCount !== 1 ||
         !authorities.executionAuthority ||
         typeof authorities.executionAuthority.authorizeDispatch !== 'function' ||
         typeof authorities.executionAuthority.resolveOutcome !== 'function' ||
@@ -195,6 +310,7 @@ export function createCapabilityWorkSessionRuntime(
         operationAuthority: unavailableOperationAuthority(),
         executionAuthority: authorities.executionAuthority,
         emailReadAclAuthority: authorities.emailReadAclAuthority,
+        whatsAppSendAclAuthority: authorities.whatsAppSendAclAuthority,
       });
       // The index initializer is memoized by the connected Mongo Db; this only marks this
       // request-scoped method set ready and performs no per-request index creation.
