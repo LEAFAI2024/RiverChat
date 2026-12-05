@@ -91,7 +91,11 @@ const emailReadEnrollmentInputSchema = emailReadWorkBaseScopeSchema
     agentIds: z.array(id).min(1).max(128),
   })
   .strict();
-const whatsappSendEnrollmentDescriptorSchema = z
+type WhatsAppSendEnrollmentDescriptor = {
+  descriptor: CapabilityExecutionIdentity;
+  registrationVersion: number;
+};
+const whatsappSendEnrollmentDescriptorSchema: z.ZodType<WhatsAppSendEnrollmentDescriptor> = z
   .object({
     descriptor: capabilityExecutionIdentitySchema,
     registrationVersion: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
@@ -268,7 +272,6 @@ type EmailReadWorkBaseScope = Omit<CapabilityExecutionWorkScope, 'work'>;
 type EmailReadEnrollment = z.infer<typeof emailReadEnrollmentSchema>;
 type EmailReadEnrollmentDescriptor = z.infer<typeof emailReadEnrollmentDescriptorSchema>;
 type WhatsAppSendEnrollment = z.infer<typeof whatsappSendEnrollmentSchema>;
-type WhatsAppSendEnrollmentDescriptor = z.infer<typeof whatsappSendEnrollmentDescriptorSchema>;
 type Failure = { ok: false; error: { code: CapabilityWorkFailureCode } };
 type Result<T> = { ok: true; value: T } | Failure;
 type Admission = {
