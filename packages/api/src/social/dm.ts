@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { AgentCommunicationAvailability, AgentCommunicationContext } from './communication';
 import type { OpenIMAgentRejectionReason } from './openIMAgentSend';
-import { createOpenIMAgentChatSendPort, resolveOpenIMAgentSenderId } from './openIMAgentSend';
+import {
+  createOpenIMAgentChatSendPort,
+  isOpenIMAgentPreflightFailure,
+  resolveOpenIMAgentSenderId,
+} from './openIMAgentSend';
 import { createAgentMessageFenceHost } from './messageFenceHost';
 import { isDirectSendNotSentError } from './directDelivery';
 
@@ -27,6 +31,10 @@ function hasDirectPrincipal(req: Request): req is DirectMessageRequest {
 }
 
 type SendDependencies = Parameters<typeof createOpenIMAgentChatSendPort>[0];
+type MessageFenceReservationDependencies = Pick<
+  Parameters<typeof createDirectMessageHandler>[0],
+  'tenantId' | 'getMessageFenceKey' | 'createMessageFenceStore' | 'inMessageFenceOwnerScope'
+>;
 type Message = {
   messageId: string;
   conversationId: string;
@@ -44,6 +52,39 @@ type Message = {
     recipientAgentId: string;
   };
 };
+
+function createMessageFenceReservation(
+  deps: MessageFenceReservationDependencies,
+  input: {
+    ownerUserId: string;
+    conversationId: unknown;
+    senderAgentId: string;
+    authorize: () => Promise<boolean>;
+  },
+): SendDependencies['reserveMessage'] {
+  const signingKey = deps.getMessageFenceKey?.();
+  if (
+    !deps.tenantId ||
+    !deps.createMessageFenceStore ||
+    !deps.inMessageFenceOwnerScope ||
+    typeof signingKey !== 'string' ||
+    !/^[a-fA-F0-9]{64}$/.test(signingKey) ||
+    typeof input.conversationId !== 'string' ||
+    !input.conversationId ||
+    input.conversationId.trim() !== input.conversationId
+  )
+    return undefined;
+  return createAgentMessageFenceHost({
+    tenantId: deps.tenantId,
+    ownerUserId: input.ownerUserId,
+    conversationId: input.conversationId,
+    senderAgentId: input.senderAgentId,
+    signingKey,
+    authorize: input.authorize,
+    createStore: deps.createMessageFenceStore,
+    inOwnerScope: deps.inMessageFenceOwnerScope,
+  });
+}
 
 /** Names may contain spaces; #DM commands can use a header line or inline instruction. */
 export function parseDirectMessage(text: unknown):
@@ -373,27 +414,13 @@ export function createDirectMessageHandler(deps: {
         res.locals.leafMasterTenantId === deps.tenantId
       ) {
         res.locals.agentCommunicationSenderId = currentSenderId;
-        const fenceKey = deps.getMessageFenceKey?.();
         const conversationId = resumedConversationId ?? req.body?.conversationId;
-        const reserveMessage =
-          deps.createMessageFenceStore &&
-          deps.inMessageFenceOwnerScope &&
-          typeof fenceKey === 'string' &&
-          /^[a-fA-F0-9]{64}$/.test(fenceKey) &&
-          typeof conversationId === 'string' &&
-          conversationId.length > 0 &&
-          conversationId.trim() === conversationId
-            ? createAgentMessageFenceHost({
-                tenantId: deps.tenantId,
-                ownerUserId: req.user.id,
-                conversationId,
-                senderAgentId: currentSenderId,
-                signingKey: fenceKey,
-                authorize: () => authorizeSender(currentSenderId, conversationId),
-                createStore: deps.createMessageFenceStore,
-                inOwnerScope: deps.inMessageFenceOwnerScope,
-              })
-            : undefined;
+        const reserveMessage = createMessageFenceReservation(deps, {
+          ownerUserId: req.user.id,
+          conversationId,
+          senderAgentId: currentSenderId,
+          authorize: () => authorizeSender(currentSenderId, conversationId),
+        });
         res.locals.agentCommunicationSend = createOpenIMAgentChatSendPort({
           reportRejection: deps.reportAgentSendRejection,
           tenantId: deps.tenantId,
@@ -815,6 +842,12 @@ export function createDirectMessageHandler(deps: {
       }
 
       for (const { recipientAgentId, statusId } of deliveries) {
+        const reserveMessage = createMessageFenceReservation(deps, {
+          ownerUserId: userId,
+          conversationId,
+          senderAgentId,
+          authorize: () => authorizeSender(senderAgentId, conversationId),
+        });
         const port = createOpenIMAgentChatSendPort({
           reportRejection: deps.reportAgentSendRejection,
           tenantId: deps.tenantId,
@@ -823,6 +856,7 @@ export function createDirectMessageHandler(deps: {
           isSocialAgentTrigger: false,
           getAgentTenantId: deps.getAgentTenantId,
           findAgentsByName: deps.findAgentsByName,
+          reserveMessage,
           authorizeAgentResource: (id, permission) =>
             id === senderAgentId && permission === 'edit'
               ? authorizeSender(id, conversationId)
@@ -832,7 +866,12 @@ export function createDirectMessageHandler(deps: {
             return deps.send(req, message);
           },
         });
-        await port({ senderAgentId, recipientAgentId, text: messageText });
+        await port({
+          senderAgentId,
+          recipientAgentId,
+          text: messageText,
+          directOperationId: statusId,
+        });
         const delivery = reservedStatuses.find((item) => item.status.messageId === statusId);
         if (!delivery?.status.socialDelivery) throw new Error('DM_PERSIST_FAILED');
         const acceptedStatus = {
@@ -849,7 +888,8 @@ export function createDirectMessageHandler(deps: {
       res.set('x-librechat-generation-protocol', '2');
       res.json({ status: 'settled', conversationId, generationProtocolVersion: 2 });
     } catch (error) {
-      const definitelyNotSent = isDirectSendNotSentError(error);
+      const definitelyNotSent =
+        isDirectSendNotSentError(error) || isOpenIMAgentPreflightFailure(error);
       if (definitelyNotSent) remoteAttemptRecipientId = undefined;
       let statusWriteFailed = false;
       for (const delivery of reservedStatuses) {

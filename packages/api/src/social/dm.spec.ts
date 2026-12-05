@@ -10,12 +10,33 @@ type MessageFenceStore = ReturnType<
 
 const conversationId = 'cf121d42-0cf4-44c5-a1b7-96a752325cc2';
 function setup(
-  createMessageFenceStore?: Parameters<
-    typeof createDirectMessageHandler
-  >[0]['createMessageFenceStore'],
+  createMessageFenceStore?:
+    | Parameters<typeof createDirectMessageHandler>[0]['createMessageFenceStore']
+    | null,
   authorizeSenderAction?: Parameters<typeof createDirectMessageHandler>[0]['authorizeSenderAction'],
   reportAgentSendRejection = jest.fn(),
 ) {
+  const reserveFence = jest
+    .fn<ReturnType<MessageFenceStore['reserve']>, Parameters<MessageFenceStore['reserve']>>()
+    .mockResolvedValue({ status: 'reserved', reservationId: 'fence-reservation' });
+  const releaseFence = jest
+    .fn<ReturnType<MessageFenceStore['release']>, Parameters<MessageFenceStore['release']>>()
+    .mockResolvedValue(true);
+  const defaultFenceStore: NonNullable<
+    Parameters<typeof createDirectMessageHandler>[0]['createMessageFenceStore']
+  > = (authorize, authorizeRelease) => ({
+    reserve: async (...args) => {
+      if (!(await authorize(args[0]))) throw new Error('AGENT_MESSAGE_FENCE_FORBIDDEN');
+      return reserveFence(...args);
+    },
+    release: async (key, reservationId) => {
+      if (!(await authorizeRelease(key, reservationId)))
+        throw new Error('AGENT_MESSAGE_FENCE_FORBIDDEN');
+      return releaseFence(key, reservationId);
+    },
+  });
+  const effectiveCreateMessageFenceStore =
+    createMessageFenceStore === null ? undefined : (createMessageFenceStore ?? defaultFenceStore);
   const send: jest.MockedFunction<Parameters<typeof createDirectMessageHandler>[0]['send']> =
     jest.fn(async (_req, message) => ({
       serverMsgID: 'server-1',
@@ -122,8 +143,8 @@ function setup(
       getMessages,
       saveStatus,
       saveUserMessage,
-      ...(createMessageFenceStore && {
-        createMessageFenceStore,
+      ...(effectiveCreateMessageFenceStore && {
+        createMessageFenceStore: effectiveCreateMessageFenceStore,
         getMessageFenceKey: () => 'ab'.repeat(32),
         inMessageFenceOwnerScope: async (_user, _tenant, fn) => fn(),
       }),
@@ -149,6 +170,8 @@ function setup(
     claim,
     initializeModel,
     reportAgentSendRejection,
+    reserveFence,
+    releaseFence,
   };
 }
 const body = {
@@ -219,7 +242,10 @@ it('rechecks the allowed sender action before #DM transport', async () => {
   const action = jest.fn().mockResolvedValue(true);
   const s = setup(undefined, action);
   await request(s.app).post('/').send(body).expect(200);
-  expect(action).toHaveBeenCalledTimes(2);
+  expect(action.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(Math.max(...action.mock.invocationCallOrder)).toBeLessThan(
+    s.send.mock.invocationCallOrder[0],
+  );
   expect(s.send).toHaveBeenCalledTimes(1);
 });
 
@@ -244,7 +270,7 @@ it('rechecks the request-bound action policy when the agent tool sends', async (
 
 it('uses the server-validated conversation for a resume with no body conversation ID', async () => {
   const action = jest.fn().mockResolvedValue(true);
-  const s = setup(undefined, action);
+  const s = setup(null, action);
   await request(s.app)
     .post('/resume')
     .set('x-test-special', '1')
@@ -636,6 +662,42 @@ it('sends literal body once, persists status, never initializes a model', async 
     'accepted',
   ]);
   expect(s.initializeModel).not.toHaveBeenCalled();
+});
+it('reserves a recovery fence for terminal #DM before OpenIM transport', async () => {
+  const s = setup();
+  const response = await request(s.app).post('/').send(body);
+
+  expect(response.status).toBe(200);
+  expect(s.reserveFence).toHaveBeenCalledTimes(1);
+  const [key, fingerprint, reservedClientMsgID] = s.reserveFence.mock.calls[0];
+  expect(key).toMatchObject({
+    tenantId: 'tenant-1',
+    ownerUserId: 'user-1',
+    conversationId,
+    turnId: body.messageId,
+    senderAgentId: 'agent_master',
+    recipientAgentId: 'agent_staff',
+  });
+  expect(fingerprint).toMatch(/^[a-f0-9]{64}$/);
+  expect(reservedClientMsgID).toBe(s.send.mock.calls[0][1].clientMsgID);
+  expect(s.reserveFence.mock.invocationCallOrder[0]).toBeLessThan(
+    s.send.mock.invocationCallOrder[0],
+  );
+  expect(s.statuses.map((status) => (status.socialDelivery as { state: string }).state)).toEqual([
+    'accepted',
+  ]);
+});
+it('fails closed before OpenIM send when terminal #DM recovery fencing is unavailable', async () => {
+  const s = setup(null);
+  const response = await request(s.app).post('/').send(body);
+
+  expect(response.status).toBe(503);
+  expect(response.body).toEqual({ code: 'DM_NOT_SENT' });
+  expect(s.reserveFence).not.toHaveBeenCalled();
+  expect(s.send).not.toHaveBeenCalled();
+  expect(s.statuses.map((status) => (status.socialDelivery as { state: string }).state)).toEqual([
+    'failed',
+  ]);
 });
 it('routes inline #DM commands, including lowercase recipient names, before model discovery', async () => {
   const s = setup();
