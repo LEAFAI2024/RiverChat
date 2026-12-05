@@ -21,6 +21,7 @@ import {
   createPrivateDraftContextOperationResolver,
   snapshotPrivateDraftInvocation,
 } from './draftInvocation';
+import { PrivateEmailSendInstructionInvalidError } from './sendPreflightError';
 import { privateEmailCrsAssessmentSchema } from './sendCrs';
 
 type Journal = {
@@ -272,6 +273,8 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     try {
       plan = await buildPlan(input, sessionId, invocation, signal);
     } catch (error) {
+      if (error instanceof PrivateEmailSendInstructionInvalidError)
+        return { ok: false as const, code: 'EMAIL_SEND_INSTRUCTION_INVALID' as const };
       if (error instanceof Error && error.message === 'EMAIL_SEND_INVALID')
         return { ok: false as const, code: 'EMAIL_SEND_PLAN_INVALID' as const };
       if (error instanceof Error && error.message === 'EMAIL_SEND_SESSION_INVALID')

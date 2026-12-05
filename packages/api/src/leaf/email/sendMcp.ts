@@ -45,6 +45,7 @@ export type PrivateEmailSendAssistantPort = {
   send: (input: SendInput, invocation: unknown, signal: AbortSignal) => Promise<SendResult>;
 };
 const safeCodes = new Set([
+  'EMAIL_SEND_INSTRUCTION_INVALID',
   'EMAIL_SEND_INVALID',
   'EMAIL_SEND_PLAN_INVALID',
   'EMAIL_SEND_SESSION_INVALID',
@@ -210,6 +211,8 @@ export function createPrivateEmailAssistantSendTool(
         failed = outcome !== 'EMAIL_SEND_ACCEPTED_CLEANUP_FAILED';
       }
       let crsResult = report ?? 'CRS score unavailable';
+      if (outcome === 'EMAIL_SEND_INSTRUCTION_INVALID')
+        crsResult = 'CRS was not evaluated; email dispatch did not start.';
       if (!report) {
         switch (outcome) {
           case 'EMAIL_SEND_PLAN_INVALID':

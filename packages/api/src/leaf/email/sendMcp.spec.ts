@@ -229,3 +229,21 @@ it('carries verified archive coordinates through the SDK into the accepted assis
   expect(parsePrivateEmailSentResult(String(result.content))).toEqual(sent);
   expect(port.send).toHaveBeenCalledTimes(1);
 });
+
+it('reports a rejected instruction as unscored before dispatch', async () => {
+  const port = {
+    authorize: jest.fn().mockResolvedValue(undefined),
+    canUseContext: jest.fn().mockResolvedValue(true),
+    bindCapabilityAuthorization: jest.fn(),
+    send: jest.fn().mockResolvedValue({ ok: false, code: 'EMAIL_SEND_INSTRUCTION_INVALID' }),
+  };
+  const assistant = createPrivateEmailAssistantSendTool(port, 'project', 'conversation');
+  const result = await assistant.invoke(
+    { type: 'tool_call', id: 'call-1', name: assistant.name, args: input },
+    { configurable: invocation.configurable },
+  );
+  expect(result.status).toBe('error');
+  expect(result.content).toBe(
+    'EMAIL_SEND_INSTRUCTION_INVALID\nCRS was not evaluated; email dispatch did not start.',
+  );
+});
