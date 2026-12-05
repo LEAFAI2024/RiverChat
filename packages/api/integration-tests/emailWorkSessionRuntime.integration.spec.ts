@@ -11,7 +11,7 @@ import {
 import type { PrivateEmailAssistantPort } from '../src/leaf/email/assistantTools';
 import { createPrivateEmailWorkSessionReadServices } from '../src/leaf/email/workSessionReadServices';
 
-import { createAgentEmailCapabilityExecution } from '../src/agents/emailCapabilityExecution';
+import { createAgentChatCapabilityExecution } from '../src/agents/chatCapabilityExecution';
 import { privateEmailReadCapabilityModule } from '../src/leaf/email/workSessionModule';
 import { bindNativeDataScope } from '../src/middleware/tenant';
 
@@ -440,7 +440,7 @@ describe('Capability WorkSession runtime replica-set integration', () => {
     const scope = { tenantId, userId, nativeDataScope, conversationId, runId };
     const gate = { allowed: true, nativeReads: { count: 0 } };
     await tenantStorage.run({ tenantId, userId, nativeDataScope }, async () => {
-      const execution = await createAgentEmailCapabilityExecution({
+      const execution = await createAgentChatCapabilityExecution({
         enabled: true,
         request,
         runId,

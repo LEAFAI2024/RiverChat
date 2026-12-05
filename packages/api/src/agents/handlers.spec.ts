@@ -306,6 +306,24 @@ describe('getAttachmentOwnership', () => {
 });
 
 describe('createToolExecuteHandler', () => {
+  it('denies WhatsApp sends without a WorkSession when Hub routing is required', async () => {
+    const name = 'leaf_company_whatsapp_send';
+    const nativeTool = createMockTool(name, []);
+    const handler = createToolExecuteHandler({
+      loadTools: async () => ({ loadedTools: [nativeTool as never] }),
+      capabilityHubExecutionEnabled: true,
+      whatsAppSendRequired: true,
+    });
+    const results = await invokeHandler(
+      handler,
+      [{ id: 'sdk-call', name, args: { groupId: 'group-a' } }],
+      undefined,
+      'agent-a',
+    );
+    expect(results[0].status).toBe('error');
+    expect(nativeTool.invoke).not.toHaveBeenCalled();
+  });
+
   it('routes an enrolled WhatsApp send through the Hub with only server call coordinates', async () => {
     const name = 'leaf_company_whatsapp_send';
     const nativeTool = createMockTool(name, []);

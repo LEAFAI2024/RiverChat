@@ -30,7 +30,7 @@ export type CapabilityWorkSessionRuntimePort = {
 type ReadServicesOptions = Parameters<typeof createPrivateEmailWorkSessionReadServices>[0];
 type CreateEvidence = ReadServicesOptions['createEvidence'];
 
-type AgentWithTools = {
+export type AgentWithTools = {
   id: string;
   toolDefinitions?: readonly { name?: unknown }[];
   tools?: readonly unknown[];
@@ -51,7 +51,7 @@ export class CapabilityHubAgentEmailError extends Error {
   }
 }
 
-function toolNames(agent: AgentWithTools): Set<string> {
+export function resolveAgentChatToolNames(agent: AgentWithTools): Set<string> {
   const names = new Set<string>();
   for (const entry of agent.toolDefinitions ?? []) {
     if (typeof entry?.name === 'string') names.add(entry.name);
@@ -80,7 +80,7 @@ function toolNames(agent: AgentWithTools): Set<string> {
 function emailReadAgentIds(agents: readonly AgentWithTools[]): string[] {
   return agents
     .filter((agent) => {
-      const names = toolNames(agent);
+      const names = resolveAgentChatToolNames(agent);
       return PRIVATE_EMAIL_READ_TOOL_NAMES.every((name) => names.has(name));
     })
     .map(({ id }) => id);

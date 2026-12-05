@@ -53,7 +53,7 @@ import type { CallbackHandlerMethods } from '@langchain/core/callbacks/base';
 import type { ToolApprovalGrantStorage } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Callbacks } from '@langchain/core/callbacks/manager';
-import type { AgentCapabilityExecutionPort, CapabilityExecutionHaltError } from './continuation';
+import type { AgentRunExecutionPort, CapabilityExecutionHaltError } from './continuation';
 import type { TerminalSteerHook, SteerPreemption } from '~/agents/steering/runtime';
 import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
 import type { ScheduledMCPPolicyError } from '~/schedules/authorization/policy';
@@ -71,7 +71,6 @@ import type { ReviewedToolApprovals } from './hitl/modes';
 import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
 import type { RunFileSession } from './files/session';
-import type { WorkSession } from '~/mcp/workSession';
 import type { RunFadingTiers } from './fading';
 import type * as t from '~/types';
 import {
@@ -110,6 +109,10 @@ import {
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
 import {
+  bindCapabilityExecutionHandler,
+  WHATSAPP_HUB_SEND_TOOL_NAME,
+} from './capabilityExecutionBinding';
+import {
   createRunFileTools,
   eventOnlyRunFileTools,
   isRunFileSharingSupported,
@@ -124,7 +127,6 @@ import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
 import { extractDefaultParams, resolveReasoningParams } from '~/endpoints/openai/llm';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
-import { bindCapabilityExecutionHandler } from './capabilityExecutionBinding';
 import { createScheduledMCPRunPolicy } from '~/schedules/authorization/run';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
@@ -239,13 +241,7 @@ export function extractDiscoveredToolsFromHistory(messages: BaseMessage[]): Set<
 
 /** MCP key-spelling aliases each run knows, including those its lazy subagents reported. */
 const runMCPToolAliases = new WeakMap<object, readonly MCPToolAlias[]>();
-export interface AgentRunExecutionPort extends AgentCapabilityExecutionPort {
-  /** The one server-owned WorkSession invocation path for managed tools. */
-  invoke: WorkSession['invoke'];
-  /** Opaque request-owned native adapter handle; never derived from model arguments. */
-  readonly nativeInvocation?: unknown;
-  readonly managedToolNames?: ReadonlySet<string>;
-}
+export type { AgentRunExecutionPort } from './continuation';
 
 interface CapabilityRunSignals {
   producer: AbortSignal;
@@ -2426,6 +2422,12 @@ export async function createRun({
   const producerSignal = signal;
   const capabilityHubExecutionEnabled =
     appConfig?.config?.capabilityHub?.execution?.enabled === true;
+  const whatsAppPilotTenantId =
+    appConfig?.config?.capabilityHub?.execution?.whatsAppSendPilotTenantId;
+  const whatsAppSendRequired =
+    capabilityHubExecutionEnabled &&
+    whatsAppPilotTenantId !== undefined &&
+    whatsAppPilotTenantId === (tenantId ?? user?.tenantId);
   if (capabilityExecution && capabilityExecution.runId !== resolvedRunId) {
     throw new Error('CAPABILITY_RUN_MISMATCH');
   }
@@ -3172,6 +3174,7 @@ export async function createRun({
     if (!toolHandler) throw new Error('CAPABILITY_HANDLER_BINDING_UNAVAILABLE');
     toolHandler = bindCapabilityExecutionHandler(toolHandler, {
       enabled: capabilityHubExecutionEnabled,
+      whatsAppSendRequired,
       ...(capabilityExecution && { workSession: capabilityExecution }),
     });
   }
@@ -3217,7 +3220,9 @@ export async function createRun({
       enabled: true,
       excludeToolNames: [
         ...PRIVATE_EMAIL_READ_TOOL_NAMES,
-        ...(capabilityExecution?.managedToolNames ?? []),
+        ...(whatsAppSendRequired
+          ? [WHATSAPP_HUB_SEND_TOOL_NAME]
+          : (capabilityExecution?.managedToolNames ?? [])),
         CREATE_FILE_TOOL_NAME,
         EDIT_FILE_TOOL_NAME,
         Constants.EXECUTE_CODE,

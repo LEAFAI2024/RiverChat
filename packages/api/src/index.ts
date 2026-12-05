@@ -348,4 +348,5 @@ export {
 } from './browser/access';
 
 export { createAgentEmailCapabilityExecution } from './agents/emailCapabilityExecution';
+export { createAgentChatCapabilityExecution } from './agents/chatCapabilityExecution';
 export { createCapabilityWorkSessionBootstrap } from './mcp/capabilityWorkSessionBootstrap';

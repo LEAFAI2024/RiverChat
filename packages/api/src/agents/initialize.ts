@@ -2851,6 +2851,13 @@ export async function initializeAgent(
       }
     }
     if (typeof res.locals?.leafWhatsAppActionPort === 'function') {
+      if (res.locals.leafWhatsAppCapabilityRequestServices) {
+        const previousLimit = res.locals.leafWhatsAppCapabilityMaxResultChars;
+        res.locals.leafWhatsAppCapabilityMaxResultChars =
+          typeof previousLimit === 'number'
+            ? Math.min(previousLimit, maxToolResultCharsResolved)
+            : maxToolResultCharsResolved;
+      }
       if (appConfig?.endpoints?.agents?.toolApproval?.enabled !== true)
         throw new Error('WHATSAPP_ACTION_APPROVAL_RUNTIME_REQUIRED');
       const scoringOptions: Record<string, unknown> = { ...llmConfig, streaming: false };

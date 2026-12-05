@@ -4278,6 +4278,7 @@ export const DEFAULT_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS = 15_000;
 export const capabilityWorkExecutionConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
+    whatsAppSendPilotTenantId: z.string().trim().min(1).optional(),
     maxOperationsPerRun: z.number().int().min(1).max(1_000).default(1_000),
     maxRunBindingsPerWork: z.number().int().min(1).max(1_000).default(128),
     maxOperationsPerWork: z.number().int().min(1).max(1_000).default(128),

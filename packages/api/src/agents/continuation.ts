@@ -17,13 +17,14 @@ export interface AgentCapabilityExecutionPort {
     toolInput: Readonly<Record<string, unknown>>,
   ): Promise<CapabilityExecutionEnrollment>;
   /** Only the current request's latest attempt; historical receipts stay inside Hub admission. */
-  readReceipt(toolCallId: string): Promise<CapabilityExecutionReceipt | null>;
+  readReceipt(toolCallId: string, toolName?: string): Promise<CapabilityExecutionReceipt | null>;
 }
 
 export interface AgentRunExecutionPort extends AgentCapabilityExecutionPort {
   invoke: WorkSession['invoke'];
   /** Opaque request-owned native adapter handle; never derived from model arguments. */
   readonly nativeInvocation?: unknown;
+  readonly managedToolNames?: ReadonlySet<string>;
 }
 
 type ExecutionBlock =
@@ -176,7 +177,7 @@ export function createAgentCapabilityExecution(
             ...stop('CAPABILITY_CORRECTION_REQUIRED'),
           };
         }
-        const receipt = await port.readReceipt(input.toolUseId);
+        const receipt = await port.readReceipt(input.toolUseId, input.toolName);
         if (receipt) {
           if (!matches(receipt, descriptor, input.toolUseId)) {
             return {
@@ -233,7 +234,7 @@ export function createAgentCapabilityExecution(
             stop('CAPABILITY_AUTHORITY_UNAVAILABLE');
             continue;
           }
-          const receipt = await port.readReceipt(entry.toolUseId);
+          const receipt = await port.readReceipt(entry.toolUseId, entry.toolName);
           // Receipts are immutable per attempt; per-call and batch hooks share this observation.
           // This does not replace the Hub's persistent admission or revocation checks.
           settledCalls.add(entry.toolUseId);

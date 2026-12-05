@@ -151,6 +151,10 @@ import {
   isContentFilterError,
 } from '~/middleware/contentFilter';
 import {
+  registerCapabilityExecutionHandler,
+  WHATSAPP_HUB_SEND_TOOL_NAME,
+} from './capabilityExecutionBinding';
+import {
   hasIntentArg,
   stripIntentArg,
   stripIntentLabelsFromToolDefinitions,
@@ -158,7 +162,6 @@ import {
 } from './intent';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
-import { registerCapabilityExecutionHandler } from './capabilityExecutionBinding';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
@@ -300,6 +303,7 @@ export function createOwnedToolEndHandler(
 export interface ToolExecuteOptions {
   /** Set from the server config. Managed tools use WorkSession for foreground execution. */
   capabilityHubExecutionEnabled?: boolean;
+  whatsAppSendRequired?: boolean;
   /** Bound by createRun to this handler closure; never comes from SDK metadata or model args. */
   capabilityExecution?: CapabilityWorkSessionBinding;
   /** Host-captured authority ceiling, never runnable/model metadata. */
@@ -5668,6 +5672,7 @@ function getToolFailureFeedback(content: ToolExecuteResult['content']): string {
 export function createToolExecuteHandler(options: ToolExecuteOptions): EventHandler {
   const {
     capabilityHubExecutionEnabled = false,
+    whatsAppSendRequired = false,
     capabilityExecution,
     scheduledMCPExecution,
     runSignal: hostRunSignal,
@@ -5687,7 +5692,9 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
     provisionFiles,
   } = options;
   const requiresForeground = (name: string) =>
-    isPrivateEmailReadToolName(name) || capabilityExecution?.managedToolNames?.has(name) === true;
+    isPrivateEmailReadToolName(name) ||
+    (whatsAppSendRequired && name === WHATSAPP_HUB_SEND_TOOL_NAME) ||
+    capabilityExecution?.managedToolNames?.has(name) === true;
 
   const handler: EventHandler = {
     handle: async (_event: string, data: ToolExecuteBatchRequest) => {
@@ -7957,6 +7964,7 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
     createToolExecuteHandler({
       ...options,
       capabilityHubExecutionEnabled: binding.enabled,
+      whatsAppSendRequired: binding.whatsAppSendRequired,
       capabilityExecution: binding.workSession,
     }),
   );

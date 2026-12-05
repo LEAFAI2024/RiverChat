@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { capabilityExecutionIdentitySchema } from 'librechat-data-provider';
 import type {
   CapabilityWhatsAppSendAclAuthority,
   CapabilityWorkExecutionAuthority,
@@ -136,7 +137,13 @@ export function createWhatsAppWorkSessionAuthorities(
 } {
   const pending = new Map<DispatchKey, PendingDispatch>();
   const used = new Set<DispatchKey>();
-  const expectedDescriptor = descriptorIdentity(options.identity.descriptor);
+  const expectedDescriptor = capabilityExecutionIdentitySchema.parse(
+    descriptorIdentity(options.identity.descriptor),
+  );
+  const matchesIdentity = (value: unknown): boolean => {
+    const parsed = capabilityExecutionIdentitySchema.safeParse(value);
+    return parsed.success && isDeepStrictEqual(parsed.data, expectedDescriptor);
+  };
 
   const whatsAppSendAclAuthority: CapabilityWhatsAppSendAclAuthority = {
     async resolve(input) {
@@ -150,7 +157,7 @@ export function createWhatsAppWorkSessionAuthorities(
         agentIds.some((id) => !id || id !== id.trim()) ||
         new Set(agentIds).size !== agentIds.length ||
         input.descriptor.registrationVersion < 1 ||
-        !isDeepStrictEqual(input.descriptor.descriptor, expectedDescriptor)
+        !matchesIdentity(input.descriptor.descriptor)
       )
         return denied;
       const owner = await options.authorizePublication({
@@ -192,7 +199,7 @@ export function createWhatsAppWorkSessionAuthorities(
         context.attempt.dispatchAuthorizationRef !== undefined ||
         context.scope.nativeDataScope.kind !== 'tenant' ||
         !workScopeAllowed(context.scope) ||
-        !isDeepStrictEqual(context.operation.descriptor, expectedDescriptor) ||
+        !matchesIdentity(context.operation.descriptor) ||
         !sameBinding(context, entry)
       ) {
         return denied;

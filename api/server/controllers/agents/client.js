@@ -5,7 +5,7 @@ const { logger, MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH } = require('@librechat/da
 const { getBufferString, HumanMessage } = require('@librechat/agents/langchain/messages');
 const {
   createRun,
-  createAgentEmailCapabilityExecution,
+  createAgentChatCapabilityExecution,
   isEnabled,
   checkAccess,
   buildRunToolSet,
@@ -5211,8 +5211,10 @@ class AgentClient extends BaseClient {
         const activityHandlers =
           activityPhase?.handlers(offsetHandlers) ??
           (activityLabel ? createAssistantPhaseStampingHandlers(offsetHandlers) : offsetHandlers);
-        const capabilityExecution = await createAgentEmailCapabilityExecution({
+        const capabilityExecution = await createAgentChatCapabilityExecution({
           enabled: this.options.req?.config?.config?.capabilityHub?.execution?.enabled === true,
+          whatsAppSendPilotTenantId:
+            this.options.req?.config?.config?.capabilityHub?.execution?.whatsAppSendPilotTenantId,
           request: this.options.req,
           responseLocals: this.options.res?.locals,
           runtime: this.options.req?.app?.locals?.capabilityHubWorkSessionRuntime,
@@ -6074,8 +6076,10 @@ class AgentClient extends BaseClient {
       const activityHandlers =
         activityPhase?.handlers(offsetHandlers) ??
         (activityLabel ? createAssistantPhaseStampingHandlers(offsetHandlers) : offsetHandlers);
-      const capabilityExecution = await createAgentEmailCapabilityExecution({
+      const capabilityExecution = await createAgentChatCapabilityExecution({
         enabled: this.options.req?.config?.config?.capabilityHub?.execution?.enabled === true,
+        whatsAppSendPilotTenantId:
+          this.options.req?.config?.config?.capabilityHub?.execution?.whatsAppSendPilotTenantId,
         request: this.options.req,
         responseLocals: this.options.res?.locals,
         runtime: this.options.req?.app?.locals?.capabilityHubWorkSessionRuntime,

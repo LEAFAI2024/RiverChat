@@ -1,0 +1,130 @@
+import type {
+  CapabilityWhatsAppSendAclAuthority,
+  CapabilityWorkExecutionAuthority,
+  CapabilityWorkSessionRuntime,
+} from '@librechat/data-schemas';
+import type {
+  WhatsAppCapabilityRequestServices,
+  WhatsAppModuleIdentity,
+} from '../leaf/whatsapp/capabilityModule';
+import type { AgentRunExecutionPort } from './continuation';
+import {
+  createAgentEmailCapabilityExecution,
+  resolveAgentChatToolNames,
+} from './emailCapabilityExecution';
+import {
+  combineCapabilityExecution,
+  WHATSAPP_HUB_SEND_TOOL_NAME,
+} from './capabilityExecutionBinding';
+import { createWhatsAppCapabilityModuleDefinition } from '../leaf/whatsapp/capabilityModule';
+import { resolveAgentChatAuthenticatedRequest } from './executionContext';
+import { createCapabilityModuleRegistry } from '../mcp/capabilityModule';
+import { resolveRequestTenantId } from '../middleware/tenant';
+import { createWorkSession } from '../mcp/workSession';
+
+type EmailOptions = Parameters<typeof createAgentEmailCapabilityExecution>[0];
+
+type ChatExecutionOptions = Omit<EmailOptions, 'runtime' | 'responseLocals'> & {
+  whatsAppSendPilotTenantId?: string;
+  runtime?: CapabilityWorkSessionRuntime;
+  responseLocals?: EmailOptions['responseLocals'] & {
+    leafWhatsAppCapabilityMaxResultChars?: number;
+    leafWhatsAppCapabilityRequestServices?: {
+      identity: WhatsAppModuleIdentity;
+      createServices(maxResultChars: number): WhatsAppCapabilityRequestServices;
+      whatsAppSendAclAuthority: CapabilityWhatsAppSendAclAuthority;
+      executionAuthority: CapabilityWorkExecutionAuthority;
+    };
+  };
+};
+
+async function createAgentWhatsAppExecution(input: ChatExecutionOptions) {
+  if (
+    !input.enabled ||
+    !input.whatsAppSendPilotTenantId ||
+    resolveRequestTenantId(input.request ?? {}) !== input.whatsAppSendPilotTenantId
+  )
+    return undefined;
+  const agentIds = input.agents
+    .filter((agent) => resolveAgentChatToolNames(agent).has(WHATSAPP_HUB_SEND_TOOL_NAME))
+    .map(({ id }) => id);
+  if (!agentIds.length) return undefined;
+
+  const runtime = input.runtime;
+  const source = input.responseLocals?.leafWhatsAppCapabilityRequestServices;
+  const maxResultChars = input.responseLocals?.leafWhatsAppCapabilityMaxResultChars;
+  if (!runtime || !source || maxResultChars === undefined)
+    throw new Error('CAPABILITY_AUTHORITY_UNAVAILABLE');
+  const authenticated = resolveAgentChatAuthenticatedRequest(input.request);
+  const scope = {
+    tenantId: authenticated.tenantId,
+    userId: authenticated.userId,
+    nativeDataScope: authenticated.nativeDataScope,
+    conversationId: input.conversationId,
+    runId: input.runId,
+  };
+  const module = createWhatsAppCapabilityModuleDefinition(source.identity);
+  const descriptor = module.operations[0].descriptor;
+  const services = source.createServices(maxResultChars);
+  const registration = await runtime.ensureWhatsAppSendPilotRegistration({
+    ...scope,
+    agentIds,
+    descriptor,
+    publicationAuthority: {
+      async authorizePublication({ scope: currentScope, agentIds: currentAgentIds }) {
+        const nativeScope = currentScope.nativeDataScope;
+        if (nativeScope.kind !== 'tenant')
+          return { ok: false, error: { code: 'CAPABILITY_DISPATCH_DENIED' } };
+        const owner = await services.authorizePublication({
+          tenantId: currentScope.tenantId,
+          userId: currentScope.userId,
+          agentIds: currentAgentIds,
+        });
+        return owner?.riverUserId === currentScope.userId && owner.tenantId === nativeScope.tenantId
+          ? { ok: true, value: true }
+          : { ok: false, error: { code: 'CAPABILITY_DISPATCH_DENIED' } };
+      },
+    },
+  });
+  if (!registration.enabled) throw new Error('CAPABILITY_AUTHORITY_UNAVAILABLE');
+  const registry = createCapabilityModuleRegistry([module]);
+  const mounted = await registry.mount({
+    moduleId: module.moduleId,
+    tenantId: scope.tenantId,
+    requestId: authenticated.requestId,
+    scope,
+    requestServices: services,
+    registrations: runtime.registry,
+  });
+  if (!mounted.ok) throw new Error('CAPABILITY_AUTHORITY_UNAVAILABLE');
+
+  const store = await runtime.createRequestStore({
+    whatsAppSendAclAuthority: source.whatsAppSendAclAuthority,
+    executionAuthority: source.executionAuthority,
+  });
+  const enrollment = await store.enrollWhatsAppSendWork({ ...scope, agentIds, descriptor });
+  if (!enrollment.ok) throw new Error(enrollment.error.code);
+  const allowed = new Set(agentIds);
+  const session = await createWorkSession({
+    executionEnabled: true,
+    store,
+    registry: runtime.registry,
+    scope: enrollment.value,
+    requestId: authenticated.requestId,
+    adapters: mounted.adapters,
+    unchangedTools: [],
+    selection: ({ executingAgentId }) => executingAgentId != null && allowed.has(executingAgentId),
+  });
+  return Object.freeze({ ...session, managedToolNames: new Set([WHATSAPP_HUB_SEND_TOOL_NAME]) });
+}
+
+/** Construct capability execution for the authenticated AgentClient request and resolved run. */
+export async function createAgentChatCapabilityExecution(
+  input: ChatExecutionOptions,
+): Promise<AgentRunExecutionPort | undefined> {
+  const [email, whatsApp] = await Promise.all([
+    createAgentEmailCapabilityExecution(input),
+    createAgentWhatsAppExecution(input),
+  ]);
+  return combineCapabilityExecution(email, whatsApp);
+}
