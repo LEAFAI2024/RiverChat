@@ -6,6 +6,8 @@ export type CapabilityWorkSessionBinding = Pick<WorkSession, 'invoke'> & {
   readonly runId: string;
   /** Opaque request-owned adapter context. Never copied into SDK payloads or model config. */
   readonly nativeInvocation?: unknown;
+  /** Additional foreground tools selected and mounted by the authenticated run composer. */
+  readonly managedToolNames?: ReadonlySet<string>;
 };
 
 export interface CapabilityExecutionHandlerBinding {

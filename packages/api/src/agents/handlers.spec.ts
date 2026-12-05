@@ -9,7 +9,7 @@ import { Readable } from 'stream';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { Constants } from '@librechat/agents';
+import { Constants, TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
 import type {
@@ -306,6 +306,52 @@ describe('getAttachmentOwnership', () => {
 });
 
 describe('createToolExecuteHandler', () => {
+  it('routes an enrolled WhatsApp send through the Hub with only server call coordinates', async () => {
+    const name = 'leaf_company_whatsapp_send';
+    const nativeTool = createMockTool(name, []);
+    const invoke = jest.fn(async () => ({
+      ok: false as const,
+      code: 'CAPABILITY_AUTHORITY_UNAVAILABLE',
+    }));
+    const handler = createToolExecuteHandler({
+      loadTools: async () => ({ loadedTools: [nativeTool as never] }),
+      capabilityHubExecutionEnabled: true,
+      capabilityExecution: {
+        invoke,
+        requestId: 'request-a',
+        runId: 'run-a',
+        managedToolNames: new Set([name]),
+      },
+    });
+    const approvalScope = JSON.stringify(['assistant-a', 1]);
+    const results = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
+      handler.handle('on_tool_execute', {
+        toolCalls: [{ id: 'sdk-call', name, args: { groupId: 'group-a' } }],
+        agentId: 'agent-a',
+        configurable: {
+          [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: approvalScope,
+          unrelatedPrivateValue: 'excluded',
+        },
+        resolve,
+        reject,
+      });
+    });
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith({
+      toolName: name,
+      toolCallId: 'sdk-call',
+      executingAgentId: 'agent-a',
+      arguments: { groupId: 'group-a' },
+      nativeInvocation: {
+        toolCall: { id: 'sdk-call' },
+        configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: approvalScope },
+      },
+    });
+    expect(results[0].status).toBe('error');
+    expect(nativeTool.invoke).not.toHaveBeenCalled();
+  });
+
   describe('code execution session context passthrough', () => {
     it('passes session_id and _injected_files from codeSessionContext to toolCallConfig', async () => {
       const capturedConfigs: Record<string, unknown>[] = [];

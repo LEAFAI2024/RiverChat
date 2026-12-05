@@ -1,6 +1,10 @@
 import yaml from 'js-yaml';
 import { Types } from 'mongoose';
-import { Constants, ToolEndHandler } from '@librechat/agents';
+import {
+  Constants,
+  ToolEndHandler,
+  TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY,
+} from '@librechat/agents';
 import {
   logger,
   normalizeSkillFrontmatterKeys,
@@ -294,7 +298,7 @@ export function createOwnedToolEndHandler(
 }
 
 export interface ToolExecuteOptions {
-  /** Set from the server config. When enabled, managed Email tools never use the legacy invoke path. */
+  /** Set from the server config. Managed tools use WorkSession for foreground execution. */
   capabilityHubExecutionEnabled?: boolean;
   /** Bound by createRun to this handler closure; never comes from SDK metadata or model args. */
   capabilityExecution?: CapabilityWorkSessionBinding;
@@ -5682,6 +5686,8 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
     backgroundCompletionResultMaxChars = AGENT_BACKGROUND_COMPLETION_RESULT_MAX_CHARS_DEFAULT,
     provisionFiles,
   } = options;
+  const requiresForeground = (name: string) =>
+    isPrivateEmailReadToolName(name) || capabilityExecution?.managedToolNames?.has(name) === true;
 
   const handler: EventHandler = {
     handle: async (_event: string, data: ToolExecuteBatchRequest) => {
@@ -7240,8 +7246,8 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                   }
                 }
 
-                if (isPrivateEmailReadToolName(tc.name) && isBackgroundRequested(tc.args)) {
-                  return reportResult(errorResult(tc, 'Email tools require foreground execution.'));
+                if (requiresForeground(tc.name) && isBackgroundRequested(tc.args)) {
+                  return reportResult(errorResult(tc, 'This tool requires foreground execution.'));
                 }
 
                 if (
@@ -7539,7 +7545,7 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                         | undefined;
                       if (ptcToolMap && mergedConfigurable) {
                         mergedConfigurable.ptcToolMap = new Map(
-                          [...ptcToolMap].filter(([name]) => !isPrivateEmailReadToolName(name)),
+                          [...ptcToolMap].filter(([name]) => !requiresForeground(name)),
                         );
                       }
                       if (toolRegistry) {
@@ -7563,7 +7569,7 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                           if (!isInnerTool) {
                             continue;
                           }
-                          if (isPrivateEmailReadToolName(toolDef.name)) {
+                          if (requiresForeground(toolDef.name)) {
                             disallowedToolDefs.push({ name: toolDef.name });
                             continue;
                           }
@@ -7684,30 +7690,35 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                         ...(runSignal != null && { signal: runSignal }),
                       } as Record<string, unknown>);
                     let result: ToolExecuteResult;
-                    if (isPrivateEmailReadToolName(tc.name) && capabilityHubExecutionEnabled) {
+                    if (requiresForeground(tc.name) && capabilityHubExecutionEnabled) {
+                      const label = isPrivateEmailReadToolName(tc.name) ? 'Private Email' : 'Tool';
                       if (!capabilityExecution || !agentId || runSignal?.aborted) {
-                        return errorResult(
-                          tc,
-                          'Private Email authorization could not be verified.',
-                        );
+                        return errorResult(tc, `${label} authorization could not be verified.`);
                       }
                       if (!isToolArgumentRecord(normalizedArgs)) {
-                        return errorResult(tc, 'Private Email arguments are invalid.');
+                        return errorResult(tc, `${label} arguments are invalid.`);
                       }
+                      const nativeInvocation = capabilityExecution.managedToolNames?.has(tc.name)
+                        ? {
+                            toolCall: { id: tc.id },
+                            configurable: {
+                              [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]:
+                                mergedConfigurable?.[TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY],
+                            },
+                          }
+                        : capabilityExecution.nativeInvocation;
                       const outcome = await capabilityExecution.invoke({
                         toolName: tc.name,
                         toolCallId: tc.id,
                         executingAgentId: agentId,
                         arguments: normalizedArgs,
-                        ...(capabilityExecution.nativeInvocation !== undefined && {
-                          nativeInvocation: capabilityExecution.nativeInvocation,
-                        }),
+                        ...(nativeInvocation !== undefined && { nativeInvocation }),
                         ...(runSignal !== undefined && { signal: runSignal }),
                       });
                       if (!outcome.ok) {
                         return errorResult(
                           tc,
-                          'Private Email authorization or source evidence could not be verified.',
+                          `${label} authorization or source evidence could not be verified.`,
                         );
                       }
                       const value = outcome.value;
@@ -7726,7 +7737,7 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                           ...('artifact' in value ? { artifact: value.artifact } : {}),
                         };
                       } else {
-                        return errorResult(tc, 'Private Email result could not be read safely.');
+                        return errorResult(tc, `${label} result could not be read safely.`);
                       }
                     } else {
                       result = await invoke();

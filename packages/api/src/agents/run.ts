@@ -244,6 +244,7 @@ export interface AgentRunExecutionPort extends AgentCapabilityExecutionPort {
   invoke: WorkSession['invoke'];
   /** Opaque request-owned native adapter handle; never derived from model arguments. */
   readonly nativeInvocation?: unknown;
+  readonly managedToolNames?: ReadonlySet<string>;
 }
 
 interface CapabilityRunSignals {
@@ -3216,6 +3217,7 @@ export async function createRun({
       enabled: true,
       excludeToolNames: [
         ...PRIVATE_EMAIL_READ_TOOL_NAMES,
+        ...(capabilityExecution?.managedToolNames ?? []),
         CREATE_FILE_TOOL_NAME,
         EDIT_FILE_TOOL_NAME,
         Constants.EXECUTE_CODE,
