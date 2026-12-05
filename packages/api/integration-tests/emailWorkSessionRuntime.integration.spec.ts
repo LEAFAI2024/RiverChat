@@ -95,12 +95,16 @@ function makePort(
             ? {
                 messages: [
                   {
-                    message,
+                    message: {
+                      uid: message.uid,
+                      subject: message.subject,
+                      from: message.from,
+                      date: message.date,
+                    },
                     body: '',
                     bodyTruncated: false,
                     bodyUnavailable: false,
-                    attachments: [],
-                    attachmentsTruncated: false,
+                    attachmentsOmitted: true,
                   },
                 ],
                 uidValidity: '42',

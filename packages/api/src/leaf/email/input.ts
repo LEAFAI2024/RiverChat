@@ -189,6 +189,14 @@ const messageBody = z.strictObject({
   attachmentsOmitted: z.boolean().optional(),
 });
 
+const compactMessageBody = z.strictObject({
+  message: header.pick({ uid: true, subject: true, from: true, date: true }),
+  body: messageBody.shape.body,
+  bodyTruncated: messageBody.shape.bodyTruncated,
+  bodyUnavailable: messageBody.shape.bodyUnavailable,
+  attachmentsOmitted: z.literal(true),
+});
+
 type SourceResponse = {
   message: {
     uid: string;
@@ -236,7 +244,10 @@ export const privateEmailResponses: Record<PrivateEmailToolInput['operation'], z
     .strict(),
   read: messageBody,
   read_many: z.strictObject({
-    messages: z.array(messageBody).min(1).max(50),
+    messages: z
+      .array(z.union([compactMessageBody, messageBody]))
+      .min(1)
+      .max(50),
     uidValidity: imapIdentity,
   }),
 };

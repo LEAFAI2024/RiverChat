@@ -122,6 +122,35 @@ it('accepts an authenticated reply Message-ID and rejects header injection or ma
     expect(privateEmailSourceResponse.safeParse({ ...source, messageId }).success).toBe(false);
 });
 
+it('accepts the compact Roundcube batch payload and rejects malformed variants', () => {
+  const message = { uid: '21', subject: 'Fixture', from: '', date: '' };
+  const entry = {
+    message,
+    body: 'Synthetic batch body',
+    bodyTruncated: false,
+    bodyUnavailable: false,
+    attachmentsOmitted: true,
+  };
+  const result = { messages: [entry], uidValidity: '42' };
+
+  expect(privateEmailResponses.read_many.parse(result)).toEqual(result);
+  expect(privateEmailResponses.read.safeParse(entry).success).toBe(false);
+  for (const malformed of [
+    { ...entry, attachmentsOmitted: false },
+    { ...entry, attachmentsOmitted: undefined },
+    { ...entry, attachments: [] },
+    { ...entry, message: { ...message, uid: '4294967296' } },
+    { ...entry, message: { ...message, cc: '' } },
+  ]) {
+    expect(
+      privateEmailResponses.read_many.safeParse({ ...result, messages: [malformed] }).success,
+    ).toBe(false);
+  }
+  expect(privateEmailResponses.read_many.safeParse({ ...result, uidValidity: '0' }).success).toBe(
+    false,
+  );
+});
+
 it('rejects provider message identifiers outside the IMAP range', () => {
   const message = {
     uid: '4294967295',
