@@ -27,7 +27,6 @@ export type PrivateEmailToolInput = {
   bodyMaxBytes?: number;
   uidValidity?: string;
   includeSourceIdentity?: true;
-  /** Opaque continuation token returned by a prior search page. */
   cursor?: string;
 };
 
@@ -78,8 +77,7 @@ export const privateEmailReadSchema: z.ZodType<PrivateEmailToolInput> = z
         !value.query);
     if (
       !valid ||
-      (value.includeSourceIdentity && value.operation !== 'search') ||
-      (value.cursor && value.operation !== 'search') ||
+      ((value.includeSourceIdentity || value.cursor) && value.operation !== 'search') ||
       ((value.since || value.before) && value.operation !== 'search') ||
       ((value.uids || value.bodyMaxBytes !== undefined || value.uidValidity) &&
         value.operation !== 'read_many') ||
@@ -96,14 +94,10 @@ const sourceSelectionFields = {
   uidValidity: imapIdentity,
 };
 export const privateEmailSourceSelection: z.ZodType<
-  SourceSelection & { mailboxRevision?: number; revision?: string }
+  SourceSelection & { mailboxRevision?: number }
 > = z.strictObject({
   ...sourceSelectionFields,
   mailboxRevision: z.number().int().positive().safe().optional(),
-  revision: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/)
-    .optional(),
 });
 export const privateEmailSourceDetailRequest: z.ZodType<{ handle: string }> = z.strictObject({
   handle: z.string().min(1).max(4096),
@@ -175,18 +169,8 @@ const header = z
     date: z.string(),
     size: z.number().int().nonnegative().nullable(),
     flags: z.array(z.string()),
-    revision: z
-      .string()
-      .regex(/^[a-f0-9]{64}$/)
-      .optional(),
-    occurredAt: z.string().datetime({ offset: true }).optional(),
   })
   .strict();
-
-const sourceHeader = header.extend({
-  revision: z.string().regex(/^[a-f0-9]{64}$/),
-  occurredAt: z.string().datetime({ offset: true }),
-});
 
 const messageBody = z.strictObject({
   message: header,
@@ -215,8 +199,6 @@ type SourceResponse = {
     date: string;
     size: number | null;
     flags: string[];
-    revision: string;
-    occurredAt: string;
   };
   body: string;
   bodyTruncated: boolean;
@@ -227,7 +209,6 @@ type SourceResponse = {
   messageId?: string;
 };
 export const privateEmailSourceResponse: z.ZodType<SourceResponse> = messageBody.extend({
-  message: sourceHeader,
   uidValidity: imapIdentity,
   messageId: z
     .string()
@@ -249,7 +230,7 @@ export const privateEmailResponses: Record<PrivateEmailToolInput['operation'], z
     .object({
       messages: z.array(header),
       truncated: z.boolean(),
-      nextCursor: z.string().min(1).max(2048).nullable(),
+      nextCursor: z.string().min(1).max(2048).nullable().optional(),
       uidValidity: imapIdentity,
     })
     .strict(),

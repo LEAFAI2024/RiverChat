@@ -455,7 +455,7 @@ const operations: CapabilityModuleDefinition['operations'] = [
       effect: 'read',
       toolName: PRIVATE_EMAIL_HUB_TOOL_NAMES[0],
       description:
-        'Search the authenticated user’s private mailbox. Continue with the returned cursor until it is null.',
+        'Search the authenticated user’s private mailbox. Continue with the returned cursor when available.',
       schema: searchInput,
     },
     'search',
