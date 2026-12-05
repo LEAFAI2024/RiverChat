@@ -1,5 +1,9 @@
 const mongoose = require('mongoose');
-const { logger, warnOnMissingSearchTokens } = require('@librechat/data-schemas');
+const {
+  createUsageMetricsIndexes,
+  logger,
+  warnOnMissingSearchTokens,
+} = require('@librechat/data-schemas');
 const {
   logAgentMigrationWarning,
   logPromptMigrationWarning,
@@ -15,6 +19,9 @@ const { findRoleByIdentifier } = require('~/models');
 async function checkMigrations() {
   /** Started first so it overlaps the permission checks; it logs its own failures. */
   const searchTokens = warnOnMissingSearchTokens(mongoose.connection);
+  void createUsageMetricsIndexes(mongoose.connection).catch((error) => {
+    logger.error('Failed to create usage metrics indexes:', error);
+  });
   try {
     const agentMigrationResult = await checkAgentPermissionsMigration({
       mongoose,

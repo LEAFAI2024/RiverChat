@@ -401,6 +401,7 @@ export {
   assertCompanyMailboxMigrationTarget,
   MCPServerNameMigrationError,
   createMCPAuthorityLookupIndexes,
+  createUsageMetricsIndexes,
   dropSupersededTenantIndexes,
   migrateTenantIndexes,
   dropSupersededPromptGroupIndexes,

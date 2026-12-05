@@ -1,5 +1,7 @@
 import mongoose, { Schema, Document, Types } from 'mongoose';
 
+export const USAGE_METRICS_DATE_INDEX = { createdAt: 1, tokenType: 1, tenantId: 1 } as const;
+
 // @ts-ignore
 export interface ITransaction extends Document {
   user: Types.ObjectId;
@@ -119,5 +121,7 @@ transactionSchema.index(
   { tenantId: 1, capabilityHubRunId: 1 },
   { partialFilterExpression: { capabilityHubRunId: { $type: 'string' } } },
 );
+
+transactionSchema.index(USAGE_METRICS_DATE_INDEX, { name: 'usage_metrics_date_range' });
 
 export default transactionSchema;
