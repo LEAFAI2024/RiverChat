@@ -35,8 +35,7 @@ const mockLocalize = jest.fn(
       com_agents_category_empty: `No agents found in the ${options?.category ?? ''} category`,
       com_agents_empty_state_heading: 'No agents found',
       com_agents_integrations_heading: 'Third-party services',
-      com_agents_integrations_description:
-        'Google services are listed here. Connection setup is not available yet.',
+      com_agents_integrations_description: 'Connect your Google and Microsoft services here.',
       com_agents_integration_connect: `Connect ${options?.[0] ?? ''}`,
       com_agents_integration_google_calendar: 'Google Calendar',
       com_agents_integration_google_calendar_description: 'Calendar events and availability.',
@@ -44,6 +43,8 @@ const mockLocalize = jest.fn(
       com_agents_integration_google_contacts_description: 'People and contact details.',
       com_agents_integration_google_drive: 'Google Drive',
       com_agents_integration_google_drive_description: 'Files and documents stored in Google Drive.',
+      com_agents_integration_onedrive: 'Microsoft OneDrive',
+      com_agents_integration_onedrive_description: 'Files and folders stored in OneDrive.',
       com_agents_integration_setup_required: 'Setup required',
       com_agents_integration_setup_pending:
         'Connection setup is required before this service can be connected.',

@@ -2,7 +2,7 @@ import React from 'react';
 import { Button } from '@librechat/client';
 import { useLocalize } from '~/hooks';
 
-const googleServices = [
+const thirdPartyServices = [
   {
     id: 'google-drive',
     titleKey: 'com_agents_integration_google_drive',
@@ -20,6 +20,12 @@ const googleServices = [
     titleKey: 'com_agents_integration_google_contacts',
     descriptionKey: 'com_agents_integration_google_contacts_description',
     iconSrc: '/assets/google-contacts.png',
+  },
+  {
+    id: 'microsoft-onedrive',
+    titleKey: 'com_agents_integration_onedrive',
+    descriptionKey: 'com_agents_integration_onedrive_description',
+    iconSrc: '/assets/microsoft-onedrive.svg',
   },
 ] as const;
 
@@ -41,7 +47,7 @@ export default function ThirdPartyIntegrations() {
       </div>
 
       <div className="grid grid-cols-1 gap-4 pb-4 md:grid-cols-2 xl:grid-cols-3">
-        {googleServices.map((service) => (
+        {thirdPartyServices.map((service) => (
           <article
             key={service.id}
             className="border-border-light bg-surface-card high-contrast:border-border-medium flex min-w-0 flex-col rounded-theme-surface border p-5"

@@ -7,8 +7,7 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) => {
     const translations: Record<string, string> = {
       com_agents_integrations_heading: 'Third-party services',
-      com_agents_integrations_description:
-        'Google services are listed here. Connection setup is not available yet.',
+      com_agents_integrations_description: 'Connect your Google and Microsoft services here.',
       com_agents_integration_connect: `Connect ${values?.[0] ?? ''}`,
       com_agents_integration_google_calendar: 'Google Calendar',
       com_agents_integration_google_calendar_description: 'Calendar events and availability.',
@@ -16,6 +15,8 @@ jest.mock('~/hooks', () => ({
       com_agents_integration_google_contacts_description: 'People and contact details.',
       com_agents_integration_google_drive: 'Google Drive',
       com_agents_integration_google_drive_description: 'Files and documents stored in Google Drive.',
+      com_agents_integration_onedrive: 'Microsoft OneDrive',
+      com_agents_integration_onedrive_description: 'Files and folders stored in OneDrive.',
       com_agents_integration_setup_required: 'Setup required',
       com_agents_integration_setup_pending:
         'Connection setup is required before this service can be connected.',
@@ -25,11 +26,16 @@ jest.mock('~/hooks', () => ({
 }));
 
 describe('ThirdPartyIntegrations', () => {
-  it('shows each Google service as not connected with an unavailable Connect button', () => {
+  it('shows each service as not connected with an unavailable Connect button', () => {
     render(<ThirdPartyIntegrations />);
 
     const section = screen.getByRole('region', { name: 'Third-party services' });
-    for (const service of ['Google Drive', 'Google Calendar', 'Google Contacts']) {
+    for (const service of [
+      'Google Drive',
+      'Google Calendar',
+      'Google Contacts',
+      'Microsoft OneDrive',
+    ]) {
       const card = within(section).getByRole('article', { name: service });
       expect(within(card).getByRole('status')).toHaveTextContent('Setup required');
       expect(within(card).getByRole('button', { name: `Connect ${service}` })).toBeDisabled();
@@ -37,13 +43,14 @@ describe('ThirdPartyIntegrations', () => {
     }
   });
 
-  it('shows the matching Google product icon on each service card', () => {
+  it('shows the matching product icon on each service card', () => {
     render(<ThirdPartyIntegrations />);
 
     const iconByService = {
       'Google Drive': '/assets/google-drive.svg',
       'Google Calendar': '/assets/google-calendar.svg',
       'Google Contacts': '/assets/google-contacts.png',
+      'Microsoft OneDrive': '/assets/microsoft-onedrive.svg',
     };
 
     const section = screen.getByRole('region', { name: 'Third-party services' });
