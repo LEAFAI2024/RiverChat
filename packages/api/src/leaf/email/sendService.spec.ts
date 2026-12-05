@@ -153,6 +153,62 @@ describe('private email send service candidate', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it.each(['accepted', 'denied', 'unknown'])(
+    'binds the admitted attempt for %s',
+    async (outcome) => {
+      const provider = jest.fn();
+      const binding = {
+        operationId: 'hub-operation',
+        attemptId: 'hub-attempt',
+        toolCallId: operation.toolCall.id,
+      };
+      const coordinates = {
+        ...owner,
+        sessionId: session,
+        projectId: content.projectId,
+        conversationId: content.conversationId,
+        mailboxId: content.mailboxId,
+        mailboxRevision: content.mailboxRevision,
+        ...binding,
+      };
+      const beforeDispatch = jest.fn(async () => {
+        expect(await journal.resolveWorkSessionEvidence(coordinates)).toMatchObject({
+          state: 'dispatching',
+          nativeAttemptId: binding.attemptId,
+        });
+        if (outcome === 'denied') throw new Error('CAPABILITY_DISPATCH_DENIED');
+      });
+      const service = retryService(async (_envelope, _mime, dispatch) => {
+        await dispatch.beforeDispatch();
+        provider();
+        if (outcome === 'unknown') throw new Error('SMTP acknowledgement unavailable');
+        return 'accepted';
+      });
+
+      await tenantStorage.run(owner, async () => {
+        const result = await service(content, session, operation, undefined, false, undefined, {
+          ...binding,
+          beforeDispatch,
+        });
+        expect(result.ok).toBe(outcome === 'accepted');
+        expect(beforeDispatch).toHaveBeenCalledTimes(1);
+        expect(provider).toHaveBeenCalledTimes(outcome === 'denied' ? 0 : 1);
+        expect(await journal.resolveWorkSessionEvidence(coordinates)).toMatchObject({
+          state: { accepted: 'sent', denied: 'released', unknown: 'dispatching' }[outcome],
+        });
+        if (outcome === 'unknown') {
+          await expect(
+            service(content, session, operation, undefined, false, undefined, {
+              ...binding,
+              beforeDispatch,
+            }),
+          ).resolves.toEqual({ ok: false, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' });
+          expect(provider).toHaveBeenCalledTimes(1);
+        }
+      });
+    },
+  );
+
   it('does not score or dispatch when the trusted CRS assessment resolver is absent', async () => {
     const assess = jest.fn().mockResolvedValue({
       decision: 'auto_execute',

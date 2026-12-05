@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { logger } from '@librechat/data-schemas';
 import { createHmac, randomUUID } from 'node:crypto';
-import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
+import type { PrivateEmailSendJournal, PrivateEmailSendReservation } from '@librechat/data-schemas';
 import type { PrivateEmailSentReference } from 'librechat-data-provider';
 import type {
   PrivateEmailSendDispatchAuthorization,
@@ -24,7 +24,7 @@ import {
 import { PrivateEmailSendInstructionInvalidError } from './sendPreflightError';
 import { privateEmailCrsAssessmentSchema } from './sendCrs';
 
-type Journal = {
+type Journal = Partial<Pick<PrivateEmailSendJournal, 'bindWorkSessionAttempt'>> & {
   lookup: (
     reservation: PrivateEmailSendReservation,
   ) => Promise<'absent' | 'pending' | 'sent' | 'conflict'>;
@@ -43,6 +43,13 @@ type Journal = {
   releaseBeforeDispatch: (reservation: PrivateEmailSendReservation) => Promise<void>;
   cancelBeforeProviderCall: (reservation: PrivateEmailSendReservation) => Promise<void>;
 };
+/** Supplied only by the authenticated WorkSession adapter after attempt admission. */
+type PrivateEmailSendWorkSession = NonNullable<
+  PrivateEmailSendReservation['workSessionBinding']
+> & {
+  beforeDispatch(): Promise<void>;
+};
+
 type Dependencies = {
   journal: Journal;
   operationKey: Buffer;
@@ -268,6 +275,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     signal?: AbortSignal,
     resumedFromReview = false,
     reviewed?: { digest: string; assessment: Assessment },
+    workSession?: PrivateEmailSendWorkSession,
   ) => {
     let plan: Awaited<ReturnType<typeof buildPlan>>;
     try {
@@ -288,6 +296,12 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       throw error;
     }
     const { content, operationId, mime, digest, invocationSnapshot, instruction } = plan;
+    if (
+      workSession &&
+      (workSession.toolCallId !== invocationSnapshot.toolCall.id ||
+        !deps.journal.bindWorkSessionAttempt)
+    )
+      return { ok: false as const, code: 'EMAIL_SEND_EXECUTION_CONTEXT_INVALID' as const };
     const reservation = Object.freeze({
       tenantId: content.tenantId,
       userId: content.userId,
@@ -297,10 +311,18 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       mailboxId: content.mailboxId,
       mailboxRevision: content.mailboxRevision,
       operationId: operationId.toLowerCase(),
-      attemptId: randomUUID(),
+      attemptId: workSession?.attemptId ?? randomUUID(),
       digest,
+      ...(workSession && {
+        workSessionBinding: {
+          operationId: workSession.operationId,
+          attemptId: workSession.attemptId,
+          toolCallId: workSession.toolCallId,
+        },
+      }),
     });
     const existingSend = async () => {
+      if (workSession) return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
       if (!(await deps.authorize(content, sessionId)))
         return { ok: false as const, code: 'EMAIL_SEND_ACCESS_DENIED' as const };
       let evidence: Awaited<ReturnType<Journal['readSentEvidence']>>;
@@ -398,6 +420,14 @@ export function createPrivateEmailSendService(deps: Dependencies) {
         return { ok: false as const, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' as const };
       }
     };
+    if (workSession) {
+      try {
+        if (!(await deps.journal.bindWorkSessionAttempt?.(reservation, reservation.attemptId)))
+          return release('EMAIL_SEND_ACCESS_DENIED');
+      } catch {
+        return release('EMAIL_SEND_ACCESS_DENIED');
+      }
+    }
     if (signal?.aborted) return release('EMAIL_SEND_CANCELLED');
     let current: Awaited<ReturnType<typeof resolveOperation>>;
     try {
@@ -455,6 +485,14 @@ export function createPrivateEmailSendService(deps: Dependencies) {
       if (!authorized) {
         denied = await release('EMAIL_SEND_ACCESS_DENIED');
         throw new Error('EMAIL_SEND_ACCESS_DENIED');
+      }
+      if (workSession) {
+        try {
+          await workSession.beforeDispatch();
+        } catch (error) {
+          await deps.journal.cancelBeforeProviderCall(reservation);
+          throw error;
+        }
       }
       if (signal?.aborted) {
         await deps.journal.cancelBeforeProviderCall(reservation);
