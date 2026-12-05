@@ -361,34 +361,6 @@ export function createLeafPrivateEmailRuntime(deps: Dependencies): {
           ? mailbox.revision
           : null;
       },
-      read: async (actor, mailboxId, input) => {
-        const denied = { ok: false as const, error: { code: 'EMAIL_ACCESS_DENIED' as const } };
-        if (
-          actor.surface !== 'ai' ||
-          (actor.projectId !== null &&
-            (typeof actor.projectId !== 'string' ||
-              !actor.projectId.trim() ||
-              actor.projectId.trim() !== actor.projectId)) ||
-          !actor.conversationId
-        )
-          return denied;
-        const { projectId, conversationId } = actor;
-        const matchesRequest = async () => {
-          const current = await resolveAiActor(projectId, conversationId);
-          return (
-            current.userId === actor.userId &&
-            current.tenantId === actor.tenantId &&
-            current.sessionId === actor.sessionId
-          );
-        };
-        if (!(await matchesRequest())) return denied;
-        if (!(await ensurePrivateConversation(projectId, conversationId))) return denied;
-        await deps.authorizeResponse(request);
-        const result = await assistantRead(actor, mailboxId, input);
-        await deps.authorizeResponse(request);
-        if (!(await matchesRequest())) return denied;
-        return result;
-      },
       resolveAuthContext: () => resolveAuthContext(request),
       protectConversation: ensurePrivateConversation,
       canUseContext: canUseOwnerConversation,

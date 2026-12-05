@@ -2652,7 +2652,6 @@ export async function initializeAgent(
             ...(sendAllowed && sendPort ? { sendPort } : {}),
             resolvers: capabilityScope.resolvers,
             outbound: capabilityScope.outbound,
-            register: capabilityScope.register,
           });
           privateEmailExecutionTools.push(...emailCapabilities.tools);
         }
