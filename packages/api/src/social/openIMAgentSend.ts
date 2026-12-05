@@ -77,16 +77,21 @@ export type OpenIMAgentChatDependencies = {
 };
 
 export type OpenIMAgentRejectionReason =
+  | 'direct_principal_missing'
+  | 'sender_binding_missing'
+  | 'direct_send_disabled'
   | 'missing_tenant'
+  | 'tenant_mismatch'
   | 'invalid_turn'
   | 'social_trigger'
   | 'sender_mismatch'
   | 'recipient_missing'
-  | 'master_binding_missing'
   | 'recipient_same_sender'
+  | 'master_binding_missing'
   | 'recipient_invalid'
   | 'sender_tenant_mismatch'
   | 'recipient_tenant_mismatch'
+  | 'sender_action_denied'
   | 'sender_edit_denied'
   | 'recipient_view_denied';
 

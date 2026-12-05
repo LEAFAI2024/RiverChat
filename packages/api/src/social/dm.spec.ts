@@ -14,6 +14,7 @@ function setup(
     typeof createDirectMessageHandler
   >[0]['createMessageFenceStore'],
   authorizeSenderAction?: Parameters<typeof createDirectMessageHandler>[0]['authorizeSenderAction'],
+  reportAgentSendRejection = jest.fn(),
 ) {
   const send: jest.MockedFunction<Parameters<typeof createDirectMessageHandler>[0]['send']> =
     jest.fn(async (_req, message) => ({
@@ -84,7 +85,13 @@ function setup(
   const app = express();
   app.use(express.json());
   app.use((req, res, next) => {
-    Object.assign(req, { user: { id: 'user-1', provider: 'leaf', name: 'Lin' } });
+    Object.assign(req, {
+      user: {
+        id: 'user-1',
+        provider: req.headers['x-test-provider'] === 'local' ? 'local' : 'leaf',
+        name: 'Lin',
+      },
+    });
     if (req.headers['x-test-social'] === '1') Object.assign(req, { _isSocialAgentTrigger: true });
     Object.assign(res.locals, {
       leafMasterConversation: req.headers['x-test-special'] !== '1',
@@ -100,6 +107,7 @@ function setup(
     createDirectMessageHandler({
       enabled: true,
       tenantId: 'tenant-1',
+      reportAgentSendRejection,
       getAccessibleAgentIds,
       listAgents,
       logCommunicationContextUnavailable,
@@ -140,6 +148,7 @@ function setup(
     logAgentCommunicationAvailability,
     claim,
     initializeModel,
+    reportAgentSendRejection,
   };
 }
 const body = {
@@ -172,6 +181,37 @@ it('denies #DM when the request-bound sender action policy denies', async () => 
     expect.objectContaining({ user: expect.objectContaining({ id: 'user-1' }) }),
     { senderAgentId: 'agent_master', conversationId },
   );
+  expect(s.send).not.toHaveBeenCalled();
+  expect(s.saveUserMessage).not.toHaveBeenCalled();
+  expect(s.saveStatus).not.toHaveBeenCalled();
+  expect(s.reportAgentSendRejection).toHaveBeenCalledTimes(1);
+  expect(s.reportAgentSendRejection).toHaveBeenCalledWith('sender_action_denied', 'initial');
+});
+
+it('reports recipient VIEW denial without logging message or identity data', async () => {
+  const report = jest.fn();
+  const s = setup(undefined, jest.fn().mockResolvedValue(true), report);
+  s.authorize.mockImplementation(async (_req, _id, permission) => permission !== 'view');
+
+  await request(s.app).post('/').send(body).expect(403);
+
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(report).toHaveBeenCalledWith('recipient_view_denied', 'initial');
+  expect(s.send).not.toHaveBeenCalled();
+  expect(s.saveUserMessage).not.toHaveBeenCalled();
+  expect(s.saveStatus).not.toHaveBeenCalled();
+});
+
+it('reports a missing server-bound sender and does not persist the command', async () => {
+  const report = jest.fn();
+  const s = setup(undefined, undefined, report);
+
+  await request(s.app).post('/').set('x-test-provider', 'local').send(body).expect(403);
+
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(report).toHaveBeenCalledWith('sender_binding_missing', 'initial');
+  expect(s.authorize).not.toHaveBeenCalled();
+  expect(s.saveUserMessage).not.toHaveBeenCalled();
   expect(s.send).not.toHaveBeenCalled();
 });
 
@@ -949,8 +989,9 @@ it('passes normal chat to the existing model path', async () => {
   expect(s.initializeModel).toHaveBeenCalledTimes(1);
   expect(s.send).not.toHaveBeenCalled();
 });
-it('sends from the saved Special Agent chat back to the saved Master Agent', async () => {
+it('sends to the server-bound Master ID when a Special Agent uses the Master alias', async () => {
   const s = setup();
+  s.findAgentsByName.mockResolvedValue([]);
   const response = await request(s.app)
     .post('/')
     .set('x-test-special', '1')
@@ -965,6 +1006,36 @@ it('sends from the saved Special Agent chat back to the saved Master Agent', asy
       text: 'RC-DM-B2A-R1',
     }),
   );
+  expect(s.findAgentsByName).not.toHaveBeenCalled();
+  expect(s.authorize).toHaveBeenCalledWith(expect.anything(), 'agent_master', 'view');
+  expect(s.statuses[0].socialDelivery).toMatchObject({
+    senderAgentId: 'agent_staff',
+    recipientAgentId: 'agent_master',
+  });
+  expect(s.initializeModel).not.toHaveBeenCalled();
+});
+
+it('fails closed when the Master alias has no server-bound ID, even if a name match exists', async () => {
+  const report = jest.fn();
+  const s = setup(undefined, jest.fn().mockResolvedValue(true), report);
+  s.findAgentsByName.mockResolvedValue([
+    { id: 'agent_master', name: 'Master Agent', tenantId: 'tenant-1' },
+  ]);
+
+  const response = await request(s.app)
+    .post('/')
+    .set('x-test-special', '1')
+    .set('x-test-no-canonical', '1')
+    .send({ ...body, text: '#DM @Master Agent: RC-DM-B2A-NOBIND' })
+    .expect(403);
+
+  expect(response.body).toEqual({ code: 'SOCIAL_AGENT_DM_UNAUTHORIZED' });
+  expect(report).toHaveBeenCalledWith('master_binding_missing', 'initial');
+  expect(s.findAgentsByName).not.toHaveBeenCalled();
+  expect(s.authorize).not.toHaveBeenCalled();
+  expect(s.saveUserMessage).not.toHaveBeenCalled();
+  expect(s.saveStatus).not.toHaveBeenCalled();
+  expect(s.send).not.toHaveBeenCalled();
   expect(s.initializeModel).not.toHaveBeenCalled();
 });
 it('treats an incoming Agent message starting with #DM as content, without sending it', async () => {

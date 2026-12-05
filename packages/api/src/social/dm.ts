@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import type { AgentCommunicationAvailability, AgentCommunicationContext } from './communication';
+import type { OpenIMAgentRejectionReason } from './openIMAgentSend';
 import { createOpenIMAgentChatSendPort, resolveOpenIMAgentSenderId } from './openIMAgentSend';
 import { createAgentMessageFenceHost } from './messageFenceHost';
 import { isDirectSendNotSentError } from './directDelivery';
@@ -324,6 +325,13 @@ export function createDirectMessageHandler(deps: {
   inMessageFenceOwnerScope?: Parameters<typeof createAgentMessageFenceHost>[0]['inOwnerScope'];
 }) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const reportRejection = (reason: OpenIMAgentRejectionReason) => {
+      try {
+        deps.reportAgentSendRejection?.(reason, 'initial');
+      } catch {
+        // Diagnostic logging must not change the authorization result.
+      }
+    };
     const freshTurn =
       req.path !== '/resume' &&
       !req.body?.isRegenerate &&
@@ -343,6 +351,7 @@ export function createDirectMessageHandler(deps: {
       senderAgentId: string,
       conversationId: unknown,
     ): Promise<boolean> => {
+      if (!hasDirectPrincipal(req)) return false;
       if (!deps.authorizeSenderAction) return deps.authorize(req, senderAgentId, 'edit');
       if (
         typeof conversationId !== 'string' ||
@@ -536,6 +545,7 @@ export function createDirectMessageHandler(deps: {
       return;
     }
     if (!hasDirectPrincipal(req)) {
+      reportRejection('direct_principal_missing');
       reject(403, 'SOCIAL_AGENT_DM_UNAUTHORIZED');
       return;
     }
@@ -553,6 +563,12 @@ export function createDirectMessageHandler(deps: {
       !deps.tenantId ||
       res.locals.leafMasterTenantId !== deps.tenantId
     ) {
+      if (!deps.enabled) reportRejection('direct_send_disabled');
+      if (!senderAgentId) reportRejection('sender_binding_missing');
+      if (!req.user?.id) reportRejection('direct_principal_missing');
+      if (!deps.tenantId) reportRejection('missing_tenant');
+      if (deps.tenantId && res.locals.leafMasterTenantId !== deps.tenantId)
+        reportRejection('tenant_mismatch');
       reject(403, 'SOCIAL_AGENT_DM_UNAUTHORIZED');
       return;
     }
@@ -587,9 +603,27 @@ export function createDirectMessageHandler(deps: {
       const recipientNames = [
         ...new Set(command.candidates.flatMap((candidate) => candidate.recipientNames)),
       ];
+      const canonicalMasterAgentId =
+        typeof currentMasterAgentId === 'string' &&
+        currentMasterAgentId.length > 0 &&
+        currentMasterAgentId.trim() === currentMasterAgentId
+          ? currentMasterAgentId
+          : undefined;
+      const usesMasterAlias = recipientNames.some(
+        (name) => name.trim().toLocaleLowerCase('en-US') === 'master agent',
+      );
+      if (usesMasterAlias && !canonicalMasterAgentId) {
+        reportRejection('master_binding_missing');
+        reject(403, 'SOCIAL_AGENT_DM_UNAUTHORIZED');
+        return;
+      }
       const agentIdsByName = new Map<string, string | undefined>();
       await Promise.all(
         recipientNames.map(async (recipientAgentName) => {
+          if (recipientAgentName.trim().toLocaleLowerCase('en-US') === 'master agent') {
+            agentIdsByName.set(recipientAgentName.toLowerCase(), canonicalMasterAgentId);
+            return;
+          }
           const candidates = await deps.findAgentsByName(recipientAgentName);
           const matches = candidates.filter(
             (agent) =>
@@ -629,28 +663,39 @@ export function createDirectMessageHandler(deps: {
       }
       const selectedRecipientPlan = uniqueSendableRecipientPlans[0];
       if (!selectedRecipientPlan) {
+        reportRejection('recipient_missing');
         reject(403, 'SOCIAL_AGENT_DM_UNAUTHORIZED');
         return;
       }
       const { recipientAgentIds, text: messageText } = selectedRecipientPlan;
       if (recipientAgentIds.includes(senderAgentId)) {
+        reportRejection('recipient_same_sender');
         reject(403, 'SOCIAL_AGENT_DM_UNAUTHORIZED');
         return;
       }
-      const permissionResults = await Promise.all([
+      const [senderAllowed, ...recipientAllowed] = await Promise.all([
         authorizeSender(senderAgentId, conversationId),
         ...recipientAgentIds.map((recipientAgentId) =>
           deps.authorize(req, recipientAgentId, 'view'),
         ),
       ]);
-      if (permissionResults.some((allowed) => !allowed)) {
+      if (!senderAllowed) reportRejection('sender_action_denied');
+      if (recipientAllowed.some((allowed) => !allowed)) reportRejection('recipient_view_denied');
+      if (!senderAllowed || recipientAllowed.some((allowed) => !allowed)) {
         reject(403, 'SOCIAL_AGENT_DM_UNAUTHORIZED');
         return;
       }
       const identityTenantIds = await Promise.all(
         [senderAgentId, ...recipientAgentIds].map((agentId) => deps.getAgentTenantId(agentId)),
       );
-      if (identityTenantIds.some((tenantId) => tenantId !== deps.tenantId)) {
+      const [senderTenantId, ...recipientTenantIds] = identityTenantIds;
+      if (senderTenantId !== deps.tenantId) reportRejection('sender_tenant_mismatch');
+      if (recipientTenantIds.some((tenantId) => tenantId !== deps.tenantId))
+        reportRejection('recipient_tenant_mismatch');
+      if (
+        senderTenantId !== deps.tenantId ||
+        recipientTenantIds.some((tenantId) => tenantId !== deps.tenantId)
+      ) {
         reject(403, 'SOCIAL_AGENT_DM_UNAUTHORIZED');
         return;
       }
