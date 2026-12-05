@@ -98,6 +98,7 @@ function setup(unscoped = false) {
       _assertReady: (context?: CapabilityResolutionContext) => Promise<void>,
       _photo?: unknown,
       _photoReplayEvidence?: WhatsAppPhotoEvidence,
+      _beforeExternalDispatch?: () => Promise<void>,
     ) => ({
       status: 'sent',
       providerMessageId: 'actual-fake-provider-ack',
@@ -276,6 +277,48 @@ it.each([false, true])(
     });
   },
 );
+
+it('revalidates native authority, then consumes the Hub permit immediately before a read', async () => {
+  const state = setup();
+  const sequence: string[] = [];
+  state.options.authorize.mockImplementation(async () => {
+    sequence.push('native-authorize');
+    return {
+      tenantId: generation.tenantId,
+      riverUserId: generation.userId,
+      leafUserId: 'verified-leaf',
+      sessionId: 'session',
+    };
+  });
+  state.read.mockImplementation(async () => {
+    sequence.push('provider-read');
+    return { messages: [] };
+  });
+  const beforeExternalDispatch = jest.fn(async () => {
+    sequence.push('hub-before-dispatch');
+  });
+
+  await state.invoke('messages', raw, { ...state.call, beforeExternalDispatch }, 10000);
+
+  expect(beforeExternalDispatch).toHaveBeenCalledTimes(1);
+  const hubIndex = sequence.indexOf('hub-before-dispatch');
+  expect(sequence[hubIndex - 1]).toBe('native-authorize');
+  expect(sequence[hubIndex + 1]).toBe('provider-read');
+});
+
+it('does not perform a WhatsApp read when the Hub permit is rejected', async () => {
+  const state = setup();
+  const beforeExternalDispatch = jest.fn(async () => {
+    throw new FoundationError('CAPABILITY_DISPATCH_DENIED');
+  });
+
+  await expect(
+    state.invoke('messages', raw, { ...state.call, beforeExternalDispatch }, 10000),
+  ).rejects.toMatchObject({ code: 'CAPABILITY_DISPATCH_DENIED' });
+
+  expect(beforeExternalDispatch).toHaveBeenCalledTimes(1);
+  expect(state.read).not.toHaveBeenCalled();
+});
 it.each([false, true])(
   'resumes the original persisted instruction without a fabricated new save promise; unscoped=%s',
   async (unscoped) => {
@@ -292,6 +335,39 @@ it.each([false, true])(
     expect(read).toHaveBeenCalledTimes(1);
   },
 );
+it('requires durable WorkSession evidence after the terminal outbox event', async () => {
+  const { invoke, call, read, events, execution } = setup();
+  read.mockResolvedValue({ messages: [{ text: 'hello' }] });
+  const binding = {
+    operationId: 'persisted-operation',
+    attemptId: 'persisted-attempt',
+    toolCallId: call.toolCallId,
+  };
+  await expect(
+    invoke('messages', raw, { ...call, workSession: binding }, 10000),
+  ).resolves.toMatchObject({ success: true });
+  const evidence = await execution.readWorkSessionEvidence(
+    {
+      tenantId: generation.tenantId,
+      userId: generation.userId,
+      conversationId: generation.conversationId,
+      assistantMessageId: generation.assistantMessageId,
+      runEpoch: generation.runEpoch,
+      toolCallId: call.toolCallId,
+      toolName: call.toolName,
+      agentId: call.agentId,
+    },
+    [...events.values()].find((event) => event.eventType === 'action_planned')!.actionId,
+    binding,
+  );
+  expect(evidence).toMatchObject({
+    operationId: binding.operationId,
+    attemptId: binding.attemptId,
+    toolCallId: binding.toolCallId,
+    outcomeEvidenceRef: expect.stringContaining('whatsapp-action-outbox:v1:outcome:'),
+    rawEvidenceRef: expect.stringContaining('whatsapp-action-outbox:v1:raw:'),
+  });
+});
 it('does not reclassify an audit persistence outage as a failed WhatsApp read', async () => {
   const { invoke, review, approve, call, dependencies, events } = setup();
   await approve(await review());
@@ -410,6 +486,28 @@ it('binds the exact current-message photo bytes to CRS approval and the final se
     bytes: Buffer.from('image'),
   });
   expect(state.readPhoto.mock.calls.some((call) => call[1]?.sha256 === 'b'.repeat(64))).toBe(true);
+});
+
+it('passes the trusted Hub dispatch permit to the native send without persisting it', async () => {
+  const state = setup();
+  const name = 'leaf_company_whatsapp_send';
+  const input = { ...raw, text: 'Approved synthetic send' };
+  const proposed = await state.review(name, input);
+  await state.approve(proposed, name, state.response, { ...proposed });
+  const beforeExternalDispatch = jest.fn(async () => undefined);
+
+  await state.invoke(
+    'send',
+    whatsappActionInputs.send.parse(proposed),
+    { ...state.call, toolName: name, beforeExternalDispatch },
+    10000,
+  );
+
+  expect(state.send).toHaveBeenCalledTimes(1);
+  expect(state.send.mock.calls[0][6]).toBe(beforeExternalDispatch);
+  expect([...state.events.values()]).not.toContainEqual(
+    expect.objectContaining({ beforeExternalDispatch }),
+  );
 });
 
 it.each([

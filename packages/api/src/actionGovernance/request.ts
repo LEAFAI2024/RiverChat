@@ -7,6 +7,7 @@ import type {
 } from 'librechat-data-provider';
 import type {
   WhatsAppActionInput,
+  WhatsAppActionInvocation,
   WhatsAppActionOperation,
   WhatsAppActionPort,
 } from '../leaf/whatsapp/action-tools';
@@ -94,6 +95,7 @@ export interface WhatsAppActionRequestDependencies {
     assertReady: (context?: CapabilityResolutionContext) => Promise<void>,
     photo?: WhatsAppActionPhoto,
     photoReplayEvidence?: WhatsAppPhotoEvidence,
+    beforeExternalDispatch?: () => Promise<void>,
   ) => Promise<object>;
   resolveOutboundLink?: (
     context: WhatsAppOutboundLinkContext,
@@ -143,6 +145,24 @@ export function bindWhatsAppActionRequest(
       resolve: options.resolveOutboundLink ?? (async () => null),
       diagnostic: (code) => options.reportOutboundDiagnostic?.(code),
     });
+  const assertWorkSessionEvidenceDurable = async (
+    plan: WhatsAppPreparedAction,
+    invocation: WhatsAppActionInvocation,
+  ): Promise<void> => {
+    if (!invocation.workSession) return;
+    if (
+      invocation.workSession.toolCallId !== plan.identity.toolCallId ||
+      !invocation.workSession.operationId.trim() ||
+      !invocation.workSession.attemptId.trim()
+    )
+      throw new FoundationError('WHATSAPP_WORK_SESSION_BINDING_INVALID');
+    const evidence = await execution.readWorkSessionEvidence(
+      plan.identity,
+      plan.actionId,
+      invocation.workSession,
+    );
+    if (!evidence) throw new FoundationError('WHATSAPP_WORK_SESSION_EVIDENCE_NOT_FOUND');
+  };
   const recordPhotoReadFailure = async (
     identity: WhatsAppExecutionIdentity,
     source: ActionInstructionSource,
@@ -179,13 +199,7 @@ export function bindWhatsAppActionRequest(
   const prepare = async (
     operation: WhatsAppActionOperation,
     input: WhatsAppActionInput,
-    call: {
-      toolCallId: string;
-      toolName: string;
-      agentId: string;
-      assistantMessageId: string;
-      runEpoch: number;
-    },
+    call: WhatsAppActionInvocation,
     reviewing = false,
     signal?: AbortSignal,
   ): Promise<WhatsAppPreparedAction> => {
@@ -202,8 +216,10 @@ export function bindWhatsAppActionRequest(
       throw new FoundationError('WHATSAPP_ACTION_SOURCE_SCOPE_MISMATCH');
     if (operation === 'send')
       await options.assertCapability(input.groupId, { authorize: async () => owner });
+    const { workSession, ...callIdentity } = call;
+    delete callIdentity.beforeExternalDispatch;
     const identity = {
-      ...call,
+      ...callIdentity,
       ...generation,
       tenantId: owner.tenantId,
       nativeTenantId: options.nativeTenantId,
@@ -276,7 +292,8 @@ export function bindWhatsAppActionRequest(
       return approved;
     }
     if (completedSend) {
-      const plan = approved ?? (await execution.loadDurablePlan(identity));
+      const savedPlan = approved ?? (await execution.loadDurablePlan(identity));
+      const plan = workSession ? { ...savedPlan, workSessionBinding: workSession } : savedPlan;
       const plannedInput = whatsappActionInputs.send.parse(plan.input);
       const currentInput = whatsappActionInputs.send.parse(input);
       delete plannedInput.policyVersion;
@@ -321,7 +338,7 @@ export function bindWhatsAppActionRequest(
       }
     }
     // Human confirmation authorizes this final draft. CRS determines review, not a veto after confirmation.
-    const plan =
+    const savedPlan =
       approved ??
       (await execution.prepare(
         identity,
@@ -330,7 +347,9 @@ export function bindWhatsAppActionRequest(
         photo?.evidence,
         options.scoreCrs ? { score: options.scoreCrs, signal } : undefined,
         directUserAuthorization,
+        workSession,
       ));
+    const plan = workSession ? { ...savedPlan, workSessionBinding: workSession } : savedPlan;
     if (approved && Boolean(approved.photoEvidence) !== Boolean(photo))
       throw new FoundationError('WHATSAPP_ACTION_PHOTO_EVIDENCE_INVALID');
     planned.set(call.toolCallId, plan);
@@ -536,6 +555,7 @@ export function bindWhatsAppActionRequest(
           assertReady,
           photo,
           photoReplayEvidence,
+          invocation.beforeExternalDispatch,
         );
       } catch (error) {
         const sendErrorCode =
@@ -597,6 +617,8 @@ export function bindWhatsAppActionRequest(
         finalInput.accountId,
         finalInput.chatId,
       );
+      if ('status' in result && result.status === 'sent')
+        await assertWorkSessionEvidenceDurable(plan, invocation);
       return {
         ...result,
         finalText: finalInput.text,
@@ -621,6 +643,10 @@ export function bindWhatsAppActionRequest(
     };
     let encoded: string;
     try {
+      // Reads also cross the Hub dispatch boundary. Revalidate native authority first,
+      // then consume the one-use Hub permit immediately before touching the source.
+      await assertReady();
+      await invocation.beforeExternalDispatch?.();
       const data = await options.read(operation, input);
       result = { success: true, scope: 'authorized_whatsapp_line', operation, data };
       encoded = JSON.stringify(result);
@@ -662,6 +688,7 @@ export function bindWhatsAppActionRequest(
       approval,
     );
     if (winner.status !== 'completed') throw new FoundationError('WHATSAPP_ACTION_CANCELLED');
+    await assertWorkSessionEvidenceDurable(plan, invocation);
     return { ...result, actionId: plan.actionId, reporting: 'queued_action_log' };
   };
 }

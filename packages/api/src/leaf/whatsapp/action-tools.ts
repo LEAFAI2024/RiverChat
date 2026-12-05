@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { tool } from '@librechat/agents/langchain/tools';
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { WhatsAppWorkSessionBinding } from './workSessionEvidence';
 import {
   hasWhatsAppMessageScope,
   whatsappTimestampMicroseconds,
@@ -46,6 +47,10 @@ export interface WhatsAppActionInvocation {
   agentId: string;
   assistantMessageId: string;
   runEpoch: number;
+  /** Supplied only by the server-owned Hub adapter; never model-visible input. */
+  beforeExternalDispatch?: () => Promise<void>;
+  /** Server-only WorkSession cross-reference; never part of tool input or result. */
+  workSession?: WhatsAppWorkSessionBinding;
 }
 export type WhatsAppActionPort = (
   operation: WhatsAppActionOperation,
@@ -62,7 +67,11 @@ const invocationSchema = z.object({
 const executionScopeSchema = z.tuple([z.string().min(1), z.number().int().positive().safe()]);
 
 /** These identifiers come from the SDK invocation config, never model-visible tool arguments. */
-function invocation(config: unknown, toolName: string, agentId: string): WhatsAppActionInvocation {
+export function resolveWhatsAppActionInvocation(
+  config: unknown,
+  toolName: string,
+  agentId: string,
+): Omit<WhatsAppActionInvocation, 'beforeExternalDispatch' | 'workSession'> {
   const parsed = invocationSchema.safeParse(config);
   if (!parsed.success) throw new FoundationError('WHATSAPP_ACTION_INVOCATION_INVALID');
   let decoded: unknown;
@@ -117,7 +126,11 @@ export function createWhatsAppActionTools(
       async (input, config) => {
         try {
           const parsed = whatsappActionInputs[operation].parse(input);
-          const context = invocation(config, name, agentId);
+          const context: WhatsAppActionInvocation = resolveWhatsAppActionInvocation(
+            config,
+            name,
+            agentId,
+          );
           const result = config.signal
             ? await invoke(operation, parsed, context, maxResultChars, config.signal)
             : await invoke(operation, parsed, context, maxResultChars);

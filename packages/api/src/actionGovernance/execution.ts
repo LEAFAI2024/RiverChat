@@ -5,6 +5,7 @@ import type {
   WhatsAppReviewScope,
 } from '@librechat/data-schemas';
 import type { ActionGovernanceMethods, ActionLogItem, ActionPolicy } from 'librechat-data-provider';
+import type { WhatsAppWorkSessionBinding } from '../leaf/whatsapp/workSessionEvidence';
 import type { WhatsAppPhotoEvidence } from '../leaf/whatsapp/photoEvidence';
 import type { WhatsAppCrsFactorAssessment } from './whatsappCrsScoring';
 import type { WhatsAppSendAudit } from '../leaf/whatsapp/sendAudit';
@@ -12,6 +13,12 @@ import type { WhatsAppExecutionIdentity } from './identity';
 import type { ActionApprovalReceipt } from './approval';
 import type { ActionInstructionSource } from './events';
 import type { CrsFactors, CrsAssessment } from './crs';
+import {
+  parseWhatsAppWorkSessionBinding,
+  readWhatsAppWorkSessionEvidence,
+  resolveWhatsAppWorkSessionEvidenceRef,
+  workSessionExecutionEvidence,
+} from '../leaf/whatsapp/workSessionEvidence';
 import { actionEvent, actionEventId, actionReportEvent, instructionEvent } from './events';
 import { actionPhotoEvidence, readActionPlanMetadata } from './recovery';
 import { digestActionApprovalArguments } from './approval';
@@ -39,6 +46,8 @@ export interface WhatsAppPreparedAction {
   photoEvidence?: WhatsAppPhotoEvidence;
   /** Comes only from the request-bound consumed native claim, never a model argument or SQL plan. */
   approval?: ActionApprovalReceipt;
+  /** Canonical Hub IDs are recorded as a source-owned outbox cross-reference. */
+  workSessionBinding?: WhatsAppWorkSessionBinding;
 }
 export interface WhatsAppExecutionDependencies {
   outbox: Pick<
@@ -175,11 +184,23 @@ export class WhatsAppActionExecution {
       crs: plan.assessment,
       approvalStatus,
       relatedObject: plan.event.relatedObject,
+      executionEvidence: workSessionExecutionEvidence(
+        JSON.stringify({ phase: 'started' }),
+        plan.workSessionBinding,
+      ),
     });
     const previous = await this.dependencies.outbox.get({
       ...scope(plan.source),
       eventId: event.eventId,
     });
+    const priorBinding = parseWhatsAppWorkSessionBinding(previous?.executionEvidence);
+    if (
+      previous &&
+      (priorBinding?.operationId !== plan.workSessionBinding?.operationId ||
+        priorBinding?.attemptId !== plan.workSessionBinding?.attemptId ||
+        priorBinding?.toolCallId !== plan.workSessionBinding?.toolCallId)
+    )
+      throw new FoundationError('WHATSAPP_WORK_SESSION_BINDING_CONFLICT');
     await this.dependencies.outbox.enqueueEvents({
       ...scope(plan.source),
       events: [previous ?? event],
@@ -224,10 +245,13 @@ export class WhatsAppActionExecution {
             crs: plan.assessment,
             approvalStatus,
             relatedObject: plan.event.relatedObject,
-            executionEvidence: JSON.stringify({
-              clientRequestId: fence.clientRequestId,
-              chatId: fence.chatId,
-            }),
+            executionEvidence: workSessionExecutionEvidence(
+              JSON.stringify({
+                clientRequestId: fence.clientRequestId,
+                chatId: fence.chatId,
+              }),
+              plan.workSessionBinding,
+            ),
           }),
         );
       },
@@ -255,6 +279,7 @@ export class WhatsAppActionExecution {
     photoEvidence?: WhatsAppPhotoEvidence,
     crsScoring?: { score: WhatsAppCrsScorer; signal?: AbortSignal },
     directUserAuthorization = false,
+    workSessionBinding?: WhatsAppWorkSessionBinding,
   ): Promise<WhatsAppPreparedAction> {
     if (
       identity.tenantId !== source.tenantId ||
@@ -264,6 +289,13 @@ export class WhatsAppActionExecution {
       !identity.agentId.trim()
     )
       throw new FoundationError('WHATSAPP_ACTION_SOURCE_MISMATCH');
+    if (
+      workSessionBinding &&
+      (workSessionBinding.toolCallId !== identity.toolCallId ||
+        !workSessionBinding.operationId.trim() ||
+        !workSessionBinding.attemptId.trim())
+    )
+      throw new FoundationError('WHATSAPP_WORK_SESSION_BINDING_INVALID');
     const actionId = whatsAppActionId(identity);
     const sending = identity.toolName === 'leaf_company_whatsapp_send';
     const hasPhoto = input.imageFileId !== undefined;
@@ -327,7 +359,7 @@ export class WhatsAppActionExecution {
           throw this.reviewChanged('review_mode_fenced');
         }
       }
-      return prior;
+      return workSessionBinding ? { ...prior, workSessionBinding } : prior;
     }
     let userRequiresReview = false;
     if (sending) {
@@ -414,6 +446,7 @@ export class WhatsAppActionExecution {
       policyVersion: policy?.version,
       event,
       ...(photoEvidence ? { photoEvidence } : {}),
+      ...(workSessionBinding ? { workSessionBinding } : {}),
     };
   }
 
@@ -631,7 +664,7 @@ export class WhatsAppActionExecution {
       toolName: plan.identity.toolName,
       crs: asSnapshot(plan.assessment),
       approvalStatus,
-      executionEvidence: evidence,
+      executionEvidence: workSessionExecutionEvidence(evidence, plan.workSessionBinding),
       relatedObject: plan.event.relatedObject,
       reportingStatus: 'pending',
     });
@@ -659,6 +692,34 @@ export class WhatsAppActionExecution {
       terminal,
       report: actionReportEvent(terminal, plan.source, terminal.createdAt),
       preserveStarted: plan.identity.toolName === 'leaf_company_whatsapp_send',
+    });
+  }
+
+  async readWorkSessionEvidence(
+    identity: WhatsAppExecutionIdentity,
+    actionId: string | undefined,
+    binding: WhatsAppWorkSessionBinding,
+  ) {
+    return readWhatsAppWorkSessionEvidence({
+      outbox: this.dependencies.outbox,
+      identity,
+      actionId,
+      binding,
+    });
+  }
+
+  async resolveWorkSessionEvidenceRef(
+    identity: WhatsAppExecutionIdentity,
+    actionId: string,
+    binding: WhatsAppWorkSessionBinding,
+    reference: string,
+  ) {
+    return resolveWhatsAppWorkSessionEvidenceRef({
+      outbox: this.dependencies.outbox,
+      identity,
+      actionId,
+      binding,
+      reference,
     });
   }
 
