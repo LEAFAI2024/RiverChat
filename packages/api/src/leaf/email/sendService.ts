@@ -12,6 +12,7 @@ import type { PrivateEmailCrsInvocationContext } from './sendRisk';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { RoundcubeSendOutcome } from './sendTransport';
 import type { PrivateEmailCrsReport } from './report';
+import type { PrivateEmailSendWorkSession } from './sendInput';
 import {
   digestPrivateEmailCrsProposal,
   digestPrivateEmailSendApproval,
@@ -43,16 +44,6 @@ type Journal = Partial<Pick<PrivateEmailSendJournal, 'bindWorkSessionAttempt'>> 
   releaseBeforeDispatch: (reservation: PrivateEmailSendReservation) => Promise<void>;
   cancelBeforeProviderCall: (reservation: PrivateEmailSendReservation) => Promise<void>;
 };
-/** Supplied only by the authenticated WorkSession adapter after attempt admission. */
-export type PrivateEmailSendWorkSession = Omit<
-  NonNullable<PrivateEmailSendReservation['workSessionBinding']>,
-  'workScope'
-> & {
-  workId: string;
-  argumentsDigest: string;
-  beforeDispatch(): Promise<void>;
-};
-
 type Dependencies = {
   journal: Journal;
   operationKey: Buffer;

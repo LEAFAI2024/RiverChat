@@ -1,4 +1,15 @@
 import { z } from 'zod';
+import type { PrivateEmailSendReservation } from '@librechat/data-schemas';
+
+/** Supplied only by the authenticated WorkSession adapter after attempt admission. */
+export type PrivateEmailSendWorkSession = Omit<
+  NonNullable<PrivateEmailSendReservation['workSessionBinding']>,
+  'workScope'
+> & {
+  workId: string;
+  argumentsDigest: string;
+  beforeDispatch(): Promise<void>;
+};
 
 const address = z
   .string()
@@ -41,6 +52,9 @@ export const privateEmailSendInputSchema: z.ZodType<PrivateEmailSendToolInput> =
       .string()
       .max(64 * 1024)
       .refine((value) => !value.includes('\0') && Buffer.byteLength(value, 'utf8') <= 64 * 1024),
-    attachments: z.array(z.strictObject({ fileId: id, version: id })).max(10).default([]),
+    attachments: z
+      .array(z.strictObject({ fileId: id, version: id }))
+      .max(10)
+      .default([]),
   })
   .refine(({ action, sourceMessage }) => (action === 'send' ? !sourceMessage : !!sourceMessage));

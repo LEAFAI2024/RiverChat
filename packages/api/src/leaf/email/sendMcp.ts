@@ -12,14 +12,13 @@ import type { StructuredToolInterface } from '@librechat/agents/langchain/tools'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { PrivateEmailSentPreview } from 'librechat-data-provider';
 import type { PrivateEmailCrsReport } from './report';
-import type { PrivateEmailSendWorkSession } from './sendService';
 import type { PrivateEmailSendJournal } from '@librechat/data-schemas';
 import { snapshotPrivateDraftInvocation } from './draftInvocation';
 import { describeAcceptedPrivateEmailCrsReport } from './report';
 import { privateEmailCrsReportSchema } from './report';
 
 export type { PrivateEmailSendToolInput } from './sendInput';
-import type { PrivateEmailSendToolInput } from './sendInput';
+import type { PrivateEmailSendToolInput, PrivateEmailSendWorkSession } from './sendInput';
 import { privateEmailSendInputSchema } from './sendInput';
 
 type SendInput = PrivateEmailSendToolInput;
