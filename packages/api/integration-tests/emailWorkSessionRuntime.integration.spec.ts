@@ -105,7 +105,13 @@ function makePort(
                 ],
                 uidValidity: '42',
               }
-            : { messages: [message], uidValidity: '42', nextCursor: null, truncated: false },
+            : {
+                messages: [message],
+                ...('includeSourceIdentity' in input && input.includeSourceIdentity
+                  ? { uidValidity: '42' }
+                  : {}),
+                truncated: false,
+              },
       };
     },
     maxResponseBytes: 4096,

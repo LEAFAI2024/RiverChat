@@ -296,7 +296,9 @@ export function createPrivateEmailWorkSessionReadServices(options: {
           throw new Error('EMAIL_ACCESS_DENIED');
         const parsed = privateEmailReadSchema.safeParse({
           ...execution.input,
-          operation: operation === 'search' ? 'search' : 'read_many',
+          ...(operation === 'search'
+            ? { operation: 'search', includeSourceIdentity: true }
+            : { operation: 'read_many' }),
         });
         if (!parsed.success || !parsed.data.folder)
           throw new Error('EMAIL_READ_EVIDENCE_INPUT_INVALID');
