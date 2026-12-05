@@ -158,7 +158,7 @@ import { registerCapabilityExecutionHandler } from './capabilityExecutionBinding
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
-import { isPrivateEmailHubToolName } from '~/leaf/email/toolNames';
+import { isPrivateEmailReadToolName } from '~/leaf/email/toolNames';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { toolValidationFeedback } from './validationFeedback';
 import { explainWorkspacePathRejection } from '~/code/paths';
@@ -7240,7 +7240,7 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                   }
                 }
 
-                if (isPrivateEmailHubToolName(tc.name) && isBackgroundRequested(tc.args)) {
+                if (isPrivateEmailReadToolName(tc.name) && isBackgroundRequested(tc.args)) {
                   return reportResult(errorResult(tc, 'Email tools require foreground execution.'));
                 }
 
@@ -7539,7 +7539,7 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                         | undefined;
                       if (ptcToolMap && mergedConfigurable) {
                         mergedConfigurable.ptcToolMap = new Map(
-                          [...ptcToolMap].filter(([name]) => !isPrivateEmailHubToolName(name)),
+                          [...ptcToolMap].filter(([name]) => !isPrivateEmailReadToolName(name)),
                         );
                       }
                       if (toolRegistry) {
@@ -7563,7 +7563,7 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                           if (!isInnerTool) {
                             continue;
                           }
-                          if (isPrivateEmailHubToolName(toolDef.name)) {
+                          if (isPrivateEmailReadToolName(toolDef.name)) {
                             disallowedToolDefs.push({ name: toolDef.name });
                             continue;
                           }
@@ -7684,7 +7684,7 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                         ...(runSignal != null && { signal: runSignal }),
                       } as Record<string, unknown>);
                     let result: ToolExecuteResult;
-                    if (isPrivateEmailHubToolName(tc.name) && capabilityHubExecutionEnabled) {
+                    if (isPrivateEmailReadToolName(tc.name) && capabilityHubExecutionEnabled) {
                       if (!capabilityExecution || !agentId || runSignal?.aborted) {
                         return errorResult(
                           tc,

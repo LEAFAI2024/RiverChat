@@ -154,10 +154,6 @@ import {
   createLeafCommunityTools,
 } from '../leaf/work/community-tools';
 import {
-  createPrivateEmailCapabilities,
-  createPrivateEmailReadCapabilities,
-} from '../leaf/email/capabilities';
-import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
 } from '../projects/context';
@@ -184,6 +180,7 @@ import { createCalendarAssistantTools } from '../leaf/calendar/assistant-tools';
 import { todoReminderCreateCapabilityId } from '../leaf/capabilities/catalog';
 import { buildAgentCommunicationInstructions } from '../social/communication';
 import { requireRequestCapabilityScope } from '../leaf/capabilities/request';
+import { createPrivateEmailCapabilities } from '../leaf/email/capabilities';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -2622,39 +2619,21 @@ export async function initializeAgent(
                 () => false,
               )
             : false;
-        if (appConfig?.config?.capabilityHub?.execution?.enabled === true) {
-          // This slice publishes only the WorkSession-backed read tools. Their legacy
-          // StructuredTool executor is deny-only while Hub execution is enabled, so a
-          // missing request WorkSession can never fall through to the native MCP path.
-          const emailReadCapabilities = createPrivateEmailReadCapabilities({
-            port: emailPort,
-            projectId: privateProjectId,
-            conversationId,
-            groupId,
-            maxResultChars: maxToolResultCharsResolved,
-            authorizeDispatch: async () => {
-              throw new Error('CAPABILITY_WORKSESSION_REQUIRED');
-            },
-            isGroupAllowed,
-            hubReadOnly: true,
-          });
-          privateEmailExecutionTools.push(...emailReadCapabilities.tools);
-        } else {
-          const capabilityScope = requireRequestCapabilityScope(res.locals);
-          const emailCapabilities = createPrivateEmailCapabilities({
-            port: emailPort,
-            projectId: privateProjectId,
-            conversationId,
-            groupId,
-            maxResultChars: maxToolResultCharsResolved,
-            isGroupAllowed,
-            ...(capabilityDraftPort ? { draftPort: capabilityDraftPort, draftCreateAllowed } : {}),
-            ...(sendAllowed && sendPort ? { sendPort } : {}),
-            resolvers: capabilityScope.resolvers,
-            outbound: capabilityScope.outbound,
-          });
-          privateEmailExecutionTools.push(...emailCapabilities.tools);
-        }
+        const capabilityScope = requireRequestCapabilityScope(res.locals);
+        const emailCapabilities = createPrivateEmailCapabilities({
+          port: emailPort,
+          projectId: privateProjectId,
+          conversationId,
+          groupId,
+          maxResultChars: maxToolResultCharsResolved,
+          isGroupAllowed,
+          hubReadOnly: appConfig?.config?.capabilityHub?.execution?.enabled === true,
+          ...(capabilityDraftPort ? { draftPort: capabilityDraftPort, draftCreateAllowed } : {}),
+          ...(sendAllowed && sendPort ? { sendPort } : {}),
+          resolvers: capabilityScope.resolvers,
+          outbound: capabilityScope.outbound,
+        });
+        privateEmailExecutionTools.push(...emailCapabilities.tools);
       }
     }
   }

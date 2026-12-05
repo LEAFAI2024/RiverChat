@@ -246,6 +246,7 @@ export function createPrivateEmailCapabilities(
   const read = createPrivateEmailReadCapabilities({
     ...options,
     authorizeDispatch: async (id, identity): Promise<void> => {
+      if (options.hubReadOnly) throw new FoundationError('LEAF_FEATURE_DENIED');
       const expected = read.resolvers.get(id);
       if (!expected || options.resolvers.get(id) !== expected)
         throw new FoundationError('LEAF_FEATURE_DENIED');
@@ -257,14 +258,17 @@ export function createPrivateEmailCapabilities(
   const { resolvers, draftPort: draft, sendPort: sender } = options;
   const registerDraftCreate = draft != null && options.draftCreateAllowed !== false;
   const registerDraftUpdate = draft?.authorizeUpdate != null;
-  const ids = [...read.resolvers.keys()];
+  const ids = options.hubReadOnly ? [] : [...read.resolvers.keys()];
   if (registerDraftCreate) ids.push(privateEmailDraftCreateCapabilityId);
   if (registerDraftUpdate) ids.push(privateEmailDraftUpdateCapabilityId);
   if (sender) ids.push(privateEmailSendCapabilityId);
   if (ids.some((id) => resolvers.has(id)))
     throw new FoundationError('CAPABILITY_HUB_REGISTRATION_INVALID');
 
-  for (const [id, resolver] of read.resolvers) registerOutboundCapability(resolvers, id, resolver);
+  if (!options.hubReadOnly) {
+    for (const [id, resolver] of read.resolvers)
+      registerOutboundCapability(resolvers, id, resolver);
+  }
   const authorizeContext = async (resolution?: Parameters<HubCapabilityResolver>[1]) => {
     // Reuse discovery's exact owner/session/Project binding checks at execution as well.
     const resolve = read.resolvers.get(privateEmailReadCapabilityId);

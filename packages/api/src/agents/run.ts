@@ -132,7 +132,7 @@ import { PERSONAL_CONTACT_CARD_TOOL_NAME } from './personalContactTools';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
 import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
-import { PRIVATE_EMAIL_HUB_TOOL_NAMES } from '~/leaf/email/toolNames';
+import { PRIVATE_EMAIL_READ_TOOL_NAMES } from '~/leaf/email/toolNames';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { getBuiltInBaseURL } from '~/endpoints/openai/initialize';
 import { getProviderConfig } from '~/endpoints/config/providers';
@@ -3215,7 +3215,7 @@ export async function createRun({
     eagerEventToolExecution: {
       enabled: true,
       excludeToolNames: [
-        ...PRIVATE_EMAIL_HUB_TOOL_NAMES,
+        ...PRIVATE_EMAIL_READ_TOOL_NAMES,
         CREATE_FILE_TOOL_NAME,
         EDIT_FILE_TOOL_NAME,
         Constants.EXECUTE_CODE,
