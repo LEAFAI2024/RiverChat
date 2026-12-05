@@ -9,10 +9,10 @@ import type {
 } from './sendInstruction';
 import type { PrivateEmailCrsAssessment as Assessment } from './sendCrs';
 import type { PrivateEmailCrsInvocationContext } from './sendRisk';
+import type { PrivateEmailSendWorkSession } from './sendInput';
 import type { PrivateEmailSendContent } from './sendApproval';
 import type { RoundcubeSendOutcome } from './sendTransport';
 import type { PrivateEmailCrsReport } from './report';
-import type { PrivateEmailSendWorkSession } from './sendInput';
 import {
   digestPrivateEmailCrsProposal,
   digestPrivateEmailSendApproval,
@@ -275,8 +275,10 @@ export function createPrivateEmailSendService(deps: Dependencies) {
     try {
       plan = await buildPlan(input, sessionId, invocation, signal);
     } catch (error) {
-      if (error instanceof PrivateEmailSendInstructionInvalidError)
+      if (error instanceof PrivateEmailSendInstructionInvalidError) {
+        logger.warn(`[PrivateEmailSend] EMAIL_SEND_INSTRUCTION_INVALID reason=${error.reason}`);
         return { ok: false as const, code: 'EMAIL_SEND_INSTRUCTION_INVALID' as const };
+      }
       if (error instanceof Error && error.message === 'EMAIL_SEND_INVALID')
         return { ok: false as const, code: 'EMAIL_SEND_PLAN_INVALID' as const };
       if (error instanceof Error && error.message === 'EMAIL_SEND_SESSION_INVALID')

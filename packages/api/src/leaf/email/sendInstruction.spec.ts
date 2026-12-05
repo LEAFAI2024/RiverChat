@@ -126,7 +126,10 @@ it('uses the same owned instruction after native approval resumes its exact gene
     directUserAuthorization: false,
   });
   getJob.mockResolvedValueOnce({ ...job, createdAt: 999 });
-  await expect(resolve(invocation, content)).rejects.toThrow('EMAIL_SEND_INSTRUCTION_INVALID');
+  await expect(resolve(invocation, content)).rejects.toMatchObject({
+    message: 'EMAIL_SEND_INSTRUCTION_INVALID',
+    reason: 'approval_resume_mismatch',
+  });
   expect(read).toHaveBeenCalledTimes(1);
 });
 
@@ -171,6 +174,25 @@ it('resolves the exact persisted owned instruction from the response and source 
     conversationId: 'conversation',
     instructionMessageId: 'human-1',
   });
+});
+
+it('classifies a missing server-bound action turn without querying source instruction data', async () => {
+  const read = jest.fn();
+  const getJob = jest.fn();
+  const resolve = createPrivateEmailSendInstructionResolver({
+    response: {},
+    userId: identity.userId,
+    nativeTenantId: content.tenantId,
+    sources: { resolveOwnedNativeUserInstruction: read },
+    generation: { getJob },
+  });
+
+  await expect(resolve(invocation, content)).rejects.toMatchObject({
+    message: 'EMAIL_SEND_INSTRUCTION_INVALID',
+    reason: 'action_turn_missing',
+  });
+  expect(read).not.toHaveBeenCalled();
+  expect(getJob).not.toHaveBeenCalled();
 });
 
 it('rejects missing persistence, wrong owner, response, conversation or source tenant', async () => {

@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
-import { createPrivateEmailSendJournal, tenantStorage } from '@librechat/data-schemas';
+import { createPrivateEmailSendJournal, logger, tenantStorage } from '@librechat/data-schemas';
 import type { ActionPolicy } from 'librechat-data-provider';
 import type { PrivateEmailCrsInvocationContext } from './sendRisk';
 import {
@@ -9,17 +9,18 @@ import {
   snapshotPrivateDraftInvocation,
 } from './draftInvocation';
 import { createPrivateEmailSendService as createPrivateEmailSendServiceImpl } from './sendService';
+import { createPrivateEmailWorkSessionSendEvidenceAuthority } from './workSessionSendEvidence';
 import { InMemoryEventTransport } from '../../stream/implementations/InMemoryEventTransport';
+import { createPrivateEmailWorkSessionSendService } from './workSessionSendService';
 import { InMemoryJobStore } from '../../stream/implementations/InMemoryJobStore';
 import { digestActionApprovalArguments } from '../../actionGovernance/approval';
+import { PrivateEmailSendInstructionInvalidError } from './sendPreflightError';
 import { GenerationJobManagerClass } from '../../stream/GenerationJobManager';
+import { privateEmailCapabilityModule } from './workSessionModule';
 import { createPrivateEmailSendAuthority } from './sendAuthority';
 import { createPrivateEmailSendIntentVault } from './sendIntent';
 import { createPrivateEmailCrsAssessor } from './sendCrs';
 import { buildPrivateEmailSendMime } from './sendMime';
-import { privateEmailCapabilityModule } from './workSessionModule';
-import { createPrivateEmailWorkSessionSendEvidenceAuthority } from './workSessionSendEvidence';
-import { createPrivateEmailWorkSessionSendService } from './workSessionSendService';
 
 const owner = { tenantId: 'tenant', userId: 'user' };
 const session = 'a'.repeat(64);
@@ -122,7 +123,10 @@ describe('private email send service candidate', () => {
     await mongo.stop();
   });
 
-  function retryService(send: Parameters<typeof createPrivateEmailSendService>[0]['send']) {
+  function retryService(
+    send: Parameters<typeof createPrivateEmailSendService>[0]['send'],
+    overrides: Partial<Parameters<typeof createPrivateEmailSendService>[0]> = {},
+  ) {
     return createPrivateEmailSendService({
       ...generation,
       journal,
@@ -141,8 +145,32 @@ describe('private email send service candidate', () => {
         await journal.markDispatch(reservation);
         return true;
       },
+      ...overrides,
     });
   }
+
+  it('logs only the fixed rejection reason and stops before CRS or provider dispatch', async () => {
+    const warning = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const provider = jest.fn();
+    const service = retryService(provider, {
+      resolveUserInstruction: async () => {
+        throw new PrivateEmailSendInstructionInvalidError('action_turn_missing');
+      },
+    });
+
+    await tenantStorage.run(owner, async () => {
+      await expect(service(content, session, operation)).resolves.toEqual({
+        ok: false,
+        code: 'EMAIL_SEND_INSTRUCTION_INVALID',
+      });
+    });
+
+    expect(warning).toHaveBeenCalledWith(
+      '[PrivateEmailSend] EMAIL_SEND_INSTRUCTION_INVALID reason=action_turn_missing',
+    );
+    expect(provider).not.toHaveBeenCalled();
+    warning.mockRestore();
+  });
 
   it('reports a missing trusted execution scope before scoring or dispatch', async () => {
     const send = jest.fn();

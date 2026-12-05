@@ -122,17 +122,18 @@ export function createPrivateEmailSendInstructionResolver(options: {
       })
       .safeParse(invocation);
     if (!data.success || content.userId !== options.userId)
-      throw new PrivateEmailSendInstructionInvalidError();
+      throw new PrivateEmailSendInstructionInvalidError('invocation_or_user_mismatch');
     let scope: unknown;
     try {
       scope = JSON.parse(data.data.configurable[TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]);
     } catch {
-      throw new PrivateEmailSendInstructionInvalidError();
+      throw new PrivateEmailSendInstructionInvalidError('execution_scope_malformed');
     }
     const execution = z
       .tuple([z.string().min(1), z.number().int().positive().safe()])
       .safeParse(scope);
-    if (!execution.success) throw new PrivateEmailSendInstructionInvalidError();
+    if (!execution.success)
+      throw new PrivateEmailSendInstructionInvalidError('execution_scope_invalid');
     const [assistantMessageId, runEpoch] = execution.data;
     const turn = resolveActionTurn(options.response, options.userId);
     let instructionMessageId: string;
@@ -142,20 +143,20 @@ export function createPrivateEmailSendInstructionResolver(options: {
         turn.value.assistantMessageId !== assistantMessageId ||
         turn.value.conversationId !== content.conversationId
       )
-        throw new PrivateEmailSendInstructionInvalidError();
+        throw new PrivateEmailSendInstructionInvalidError('action_turn_identity_mismatch');
       const saved = await turn.value.waitForPersistence();
-      if (!saved.ok) throw new PrivateEmailSendInstructionInvalidError();
+      if (!saved.ok)
+        throw new PrivateEmailSendInstructionInvalidError('action_turn_persistence_failed');
       instructionMessageId = saved.value.instructionMessageId;
       const job = await options.generation.getJob(content.conversationId);
       if (!matchesGeneration(job, content, assistantMessageId, runEpoch, options.userId))
-        throw new PrivateEmailSendInstructionInvalidError();
+        throw new PrivateEmailSendInstructionInvalidError('generation_mismatch');
       directUserAuthorization = !isBackgroundGeneration(job);
     } else {
-      if (
-        turn.error.code !== 'ACTION_TURN_REQUIRED' ||
-        !hasConsumedActionApproval(options.response, options.userId)
-      )
-        throw new PrivateEmailSendInstructionInvalidError();
+      if (turn.error.code !== 'ACTION_TURN_REQUIRED')
+        throw new PrivateEmailSendInstructionInvalidError('action_turn_invalid');
+      if (!hasConsumedActionApproval(options.response, options.userId))
+        throw new PrivateEmailSendInstructionInvalidError('action_turn_missing');
       const approval = resolveActionApprovalGeneration(options.response, options.userId);
       const job = await options.generation.getJob(content.conversationId);
       const originalInstruction = job?.metadata.userMessage?.messageId;
@@ -172,7 +173,7 @@ export function createPrivateEmailSendInstructionResolver(options: {
         job.metadata.responseMessageId !== assistantMessageId ||
         !originalInstruction
       )
-        throw new PrivateEmailSendInstructionInvalidError();
+        throw new PrivateEmailSendInstructionInvalidError('approval_resume_mismatch');
       instructionMessageId = originalInstruction;
     }
     const source = await options.sources.resolveOwnedNativeUserInstruction({
@@ -188,7 +189,7 @@ export function createPrivateEmailSendInstructionResolver(options: {
         ? options.nativeTenantId !== undefined || source.nativeScope.tenantId !== null
         : source.nativeScope.tenantId !== options.nativeTenantId)
     )
-      throw new PrivateEmailSendInstructionInvalidError();
+      throw new PrivateEmailSendInstructionInvalidError('owned_instruction_readback_failed');
     return {
       instructionMessageId,
       assistantMessageId,
