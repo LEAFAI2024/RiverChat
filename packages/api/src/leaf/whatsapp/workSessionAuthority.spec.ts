@@ -1,5 +1,6 @@
 import type { CapabilityWorkExecutionAuthority } from '@librechat/data-schemas';
 import type { CapabilityExecutionWorkScope } from 'librechat-data-provider';
+import type { WhatsAppCapabilityDiagnosticReporter } from './capabilityDiagnostic';
 import { createWhatsAppWorkSessionAuthorities } from './workSessionAuthority';
 import { whatsappCapabilityModuleIdentity } from './capabilityModule';
 
@@ -64,7 +65,7 @@ function context(
   } as Parameters<CapabilityWorkExecutionAuthority['authorizeDispatch']>[0];
 }
 
-function authorities() {
+function authorities(reportDiagnostic?: WhatsAppCapabilityDiagnosticReporter) {
   const owner = {
     tenantId: 'native-tenant',
     riverUserId: 'user-a',
@@ -73,6 +74,7 @@ function authorities() {
   };
   return createWhatsAppWorkSessionAuthorities({
     identity: whatsappCapabilityModuleIdentity,
+    reportDiagnostic,
     authorizePublication: jest.fn(async () => owner),
     authorizeGroup: jest.fn(async () => owner),
     resolveEvidence: jest.fn(async () => ({ eventType: 'action_completed', status: 'completed' })),
@@ -80,6 +82,27 @@ function authorities() {
 }
 
 describe('WhatsApp WorkSession request authority', () => {
+  test('reports an invalid enrollment scope using an enum-only diagnostic', async () => {
+    const reportDiagnostic = jest.fn();
+    const source = authorities(reportDiagnostic);
+    await expect(
+      source.whatsAppSendAclAuthority.resolve({
+        scope: { ...baseScope, tenantId: 'system' },
+        agentIds: ['agent-a'],
+        descriptor: { descriptor, registrationVersion: 2 },
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      error: { code: 'CAPABILITY_DISPATCH_DENIED' },
+    });
+
+    expect(reportDiagnostic).toHaveBeenCalledWith({
+      stage: 'send_acl_enrollment',
+      outcome: 'denied',
+      reason: 'scope_invalid',
+    });
+  });
+
   test('issues one dispatch proof only for the exact request-local Hub attempt and native group', async () => {
     const source = authorities();
     expect(context().operation.descriptor).toEqual(descriptor);

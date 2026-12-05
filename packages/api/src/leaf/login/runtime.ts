@@ -42,6 +42,10 @@ import type {
   WhatsAppCompanyLineReadOperation,
   WhatsAppCompanyLineReadPort,
 } from '../whatsapp/assistant-tools';
+import type {
+  WhatsAppCapabilityDiagnostic,
+  WhatsAppCapabilityDiagnosticReporter,
+} from '../whatsapp/capabilityDiagnostic';
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
 import type { WhatsAppCapabilityRequestServices } from '../whatsapp/capabilityModule';
 import type { WhatsAppActionTerminalHandler } from '../../actionGovernance/terminal';
@@ -3683,12 +3687,30 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             });
           },
         });
+        const reportWhatsAppCapabilityDiagnostic: WhatsAppCapabilityDiagnosticReporter = (
+          event,
+        ) => {
+          const emitter = (
+            res.locals as typeof res.locals & {
+              leafCapabilityDiagnosticReporter?: WhatsAppCapabilityDiagnosticReporter;
+            }
+          ).leafCapabilityDiagnosticReporter;
+          emitter?.(event);
+        };
         const authorizeWhatsAppPublication = async (input: {
           identityTenantId: string;
           nativeTenantId: string | undefined;
           userId: string;
           agentIds: readonly string[];
         }) => {
+          const deny = (reason: WhatsAppCapabilityDiagnostic['reason']): null => {
+            reportWhatsAppCapabilityDiagnostic({
+              stage: 'native_publication_authority',
+              outcome: 'denied',
+              ...(reason && { reason }),
+            });
+            return null;
+          };
           if (
             !nativeTenantId ||
             input.identityTenantId !== generationTenantId ||
@@ -3698,13 +3720,51 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             input.agentIds.length > 128 ||
             input.agentIds.some((id) => !id.trim())
           )
-            return null;
-          await authorizeFeature(PermissionTypes.LEAF_WHATSAPP, Permissions.UPDATE);
-          const settings = await whatsAppActions.settings();
-          if (!settings.enabled) return null;
-          await ready;
-          initialization.assertReady();
-          const native = await options.findNativeUser(input.userId);
+            return deny('identity_scope_invalid');
+          try {
+            await authorizeFeature(PermissionTypes.LEAF_WHATSAPP, Permissions.UPDATE);
+          } catch (error) {
+            reportWhatsAppCapabilityDiagnostic({
+              stage: 'native_publication_authority',
+              outcome: 'error',
+              reason: 'permission_check_failed',
+            });
+            throw error;
+          }
+          let settings: Awaited<ReturnType<typeof whatsAppActions.settings>>;
+          try {
+            settings = await whatsAppActions.settings();
+          } catch (error) {
+            reportWhatsAppCapabilityDiagnostic({
+              stage: 'native_publication_authority',
+              outcome: 'error',
+              reason: 'authority_error',
+            });
+            throw error;
+          }
+          if (!settings.enabled) return deny('send_feature_disabled');
+          try {
+            await ready;
+            initialization.assertReady();
+          } catch (error) {
+            reportWhatsAppCapabilityDiagnostic({
+              stage: 'native_publication_authority',
+              outcome: 'error',
+              reason: 'runtime_not_ready',
+            });
+            throw error;
+          }
+          let native: Awaited<ReturnType<typeof options.findNativeUser>>;
+          try {
+            native = await options.findNativeUser(input.userId);
+          } catch (error) {
+            reportWhatsAppCapabilityDiagnostic({
+              stage: 'native_publication_authority',
+              outcome: 'error',
+              reason: 'authority_error',
+            });
+            throw error;
+          }
           if (
             !native ||
             native.provider !== 'leaf' ||
@@ -3712,16 +3772,31 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             native._id.toString() !== input.userId ||
             !principalUnchanged(native)
           )
-            return null;
+            return deny('native_user_unverified');
           const sessionId = getLeafRequestSessionId(req);
-          if (typeof sessionId !== 'string') return null;
-          const owner = await bridge.context(input.userId, sessionId);
-          return owner.tenantId === input.nativeTenantId && owner.riverUserId === input.userId
-            ? owner
-            : null;
+          if (typeof sessionId !== 'string') return deny('session_missing');
+          let owner: AuthContext;
+          try {
+            owner = await bridge.context(input.userId, sessionId);
+          } catch (error) {
+            reportWhatsAppCapabilityDiagnostic({
+              stage: 'native_publication_authority',
+              outcome: 'error',
+              reason: 'session_context_unavailable',
+            });
+            throw error;
+          }
+          if (owner.tenantId !== input.nativeTenantId || owner.riverUserId !== input.userId)
+            return deny('native_owner_mismatch');
+          reportWhatsAppCapabilityDiagnostic({
+            stage: 'native_publication_authority',
+            outcome: 'allowed',
+          });
+          return owner;
         };
         const whatsAppWorkSessionAuthorities = createWhatsAppWorkSessionAuthorities({
           identity: whatsappCapabilityModuleIdentity,
+          reportDiagnostic: reportWhatsAppCapabilityDiagnostic,
           authorizePublication: async ({ scope, agentIds }) =>
             authorizeWhatsAppPublication({
               identityTenantId: scope.tenantId,
@@ -3749,18 +3824,22 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           res.locals as typeof res.locals & {
             leafWhatsAppCapabilityRequestServices?: {
               identity: typeof whatsappCapabilityModuleIdentity;
-              createServices(maxResultChars: number): WhatsAppCapabilityRequestServices;
+              createServices(
+                maxResultChars: number,
+                reportDiagnostic: WhatsAppCapabilityDiagnosticReporter,
+              ): WhatsAppCapabilityRequestServices;
               whatsAppSendAclAuthority: typeof whatsAppWorkSessionAuthorities.whatsAppSendAclAuthority;
               executionAuthority: typeof whatsAppWorkSessionAuthorities.executionAuthority;
             };
           }
         ).leafWhatsAppCapabilityRequestServices = {
           identity: whatsappCapabilityModuleIdentity,
-          createServices(maxResultChars): WhatsAppCapabilityRequestServices {
+          createServices(maxResultChars, reportDiagnostic): WhatsAppCapabilityRequestServices {
             if (!Number.isSafeInteger(maxResultChars) || maxResultChars <= 0)
               throw new FoundationError('WHATSAPP_CAPABILITY_RESULT_LIMIT_INVALID');
             return {
               maxResultChars,
+              reportDiagnostic,
               authorizePublication: async ({ tenantId: targetTenant, userId, agentIds }) =>
                 authorizeWhatsAppPublication({
                   identityTenantId: targetTenant,

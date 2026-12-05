@@ -13,6 +13,7 @@ import type {
   CapabilityModuleDefinition,
 } from '../../mcp/capabilityModule';
 import type { WhatsAppActionInvocation, WhatsAppActionInput } from './action-tools';
+import type { WhatsAppCapabilityDiagnosticReporter } from './capabilityDiagnostic';
 import type { WhatsAppExecutionIdentity } from '../../actionGovernance/identity';
 import type { WorkSessionAdapter } from '../../mcp/workSession';
 import type { WhatsAppActionPort } from './action-tools';
@@ -51,6 +52,7 @@ export interface WhatsAppCapabilityRequestServices {
     identity: WhatsAppExecutionIdentity;
     binding: WhatsAppWorkSessionBinding;
   }): Promise<WhatsAppWorkSessionEvidenceRefs | undefined>;
+  reportDiagnostic?: WhatsAppCapabilityDiagnosticReporter;
   maxResultChars: number;
 }
 
@@ -152,15 +154,29 @@ function adapter(
         : { ok: false, code: 'CAPABILITY_ARGUMENTS_INVALID' };
     },
     authorize: async ({ stage, executingAgentId, arguments: args, nativeInvocation }) => {
-      if (stage === 'publication')
-        return sameNativeOwner(
-          context,
-          await services.authorizePublication({
+      if (stage === 'publication') {
+        let owner: AuthContext | null;
+        try {
+          owner = await services.authorizePublication({
             tenantId: context.tenantId,
             userId: context.scope.userId,
             agentIds: [executingAgentId],
-          }),
-        );
+          });
+        } catch (error) {
+          services.reportDiagnostic?.({ stage: 'publication_authorization', outcome: 'error' });
+          throw error;
+        }
+        if (!sameNativeOwner(context, owner)) {
+          services.reportDiagnostic?.({
+            stage: 'publication_authorization',
+            outcome: 'denied',
+            reason: owner ? 'owner_mismatch' : 'owner_unavailable',
+          });
+          return false;
+        }
+        services.reportDiagnostic?.({ stage: 'publication_authorization', outcome: 'allowed' });
+        return true;
+      }
       if (!isArguments(args) || !nativeInvocation || typeof nativeInvocation !== 'object')
         return false;
       let input: WhatsAppActionInput;

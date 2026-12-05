@@ -55,21 +55,36 @@ export function bindCapabilityExecutionHandler(
 /** Route managed tools to the persisted work for their source, within the same trusted run. */
 export function combineCapabilityExecution(
   primary: AgentRunExecutionPort | undefined,
-  additional: (AgentRunExecutionPort & { managedToolNames: ReadonlySet<string> }) | undefined,
+  ...additional: Array<
+    (AgentRunExecutionPort & { managedToolNames: ReadonlySet<string> }) | undefined
+  >
 ): AgentRunExecutionPort | undefined {
-  if (!additional) return primary;
+  const sources = additional.filter(
+    (source): source is AgentRunExecutionPort & { managedToolNames: ReadonlySet<string> } =>
+      source !== undefined,
+  );
+  if (sources.length === 0) return primary;
+  const all = [...(primary ? [primary] : []), ...sources];
+  const [identity] = all;
   if (
-    primary &&
-    (primary.runId !== additional.runId || primary.requestId !== additional.requestId)
+    all.some((source) => source.runId !== identity.runId || source.requestId !== identity.requestId)
+  ) {
+    throw new Error('CAPABILITY_BINDING_CONFLICT');
+  }
+  const managedToolNames = new Set(sources.flatMap((source) => [...source.managedToolNames]));
+  if (
+    managedToolNames.size !==
+    sources.reduce((count, source) => count + source.managedToolNames.size, 0)
   ) {
     throw new Error('CAPABILITY_BINDING_CONFLICT');
   }
   const select = (toolName: string) =>
-    additional.managedToolNames.has(toolName) ? additional : primary;
+    sources.find((source) => source.managedToolNames.has(toolName)) ??
+    (primary?.managedToolNames?.has(toolName) ? primary : undefined);
   return {
-    runId: additional.runId,
-    requestId: additional.requestId,
-    managedToolNames: additional.managedToolNames,
+    runId: identity.runId,
+    requestId: identity.requestId,
+    managedToolNames,
     managedEmailSend: primary?.managedEmailSend,
     nativeInvocation: primary?.nativeInvocation,
     async resolveEnrollment(toolName, executingAgentId, input) {

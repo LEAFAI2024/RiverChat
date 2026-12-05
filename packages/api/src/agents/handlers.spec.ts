@@ -25,6 +25,7 @@ import {
   getAttachmentOwnership,
   ToolExecuteOptions,
 } from './handlers';
+import { combineEmailCapabilityExecution } from './emailCapabilityExecution';
 import { markSandboxReady } from './prewarm';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { WorkspaceToolHttpError } from '../code/workspace';
@@ -321,6 +322,36 @@ describe('createToolExecuteHandler', () => {
       'agent-a',
     );
     expect(results[0].status).toBe('error');
+    expect(nativeTool.invoke).not.toHaveBeenCalled();
+  });
+
+  it('keeps a required WhatsApp call out of the primary Email WorkSession', async () => {
+    const name = 'leaf_company_whatsapp_send';
+    const nativeTool = createMockTool(name, []);
+    const emailInvoke = jest.fn(async () => ({ ok: true as const, value: 'sent' }));
+    const email = combineEmailCapabilityExecution(undefined, {
+      requestId: 'request-a',
+      runId: 'run-a',
+      invoke: emailInvoke,
+      resolveEnrollment: jest.fn(async () => ({ status: 'unchanged' as const })),
+      readReceipt: jest.fn(async () => null),
+    });
+    const handler = createToolExecuteHandler({
+      loadTools: async () => ({ loadedTools: [nativeTool as never] }),
+      capabilityHubExecutionEnabled: true,
+      whatsAppSendRequired: true,
+      capabilityExecution: email,
+    });
+
+    const results = await invokeHandler(
+      handler,
+      [{ id: 'sdk-call', name, args: { groupId: 'group-a' } }],
+      undefined,
+      'agent-a',
+    );
+
+    expect(results[0].status).toBe('error');
+    expect(emailInvoke).not.toHaveBeenCalled();
     expect(nativeTool.invoke).not.toHaveBeenCalled();
   });
 

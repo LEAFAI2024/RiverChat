@@ -9,6 +9,7 @@ import type {
   CapabilityExecutionDescriptor,
   CapabilityExecutionWorkScope,
 } from 'librechat-data-provider';
+import type { WhatsAppCapabilityDiagnosticReporter } from './capabilityDiagnostic';
 import type { WhatsAppWorkSessionBinding } from './workSessionEvidence';
 import type { WhatsAppModuleIdentity } from './capabilityModule';
 import type { AuthContext } from '../foundation/types';
@@ -38,6 +39,7 @@ export interface WhatsAppDispatchContext<T = unknown> {
 
 export interface WhatsAppWorkSessionAuthorityOptions {
   identity: WhatsAppModuleIdentity;
+  reportDiagnostic?: WhatsAppCapabilityDiagnosticReporter;
   authorizePublication(input: {
     scope: WorkBaseScope;
     agentIds: readonly string[];
@@ -149,29 +151,61 @@ export function createWhatsAppWorkSessionAuthorities(
     async resolve(input) {
       const scope = input.scope as WorkBaseScope;
       const agentIds = input.agentIds;
+      const reportDenied = (
+        reason:
+          | 'scope_invalid'
+          | 'agent_set_invalid'
+          | 'descriptor_invalid'
+          | 'registration_version_invalid',
+      ) => {
+        options.reportDiagnostic?.({
+          stage: 'send_acl_enrollment',
+          outcome: 'denied',
+          reason,
+        });
+        return denied;
+      };
+      if (!baseScopeAllowed(scope)) return reportDenied('scope_invalid');
       if (
-        !baseScopeAllowed(scope) ||
         !Array.isArray(agentIds) ||
         agentIds.length < 1 ||
         agentIds.length > 128 ||
         agentIds.some((id) => !id || id !== id.trim()) ||
-        new Set(agentIds).size !== agentIds.length ||
-        input.descriptor.registrationVersion < 1 ||
-        !matchesIdentity(input.descriptor.descriptor)
+        new Set(agentIds).size !== agentIds.length
       )
-        return denied;
+        return reportDenied('agent_set_invalid');
+      if (
+        !Number.isSafeInteger(input.descriptor.registrationVersion) ||
+        input.descriptor.registrationVersion < 1
+      )
+        return reportDenied('registration_version_invalid');
+      if (!matchesIdentity(input.descriptor.descriptor)) return reportDenied('descriptor_invalid');
       const owner = await options.authorizePublication({
         scope,
         agentIds,
         descriptor: options.identity.descriptor,
       });
+      if (!owner) {
+        options.reportDiagnostic?.({
+          stage: 'send_acl_enrollment',
+          outcome: 'denied',
+          reason: 'owner_unavailable',
+        });
+        return denied;
+      }
       if (
-        !owner ||
         scope.nativeDataScope.kind !== 'tenant' ||
         owner.tenantId !== scope.nativeDataScope.tenantId ||
         owner.riverUserId !== scope.userId
-      )
+      ) {
+        options.reportDiagnostic?.({
+          stage: 'send_acl_enrollment',
+          outcome: 'denied',
+          reason: 'owner_mismatch',
+        });
         return denied;
+      }
+      options.reportDiagnostic?.({ stage: 'send_acl_enrollment', outcome: 'allowed' });
       return {
         ok: true as const,
         value: {

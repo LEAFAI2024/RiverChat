@@ -426,27 +426,41 @@ async function createSendExecution(
   });
 }
 
-/** Preserve the same read session while routing send to its own persisted work enrollment. */
-export async function createAgentEmailCapabilityExecution(
-  input: AgentEmailExecutionInput,
-): Promise<AgentRunExecutionPort | undefined> {
-  const read = await createReadExecution(input);
-  const send = await createSendExecution(input);
-  if (!send) return read;
-  const select = (name: string) => {
+/** Route only Email tool names to Email WorkSessions; unknown tools have no Email fallback. */
+export function combineEmailCapabilityExecution(
+  read: AgentRunExecutionPort | undefined,
+  send: AgentRunExecutionPort | undefined,
+): AgentRunExecutionPort | undefined {
+  if (!read && !send) return undefined;
+  const select = (name: string): AgentRunExecutionPort | undefined => {
     if (name === sendTool) return send;
-    return read ?? send;
+    if (PRIVATE_EMAIL_READ_TOOL_NAMES.some((readTool) => readTool === name)) return read;
+    return undefined;
   };
+  const managedToolNames = new Set<string>([
+    ...(read ? PRIVATE_EMAIL_READ_TOOL_NAMES : []),
+    ...(send ? [sendTool] : []),
+  ]);
   return Object.freeze({
-    requestId: send.requestId,
-    runId: send.runId,
-    managedEmailSend: true,
+    requestId: (send ?? read)!.requestId,
+    runId: (send ?? read)!.runId,
+    managedEmailSend: send !== undefined,
+    managedToolNames,
     nativeInvocation: read?.nativeInvocation,
-    invoke: (invocation: Parameters<AgentRunExecutionPort['invoke']>[0]) =>
-      select(invocation.toolName).invoke(invocation),
-    resolveEnrollment: (...args: Parameters<AgentRunExecutionPort['resolveEnrollment']>) =>
-      select(args[0]).resolveEnrollment(...args),
-    async readReceipt(toolCallId: string) {
+    invoke: (invocation: Parameters<AgentRunExecutionPort['invoke']>[0]) => {
+      const selected = select(invocation.toolName);
+      return selected
+        ? selected.invoke(invocation)
+        : Promise.resolve({ ok: false as const, code: 'CAPABILITY_NOT_REGISTERED' });
+    },
+    resolveEnrollment: (...args: Parameters<AgentRunExecutionPort['resolveEnrollment']>) => {
+      const selected = select(args[0]);
+      return selected
+        ? selected.resolveEnrollment(...args)
+        : Promise.resolve({ status: 'unchanged' as const });
+    },
+    async readReceipt(toolCallId: string, toolName?: string) {
+      if (toolName) return select(toolName)?.readReceipt(toolCallId, toolName) ?? null;
       const [readReceipt, sendReceipt] = await Promise.all([
         read?.readReceipt(toolCallId),
         send.readReceipt(toolCallId),
@@ -455,4 +469,13 @@ export async function createAgentEmailCapabilityExecution(
       return sendReceipt ?? readReceipt ?? null;
     },
   });
+}
+
+/** Preserve the same read session while routing send to its own persisted work enrollment. */
+export async function createAgentEmailCapabilityExecution(
+  input: AgentEmailExecutionInput,
+): Promise<AgentRunExecutionPort | undefined> {
+  const read = await createReadExecution(input);
+  const send = await createSendExecution(input);
+  return combineEmailCapabilityExecution(read, send);
 }

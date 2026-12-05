@@ -88,6 +88,24 @@ function services(sequence: string[] = []) {
 }
 
 describe('WhatsApp Capability Hub module adapter', () => {
+  test('reports a safe publication-authorization denial stage without changing the denial', async () => {
+    const source = services();
+    const reportDiagnostic = jest.fn();
+    source.authorizePublication = jest.fn(async () => null);
+    source.reportDiagnostic = reportDiagnostic;
+    const adapter = moduleInput(source);
+
+    await expect(
+      adapter.authorize({ stage: 'publication', executingAgentId: 'agent-a' }),
+    ).resolves.toBe(false);
+
+    expect(reportDiagnostic).toHaveBeenCalledWith({
+      stage: 'publication_authorization',
+      outcome: 'denied',
+      reason: 'owner_unavailable',
+    });
+  });
+
   test('uses the registered source descriptor and keeps native authorization before the Hub permit', async () => {
     const sequence: string[] = [];
     const source = services(sequence);
