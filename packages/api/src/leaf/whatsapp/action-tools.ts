@@ -18,7 +18,16 @@ const accountId = z.string().uuid();
 const cursor = z.string().min(1).max(4096).optional();
 const search = z.string().trim().min(1).max(256).optional();
 const policyVersion = z.number().int().positive().safe().optional();
-export const whatsappActionInputs = {
+type AccountsInput = { groupId: string; policyVersion?: number };
+type ChatsInput = AccountsInput & { accountId: string; cursor?: string; search?: string };
+type MessagesInput = ChatsInput & { chatId?: string; after?: string; before?: string };
+
+export const whatsappActionInputs: {
+  accounts: z.ZodType<AccountsInput>;
+  chats: z.ZodType<ChatsInput>;
+  messages: z.ZodType<MessagesInput>;
+  send: typeof whatsappSendActionSchema;
+} = {
   accounts: z.object({ groupId, policyVersion }).strict(),
   chats: z.object({ groupId, accountId, policyVersion, cursor, search }).strict(),
   messages: z

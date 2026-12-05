@@ -706,7 +706,7 @@ export class WhatsAppActionExecution {
     identity: WhatsAppExecutionIdentity,
     actionId: string | undefined,
     binding: WhatsAppWorkSessionBinding,
-  ) {
+  ): ReturnType<typeof readWhatsAppWorkSessionEvidence> {
     return readWhatsAppWorkSessionEvidence({
       outbox: this.dependencies.outbox,
       identity,
@@ -720,7 +720,7 @@ export class WhatsAppActionExecution {
     actionId: string,
     binding: WhatsAppWorkSessionBinding,
     reference: string,
-  ) {
+  ): ReturnType<typeof resolveWhatsAppWorkSessionEvidenceRef> {
     return resolveWhatsAppWorkSessionEvidenceRef({
       outbox: this.dependencies.outbox,
       identity,
@@ -734,7 +734,7 @@ export class WhatsAppActionExecution {
     input: Parameters<CapabilityWorkExecutionAuthority['resolveOutcome']>[0] & {
       kind: 'outcome' | 'raw';
     },
-  ) {
+  ): ReturnType<typeof resolveWhatsAppWorkSessionCapabilityEvidence> {
     return resolveWhatsAppWorkSessionCapabilityEvidence({
       outbox: this.dependencies.outbox,
       ...input,
