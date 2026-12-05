@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { act, fireEvent, render, renderHook } from '@testing-library/react';
 import type { ChatFormValues, TAskFunction } from '~/common';
 import { ChatFormProvider, useChatFormContext } from '~/Providers/ChatFormContext';
+import Capture from '~/components/Chat/Input/Composer/Capture';
 import { captureStream } from './captureStream';
 import useDictation from '../useDictation';
 
@@ -190,7 +191,7 @@ describe('useDictation', () => {
     );
   });
 
-  it('keeps recognition in the composer and freezes it when the user corrects the text', async () => {
+  it('keeps recognition editable and ignores late results after the user corrects it', async () => {
     const { result, rerender, currentText, methods } = setup({
       draft: 'typed draft',
       autoSendText: 0,
@@ -212,6 +213,60 @@ describe('useDictation', () => {
     act(() => mockOnTranscriptionComplete('late final words'));
     await settle(rerender);
     expect(currentText()).toBe('typed draft corrected words');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('renders dictated text and corrections in one editable textarea', () => {
+    function EditableComposer() {
+      const methods = useForm<ChatFormValues>({ defaultValues: { text: 'typed draft' } });
+      const text = useWatch({ control: methods.control, name: 'text' });
+      const dictation = useDictation({
+        ask: ask as unknown as TAskFunction,
+        methods,
+        isSubmitting: false,
+        filesLoading: false,
+        deferComposerReset: false,
+        disabled: false,
+        autoSendText: -1,
+        speechToText: true,
+      });
+      const { ref, ...registerProps } = methods.register('text');
+      return (
+        <>
+          <textarea
+            {...registerProps}
+            ref={ref}
+            value={text ?? ''}
+            data-testid="composer"
+            onChange={(event) => {
+              dictation.onComposerEdit(event.currentTarget.value);
+              registerProps.onChange(event);
+            }}
+          />
+          <Capture dictation={dictation} />
+          <button type="button" onClick={dictation.start}>
+            Start recording
+          </button>
+        </>
+      );
+    }
+
+    const view = render(<EditableComposer />);
+    const composer = view.getByTestId('composer') as HTMLTextAreaElement;
+    fireEvent.click(view.getByRole('button', { name: 'Start recording' }));
+    mockIsListening = true;
+    view.rerender(<EditableComposer />);
+
+    act(() => mockSetTextCallback('recognized words'));
+    expect(composer).toHaveValue('typed draft recognized words');
+    expect(view.getByRole('status')).not.toHaveTextContent('recognized words');
+
+    fireEvent.change(composer, { target: { value: 'typed draft corrected words' } });
+    expect(mockStop).toHaveBeenCalledTimes(1);
+    act(() => mockOnTranscriptionComplete('late final words'));
+
+    expect(composer).toHaveValue('typed draft corrected words');
+    expect(view.getByRole('status')).not.toHaveTextContent('recognized words');
     expect(ask).not.toHaveBeenCalled();
   });
 
