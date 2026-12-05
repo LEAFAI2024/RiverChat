@@ -347,6 +347,8 @@ function createAdapter(
           )
             throw new Error('EMAIL_HUB_SOURCE_EVIDENCE_INVALID');
 
+          // Match the native Email tool's JSON text result at the Agent boundary.
+          const toolResult = JSON.stringify(envelope.data);
           let rawEvidenceRef: string | null;
           try {
             rawEvidenceRef = await readEvidence.recordRawCompletion(
@@ -384,7 +386,7 @@ function createAdapter(
             outcomeEvidenceRef: readResult.outcomeEvidenceRef,
             rawEvidenceRef,
             dispatchStarted: true,
-            ...(readResult.value !== undefined && { value: readResult.value }),
+            value: toolResult,
           };
         }
 

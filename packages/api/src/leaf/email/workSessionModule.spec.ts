@@ -254,7 +254,10 @@ describe('Email WorkSession module', () => {
       ).resolves.toMatchObject({
         outcomeEvidenceRef: `private-email-read:v1:${operationName}-outcome`,
         rawEvidenceRef: 'private-email-read-raw:v1:raw-ref',
-        value: { data: sourceValue, source: { responseSha256: sourceResponseSha256 } },
+        value: JSON.stringify({
+          data: sourceValue,
+          source: { responseSha256: sourceResponseSha256 },
+        }),
       });
       const serviceInput = fixture.calls.find((call) => call.operation === operationName);
       expect(serviceInput).toMatchObject({
