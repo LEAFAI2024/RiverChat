@@ -2634,6 +2634,13 @@ export async function initializeAgent(
           outbound: capabilityScope.outbound,
         });
         privateEmailExecutionTools.push(...emailCapabilities.tools);
+        if (
+          sendPort?.workSession &&
+          emailCapabilities.tools.some(({ name }) => name === 'leaf_private_email_send')
+        ) {
+          const ports = (res.locals.leafPrivateEmailWorkSessionSendPorts ??= new Map());
+          ports.set(agent.id, sendPort);
+        }
       }
     }
   }

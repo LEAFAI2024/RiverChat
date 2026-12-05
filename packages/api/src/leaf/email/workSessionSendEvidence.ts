@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type {
   CapabilityWorkExecutionAuthority,
@@ -51,7 +50,10 @@ export function createPrivateEmailWorkSessionSendEvidenceAuthority(options: {
       input.scope.userId !== scope.userId ||
       input.scope.conversationId !== scope.conversationId ||
       input.scope.runId !== scope.runId ||
-      !isDeepStrictEqual(input.scope.nativeDataScope, scope.nativeDataScope) ||
+      input.scope.nativeDataScope.kind !== scope.nativeDataScope.kind ||
+      (input.scope.nativeDataScope.kind === 'tenant' &&
+        (scope.nativeDataScope.kind !== 'tenant' ||
+          input.scope.nativeDataScope.tenantId !== scope.nativeDataScope.tenantId)) ||
       input.attempt.dispatched !== dispatched ||
       input.attempt.runId !== scope.runId ||
       input.attempt.operationId !== input.operation.operationId

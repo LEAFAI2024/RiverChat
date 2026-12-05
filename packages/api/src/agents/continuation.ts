@@ -25,6 +25,7 @@ export interface AgentRunExecutionPort extends AgentCapabilityExecutionPort {
   /** Opaque request-owned native adapter handle; never derived from model arguments. */
   readonly nativeInvocation?: unknown;
   readonly managedToolNames?: ReadonlySet<string>;
+  readonly managedEmailSend?: boolean;
 }
 
 type ExecutionBlock =

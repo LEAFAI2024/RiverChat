@@ -370,6 +370,54 @@ describe('createToolExecuteHandler', () => {
     expect(nativeTool.invoke).not.toHaveBeenCalled();
   });
 
+  it('passes the original SDK config to managed Email send WorkSession', async () => {
+    const name = 'leaf_private_email_send';
+    const nativeTool = createMockTool(name, []);
+    const invoke = jest.fn(async () => ({ ok: true as const, value: 'EMAIL_SEND_ACCEPTED' }));
+    const handler = createToolExecuteHandler({
+      loadTools: async () => ({ loadedTools: [nativeTool as never] }),
+      capabilityHubExecutionEnabled: true,
+      capabilityExecution: {
+        invoke,
+        requestId: 'email-request',
+        runId: 'email-run',
+        managedEmailSend: true,
+      },
+    });
+    const approvalScope = JSON.stringify(['email-assistant', 7]);
+    const configurable = {
+      [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: approvalScope,
+      requestOnlyValue: 'must-not-be-rebuilt',
+    };
+    const results = await invokeHandlerWithConfig(
+      handler,
+      [
+        {
+          id: 'email-sdk-call',
+          name,
+          args: { action: 'send', to: ['synthetic@example.test'] },
+        },
+      ],
+      configurable,
+    );
+
+    expect(results[0].status).toBe('success');
+    expect(invoke).toHaveBeenCalledWith({
+      toolName: name,
+      toolCallId: 'email-sdk-call',
+      executingAgentId: 'agent-a',
+      arguments: { action: 'send', to: ['synthetic@example.test'] },
+      nativeInvocation: {
+        sdkConfig: expect.objectContaining({
+          toolCall: expect.objectContaining({ id: 'email-sdk-call' }),
+          configurable,
+          metadata: expect.objectContaining({ executingAgentId: 'agent-a' }),
+        }),
+      },
+    });
+    expect(nativeTool.invoke).not.toHaveBeenCalled();
+  });
+
   describe('code execution session context passthrough', () => {
     it('passes session_id and _injected_files from codeSessionContext to toolCallConfig', async () => {
       const capturedConfigs: Record<string, unknown>[] = [];

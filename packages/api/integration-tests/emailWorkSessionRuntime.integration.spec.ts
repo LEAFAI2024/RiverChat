@@ -1,18 +1,24 @@
 import { z } from 'zod';
 import mongoose from 'mongoose';
+import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import { tool } from '@librechat/agents/langchain/tools';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { CapabilityExecutionWorkScope } from 'librechat-data-provider';
 import {
   createCapabilityWorkSessionRuntime,
   createPrivateEmailReadEvidence,
+  createPrivateEmailSendJournal,
   tenantStorage,
 } from '@librechat/data-schemas';
 import type { PrivateEmailAssistantPort } from '../src/leaf/email/assistantTools';
 import { createPrivateEmailWorkSessionReadServices } from '../src/leaf/email/workSessionReadServices';
+import type { PrivateEmailSendAssistantPort } from '../src/leaf/email/sendMcp';
 
 import { createAgentChatCapabilityExecution } from '../src/agents/chatCapabilityExecution';
-import { privateEmailReadCapabilityModule } from '../src/leaf/email/workSessionModule';
+import {
+  privateEmailReadCapabilityModule,
+  privateEmailSendCapabilityModule,
+} from '../src/leaf/email/workSessionModule';
 import { bindNativeDataScope } from '../src/middleware/tenant';
 
 const tenantId = 'email-work-session-tenant';
@@ -553,4 +559,234 @@ describe('Capability WorkSession runtime replica-set integration', () => {
       ).resolves.toBeNull();
     });
   });
+  it.each(['accepted', 'review-resume', 'revoked', 'unknown'])(
+    'routes a persisted send attempt through Agent chat with a synthetic provider (%s)',
+    async (scenario) => {
+      const requestId = `email-chat-send-${scenario}`;
+      const request = { requestId, user: { id: userId, tenantId } };
+      bindNativeDataScope(request, nativeDataScope);
+      const [{ descriptor }] = privateEmailSendCapabilityModule.operations;
+      const journal = createPrivateEmailSendJournal(mongoose.connection);
+      const mailbox = {
+        tenantId,
+        userId,
+        sessionId,
+        projectId: null,
+        conversationId,
+        mailboxId,
+        mailboxRevision,
+      };
+      let allowed = true;
+      const provider = jest.fn();
+      const approvalScope = JSON.stringify([requestId, 123]);
+      const port: PrivateEmailSendAssistantPort = {
+        authorize: async () => undefined,
+        canUseContext: async () => allowed,
+        bindCapabilityAuthorization: () => undefined,
+        workSession: {
+          journal,
+          resolveAuthorizedMailbox: async () => {
+            if (!allowed) throw new Error('EMAIL_SEND_ACCESS_DENIED');
+            return mailbox;
+          },
+        },
+        send: async (_input, invocation, _signal, attempt) => {
+          expect(invocation).toMatchObject({ toolCall: { id: attempt?.toolCallId } });
+          if (scenario === 'review-resume') {
+            const configurable = (invocation as { configurable?: Record<string, unknown> })
+              .configurable;
+            if (!configurable?.[TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]) {
+              return { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' };
+            }
+            expect(configurable[TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]).toBe(approvalScope);
+          }
+          if (!attempt) throw new Error('Expected server-owned attempt');
+          const reservation = {
+            ...mailbox,
+            operationId: `native-${requestId}`,
+            attemptId: attempt.attemptId,
+            digest: argumentsDigest,
+            workSessionBinding: {
+              operationId: attempt.operationId,
+              attemptId: attempt.attemptId,
+              toolCallId: attempt.toolCallId,
+              workScope: { workId: attempt.workId, argumentsDigest: attempt.argumentsDigest },
+            },
+          };
+          expect(await journal.reserve(reservation)).toBe('acquired');
+          expect(await journal.bindWorkSessionAttempt(reservation, attempt.attemptId)).toBeTruthy();
+          await journal.markDispatch(reservation);
+          if (scenario === 'revoked') allowed = false;
+          try {
+            await attempt.beforeDispatch();
+          } catch (error) {
+            await journal.cancelBeforeProviderCall(reservation);
+            if (scenario !== 'revoked') throw error;
+            return { ok: false, code: 'EMAIL_SEND_ACCESS_DENIED' };
+          }
+          provider();
+          if (scenario === 'unknown') return { ok: false, code: 'EMAIL_SEND_OUTCOME_UNCERTAIN' };
+          await journal.complete(reservation);
+          return { ok: true, status: 'sent' };
+        },
+      };
+      await tenantStorage.run({ tenantId, userId, nativeDataScope }, async () => {
+        const current = await runtime.registry.getRegistration(
+          tenantId,
+          descriptor.capabilityId,
+          'send',
+        );
+        if (!current) {
+          await runtime.registry.publishRegistration({
+            tenantId,
+            descriptor,
+            enabled: true,
+            expectedVersion: null,
+          });
+        }
+        const input = {
+          enabled: true,
+          sendEnabled: true,
+          sendPilotTenantId: tenantId,
+          request,
+          runtime,
+          runId: requestId,
+          conversationId,
+          agents: [{ id: agentId, tools: [descriptor.toolName] }],
+          responseLocals: {
+            leafPrivateEmailWorkSessionSendPorts: new Map([[agentId, port]]),
+          },
+        };
+        let execution = await createAgentChatCapabilityExecution(input);
+        let callToolCallId = requestId;
+        if (scenario === 'review-resume') {
+          // First pass pauses for approval without reaching the synthetic provider.
+          expect(provider).not.toHaveBeenCalled();
+          const pendingCall = {
+            toolName: descriptor.toolName,
+            toolCallId: requestId,
+            executingAgentId: agentId,
+            arguments: {
+              action: 'send',
+              to: ['synthetic@example.test'],
+              subject: 'Fixture',
+              text: 'Fixture',
+            },
+            nativeInvocation: { sdkConfig: { toolCall: { id: requestId } } },
+          };
+          await expect(execution?.invoke(pendingCall)).rejects.toThrow(
+            'EMAIL_SEND_APPROVAL_REQUIRED',
+          );
+          await expect(execution?.readReceipt(requestId)).resolves.toMatchObject({
+            disposition: { status: 'rejected', effect: 'none' },
+          });
+          const resumed = { ...request, requestId: `${requestId}-resumed` };
+          bindNativeDataScope(resumed, nativeDataScope);
+          execution = await createAgentChatCapabilityExecution({ ...input, request: resumed });
+          expect(execution?.requestId).toBe(resumed.requestId);
+          expect(execution?.runId).toBe(input.runId);
+          callToolCallId = `${requestId}-resumed`;
+          expect(
+            await mongoose.connection.db!.collection('capability_work_authorities').countDocuments({
+              'emailSendEnrollment.runId': input.runId,
+            }),
+          ).toBe(1);
+        }
+        if (!execution) throw new Error('Expected a managed send execution');
+        const call = {
+          toolName: descriptor.toolName,
+          toolCallId: callToolCallId,
+          executingAgentId: agentId,
+          arguments: {
+            action: 'send',
+            to: ['synthetic@example.test'],
+            subject: 'Fixture',
+            text: 'Fixture',
+          },
+          nativeInvocation: {
+            sdkConfig: {
+              toolCall: { id: callToolCallId },
+              metadata: { executingAgentId: agentId },
+              ...(scenario === 'review-resume' && {
+                configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: approvalScope },
+              }),
+            },
+          },
+        };
+        if (scenario === 'accepted' || scenario === 'review-resume') {
+          await expect(execution.invoke(call)).resolves.toMatchObject({
+            ok: true,
+            value: 'EMAIL_SEND_ACCEPTED',
+          });
+          await expect(execution.readReceipt(callToolCallId)).resolves.toMatchObject({
+            disposition: { status: 'succeeded', effect: 'accepted' },
+          });
+        } else {
+          await expect(execution.invoke(call)).rejects.toThrow();
+          if (scenario === 'unknown') {
+            await expect(execution.readReceipt(requestId)).resolves.toMatchObject({
+              disposition: { status: 'uncertain', retry: 'reconcile_only' },
+            });
+          }
+        }
+        await execution.invoke(call).catch(() => undefined);
+        expect(provider).toHaveBeenCalledTimes(scenario === 'revoked' ? 0 : 1);
+      });
+    },
+  );
+
+  it('fails closed before native sending when no runtime is available', async () => {
+    const request = { requestId: 'send-with-read-runtime', user: { id: userId, tenantId } };
+    bindNativeDataScope(request, nativeDataScope);
+    const send = jest.fn();
+    const input = {
+      enabled: true,
+      sendEnabled: true,
+      sendPilotTenantId: tenantId,
+      request,
+      runId: 'send-with-read-runtime',
+      conversationId,
+      agents: [{ id: agentId, tools: ['leaf_private_email_send'] }],
+      responseLocals: {
+        leafPrivateEmailWorkSessionSendPorts: new Map([
+          [
+            agentId,
+            {
+              authorize: async () => undefined,
+              canUseContext: async () => true,
+              bindCapabilityAuthorization: () => undefined,
+              send,
+              workSession: {
+                resolveAuthorizedMailbox: async () => ({
+                  tenantId,
+                  userId,
+                  sessionId,
+                  projectId: null,
+                  conversationId,
+                  mailboxId,
+                  mailboxRevision,
+                }),
+                journal: {
+                  resolveWorkSessionEvidence: jest.fn(),
+                  readWorkSessionEvidence: jest.fn(),
+                  recordWorkSessionRawCompletion: jest.fn(),
+                  readWorkSessionRawCompletion: jest.fn(),
+                },
+              },
+            },
+          ],
+        ]),
+      },
+    };
+    await tenantStorage.run({ tenantId, userId, nativeDataScope }, async () => {
+      await expect(createAgentChatCapabilityExecution(input)).rejects.toThrow(
+        'CAPABILITY_AUTHORITY_UNAVAILABLE',
+      );
+      await expect(
+        createAgentEmailCapabilityExecution({ ...input, sendEnabled: false }),
+      ).resolves.toBeUndefined();
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
 });
+

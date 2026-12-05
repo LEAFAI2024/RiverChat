@@ -11,6 +11,7 @@ export type CapabilityWorkSessionBinding = Pick<WorkSession, 'invoke'> & {
   readonly nativeInvocation?: unknown;
   /** Additional foreground tools selected and mounted by the authenticated run composer. */
   readonly managedToolNames?: ReadonlySet<string>;
+  readonly managedEmailSend?: boolean;
 };
 
 export interface CapabilityExecutionHandlerBinding {
@@ -69,6 +70,7 @@ export function combineCapabilityExecution(
     runId: additional.runId,
     requestId: additional.requestId,
     managedToolNames: additional.managedToolNames,
+    managedEmailSend: primary?.managedEmailSend,
     nativeInvocation: primary?.nativeInvocation,
     async resolveEnrollment(toolName, executingAgentId, input) {
       const port = select(toolName);

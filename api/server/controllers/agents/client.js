@@ -5215,6 +5215,8 @@ class AgentClient extends BaseClient {
           enabled: this.options.req?.config?.config?.capabilityHub?.execution?.enabled === true,
           whatsAppSendPilotTenantId:
             this.options.req?.config?.config?.capabilityHub?.execution?.whatsAppSendPilotTenantId,
+          sendEnabled: process.env.CAPABILITY_HUB_EMAIL_SEND_ENABLED === 'true',
+          sendPilotTenantId: process.env.CAPABILITY_HUB_EMAIL_SEND_PILOT_TENANT_ID,
           request: this.options.req,
           responseLocals: this.options.res?.locals,
           runtime: this.options.req?.app?.locals?.capabilityHubWorkSessionRuntime,
@@ -6080,6 +6082,8 @@ class AgentClient extends BaseClient {
         enabled: this.options.req?.config?.config?.capabilityHub?.execution?.enabled === true,
         whatsAppSendPilotTenantId:
           this.options.req?.config?.config?.capabilityHub?.execution?.whatsAppSendPilotTenantId,
+        sendEnabled: process.env.CAPABILITY_HUB_EMAIL_SEND_ENABLED === 'true',
+        sendPilotTenantId: process.env.CAPABILITY_HUB_EMAIL_SEND_PILOT_TENANT_ID,
         request: this.options.req,
         responseLocals: this.options.res?.locals,
         runtime: this.options.req?.app?.locals?.capabilityHubWorkSessionRuntime,

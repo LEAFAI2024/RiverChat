@@ -5693,6 +5693,7 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
   } = options;
   const requiresForeground = (name: string) =>
     isPrivateEmailReadToolName(name) ||
+    (name === 'leaf_private_email_send' && capabilityExecution?.managedEmailSend === true) ||
     (whatsAppSendRequired && name === WHATSAPP_HUB_SEND_TOOL_NAME) ||
     capabilityExecution?.managedToolNames?.has(name) === true;
 
@@ -7682,38 +7683,48 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                     if (filtered != null) {
                       return filtered;
                     }
-                    const invoke = (callbacks?: BaseCallbackHandler[]) =>
-                      tool.invoke(normalizedArgs, {
-                        ...(callbacks && { callbacks }),
-                        toolCall: toolCallConfig,
-                        configurable: mergedConfigurable,
-                        metadata: { ...metadata, executingAgentId: agentId },
+                    const sdkConfig = {
+                      toolCall: toolCallConfig,
+                      configurable: mergedConfigurable,
+                      metadata: { ...metadata, executingAgentId: agentId },
                         /** The run's cancellation signal. Without it a foreground
                          *  tool call keeps running after Stop: an MCP call never
                          *  sends `notifications/cancelled`, and every other
                          *  signal-aware tool keeps burning quota on a turn the
                          *  user already abandoned. Detached background calls
                          *  intentionally use their own controller instead. */
-                        ...(runSignal != null && { signal: runSignal }),
-                      } as Record<string, unknown>);
+                      ...(runSignal != null && { signal: runSignal }),
+                    } as Record<string, unknown>;
+                    const invoke = (callbacks?: BaseCallbackHandler[]) =>
+                      tool.invoke(normalizedArgs, {
+                        ...sdkConfig,
+                        ...(callbacks && { callbacks }),
+                      });
                     let result: ToolExecuteResult;
                     if (requiresForeground(tc.name) && capabilityHubExecutionEnabled) {
-                      const label = isPrivateEmailReadToolName(tc.name) ? 'Private Email' : 'Tool';
+                      const label =
+                        isPrivateEmailReadToolName(tc.name) || tc.name === 'leaf_private_email_send'
+                          ? 'Private Email'
+                          : 'Tool';
                       if (!capabilityExecution || !agentId || runSignal?.aborted) {
                         return errorResult(tc, `${label} authorization could not be verified.`);
                       }
                       if (!isToolArgumentRecord(normalizedArgs)) {
                         return errorResult(tc, `${label} arguments are invalid.`);
                       }
-                      const nativeInvocation = capabilityExecution.managedToolNames?.has(tc.name)
-                        ? {
+                      const nativeInvocation =
+                        tc.name === 'leaf_private_email_send' &&
+                        capabilityExecution.managedEmailSend === true
+                          ? { sdkConfig }
+                          : capabilityExecution.managedToolNames?.has(tc.name)
+                            ? {
                             toolCall: { id: tc.id },
                             configurable: {
                               [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]:
                                 mergedConfigurable?.[TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY],
                             },
-                          }
-                        : capabilityExecution.nativeInvocation;
+                              }
+                            : capabilityExecution.nativeInvocation;
                       const outcome = await capabilityExecution.invoke({
                         toolName: tc.name,
                         toolCallId: tc.id,
