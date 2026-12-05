@@ -196,6 +196,271 @@ describe('private email send journal', () => {
     });
   });
 
+  it('keeps released attempt evidence immutable across retries and scopes its readback', async () => {
+    await owner(async () => {
+      const first = { ...scope, attemptId: 'attempt-first' };
+      const second = { ...scope, attemptId: 'attempt-second' };
+      const third = { ...scope, attemptId: 'attempt-third' };
+
+      await expect(journal.reserve(first)).resolves.toBe('acquired');
+      await journal.releaseBeforeDispatch(first);
+      await expect(journal.readAttemptEvidence(first)).resolves.toEqual({
+        operationId: scope.operationId,
+        attemptId: first.attemptId,
+        state: 'released',
+      });
+
+      await expect(journal.reserve(second)).resolves.toBe('acquired');
+      await expect(journal.readAttemptEvidence(first)).resolves.toEqual({
+        operationId: scope.operationId,
+        attemptId: first.attemptId,
+        state: 'released',
+      });
+      await journal.releaseBeforeDispatch(second);
+      await expect(journal.reserve(third)).resolves.toBe('acquired');
+      await expect(journal.readAttemptEvidence(second)).resolves.toEqual({
+        operationId: scope.operationId,
+        attemptId: second.attemptId,
+        state: 'released',
+      });
+
+      // A persisted attempt identity is never admitted again, even after a later release.
+      await journal.releaseBeforeDispatch(third);
+      await expect(journal.reserve(first)).resolves.toBe('conflict');
+      await tenantStorage.run({ tenantId: scope.tenantId, userId: 'other' }, async () => {
+        await expect(
+          journal.readAttemptEvidence({ ...first, userId: 'other' }),
+        ).resolves.toBeNull();
+      });
+    });
+  });
+
+  it('binds distinct Hub IDs to the native send journal and resolves minimal scoped evidence', async () => {
+    const hubBinding = {
+      operationId: 'hub-operation-1',
+      attemptId: 'hub-attempt-1',
+      toolCallId: 'sdk-call-1',
+    };
+    const reservation = { ...scope, workSessionBinding: hubBinding };
+    await owner(async () => {
+      await expect(journal.reserve(reservation)).resolves.toBe('acquired');
+      const evidenceRef = await journal.bindWorkSessionAttempt(reservation, scope.attemptId);
+      expect(evidenceRef).toMatch(/^private-email-send:v1:[0-9a-f-]{36}$/);
+      await expect(journal.bindWorkSessionAttempt(reservation, scope.attemptId)).resolves.toBe(
+        evidenceRef,
+      );
+      await expect(
+        journal.resolveWorkSessionEvidence({
+          tenantId: scope.tenantId,
+          userId: scope.userId,
+          sessionId: scope.sessionId,
+          projectId: scope.projectId,
+          conversationId: scope.conversationId,
+          mailboxId: scope.mailboxId,
+          mailboxRevision: scope.mailboxRevision,
+          ...hubBinding,
+        }),
+      ).resolves.toMatchObject({
+        ...hubBinding,
+        nativeOperationId: scope.operationId,
+        nativeAttemptId: scope.attemptId,
+        evidenceRef,
+        state: 'reserved',
+      });
+      const evidenceScope = {
+        tenantId: scope.tenantId,
+        userId: scope.userId,
+        sessionId: scope.sessionId,
+        projectId: scope.projectId,
+        conversationId: scope.conversationId,
+        mailboxId: scope.mailboxId,
+        mailboxRevision: scope.mailboxRevision,
+        ...hubBinding,
+        nativeAttemptId: scope.attemptId,
+        evidenceRef: evidenceRef!,
+      };
+      await expect(journal.readWorkSessionEvidence(evidenceScope)).resolves.toEqual({
+        ...hubBinding,
+        nativeOperationId: scope.operationId,
+        nativeAttemptId: scope.attemptId,
+        state: 'reserved',
+      });
+      await journal.markDispatch(reservation);
+      await journal.complete(reservation);
+      await expect(journal.readWorkSessionEvidence(evidenceScope)).resolves.toMatchObject({
+        operationId: hubBinding.operationId,
+        attemptId: hubBinding.attemptId,
+        nativeOperationId: scope.operationId,
+        state: 'sent',
+      });
+      const db = mongoose.connection.db;
+      if (!db) throw new Error('Test database unavailable');
+      const stored = await db.collection('private_email_send_journal').findOne({});
+      expect(JSON.stringify(stored)).not.toContain(scope.sessionId);
+      expect(stored?.workSessionBindings).toEqual([
+        { ...hubBinding, nativeAttemptId: scope.attemptId, evidenceRef },
+      ]);
+    });
+  });
+
+  it('keeps a released Hub attempt resolvable after the native HMAC operation advances', async () => {
+    const firstBinding = {
+      operationId: 'hub-operation-1',
+      attemptId: 'hub-attempt-first',
+      toolCallId: 'sdk-call-1',
+    };
+    const first = {
+      ...scope,
+      attemptId: firstBinding.attemptId,
+      workSessionBinding: firstBinding,
+    };
+    await owner(async () => {
+      await expect(journal.reserve(first)).resolves.toBe('acquired');
+      const evidenceRef = await journal.bindWorkSessionAttempt(first, first.attemptId);
+      await journal.releaseBeforeDispatch(first);
+      const secondBinding = {
+        operationId: 'hub-operation-2',
+        attemptId: 'hub-attempt-second',
+        toolCallId: 'sdk-call-2',
+      };
+      const second = {
+        ...scope,
+        attemptId: secondBinding.attemptId,
+        workSessionBinding: secondBinding,
+      };
+      await expect(journal.reserve(second)).resolves.toBe('acquired');
+      await expect(journal.bindWorkSessionAttempt(second, second.attemptId)).resolves.toMatch(
+        /^private-email-send:v1:[0-9a-f-]{36}$/,
+      );
+      await expect(
+        journal.readWorkSessionEvidence({
+          tenantId: scope.tenantId,
+          userId: scope.userId,
+          sessionId: scope.sessionId,
+          projectId: scope.projectId,
+          conversationId: scope.conversationId,
+          mailboxId: scope.mailboxId,
+          mailboxRevision: scope.mailboxRevision,
+          ...firstBinding,
+          nativeAttemptId: first.attemptId,
+          evidenceRef: evidenceRef!,
+        }),
+      ).resolves.toMatchObject({
+        operationId: firstBinding.operationId,
+        attemptId: firstBinding.attemptId,
+        state: 'released',
+      });
+    });
+  });
+
+  it('rejects Hub attempt remapping and hides source evidence across tenant or session scope', async () => {
+    const binding = {
+      operationId: 'hub-operation-1',
+      attemptId: 'hub-attempt-1',
+      toolCallId: 'sdk-call-1',
+    };
+    const reservation = { ...scope, workSessionBinding: binding };
+    await owner(async () => {
+      await expect(journal.reserve(reservation)).resolves.toBe('acquired');
+      const evidenceRef = await journal.bindWorkSessionAttempt(reservation, scope.attemptId);
+      await expect(
+        journal.bindWorkSessionAttempt(
+          {
+            ...reservation,
+            workSessionBinding: { ...binding, toolCallId: 'sdk-call-other' },
+          },
+          scope.attemptId,
+        ),
+      ).resolves.toBeNull();
+      const otherNativeReservation = {
+        ...scope,
+        operationId: 'native-operation-other',
+        attemptId: 'native-attempt-other',
+        digest: 'd'.repeat(64),
+        workSessionBinding: binding,
+      };
+      await expect(journal.reserve(otherNativeReservation)).resolves.toBe('acquired');
+      await expect(
+        journal.bindWorkSessionAttempt(otherNativeReservation, otherNativeReservation.attemptId),
+      ).resolves.toBeNull();
+      const evidenceScope = {
+        tenantId: scope.tenantId,
+        userId: scope.userId,
+        sessionId: scope.sessionId,
+        projectId: scope.projectId,
+        conversationId: scope.conversationId,
+        mailboxId: scope.mailboxId,
+        mailboxRevision: scope.mailboxRevision,
+        ...binding,
+        nativeAttemptId: scope.attemptId,
+        evidenceRef: evidenceRef!,
+      };
+      await expect(
+        journal.readWorkSessionEvidence({ ...evidenceScope, sessionId: 'c'.repeat(64) }),
+      ).resolves.toBeNull();
+    });
+    await tenantStorage.run({ tenantId: 'other-tenant', userId: 'other-user' }, async () => {
+      await expect(
+        journal.readWorkSessionEvidence({
+          tenantId: 'other-tenant',
+          userId: 'other-user',
+          sessionId: 'c'.repeat(64),
+          projectId: scope.projectId,
+          conversationId: scope.conversationId,
+          mailboxId: scope.mailboxId,
+          mailboxRevision: scope.mailboxRevision,
+          ...binding,
+          nativeAttemptId: scope.attemptId,
+          evidenceRef: 'private-email-send:v1:00000000-0000-4000-8000-000000000000',
+        }),
+      ).resolves.toBeNull();
+    });
+  });
+
+  it('records pre-provider cancellation as a released attempt without consuming the grant', async () => {
+    await owner(async () => {
+      await expect(journal.reserve(scope)).resolves.toBe('acquired');
+      await journal.markDispatch(scope);
+      await journal.cancelBeforeProviderCall(scope);
+      await expect(journal.readAttemptEvidence(scope)).resolves.toEqual({
+        operationId: scope.operationId,
+        attemptId: scope.attemptId,
+        state: 'released',
+      });
+      await expect(journal.reserve({ ...scope, attemptId: 'retry-after-cancel' })).resolves.toBe(
+        'acquired',
+      );
+    });
+  });
+
+  it('fails closed when an operation reaches the released-attempt history limit', async () => {
+    await owner(async () => {
+      await expect(journal.reserve(scope)).resolves.toBe('acquired');
+      await journal.releaseBeforeDispatch(scope);
+      const db = mongoose.connection.db;
+      if (!db) throw new Error('Test database unavailable');
+      await db
+        .collection<{
+          _id: string;
+          attemptHistory?: Array<{ attemptId: string; state: 'released' }>;
+        }>('private_email_send_journal')
+        .updateOne(
+          { _id: JSON.stringify([scope.tenantId, scope.mailboxId, scope.operationId]) },
+          {
+            $set: {
+              attemptHistory: Array.from({ length: 256 }, (_, index) => ({
+                attemptId: `previous-${index}`,
+                state: 'released',
+              })),
+            },
+          },
+        );
+      await expect(journal.reserve({ ...scope, attemptId: 'next-attempt' })).rejects.toThrow(
+        'EMAIL_SEND_ATTEMPT_HISTORY_LIMIT',
+      );
+    });
+  });
+
   it('persists intent together with dispatch and restricts reads to the exact attempt', async () => {
     await owner(async () => {
       await journal.reserve(scope);

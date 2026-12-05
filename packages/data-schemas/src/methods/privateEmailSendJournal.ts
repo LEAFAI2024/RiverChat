@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { privateEmailSentReferenceSchema } from 'librechat-data-provider';
 import type { PrivateEmailSentReference } from 'librechat-data-provider';
 import type { Connection } from 'mongoose';
@@ -15,18 +15,34 @@ export type PrivateEmailSendReservation = {
   operationId: string;
   attemptId: string;
   digest: string;
+  /** Hub IDs are a source-side cross-reference; the Email HMAC operation key remains native dedupe. */
+  workSessionBinding?: {
+    operationId: string;
+    attemptId: string;
+    toolCallId: string;
+  };
 };
 
-type Record = Omit<PrivateEmailSendReservation, 'sessionId'> & {
+type Record = Omit<PrivateEmailSendReservation, 'sessionId' | 'workSessionBinding'> & {
   _id: string;
   sessionHash: string;
   state: 'reserved' | 'dispatching' | 'sent' | 'released';
+  attemptHistory?: Array<{ attemptId: string; state: 'released' }>;
   grant?: PrivateEmailSendGrant;
   grantConsumed?: boolean;
   sealedIntent?: string;
   sentCopy?: PrivateEmailSentReference;
   draftKey?: string;
+  workSessionBindings?: Array<{
+    operationId: string;
+    attemptId: string;
+    toolCallId: string;
+    nativeAttemptId: string;
+    evidenceRef: string;
+  }>;
 };
+
+const MAX_RELEASED_EMAIL_SEND_ATTEMPTS = 256;
 
 export type PrivateEmailDraftReceiptScope = Pick<
   PrivateEmailSendReservation,
@@ -39,6 +55,46 @@ export type PrivateEmailSendGrant = {
   sessionHash: string;
   envelopeHash: string;
   expiresAt: Date;
+};
+
+export type PrivateEmailSendWorkSessionEvidenceScope = Pick<
+  PrivateEmailSendReservation,
+  | 'tenantId'
+  | 'userId'
+  | 'sessionId'
+  | 'projectId'
+  | 'conversationId'
+  | 'mailboxId'
+  | 'mailboxRevision'
+> & {
+  operationId: string;
+  attemptId: string;
+  toolCallId: string;
+  nativeAttemptId: string;
+  evidenceRef: string;
+};
+
+export type PrivateEmailSendWorkSessionLookupScope = Pick<
+  PrivateEmailSendWorkSessionEvidenceScope,
+  | 'tenantId'
+  | 'userId'
+  | 'sessionId'
+  | 'projectId'
+  | 'conversationId'
+  | 'mailboxId'
+  | 'mailboxRevision'
+  | 'operationId'
+  | 'attemptId'
+  | 'toolCallId'
+>;
+
+export type PrivateEmailSendWorkSessionEvidence = {
+  operationId: string;
+  attemptId: string;
+  toolCallId: string;
+  nativeOperationId: string;
+  nativeAttemptId: string;
+  state: Record['state'] | 'released';
 };
 
 export type PrivateEmailSendJournal = {
@@ -76,6 +132,25 @@ export type PrivateEmailSendJournal = {
     sealedIntent?: string;
     sentCopy?: PrivateEmailSentReference;
   } | null>;
+  /** Returns only source-owned attempt state; never returns message content or recipients. */
+  readAttemptEvidence: (reservation: PrivateEmailSendReservation) => Promise<{
+    operationId: string;
+    attemptId: string;
+    state: Record['state'];
+  } | null>;
+  /** Persist an immutable Hub-to-Email attempt cross-reference and return its opaque source ref. */
+  bindWorkSessionAttempt: (
+    reservation: PrivateEmailSendReservation,
+    nativeAttemptId: string,
+  ) => Promise<string | null>;
+  /** Read minimal attempt evidence by the opaque ref under the current tenant/user/session scope. */
+  readWorkSessionEvidence: (
+    scope: PrivateEmailSendWorkSessionEvidenceScope,
+  ) => Promise<PrivateEmailSendWorkSessionEvidence | null>;
+  /** Resolve the persisted source attempt for Hub IDs under fresh Email scope. */
+  resolveWorkSessionEvidence: (
+    scope: PrivateEmailSendWorkSessionLookupScope,
+  ) => Promise<(PrivateEmailSendWorkSessionEvidence & { evidenceRef: string }) | null>;
   releaseBeforeDispatch: (reservation: PrivateEmailSendReservation) => Promise<void>;
   cancelBeforeProviderCall: (reservation: PrivateEmailSendReservation) => Promise<void>;
 };
@@ -84,6 +159,7 @@ export type PrivateEmailSendJournal = {
 export function createPrivateEmailSendJournal(connection: Connection): PrivateEmailSendJournal {
   const writeConcern = { w: 'majority' as const };
   let receiptIndexReady: Promise<string> | undefined;
+  let workSessionBindingIndexReady: Promise<string> | undefined;
   function validateGrant(grant: PrivateEmailSendGrant) {
     if (
       [grant.ticketHash, grant.mimeHash, grant.sessionHash, grant.envelopeHash].some(
@@ -124,6 +200,21 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
       mailboxRevision < 1
     )
       throw new Error('EMAIL_SEND_RESERVATION_INVALID');
+    if (reservation.workSessionBinding !== undefined) {
+      const binding = reservation.workSessionBinding;
+      const bindingIds = [binding?.operationId, binding?.attemptId, binding?.toolCallId];
+      if (
+        bindingIds.some(
+          (id) =>
+            typeof id !== 'string' ||
+            !id ||
+            id.length > 256 ||
+            id.trim() !== id ||
+            /\p{Cc}/u.test(id),
+        )
+      )
+        throw new Error('EMAIL_SEND_WORK_SESSION_BINDING_INVALID');
+    }
     return {
       _id: JSON.stringify([tenantId, mailboxId, operationId]),
       tenantId,
@@ -231,10 +322,32 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
         previous.digest !== entry.digest
       )
         return 'conflict';
+      if (
+        previous.attemptHistory !== undefined &&
+        (!Array.isArray(previous.attemptHistory) ||
+          previous.attemptHistory.some(
+            (attempt) =>
+              !attempt ||
+              typeof attempt.attemptId !== 'string' ||
+              !attempt.attemptId ||
+              attempt.state !== 'released',
+          ))
+      )
+        throw new Error('EMAIL_SEND_JOURNAL_INVARIANT');
+      if ((previous.attemptHistory?.length ?? 0) >= MAX_RELEASED_EMAIL_SEND_ATTEMPTS)
+        throw new Error('EMAIL_SEND_ATTEMPT_HISTORY_LIMIT');
+      if (
+        previous.attemptId === entry.attemptId ||
+        previous.attemptHistory?.some((attempt) => attempt.attemptId === entry.attemptId)
+      )
+        return 'conflict';
       const result = await db.updateOne(
         previous,
         {
           $set: { state: 'reserved', attemptId: entry.attemptId },
+          $addToSet: {
+            attemptHistory: { attemptId: previous.attemptId, state: 'released' },
+          },
           $unset: { grant: '', grantConsumed: '', sealedIntent: '', draftKey: '' },
         },
         { writeConcern },
@@ -338,10 +451,335 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
         ...(copy.success && { sentCopy: copy.data }),
       };
     },
+    async readAttemptEvidence(reservation) {
+      const entry = record(reservation);
+      const stored = await collection(reservation).findOne(
+        {
+          _id: entry._id,
+          tenantId: entry.tenantId,
+          userId: entry.userId,
+          sessionHash: entry.sessionHash,
+          projectId: entry.projectId,
+          conversationId: entry.conversationId,
+          mailboxRevision: entry.mailboxRevision,
+          digest: entry.digest,
+        },
+        {
+          readPreference: 'primary',
+          projection: { operationId: 1, attemptId: 1, state: 1, attemptHistory: 1 },
+        },
+      );
+      if (!stored) return null;
+      if (stored.attemptId === reservation.attemptId) {
+        return {
+          operationId: stored.operationId,
+          attemptId: stored.attemptId,
+          state: stored.state,
+        };
+      }
+      if (stored.attemptHistory !== undefined && !Array.isArray(stored.attemptHistory))
+        throw new Error('EMAIL_SEND_JOURNAL_INVARIANT');
+      const historical = stored.attemptHistory?.find(
+        (attempt) => attempt.attemptId === reservation.attemptId,
+      );
+      if (!historical) return null;
+      if (historical.state !== 'released') throw new Error('EMAIL_SEND_JOURNAL_INVARIANT');
+      return {
+        operationId: stored.operationId,
+        attemptId: historical.attemptId,
+        state: historical.state,
+      };
+    },
+    async bindWorkSessionAttempt(reservation, nativeAttemptId) {
+      const binding = reservation.workSessionBinding;
+      if (!binding) return null;
+      if (
+        typeof nativeAttemptId !== 'string' ||
+        !nativeAttemptId ||
+        nativeAttemptId.length > 256 ||
+        nativeAttemptId.trim() !== nativeAttemptId ||
+        /\p{Cc}/u.test(nativeAttemptId)
+      )
+        throw new Error('EMAIL_SEND_WORK_SESSION_BINDING_INVALID');
+      const entry = record(reservation);
+      const { state: _state, attemptId: _attemptId, ...identity } = entry;
+      const db = collection(reservation);
+      workSessionBindingIndexReady ??= db.createIndex(
+        {
+          tenantId: 1,
+          userId: 1,
+          'workSessionBindings.operationId': 1,
+          'workSessionBindings.attemptId': 1,
+          'workSessionBindings.toolCallId': 1,
+        },
+        {
+          name: 'email_send_work_session_binding',
+          unique: true,
+          partialFilterExpression: { workSessionBindings: { $exists: true } },
+        },
+      );
+      try {
+        await workSessionBindingIndexReady;
+      } catch (error) {
+        workSessionBindingIndexReady = undefined;
+        throw error;
+      }
+      const key = {
+        operationId: binding.operationId,
+        attemptId: binding.attemptId,
+        toolCallId: binding.toolCallId,
+        nativeAttemptId,
+      };
+      const prior = await db.findOne(
+        { ...identity, workSessionBindings: { $elemMatch: key } },
+        { projection: { workSessionBindings: 1 }, readPreference: 'primary' },
+      );
+      const priorBinding = prior?.workSessionBindings?.find(
+        (item) =>
+          item.operationId === key.operationId &&
+          item.attemptId === key.attemptId &&
+          item.toolCallId === key.toolCallId,
+      );
+      if (priorBinding) return priorBinding.evidenceRef;
+
+      const conflicts = await db.findOne(
+        {
+          tenantId: reservation.tenantId,
+          userId: reservation.userId,
+          workSessionBindings: {
+            $elemMatch: {
+              $or: [
+                { operationId: key.operationId },
+                { attemptId: key.attemptId },
+                { toolCallId: key.toolCallId },
+              ],
+            },
+          },
+        },
+        { projection: { _id: 1 }, readPreference: 'primary' },
+      );
+      if (conflicts) return null;
+
+      const sourceAttempt = await db.findOne(
+        {
+          ...identity,
+          $or: [{ attemptId: nativeAttemptId }, { 'attemptHistory.attemptId': nativeAttemptId }],
+        },
+        { projection: { attemptId: 1, attemptHistory: 1 }, readPreference: 'primary' },
+      );
+      if (!sourceAttempt) return null;
+
+      const evidenceRef = `private-email-send:v1:${randomUUID()}`;
+      let added: { modifiedCount: number };
+      try {
+        added = await db.updateOne(
+          {
+            ...identity,
+            workSessionBindings: {
+              $not: {
+                $elemMatch: {
+                  $or: [
+                    { operationId: key.operationId },
+                    { attemptId: key.attemptId },
+                    { toolCallId: key.toolCallId },
+                  ],
+                },
+              },
+            },
+          },
+          { $addToSet: { workSessionBindings: { ...key, evidenceRef } } },
+          { writeConcern },
+        );
+      } catch (error) {
+        if (error !== null && typeof error === 'object' && 'code' in error && error.code === 11000)
+          return null;
+        throw error;
+      }
+      if (added.modifiedCount === 1) return evidenceRef;
+
+      const raced = await db.findOne(
+        { ...identity, workSessionBindings: { $elemMatch: key } },
+        { projection: { workSessionBindings: 1 }, readPreference: 'primary' },
+      );
+      const racedBinding = raced?.workSessionBindings?.find(
+        (item) =>
+          item.operationId === key.operationId &&
+          item.attemptId === key.attemptId &&
+          item.toolCallId === key.toolCallId,
+      );
+      return racedBinding?.evidenceRef ?? null;
+    },
+    async readWorkSessionEvidence(scope) {
+      const bindingIds = [scope.operationId, scope.attemptId, scope.toolCallId];
+      if (
+        bindingIds.some(
+          (id) =>
+            typeof id !== 'string' ||
+            !id ||
+            id.length > 256 ||
+            id.trim() !== id ||
+            /\p{Cc}/u.test(id),
+        ) ||
+        typeof scope.evidenceRef !== 'string' ||
+        !/^private-email-send:v1:[0-9a-f-]{36}$/.test(scope.evidenceRef) ||
+        !scope.tenantId ||
+        !scope.userId ||
+        !/^[a-f0-9]{64}$/.test(scope.sessionId) ||
+        (scope.projectId !== null &&
+          (!scope.projectId || scope.projectId.trim() !== scope.projectId)) ||
+        !scope.conversationId ||
+        !scope.mailboxId ||
+        typeof scope.nativeAttemptId !== 'string' ||
+        !scope.nativeAttemptId ||
+        scope.nativeAttemptId.length > 256 ||
+        scope.nativeAttemptId.trim() !== scope.nativeAttemptId ||
+        /\p{Cc}/u.test(scope.nativeAttemptId) ||
+        !Number.isSafeInteger(scope.mailboxRevision) ||
+        scope.mailboxRevision < 1
+      )
+        throw new Error('EMAIL_SEND_WORK_SESSION_EVIDENCE_SCOPE_INVALID');
+      const { tenantId, userId, sessionId, projectId, conversationId, mailboxId, mailboxRevision } =
+        scope;
+      const stored = await collection({ tenantId, userId }).findOne(
+        {
+          tenantId,
+          userId,
+          sessionHash: createHash('sha256').update(sessionId).digest('hex'),
+          projectId,
+          conversationId,
+          mailboxId,
+          mailboxRevision,
+          workSessionBindings: {
+            $elemMatch: {
+              operationId: scope.operationId,
+              attemptId: scope.attemptId,
+              toolCallId: scope.toolCallId,
+              nativeAttemptId: scope.nativeAttemptId,
+              evidenceRef: scope.evidenceRef,
+            },
+          },
+        },
+        {
+          projection: { operationId: 1, attemptId: 1, state: 1, attemptHistory: 1 },
+          readPreference: 'primary',
+        },
+      );
+      if (!stored) return null;
+      if (stored.attemptId === scope.nativeAttemptId) {
+        return {
+          operationId: scope.operationId,
+          attemptId: scope.attemptId,
+          toolCallId: scope.toolCallId,
+          nativeOperationId: stored.operationId,
+          nativeAttemptId: scope.nativeAttemptId,
+          state: stored.state,
+        };
+      }
+      if (stored.attemptHistory !== undefined && !Array.isArray(stored.attemptHistory))
+        throw new Error('EMAIL_SEND_JOURNAL_INVARIANT');
+      const historical = stored.attemptHistory?.find(
+        (item) => item.attemptId === scope.nativeAttemptId,
+      );
+      if (!historical) return null;
+      if (historical.state !== 'released') throw new Error('EMAIL_SEND_JOURNAL_INVARIANT');
+      return {
+        operationId: scope.operationId,
+        attemptId: scope.attemptId,
+        toolCallId: scope.toolCallId,
+        nativeOperationId: stored.operationId,
+        nativeAttemptId: scope.nativeAttemptId,
+        state: historical.state,
+      };
+    },
+    async resolveWorkSessionEvidence(scope) {
+      const bindingIds = [scope.operationId, scope.attemptId, scope.toolCallId];
+      if (
+        bindingIds.some(
+          (id) =>
+            typeof id !== 'string' ||
+            !id ||
+            id.length > 256 ||
+            id.trim() !== id ||
+            /\p{Cc}/u.test(id),
+        ) ||
+        !scope.tenantId ||
+        !scope.userId ||
+        !/^[a-f0-9]{64}$/.test(scope.sessionId) ||
+        (scope.projectId !== null &&
+          (!scope.projectId || scope.projectId.trim() !== scope.projectId)) ||
+        !scope.conversationId ||
+        !scope.mailboxId ||
+        !Number.isSafeInteger(scope.mailboxRevision) ||
+        scope.mailboxRevision < 1
+      )
+        throw new Error('EMAIL_SEND_WORK_SESSION_EVIDENCE_SCOPE_INVALID');
+      const { tenantId, userId, sessionId, projectId, conversationId, mailboxId, mailboxRevision } =
+        scope;
+      const stored = await collection({ tenantId, userId }).findOne(
+        {
+          tenantId,
+          userId,
+          sessionHash: createHash('sha256').update(sessionId).digest('hex'),
+          projectId,
+          conversationId,
+          mailboxId,
+          mailboxRevision,
+          workSessionBindings: {
+            $elemMatch: {
+              operationId: scope.operationId,
+              attemptId: scope.attemptId,
+              toolCallId: scope.toolCallId,
+            },
+          },
+        },
+        {
+          projection: {
+            operationId: 1,
+            attemptId: 1,
+            state: 1,
+            attemptHistory: 1,
+            workSessionBindings: 1,
+          },
+          readPreference: 'primary',
+        },
+      );
+      const binding = stored?.workSessionBindings?.find(
+        (item) =>
+          item.operationId === scope.operationId &&
+          item.attemptId === scope.attemptId &&
+          item.toolCallId === scope.toolCallId,
+      );
+      if (!stored || !binding) return null;
+      let state: PrivateEmailSendWorkSessionEvidence['state'];
+      if (stored.attemptId === binding.nativeAttemptId) state = stored.state;
+      else {
+        if (stored.attemptHistory !== undefined && !Array.isArray(stored.attemptHistory))
+          throw new Error('EMAIL_SEND_JOURNAL_INVARIANT');
+        const historical = stored.attemptHistory?.find(
+          (item) => item.attemptId === binding.nativeAttemptId,
+        );
+        if (!historical || historical.state !== 'released')
+          throw new Error('EMAIL_SEND_JOURNAL_INVARIANT');
+        state = historical.state;
+      }
+      return {
+        operationId: binding.operationId,
+        attemptId: binding.attemptId,
+        toolCallId: binding.toolCallId,
+        nativeOperationId: stored.operationId,
+        nativeAttemptId: binding.nativeAttemptId,
+        evidenceRef: binding.evidenceRef,
+        state,
+      };
+    },
     async releaseBeforeDispatch(reservation: PrivateEmailSendReservation): Promise<void> {
+      const entry = record(reservation);
       const result = await collection(reservation).updateOne(
-        record(reservation),
-        { $set: { state: 'released' } },
+        entry,
+        {
+          $set: { state: 'released' },
+          $addToSet: { attemptHistory: { attemptId: entry.attemptId, state: 'released' } },
+        },
         { writeConcern },
       );
       if (result.modifiedCount !== 1) throw new Error('EMAIL_SEND_JOURNAL_CONFLICT');
@@ -351,7 +789,10 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
       const entry = record(reservation);
       const result = await collection(reservation).updateOne(
         { ...entry, state: 'dispatching', grantConsumed: { $ne: true } },
-        { $set: { state: 'released' } },
+        {
+          $set: { state: 'released' },
+          $addToSet: { attemptHistory: { attemptId: entry.attemptId, state: 'released' } },
+        },
         { writeConcern },
       );
       if (result.modifiedCount !== 1) throw new Error('EMAIL_SEND_JOURNAL_CONFLICT');
