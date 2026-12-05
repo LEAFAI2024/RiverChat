@@ -463,7 +463,7 @@ export function combineEmailCapabilityExecution(
       if (toolName) return select(toolName)?.readReceipt(toolCallId, toolName) ?? null;
       const [readReceipt, sendReceipt] = await Promise.all([
         read?.readReceipt(toolCallId),
-        send.readReceipt(toolCallId),
+        send?.readReceipt(toolCallId),
       ]);
       if (readReceipt && sendReceipt) throw new Error('CAPABILITY_RECEIPT_SCOPE_AMBIGUOUS');
       return sendReceipt ?? readReceipt ?? null;

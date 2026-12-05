@@ -1,9 +1,12 @@
 import type { AgentRunExecutionPort } from './run';
 import { createAgentChatCapabilityExecution } from './chatCapabilityExecution';
 
-const mockEmailInvoke = jest.fn(async (_input: Parameters<AgentRunExecutionPort['invoke']>[0]) => ({
-  ok: true as const,
-  value: 'sent',
+const mockEmailInvoke = jest.fn<
+  ReturnType<AgentRunExecutionPort['invoke']>,
+  Parameters<AgentRunExecutionPort['invoke']>
+>(async (_input: Parameters<AgentRunExecutionPort['invoke']>[0]) => ({
+  ok: false as const,
+  code: 'CAPABILITY_AUTHORITY_UNAVAILABLE',
 }));
 const mockEmailSendPort: AgentRunExecutionPort = {
   requestId: 'request-a',

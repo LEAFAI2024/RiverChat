@@ -19,6 +19,7 @@ import type {
 } from '@librechat/agents';
 import type { CodeWorkspaceOperation, PtcToolCallEvent } from 'librechat-data-provider';
 import type { CodeExecutionContext } from './execution';
+import type { AgentRunExecutionPort } from './continuation';
 import {
   createOwnedToolEndHandler,
   createToolExecuteHandler,
@@ -328,7 +329,13 @@ describe('createToolExecuteHandler', () => {
   it('keeps a required WhatsApp call out of the primary Email WorkSession', async () => {
     const name = 'leaf_company_whatsapp_send';
     const nativeTool = createMockTool(name, []);
-    const emailInvoke = jest.fn(async () => ({ ok: true as const, value: 'sent' }));
+    const emailInvoke = jest.fn<
+      ReturnType<AgentRunExecutionPort['invoke']>,
+      Parameters<AgentRunExecutionPort['invoke']>
+    >(async (_input: Parameters<AgentRunExecutionPort['invoke']>[0]) => ({
+      ok: false as const,
+      code: 'CAPABILITY_AUTHORITY_UNAVAILABLE',
+    }));
     const email = combineEmailCapabilityExecution(undefined, {
       requestId: 'request-a',
       runId: 'run-a',
@@ -358,7 +365,10 @@ describe('createToolExecuteHandler', () => {
   it('routes an enrolled WhatsApp send through the Hub with only server call coordinates', async () => {
     const name = 'leaf_company_whatsapp_send';
     const nativeTool = createMockTool(name, []);
-    const invoke = jest.fn(async () => ({
+    const invoke = jest.fn<
+      ReturnType<AgentRunExecutionPort['invoke']>,
+      Parameters<AgentRunExecutionPort['invoke']>
+    >(async (_input: Parameters<AgentRunExecutionPort['invoke']>[0]) => ({
       ok: false as const,
       code: 'CAPABILITY_AUTHORITY_UNAVAILABLE',
     }));
@@ -404,7 +414,28 @@ describe('createToolExecuteHandler', () => {
   it('passes the original SDK config to managed Email send WorkSession', async () => {
     const name = 'leaf_private_email_send';
     const nativeTool = createMockTool(name, []);
-    const invoke = jest.fn(async () => ({ ok: true as const, value: 'EMAIL_SEND_ACCEPTED' }));
+    const invoke = jest.fn<
+      ReturnType<AgentRunExecutionPort['invoke']>,
+      Parameters<AgentRunExecutionPort['invoke']>
+    >(async (input: Parameters<AgentRunExecutionPort['invoke']>[0]) => ({
+      ok: true as const,
+      receipt: {
+        attemptId: 'attempt-a',
+        runId: 'email-run',
+        requestId: 'email-request',
+        toolCallId: input.toolCallId,
+        operationId: 'operation-a',
+        capabilityId: 'rc.email.send',
+        capabilityRevision: '1',
+        operation: 'send',
+        disposition: {
+          status: 'succeeded' as const,
+          effect: 'accepted' as const,
+          retry: 'never' as const,
+        },
+      },
+      value: 'EMAIL_SEND_ACCEPTED',
+    }));
     const handler = createToolExecuteHandler({
       loadTools: async () => ({ loadedTools: [nativeTool as never] }),
       capabilityHubExecutionEnabled: true,
