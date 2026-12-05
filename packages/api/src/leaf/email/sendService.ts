@@ -44,7 +44,7 @@ type Journal = Partial<Pick<PrivateEmailSendJournal, 'bindWorkSessionAttempt'>> 
   cancelBeforeProviderCall: (reservation: PrivateEmailSendReservation) => Promise<void>;
 };
 /** Supplied only by the authenticated WorkSession adapter after attempt admission. */
-type PrivateEmailSendWorkSession = Omit<
+export type PrivateEmailSendWorkSession = Omit<
   NonNullable<PrivateEmailSendReservation['workSessionBinding']>,
   'workScope'
 > & {

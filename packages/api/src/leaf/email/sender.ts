@@ -568,6 +568,8 @@ export function createPrivateEmailSender(
       },
       releaseBeforeDispatch: (r: PrivateEmailSendReservation) =>
         deps.runAsOwner(r, () => deps.journal.releaseBeforeDispatch(r)),
+      bindWorkSessionAttempt: (r: PrivateEmailSendReservation, nativeAttemptId: string) =>
+        deps.runAsOwner(r, () => deps.journal.bindWorkSessionAttempt(r, nativeAttemptId)),
       cancelBeforeProviderCall: (r: PrivateEmailSendReservation) =>
         deps.runAsOwner(r, () => deps.journal.cancelBeforeProviderCall(r)),
     };
@@ -577,6 +579,16 @@ export function createPrivateEmailSender(
       readPort,
       context,
       resolveContent,
+      workSessionJournal: {
+        resolveWorkSessionEvidence: (scope) =>
+          deps.runAsOwner(scope, () => deps.journal.resolveWorkSessionEvidence(scope)),
+        readWorkSessionEvidence: (scope) =>
+          deps.runAsOwner(scope, () => deps.journal.readWorkSessionEvidence(scope)),
+        recordWorkSessionRawCompletion: (scope) =>
+          deps.runAsOwner(scope, () => deps.journal.recordWorkSessionRawCompletion(scope)),
+        readWorkSessionRawCompletion: (scope, ref) =>
+          deps.runAsOwner(scope, () => deps.journal.readWorkSessionRawCompletion(scope, ref)),
+      },
       authorizeSend: async () => {
         const current = await readPort.resolveContext(context.projectId, context.conversationId);
         if (current.actor.userId !== nativeUserId) throw new Error('EMAIL_SEND_ACCESS_DENIED');

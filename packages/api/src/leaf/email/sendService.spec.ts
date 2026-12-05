@@ -19,6 +19,7 @@ import { createPrivateEmailCrsAssessor } from './sendCrs';
 import { buildPrivateEmailSendMime } from './sendMime';
 import { privateEmailCapabilityModule } from './workSessionModule';
 import { createPrivateEmailWorkSessionSendEvidenceAuthority } from './workSessionSendEvidence';
+import { createPrivateEmailWorkSessionSendService } from './workSessionSendService';
 
 const owner = { tenantId: 'tenant', userId: 'user' };
 const session = 'a'.repeat(64);
@@ -292,6 +293,67 @@ describe('private email send service candidate', () => {
       });
     },
   );
+
+  it('seals an accepted native send and verifies the distinct receipt through the send adapter', async () => {
+    const provider = jest.fn();
+    const send = retryService(async (_envelope, _mime, dispatch) => {
+      await dispatch.beforeDispatch();
+      provider();
+      return 'accepted';
+    });
+    const adapter = createPrivateEmailWorkSessionSendService({
+      authorize: async () => undefined,
+      canUseContext: async () => true,
+      bindCapabilityAuthorization: () => undefined,
+      send: (_input, invocation, signal, workSession) =>
+        send(content, session, invocation, signal, false, undefined, workSession),
+      workSession: {
+        journal,
+        resolveAuthorizedMailbox: async () => ({
+          ...owner,
+          sessionId: session,
+          projectId: content.projectId,
+          conversationId: content.conversationId,
+          mailboxId: content.mailboxId,
+          mailboxRevision: content.mailboxRevision,
+        }),
+      },
+    });
+    const execution = {
+      scope: {
+        ...owner,
+        runId: 'run',
+        conversationId: content.conversationId,
+        nativeDataScope: { kind: 'absent' as const },
+      },
+      operationId: 'hub-operation',
+      attemptId: 'hub-attempt',
+      toolCallId: operation.toolCall.id,
+      workId: 'work',
+      argumentsDigest: 'd'.repeat(64),
+      nativeInvocation: { sdkConfig: operation },
+      input: { action: 'send', to: content.to, subject: content.subject, text: content.text },
+      beforeDispatch: jest.fn(async () => undefined),
+    };
+    await tenantStorage.run(owner, async () => {
+      const result = await adapter.execute(execution);
+      expect(result).toMatchObject({ dispatchStarted: true, value: 'EMAIL_SEND_ACCEPTED' });
+      if (!('rawEvidenceRef' in result)) throw new Error('Expected send raw completion');
+      expect(result.rawEvidenceRef).not.toBe(result.outcomeEvidenceRef);
+      await expect(adapter.verifyOutcomeEvidence?.({ ...execution, ...result })).resolves.toBe(
+        true,
+      );
+      await expect(
+        adapter.verifyOutcomeEvidence?.({
+          ...execution,
+          ...result,
+          argumentsDigest: 'f'.repeat(64),
+        }),
+      ).resolves.toBe(false);
+      expect(execution.beforeDispatch).toHaveBeenCalledTimes(1);
+      expect(provider).toHaveBeenCalledTimes(1);
+    });
+  });
 
   it('does not score or dispatch when the trusted CRS assessment resolver is absent', async () => {
     const assess = jest.fn().mockResolvedValue({

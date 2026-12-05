@@ -395,6 +395,7 @@ function createAdapter(
           typeof nonReadResult.rawEvidenceRef !== 'string' ||
           nonReadResult.rawEvidenceRef.length === 0 ||
           nonReadResult.rawEvidenceRef.trim() !== nonReadResult.rawEvidenceRef ||
+          nonReadResult.rawEvidenceRef === nonReadResult.outcomeEvidenceRef ||
           !service.verifyOutcomeEvidence ||
           !(await service.verifyOutcomeEvidence({
             ...nonReadResult,
@@ -529,4 +530,10 @@ export const privateEmailReadCapabilityModule: CapabilityModuleDefinition = Obje
   sourceRef: privateEmailModuleSourceRef,
   sourceRevision: privateEmailModuleSourceRevision,
   operations: Object.freeze(operations.slice(0, 2)),
+});
+
+/** Send-only mount for the separate persisted send work enrollment. */
+export const privateEmailSendCapabilityModule: CapabilityModuleDefinition = Object.freeze({
+  ...privateEmailCapabilityModule,
+  operations: Object.freeze(operations.filter(({ descriptor }) => descriptor.operation === 'send')),
 });

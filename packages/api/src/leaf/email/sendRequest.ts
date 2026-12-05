@@ -35,6 +35,7 @@ export function createPrivateEmailSendRequestPort(deps: {
   readPort: PrivateEmailAssistantPort;
   context: PrivateEmailSendContext;
   authorizeSend: (request: Request) => Promise<void>;
+  workSessionJournal?: NonNullable<PrivateEmailSendAssistantPort['workSession']>['journal'];
   store: Pick<
     ReturnType<typeof import('@librechat/data-schemas').createPrivateEmailApprovalStore>,
     | 'recordReview'
@@ -397,6 +398,22 @@ export function createPrivateEmailSendRequestPort(deps: {
   bindApprovalForCurrentActor();
 
   return {
+    ...(deps.workSessionJournal && {
+      workSession: {
+        journal: deps.workSessionJournal,
+        async resolveAuthorizedMailbox() {
+          const { actor, mailboxId } = await resolveCurrentContext();
+          const mailboxRevision = await deps.readPort.resolveMailboxRevision?.(actor, mailboxId);
+          if (
+            mailboxRevision == null ||
+            !Number.isSafeInteger(mailboxRevision) ||
+            mailboxRevision < 1
+          )
+            throw new Error('EMAIL_SEND_ACCESS_DENIED');
+          return { ...actor, mailboxId, mailboxRevision };
+        },
+      },
+    }),
     bindCapabilityAuthorization: (authorize) => {
       if (capabilityAuthorizationBound || typeof authorize !== 'function')
         throw new Error('CAPABILITY_HUB_NOT_AVAILABLE');
@@ -416,7 +433,7 @@ export function createPrivateEmailSendRequestPort(deps: {
         return false;
       }
     },
-    send: async (input, invocation, signal) => {
+    send: async (input, invocation, signal, workSession) => {
       let actor: PrivateEmailActor;
       let mailboxId: string;
       let content: PrivateEmailSendContent;
@@ -564,17 +581,19 @@ export function createPrivateEmailSendRequestPort(deps: {
             const assessment = await loadReviewedAssessment(digest);
             if (!assessment || assessment.decision === 'auto_execute')
               return { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' };
-            return sendService(content, actor.sessionId, snapshot, signal, true, {
-              digest,
-              assessment,
-            });
+            const reviewed = { digest, assessment };
+            return workSession
+              ? sendService(content, actor.sessionId, snapshot, signal, true, reviewed, workSession)
+              : sendService(content, actor.sessionId, snapshot, signal, true, reviewed);
           } catch {
             return { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' };
           }
         }
         return { ok: false, code: 'EMAIL_SEND_APPROVAL_REQUIRED' };
       }
-      return sendService(content, actor.sessionId, invocation, signal);
+      return workSession
+        ? sendService(content, actor.sessionId, invocation, signal, false, undefined, workSession)
+        : sendService(content, actor.sessionId, invocation, signal);
     },
   };
 }

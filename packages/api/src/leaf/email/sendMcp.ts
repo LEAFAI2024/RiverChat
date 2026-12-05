@@ -12,6 +12,8 @@ import type { StructuredToolInterface } from '@librechat/agents/langchain/tools'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { PrivateEmailSentPreview } from 'librechat-data-provider';
 import type { PrivateEmailCrsReport } from './report';
+import type { PrivateEmailSendWorkSession } from './sendService';
+import type { PrivateEmailSendJournal } from '@librechat/data-schemas';
 import { snapshotPrivateDraftInvocation } from './draftInvocation';
 import { describeAcceptedPrivateEmailCrsReport } from './report';
 import { privateEmailCrsReportSchema } from './report';
@@ -34,6 +36,24 @@ export function parsePrivateEmailSendToolInput(value: unknown): PrivateEmailSend
   return privateEmailSendInputSchema.parse(value);
 }
 export type PrivateEmailSendAssistantPort = {
+  workSession?: {
+    resolveAuthorizedMailbox: () => Promise<{
+      tenantId: string;
+      userId: string;
+      sessionId: string;
+      projectId: string | null;
+      conversationId: string;
+      mailboxId: string;
+      mailboxRevision: number;
+    }>;
+    journal: Pick<
+      PrivateEmailSendJournal,
+      | 'resolveWorkSessionEvidence'
+      | 'readWorkSessionEvidence'
+      | 'recordWorkSessionRawCompletion'
+      | 'readWorkSessionRawCompletion'
+    >;
+  };
   /** Check request identity, Email entitlement, and owned mailbox without resolving a chat. */
   authorizeDiscovery?: () => Promise<void>;
   /** Must check current USE, READ and send authorization for the request. */
@@ -42,7 +62,12 @@ export type PrivateEmailSendAssistantPort = {
   /** Bound by the Email capability resolver; required again at dispatch time. */
   bindCapabilityAuthorization: (authorize: () => Promise<void>) => void;
   /** Request-bound host resolves owner, mailbox, sender, files, CRS and approval. */
-  send: (input: SendInput, invocation: unknown, signal: AbortSignal) => Promise<SendResult>;
+  send: (
+    input: SendInput,
+    invocation: unknown,
+    signal: AbortSignal,
+    workSession?: PrivateEmailSendWorkSession,
+  ) => Promise<SendResult>;
 };
 const safeCodes = new Set([
   'EMAIL_SEND_INSTRUCTION_INVALID',
