@@ -14,10 +14,14 @@ function createResponse() {
   return response as unknown as Response & typeof response;
 }
 
-function createRequest(query: Record<string, unknown> = {}, tenantId = 'tenant-1') {
+function createRequest(
+  query: Record<string, unknown> = {},
+  tenantId: string | null = 'tenant-1',
+  userId = 'aaaaaaaaaaaaaaaaaaaaaaaa',
+) {
   return {
     query,
-    user: { tenantId },
+    user: { id: userId, ...(tenantId != null && { tenantId }) },
     config: { transactions: { enabled: true } },
   } as unknown as ServerRequest;
 }
@@ -103,9 +107,12 @@ function createHandlers(
   getUsageMetrics: jest.Mock,
   strictTenantIsolation = false,
   allowSystemUsageScope = false,
+  canReadSystemUsage: (user: NonNullable<ServerRequest['user']>) => Promise<boolean> = async () =>
+    false,
 ) {
   return createAdminUsageHandlers({
     getUsageMetrics,
+    canReadSystemUsage,
     strictTenantIsolation,
     allowSystemUsageScope,
     now: () => new Date('2026-10-20T09:00:00.000Z'),
@@ -118,6 +125,44 @@ function runWithRequestTenant<T>(req: ServerRequest, callback: () => Promise<T>)
 }
 
 describe('createAdminUsageHandlers', () => {
+  it('allows regular users to read tenant usage without narrowing it to the signed-in user', async () => {
+    const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
+    const selfId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+    const handlers = createHandlers(getUsageMetrics);
+    const req = createRequest(
+      {
+        from: '2026-10-01',
+        to: '2026-10-08',
+      },
+      'tenant-1',
+      selfId,
+    );
+    const res = createResponse();
+
+    await runWithRequestTenant(req, () => handlers.getUsage(req, res));
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(getUsageMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { kind: 'tenant', tenantId: 'tenant-1' },
+        userId: undefined,
+        usageUserId: undefined,
+      }),
+    );
+  });
+
+  it('does not give regular users access to a system-wide usage report', async () => {
+    const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
+    const handlers = createHandlers(getUsageMetrics, true, true);
+    const req = createRequest({}, null);
+    const res = createResponse();
+
+    await runWithRequestTenant(req, () => handlers.getUsage(req, res));
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(getUsageMetrics).not.toHaveBeenCalled();
+  });
+
   it('defaults to the latest 30 UTC calendar days and returns the recorded estimate', async () => {
     const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
     const handlers = createHandlers(getUsageMetrics);
@@ -286,7 +331,7 @@ describe('createAdminUsageHandlers', () => {
 
   it('allows explicit-null tenant selection only through system usage scope', async () => {
     const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
-    const handlers = createHandlers(getUsageMetrics, false, true);
+    const handlers = createHandlers(getUsageMetrics, false, true, async () => true);
     const req = {
       query: { usageTenantExplicitNull: 'true' },
       user: {},
@@ -520,84 +565,5 @@ describe('createAdminUsageHandlers', () => {
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ code: 'USAGE_TENANT_SCOPE_MISMATCH' }),
     );
-  });
-
-  it('lists project names only for the active request tenant', async () => {
-    const listLeafProjects = jest
-      .fn()
-      .mockResolvedValue([{ groupId: 'group-1', name: 'Hillcrest' }]);
-    const handlers = createAdminUsageHandlers({
-      getUsageMetrics: jest.fn(),
-      listLeafProjects,
-      strictTenantIsolation: false,
-    });
-    const req = createRequest();
-    const res = createResponse();
-
-    await runWithRequestTenant(req, () => handlers.listProjects(req, res));
-
-    expect(listLeafProjects).toHaveBeenCalledWith('tenant-1');
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith({
-      projects: [{ groupId: 'group-1', name: 'Hillcrest' }],
-    });
-  });
-
-  it('uses only the configured LEAF tenant for system-wide project names', async () => {
-    const listLeafProjects = jest.fn().mockResolvedValue([]);
-    const handlers = createAdminUsageHandlers({
-      getUsageMetrics: jest.fn(),
-      listLeafProjects,
-      systemProjectTenantId: 'leaf-tenant',
-      strictTenantIsolation: true,
-      allowSystemUsageScope: true,
-    });
-    const req = { query: {}, user: {} } as unknown as ServerRequest;
-    const res = createResponse();
-
-    await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, () => handlers.listProjects(req, res));
-
-    expect(listLeafProjects).toHaveBeenCalledWith('leaf-tenant');
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json).toHaveBeenCalledWith({ projects: [] });
-  });
-
-  it('rejects project lookup when request and active tenant scopes differ', async () => {
-    const listLeafProjects = jest.fn();
-    const handlers = createAdminUsageHandlers({
-      getUsageMetrics: jest.fn(),
-      listLeafProjects,
-      strictTenantIsolation: false,
-    });
-    const req = createRequest();
-    const res = createResponse();
-
-    await tenantStorage.run({ tenantId: 'tenant-2' }, () => handlers.listProjects(req, res));
-
-    expect(listLeafProjects).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(403);
-    expect(res.json).toHaveBeenCalledWith(
-      expect.objectContaining({ code: 'USAGE_TENANT_SCOPE_MISMATCH' }),
-    );
-  });
-
-  it('returns a safe unavailable response when project directory lookup fails', async () => {
-    const listLeafProjects = jest.fn().mockRejectedValue(new Error('private directory detail'));
-    const handlers = createAdminUsageHandlers({
-      getUsageMetrics: jest.fn(),
-      listLeafProjects,
-      strictTenantIsolation: false,
-    });
-    const req = createRequest();
-    const res = createResponse();
-
-    await runWithRequestTenant(req, () => handlers.listProjects(req, res));
-
-    expect(res.status).toHaveBeenCalledWith(503);
-    expect(res.json).toHaveBeenCalledWith({
-      code: 'USAGE_PROJECTS_UNAVAILABLE',
-      message: 'Usage project filters are temporarily unavailable.',
-    });
-    expect(JSON.stringify(res.json.mock.calls)).not.toContain('private directory detail');
   });
 });

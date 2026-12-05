@@ -126,6 +126,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
 
     const handlers = createAdminUsageHandlers({
       getUsageMetrics: methods.getUsageMetrics,
+      canReadSystemUsage: async () => true,
       strictTenantIsolation: true,
       now: () => TEST_NOW,
     });
@@ -296,6 +297,7 @@ describe('agent usage cost report readback (MongoDB integration)', () => {
 
     const handlers = createAdminUsageHandlers({
       getUsageMetrics: methods.getUsageMetrics,
+      canReadSystemUsage: async () => true,
       strictTenantIsolation: true,
       now: () => new Date('2026-11-21T12:00:00.000Z'),
     });
