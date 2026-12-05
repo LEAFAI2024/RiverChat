@@ -36,4 +36,21 @@ describe('ThirdPartyIntegrations', () => {
       expect(within(card).getByText(/Connection setup is required/)).toBeInTheDocument();
     }
   });
+
+  it('shows the matching Google product icon on each service card', () => {
+    render(<ThirdPartyIntegrations />);
+
+    const iconByService = {
+      'Google Drive': '/assets/google-drive.svg',
+      'Google Calendar': '/assets/google-calendar.svg',
+      'Google Contacts': '/assets/google-contacts.png',
+    };
+
+    const section = screen.getByRole('region', { name: 'Third-party services' });
+    for (const [service, iconSrc] of Object.entries(iconByService)) {
+      const card = within(section).getByRole('article', { name: service });
+      expect(card.querySelector('img')).toHaveAttribute('src', iconSrc);
+      expect(card.querySelector('img')).toHaveAttribute('alt', '');
+    }
+  });
 });
