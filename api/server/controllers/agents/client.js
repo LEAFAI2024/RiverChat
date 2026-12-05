@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const { resolveEmailSendPilotConfig } = require('./emailSendPilotConfig');
 const { getMCPRequestContext } = require('~/server/services/MCPRequestContext');
 require('events').EventEmitter.defaultMaxListeners = 100;
 const { logger, MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH } = require('@librechat/data-schemas');
@@ -5215,8 +5216,10 @@ class AgentClient extends BaseClient {
           enabled: this.options.req?.config?.config?.capabilityHub?.execution?.enabled === true,
           whatsAppSendPilotTenantId:
             this.options.req?.config?.config?.capabilityHub?.execution?.whatsAppSendPilotTenantId,
-          sendEnabled: process.env.CAPABILITY_HUB_EMAIL_SEND_ENABLED === 'true',
-          sendPilotTenantId: process.env.CAPABILITY_HUB_EMAIL_SEND_PILOT_TENANT_ID,
+          ...resolveEmailSendPilotConfig(
+            this.options.req?.config?.config?.capabilityHub?.execution,
+            process.env,
+          ),
           request: this.options.req,
           responseLocals: this.options.res?.locals,
           runtime: this.options.req?.app?.locals?.capabilityHubWorkSessionRuntime,
@@ -6082,8 +6085,10 @@ class AgentClient extends BaseClient {
         enabled: this.options.req?.config?.config?.capabilityHub?.execution?.enabled === true,
         whatsAppSendPilotTenantId:
           this.options.req?.config?.config?.capabilityHub?.execution?.whatsAppSendPilotTenantId,
-        sendEnabled: process.env.CAPABILITY_HUB_EMAIL_SEND_ENABLED === 'true',
-        sendPilotTenantId: process.env.CAPABILITY_HUB_EMAIL_SEND_PILOT_TENANT_ID,
+        ...resolveEmailSendPilotConfig(
+          this.options.req?.config?.config?.capabilityHub?.execution,
+          process.env,
+        ),
         request: this.options.req,
         responseLocals: this.options.res?.locals,
         runtime: this.options.req?.app?.locals?.capabilityHubWorkSessionRuntime,

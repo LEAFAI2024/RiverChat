@@ -6,6 +6,7 @@ import {
   DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS,
   bedrockModels,
   configSchema,
+  capabilityWorkExecutionConfigSchema,
   chatProjectsConfigSchema,
   DEFAULT_STEER_ARM_CONFIRMATION_TIMEOUT_MS,
   codeEnvironmentUserConfigSchema,
@@ -33,6 +34,23 @@ import { EModelEndpoint, isDocumentSupportedProvider } from './schemas';
 import { getEndpointFileConfig, mergeFileConfig } from './file-config';
 import { DEFAULT_MCP_APP_CSP_LIMITS } from './mcp/csp';
 import { modelSpecSubagentsSchema } from './models';
+
+describe('Email send pilot configuration', () => {
+  it('accepts an explicit tenant-scoped pilot and rejects invalid values', () => {
+    const execution = capabilityWorkExecutionConfigSchema.parse({
+      emailSendEnabled: true,
+      emailSendPilotTenantId: 'tenant-a',
+    });
+    expect(execution.emailSendEnabled).toBe(true);
+    expect(execution.emailSendPilotTenantId).toBe('tenant-a');
+    expect(
+      capabilityWorkExecutionConfigSchema.safeParse({ emailSendEnabled: 'true' }).success,
+    ).toBe(false);
+    expect(
+      capabilityWorkExecutionConfigSchema.safeParse({ emailSendPilotTenantId: ' ' }).success,
+    ).toBe(false);
+  });
+});
 
 const endpointsConfig: TEndpointsConfig = {
   [EModelEndpoint.openAI]: { userProvide: false, order: 0 },
