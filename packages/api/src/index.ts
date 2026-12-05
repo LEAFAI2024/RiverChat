@@ -13,7 +13,10 @@ export {
   applyAgentMessageHistorySavedContent,
 } from './social/messageHistory';
 export { buildAgentCommunicationInstructions } from './social/communication';
-export { dispatchTerminalDirectMessage, getTerminalDirectText } from './social/terminalDirectMessage';
+export {
+  dispatchTerminalDirectMessage,
+  getTerminalDirectText,
+} from './social/terminalDirectMessage';
 export type { AgentCommunicationContext } from './social/communication';
 export * from './app';
 export * from './acl/accessControlService';
@@ -81,6 +84,7 @@ export {
 } from './crypto/jwt';
 export { SOCIAL_CONTINUATION_SOURCE, OPENIM_CONTINUATION_SOURCE } from './agents/triggers/envelope';
 export { createRequestNativeSession, getLeafRequestSessionId } from './leaf/login/session';
+export { createLeafNamespaceResolverBinding } from './leaf/login/namespaceBinding';
 export { isNewAgentChatRequest } from './agents/existingChatGuard';
 export { captureIssuedNativeSession, recordIssuedNativeSession } from './auth/sessionCapture';
 

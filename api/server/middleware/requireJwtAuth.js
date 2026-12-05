@@ -20,19 +20,13 @@ const {
 } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 const { getUserById } = require('~/models');
+const { resolve: resolveBoundLeafNamespace } = require('~/server/services/leafNamespaceResolver');
 const tenantContextMiddleware = createNativeNamespaceTenantMiddleware({
   businessTenantId: process.env.LEAF_TENANT_ID,
   loadConfig: getAppConfig,
   readAuthority: readLeafNativeNamespaceAuthorityFile,
   resolveOtherProvidersWithAuthority: process.env.LEAF_LOGIN_ENABLED !== 'true',
-  resolveRegisteredNamespace: async (principal) => {
-    // Resolve lazily after the existing LEAF runtime has initialized its shared pool.
-    const leaf = require('~/server/services/leaf');
-    if (!leaf?.resolveRegisteredNativeNamespace) {
-      throw new Error('NATIVE_SCOPE_RESOLVER_UNAVAILABLE');
-    }
-    return leaf.resolveRegisteredNativeNamespace(principal);
-  },
+  resolveRegisteredNamespace: resolveBoundLeafNamespace,
 });
 
 const hasPassportStrategy = (strategy) =>

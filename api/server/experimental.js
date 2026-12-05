@@ -473,6 +473,8 @@ if (cluster.isMaster) {
   let notebookDailySchedulerStarted = false;
   const startNotebookDailyForAssignedWorker = () => {
     if (!backgroundWorkerAssigned || !workerAppConfig || notebookDailySchedulerStarted) return;
+    // Install the registered namespace resolver before the worker scheduler starts.
+    require('./services/leaf');
     notebookDailySchedulerStarted = true;
     startNotebookDailyLogScheduler(workerAppConfig, createConfiguredNativeNamespaceAuthority());
   };

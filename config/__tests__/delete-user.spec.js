@@ -41,6 +41,7 @@ const mockInvalidateCachedTools = jest.fn();
 const mockInitializeFileStorage = jest.fn();
 const mockOpenCheckpointDeletion = jest.fn();
 const mockDeleteAllSharedLinksWithCleanup = jest.fn();
+const mockResolveUserErasureScope = jest.fn();
 
 jest.mock('../connect', () => jest.fn(async () => undefined));
 jest.mock('../company-line-user-offboarding', () => ({
@@ -74,6 +75,12 @@ jest.mock('~/cache/getLogStores', () => jest.fn());
 jest.mock('~/server/services/Config', () => ({
   getAppConfig: (...args) => mockGetAppConfig(...args),
 }));
+jest.mock(
+  '~/server/services/UserErasureAuthority',
+  () =>
+    (...args) =>
+      mockResolveUserErasureScope(...args),
+);
 jest.mock('~/server/services/Files/process', () => ({
   processDeleteRequest: (...args) => mockProcessDeleteRequest(...args),
 }));
@@ -141,6 +148,12 @@ describe('Delete user CLI', () => {
     mockAbortJob.mockReset().mockResolvedValue({ success: true });
     mockDestroy.mockReset().mockResolvedValue(undefined);
     mockGetAppConfig.mockReset().mockResolvedValue({});
+    mockResolveUserErasureScope.mockReset().mockImplementation(async (id, expectedTenantId) => {
+      if (id !== USER_ID || expectedTenantId !== 'tenant-1') {
+        throw new Error('USER_ERASURE_IDENTITY_CHANGED');
+      }
+      return { kind: 'tenant', tenantId: 'tenant-1' };
+    });
     mockRevokeUserCodeEnvironmentWorkers.mockReset().mockResolvedValue(0);
     mockEraseUserData.mockReset().mockResolvedValue(undefined);
     mockProcessDeleteRequest.mockReset().mockResolvedValue({ deletedFileIds: [] });
@@ -323,6 +336,7 @@ describe('Delete user CLI', () => {
     expect(params).toEqual({
       userId: USER_ID,
       tenantId: 'tenant-1',
+      nativeDataScope: { kind: 'tenant', tenantId: 'tenant-1' },
       checkpointer: { ttl: 60 },
       keepTransactions: true,
     });
@@ -377,8 +391,16 @@ describe('Delete user CLI', () => {
     expect(await runCli()).toBe(0);
 
     expect(scopes.cascade).toBeUndefined();
-    expect(scopes.files).toEqual({ tenantId: 'tenant-1', userId: USER_ID });
-    expect(scopes.tokens).toEqual({ tenantId: 'tenant-1', userId: USER_ID });
+    expect(scopes.files).toEqual({
+      nativeDataScope: { kind: 'tenant', tenantId: 'tenant-1' },
+      tenantId: 'tenant-1',
+      userId: USER_ID,
+    });
+    expect(scopes.tokens).toEqual({
+      nativeDataScope: { kind: 'tenant', tenantId: 'tenant-1' },
+      tenantId: 'tenant-1',
+      userId: USER_ID,
+    });
     expect(mockMethods.findMCPServerOAuthTokenUserIds).toHaveBeenCalledWith('server-1', 'tenant-1');
   });
 

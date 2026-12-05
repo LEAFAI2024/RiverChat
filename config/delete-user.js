@@ -85,6 +85,8 @@ async function gracefulExit(code = 0) {
   const deleteTx = confirmTx.toLowerCase() === 'y';
 
   const uid = user._id.toString();
+  // The standalone maintenance entry does not load the routes that compose LEAF.
+  if (user.provider === 'leaf') require('~/server/services/leaf');
   const nativeDataScope = await resolveUserErasureScope(uid, user.tenantId);
 
   // The CLI can coordinate live generation aborts only through the shared

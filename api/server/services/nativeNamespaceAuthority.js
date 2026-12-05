@@ -2,6 +2,7 @@ const {
   createLeafNativeNamespaceAuthority,
   readLeafNativeNamespaceAuthorityFile,
 } = require('@librechat/api');
+const { resolve: resolveBoundLeafNamespace } = require('./leafNamespaceResolver');
 const { getAppConfig } = require('~/server/services/Config');
 
 /** All server consumers share the LEAF runtime reader; non-LEAF authority remains unchanged. */
@@ -14,7 +15,7 @@ function createConfiguredNativeNamespaceAuthority({ baseOnly = false } = {}) {
   return {
     resolve: (principal) =>
       principal.provider === 'leaf'
-        ? require('./leaf').resolveRegisteredNativeNamespace(principal)
+        ? resolveBoundLeafNamespace(principal)
         : legacy.resolve(principal),
   };
 }

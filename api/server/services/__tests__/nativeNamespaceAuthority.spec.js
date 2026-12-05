@@ -5,8 +5,8 @@ jest.mock('@librechat/api', () => ({
   readLeafNativeNamespaceAuthorityFile: jest.fn(),
 }));
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
-jest.mock('../leaf', () => ({
-  resolveRegisteredNativeNamespace: (...args) => mockDbResolve(...args),
+jest.mock('../leafNamespaceResolver', () => ({
+  resolve: (...args) => mockDbResolve(...args),
 }));
 const { createConfiguredNativeNamespaceAuthority } = require('../nativeNamespaceAuthority');
 const principal = {

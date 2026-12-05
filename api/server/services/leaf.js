@@ -1,8 +1,14 @@
 const mongoose = require('mongoose');
 const { getVoiceConversationIdentity, canUseBoundVoiceAgent } = require('./voiceConversation');
 const reportWhatsAppStatus = require('../../utils/whatsappStatusLog');
+const { bind: bindRegisteredLeafNamespaceResolver } = require('./leafNamespaceResolver');
 const { Types } = mongoose;
-const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
+const {
+  logger,
+  runAsSystem,
+  tenantStorage,
+  SystemCapabilities,
+} = require('@librechat/data-schemas');
 const {
   createActionGovernanceMethods,
   createOwnedNativeInstructionImageMethods,
@@ -493,3 +499,5 @@ module.exports = createLeafRuntime({
   },
   reportWhatsAppStatus,
 });
+
+bindRegisteredLeafNamespaceResolver(module.exports.resolveRegisteredNativeNamespace);
