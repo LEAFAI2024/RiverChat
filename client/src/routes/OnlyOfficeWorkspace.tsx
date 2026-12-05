@@ -506,6 +506,8 @@ function OnlyOfficeWorkspaceContent() {
                 context={officeContext}
                 readSelection={readOfficeSelection}
                 connected={view.status === 'ready'}
+                connectionStatus={view.status}
+                onRetryConnection={view.retry}
                 target={officeTarget}
                 applyReady={Boolean(applyHandler)}
                 onOpenEditor={mode === 'view' ? () => setMode('edit') : undefined}

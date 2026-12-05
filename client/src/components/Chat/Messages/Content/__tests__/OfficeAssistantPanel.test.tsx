@@ -510,6 +510,45 @@ it('keeps the prompt editable while the RiverChat connection is unavailable', ()
   expect(screen.getByRole('button', { name: 'com_ui_submit' })).toBeDisabled();
 });
 
+it('shows loading while the assistant conversation is being verified', () => {
+  render(
+    <OfficeAssistantPanel
+      conversationId="conversation-loading"
+      fileName="report.xlsx"
+      context=""
+      connected={false}
+      connectionStatus="loading"
+      target={null}
+      applyReady={false}
+      onApply={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
+  expect(screen.queryByText('com_ui_onlyoffice_assistant_no_chat')).toBeNull();
+});
+
+it('offers a retry after the assistant conversation fails to load', () => {
+  const retry = jest.fn().mockResolvedValue(undefined);
+  render(
+    <OfficeAssistantPanel
+      conversationId="conversation-error"
+      fileName="report.xlsx"
+      context=""
+      connected={false}
+      connectionStatus="error"
+      onRetryConnection={retry}
+      target={null}
+      applyReady={false}
+      onApply={jest.fn()}
+    />,
+  );
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_onlyoffice_assistant_no_chat');
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  expect(retry).toHaveBeenCalledTimes(1);
+});
+
 it('requires a new Continue after an earlier copy is recovered', async () => {
   const acknowledge = jest.fn().mockResolvedValue(undefined);
   const onSave = jest

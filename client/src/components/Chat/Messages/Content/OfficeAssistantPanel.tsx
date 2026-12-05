@@ -11,8 +11,8 @@ import { Button } from '@librechat/client';
 import { ChevronDown, ChevronLeft, MessageCircle, Send } from 'lucide-react';
 import { Constants, OnlyOfficeForceSaveNoChangesError } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
+import type { OfficeChatRequest, OfficeChatStatus } from '~/hooks/Chat/OfficeChatHost';
 import type { OfficeApplyCommand, OfficeSelectionTarget } from './officeAssistant';
-import type { OfficeChatRequest } from '~/hooks/Chat/OfficeChatHost';
 import type { ReadOfficeSelection } from './officeAssistant';
 import {
   buildOfficeRequestPrompt,
@@ -143,6 +143,8 @@ interface OfficeAssistantPanelProps {
   context: string;
   readSelection?: ReadOfficeSelection;
   connected: boolean;
+  connectionStatus?: OfficeChatStatus;
+  onRetryConnection?: () => Promise<void>;
   target: OfficeSelectionTarget | null;
   applyReady: boolean;
   onOpenEditor?: () => void;
@@ -170,6 +172,8 @@ export default function OfficeAssistantPanel({
   context,
   readSelection,
   connected,
+  connectionStatus,
+  onRetryConnection,
   target,
   applyReady,
   onOpenEditor,
@@ -817,10 +821,31 @@ export default function OfficeAssistantPanel({
         aria-live="polite"
       >
         {recoveryError && <p role="alert">{localize('com_ui_onlyoffice_assistant_save_failed')}</p>}
-        {!connected && (
+        {connectionStatus === 'loading' ? (
           <p className="text-text-secondary text-sm" role="status">
-            {localize('com_ui_onlyoffice_assistant_no_chat')}
+            {localize('com_ui_loading')}
           </p>
+        ) : (
+          !connected && (
+            <>
+              <p
+                className="text-text-secondary text-sm"
+                role={connectionStatus === 'error' ? 'alert' : 'status'}
+              >
+                {localize('com_ui_onlyoffice_assistant_no_chat')}
+              </p>
+              {connectionStatus === 'error' && onRetryConnection && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void onRetryConnection()}
+                >
+                  {localize('com_ui_retry')}
+                </Button>
+              )}
+            </>
+          )
         )}
         {visibleMessages.map((message) => (
           <div

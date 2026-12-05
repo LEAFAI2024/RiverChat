@@ -17,11 +17,13 @@ export type OfficeChatRequest = {
   fileName: string;
   context: string;
 };
+export type OfficeChatStatus = 'loading' | 'ready' | 'error';
 export type OfficeChatView = {
-  status: 'loading' | 'ready' | 'error';
+  status: OfficeChatStatus;
   messages: TMessage[];
   submit: (request: OfficeChatRequest) => boolean;
   recover: (requestId: string) => Promise<'pending' | 'recovered' | 'missing' | 'error'>;
+  retry?: () => Promise<void>;
 };
 type Props = {
   accountId: string;
@@ -102,7 +104,7 @@ function OfficeChatLoader({
     queryClient.setQueryData([QueryKeys.messages, conversationId], query.data.messages);
     setConversation(query.data.saved);
   }, [allowed, conversationId, query.data, query.isFetching, queryClient, setConversation]);
-  if (!allowed || (query.isError && !query.data))
+  if (!allowed || (query.isError && !query.data && !query.isFetching))
     return (
       <>
         {props.children({
@@ -110,6 +112,11 @@ function OfficeChatLoader({
           messages: [],
           submit: () => false,
           recover: async () => 'error',
+          retry: allowed
+            ? async () => {
+                await query.refetch();
+              }
+            : undefined,
         })}
       </>
     );

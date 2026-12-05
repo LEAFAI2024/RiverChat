@@ -62,6 +62,48 @@ it('does not load messages when the server resolves another Staff Agent conversa
   expect(load).not.toHaveBeenCalled();
 });
 
+it('retries a failed conversation load and returns to ready when it succeeds', async () => {
+  jest
+    .spyOn(dataService, 'resolveLeafSpecialConversation')
+    .mockRejectedValueOnce(new Error('temporary failure'))
+    .mockResolvedValueOnce({ conversationId: 'expected' } as never);
+  jest
+    .spyOn(dataService, 'getConversationById')
+    .mockResolvedValue({ conversationId: 'expected', agent_id: 'staff-agent-1' } as never);
+  jest.spyOn(dataService, 'getMessagesByConvoId').mockResolvedValue([]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let retryConnection: (() => Promise<void>) | undefined;
+  const { getByText } = render(
+    <RecoilRoot>
+      <QueryClientProvider client={client}>
+        <OfficeChatHost
+          accountId="account-1"
+          groupId="764"
+          agentId="staff-agent-1"
+          conversationId="expected"
+          isCurrent={() => true}
+          onAccepted={jest.fn()}
+          onReply={jest.fn()}
+          onFailure={jest.fn()}
+        >
+          {({ status, retry }) => {
+            retryConnection = retry;
+            return <div>{status}</div>;
+          }}
+        </OfficeChatHost>
+      </QueryClientProvider>
+    </RecoilRoot>,
+  );
+
+  await waitFor(() => expect(getByText('error')).toBeInTheDocument());
+  expect(retryConnection).toBeDefined();
+  await act(async () => {
+    await retryConnection?.();
+  });
+  await waitFor(() => expect(getByText('ready')).toBeInTheDocument());
+  expect(dataService.resolveLeafSpecialConversation).toHaveBeenCalledTimes(2);
+});
+
 it('loads the authorized fixed conversation before submitting and rejects a second pending turn', async () => {
   jest
     .spyOn(dataService, 'resolveLeafSpecialConversation')
