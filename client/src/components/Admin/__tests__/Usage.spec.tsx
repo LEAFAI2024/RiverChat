@@ -759,6 +759,19 @@ describe('AdminUsage', () => {
     expect(screen.queryByText('private directory details')).not.toBeInTheDocument();
   });
 
+  it('does not show the project directory warning while usage is still loading', () => {
+    mockResult({ isLoading: true });
+    mockUseAdminUsageProjects.mockReturnValue({
+      data: undefined,
+      error: new Error('private directory details'),
+    });
+
+    render(<AdminUsage />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_usage_loading');
+    expect(screen.queryByText('com_ui_usage_projects_unavailable')).not.toBeInTheDocument();
+  });
+
   it('shows the priced portion and missing-row count when usage is incomplete', () => {
     const snapshot = createSnapshot();
     snapshot.estimatedCostUsd = null;

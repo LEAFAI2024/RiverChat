@@ -923,7 +923,7 @@ export default function AdminUsage() {
         <p className="text-text-secondary text-sm">{localize('com_ui_usage_description')}</p>
       </header>
 
-      {projectDirectory.error && (
+      {projectDirectory.error && !overview.isLoading && (
         <p role="status" className="text-text-secondary text-sm">
           {localize('com_ui_usage_projects_unavailable')}
         </p>
