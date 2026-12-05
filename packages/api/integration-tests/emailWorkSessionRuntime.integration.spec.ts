@@ -2,6 +2,7 @@ import { z } from 'zod';
 import mongoose from 'mongoose';
 import { TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY } from '@librechat/agents';
 import { tool } from '@librechat/agents/langchain/tools';
+import type { ToolExecuteResult } from '@librechat/agents';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { CapabilityExecutionWorkScope } from 'librechat-data-provider';
 import {
@@ -15,6 +16,8 @@ import { createPrivateEmailWorkSessionReadServices } from '../src/leaf/email/wor
 import type { PrivateEmailSendAssistantPort } from '../src/leaf/email/sendMcp';
 
 import { createAgentChatCapabilityExecution } from '../src/agents/chatCapabilityExecution';
+import type { AgentRunExecutionPort } from '../src/agents/continuation';
+import { createToolExecuteHandler } from '../src/agents/handlers';
 import {
   privateEmailReadCapabilityModule,
   privateEmailSendCapabilityModule,
@@ -137,6 +140,49 @@ function makeServices(scope: Parameters<typeof makePort>[0], gate: Parameters<ty
     port,
     createEvidence: (authorizeRead) =>
       createPrivateEmailReadEvidence(mongoose.connection, authorizeRead),
+  });
+}
+
+function invokeAgentChatSend(
+  execution: AgentRunExecutionPort,
+  input: {
+    toolCallId: string;
+    agentId: string;
+    args: Record<string, unknown>;
+    configurable?: Record<string, unknown>;
+  },
+): Promise<ToolExecuteResult[]> {
+  const name = 'leaf_private_email_send';
+  const nativeTool = tool(
+    async () => {
+      throw new Error('Managed Email send must not invoke the native tool directly');
+    },
+    {
+      name,
+      description: 'Synthetic Email send fixture',
+      schema: z
+        .object({
+          action: z.literal('send'),
+          to: z.array(z.string()),
+          subject: z.string(),
+          text: z.string(),
+        })
+        .strict(),
+    },
+  );
+  const handler = createToolExecuteHandler({
+    capabilityHubExecutionEnabled: true,
+    capabilityExecution: execution,
+    loadTools: async () => ({ loadedTools: [nativeTool] }),
+  });
+  return new Promise((resolve, reject) => {
+    handler.handle('on_tool_execute', {
+      toolCalls: [{ id: input.toolCallId, name, args: input.args }],
+      agentId: input.agentId,
+      configurable: input.configurable,
+      resolve,
+      reject,
+    } as never);
   });
 }
 
@@ -631,19 +677,6 @@ describe('Capability WorkSession runtime replica-set integration', () => {
         },
       };
       await tenantStorage.run({ tenantId, userId, nativeDataScope }, async () => {
-        const current = await runtime.registry.getRegistration(
-          tenantId,
-          descriptor.capabilityId,
-          'send',
-        );
-        if (!current) {
-          await runtime.registry.publishRegistration({
-            tenantId,
-            descriptor,
-            enabled: true,
-            expectedVersion: null,
-          });
-        }
         const input = {
           enabled: true,
           sendEnabled: true,
@@ -658,25 +691,26 @@ describe('Capability WorkSession runtime replica-set integration', () => {
           },
         };
         let execution = await createAgentChatCapabilityExecution(input);
+        const registration = await runtime.registry.readRegistryEntry(tenantId, {
+          capabilityId: descriptor.capabilityId,
+          operation: 'send',
+        });
+        expect(registration).toMatchObject({ enabled: true, descriptor });
         let callToolCallId = requestId;
         if (scenario === 'review-resume') {
           // First pass pauses for approval without reaching the synthetic provider.
           expect(provider).not.toHaveBeenCalled();
-          const pendingCall = {
-            toolName: descriptor.toolName,
+          const [pendingResult] = await invokeAgentChatSend(execution!, {
             toolCallId: requestId,
-            executingAgentId: agentId,
-            arguments: {
+            agentId,
+            args: {
               action: 'send',
               to: ['synthetic@example.test'],
               subject: 'Fixture',
               text: 'Fixture',
             },
-            nativeInvocation: { sdkConfig: { toolCall: { id: requestId } } },
-          };
-          await expect(execution?.invoke(pendingCall)).rejects.toThrow(
-            'EMAIL_SEND_APPROVAL_REQUIRED',
-          );
+          });
+          expect(pendingResult.status).toBe('error');
           await expect(execution?.readReceipt(requestId)).resolves.toMatchObject({
             disposition: { status: 'rejected', effect: 'none' },
           });
@@ -693,43 +727,45 @@ describe('Capability WorkSession runtime replica-set integration', () => {
           ).toBe(1);
         }
         if (!execution) throw new Error('Expected a managed send execution');
-        const call = {
-          toolName: descriptor.toolName,
+        const [result] = await invokeAgentChatSend(execution, {
           toolCallId: callToolCallId,
-          executingAgentId: agentId,
-          arguments: {
+          agentId,
+          args: {
             action: 'send',
             to: ['synthetic@example.test'],
             subject: 'Fixture',
             text: 'Fixture',
           },
-          nativeInvocation: {
-            sdkConfig: {
-              toolCall: { id: callToolCallId },
-              metadata: { executingAgentId: agentId },
-              ...(scenario === 'review-resume' && {
-                configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: approvalScope },
-              }),
-            },
-          },
-        };
+          ...(scenario === 'review-resume' && {
+            configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: approvalScope },
+          }),
+        });
         if (scenario === 'accepted' || scenario === 'review-resume') {
-          await expect(execution.invoke(call)).resolves.toMatchObject({
-            ok: true,
-            value: 'EMAIL_SEND_ACCEPTED',
-          });
+          expect(result.status).toBe('success');
           await expect(execution.readReceipt(callToolCallId)).resolves.toMatchObject({
             disposition: { status: 'succeeded', effect: 'accepted' },
           });
         } else {
-          await expect(execution.invoke(call)).rejects.toThrow();
+          expect(result.status).toBe('error');
           if (scenario === 'unknown') {
             await expect(execution.readReceipt(requestId)).resolves.toMatchObject({
               disposition: { status: 'uncertain', retry: 'reconcile_only' },
             });
           }
         }
-        await execution.invoke(call).catch(() => undefined);
+        await invokeAgentChatSend(execution, {
+          toolCallId: callToolCallId,
+          agentId,
+          args: {
+            action: 'send',
+            to: ['synthetic@example.test'],
+            subject: 'Fixture',
+            text: 'Fixture',
+          },
+          ...(scenario === 'review-resume' && {
+            configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: approvalScope },
+          }),
+        });
         expect(provider).toHaveBeenCalledTimes(scenario === 'revoked' ? 0 : 1);
       });
     },
@@ -783,10 +819,68 @@ describe('Capability WorkSession runtime replica-set integration', () => {
         'CAPABILITY_AUTHORITY_UNAVAILABLE',
       );
       await expect(
-        createAgentEmailCapabilityExecution({ ...input, sendEnabled: false }),
+        createAgentChatCapabilityExecution({ ...input, sendEnabled: false }),
       ).resolves.toBeUndefined();
     });
     expect(send).not.toHaveBeenCalled();
   });
-});
 
+  it('does not enable or overwrite a disabled Email send registration', async () => {
+    const isolatedTenant = 'email-send-disabled-tenant';
+    const request = {
+      requestId: 'email-send-disabled-request',
+      user: { id: userId, tenantId: isolatedTenant },
+    };
+    bindNativeDataScope(request, nativeDataScope);
+    const [{ descriptor }] = privateEmailSendCapabilityModule.operations;
+    const send = jest.fn();
+    const port: PrivateEmailSendAssistantPort = {
+      authorize: async () => undefined,
+      canUseContext: async () => true,
+      bindCapabilityAuthorization: () => undefined,
+      send,
+      workSession: {
+        journal: createPrivateEmailSendJournal(mongoose.connection),
+        resolveAuthorizedMailbox: async () => ({
+          tenantId: isolatedTenant,
+          userId,
+          sessionId,
+          projectId: null,
+          conversationId,
+          mailboxId,
+          mailboxRevision,
+        }),
+      },
+    };
+    await tenantStorage.run({ tenantId: isolatedTenant, userId, nativeDataScope }, async () => {
+      await runtime.registry.publishRegistration({
+        tenantId: isolatedTenant,
+        descriptor,
+        enabled: false,
+        expectedVersion: null,
+      });
+      await expect(
+        createAgentChatCapabilityExecution({
+          enabled: true,
+          sendEnabled: true,
+          sendPilotTenantId: isolatedTenant,
+          request,
+          runtime,
+          runId: 'email-send-disabled-run',
+          conversationId,
+          agents: [{ id: agentId, tools: [descriptor.toolName] }],
+          responseLocals: {
+            leafPrivateEmailWorkSessionSendPorts: new Map([[agentId, port]]),
+          },
+        }),
+      ).rejects.toThrow('CAPABILITY_AUTHORITY_UNAVAILABLE');
+      await expect(
+        runtime.registry.readRegistryEntry(isolatedTenant, {
+          capabilityId: descriptor.capabilityId,
+          operation: 'send',
+        }),
+      ).resolves.toMatchObject({ enabled: false, descriptor });
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+});

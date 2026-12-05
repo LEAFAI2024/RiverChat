@@ -7687,12 +7687,12 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                       toolCall: toolCallConfig,
                       configurable: mergedConfigurable,
                       metadata: { ...metadata, executingAgentId: agentId },
-                        /** The run's cancellation signal. Without it a foreground
-                         *  tool call keeps running after Stop: an MCP call never
-                         *  sends `notifications/cancelled`, and every other
-                         *  signal-aware tool keeps burning quota on a turn the
-                         *  user already abandoned. Detached background calls
-                         *  intentionally use their own controller instead. */
+                      /** The run's cancellation signal. Without it a foreground
+                       *  tool call keeps running after Stop: an MCP call never
+                       *  sends `notifications/cancelled`, and every other
+                       *  signal-aware tool keeps burning quota on a turn the
+                       *  user already abandoned. Detached background calls
+                       *  intentionally use their own controller instead. */
                       ...(runSignal != null && { signal: runSignal }),
                     } as Record<string, unknown>;
                     const invoke = (callbacks?: BaseCallbackHandler[]) =>
@@ -7712,19 +7712,22 @@ export function createToolExecuteHandler(options: ToolExecuteOptions): EventHand
                       if (!isToolArgumentRecord(normalizedArgs)) {
                         return errorResult(tc, `${label} arguments are invalid.`);
                       }
-                      const nativeInvocation =
+                      let nativeInvocation = capabilityExecution.nativeInvocation;
+                      if (capabilityExecution.managedToolNames?.has(tc.name)) {
+                        nativeInvocation = {
+                          toolCall: { id: tc.id },
+                          configurable: {
+                            [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]:
+                              mergedConfigurable?.[TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY],
+                          },
+                        };
+                      }
+                      if (
                         tc.name === 'leaf_private_email_send' &&
                         capabilityExecution.managedEmailSend === true
-                          ? { sdkConfig }
-                          : capabilityExecution.managedToolNames?.has(tc.name)
-                            ? {
-                            toolCall: { id: tc.id },
-                            configurable: {
-                              [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]:
-                                mergedConfigurable?.[TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY],
-                            },
-                              }
-                            : capabilityExecution.nativeInvocation;
+                      ) {
+                        nativeInvocation = { sdkConfig };
+                      }
                       const outcome = await capabilityExecution.invoke({
                         toolName: tc.name,
                         toolCallId: tc.id,

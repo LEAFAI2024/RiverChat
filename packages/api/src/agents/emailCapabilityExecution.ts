@@ -1,24 +1,24 @@
+import { isDeepStrictEqual } from 'node:util';
 import type {
   CapabilityEmailSendAclAuthority,
   CapabilityWorkSessionRuntime,
 } from '@librechat/data-schemas';
-import { isDeepStrictEqual } from 'node:util';
 import type { CapabilityExecutionScope } from 'librechat-data-provider';
 import type { AgentChatRequestSource, AgentChatResolvedGeneration } from './executionContext';
 import type { PrivateEmailAssistantPort } from '../leaf/email/assistantTools';
 import type { PrivateEmailSendAssistantPort } from '../leaf/email/sendMcp';
 import type { AgentRunExecutionPort } from './run';
 import {
-  createAgentChatExecutionContextResolver,
-  resolveAgentChatAuthenticatedRequest,
-} from './executionContext';
-import { createPrivateEmailWorkSessionReadServices } from '../leaf/email/workSessionReadServices';
-import {
   privateEmailReadCapabilityModule,
   privateEmailSendCapabilityModule,
 } from '../leaf/email/workSessionModule';
-import { createPrivateEmailWorkSessionSendService } from '../leaf/email/workSessionSendService';
+import {
+  createAgentChatExecutionContextResolver,
+  resolveAgentChatAuthenticatedRequest,
+} from './executionContext';
 import { createPrivateEmailWorkSessionSendEvidenceAuthority } from '../leaf/email/workSessionSendEvidence';
+import { createPrivateEmailWorkSessionReadServices } from '../leaf/email/workSessionReadServices';
+import { createPrivateEmailWorkSessionSendService } from '../leaf/email/workSessionSendService';
 import { createCapabilityModuleRegistry } from '../mcp/capabilityModule';
 import { PRIVATE_EMAIL_READ_TOOL_NAMES } from '../leaf/email/toolNames';
 import { createWorkSession } from '../mcp/workSession';
@@ -320,7 +320,10 @@ async function createSendExecution(
       expectedVersion: null,
     });
   }
-  const registration = await input.runtime.registry.readRegistryEntry(scope.tenantId, registrationKey);
+  const registration = await input.runtime.registry.readRegistryEntry(
+    scope.tenantId,
+    registrationKey,
+  );
   if (
     !registration ||
     registration.enabled !== true ||

@@ -389,17 +389,21 @@ describe('createToolExecuteHandler', () => {
       [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: approvalScope,
       requestOnlyValue: 'must-not-be-rebuilt',
     };
-    const results = await invokeHandlerWithConfig(
-      handler,
-      [
-        {
-          id: 'email-sdk-call',
-          name,
-          args: { action: 'send', to: ['synthetic@example.test'] },
-        },
-      ],
-      configurable,
-    );
+    const results = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
+      handler.handle('on_tool_execute', {
+        toolCalls: [
+          {
+            id: 'email-sdk-call',
+            name,
+            args: { action: 'send', to: ['synthetic@example.test'] },
+          },
+        ],
+        configurable,
+        agentId: 'agent-a',
+        resolve,
+        reject,
+      });
+    });
 
     expect(results[0].status).toBe('success');
     expect(invoke).toHaveBeenCalledWith({
