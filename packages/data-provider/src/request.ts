@@ -180,6 +180,27 @@ const isShareForkRequest = (url?: string, method?: string) =>
   method?.toLowerCase() === 'post' &&
   SHARE_FORK_PATH_REGEX.test(stripBasePath(getRequestPathname(url)));
 
+/** Browser errors must not retire or redirect the already-authenticated app session. */
+const isBrowserSessionRequest = (url?: string) => {
+  if (typeof url !== 'string') return false;
+  try {
+    const apiBase = new URL(endpoints.apiBaseUrl() || '/', window.location.origin);
+    const requestUrl = new URL(url, window.location.origin);
+    const basePath = apiBase.pathname.replace(/\/+$/, '');
+    if (
+      requestUrl.origin !== apiBase.origin ||
+      (basePath && !requestUrl.pathname.startsWith(`${basePath}/`))
+    ) {
+      return false;
+    }
+    return /^\/api\/agents\/chat\/(?:browser\/(?:run|passwords)(?:\/|$)|browser-viewer$)/.test(
+      requestUrl.pathname.slice(basePath.length),
+    );
+  } catch {
+    return false;
+  }
+};
+
 const dispatchTokenUpdatedEvent = (token: string, attempt = captureAuthAttempt()) => {
   if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return false;
   setTokenHeader(token);
@@ -469,6 +490,7 @@ const shouldRefreshBeforeRequest = (url?: string) => {
 };
 
 const refreshBeforeRequest = async (url?: string) => {
+  if (isBrowserSessionRequest(url)) return null;
   const state = getAuthRecoveryState();
   if (
     state.refreshPromise &&
@@ -541,6 +563,7 @@ async function _authenticatedFetch(url: string, options?: RequestInit): Promise<
   const token = (await refreshBeforeRequest(url)) ?? getBearerToken();
   if (!isAuthAttemptCurrent(attempt)) throw new Error('AUTH_LIFETIME_RETIRED');
   const response = await fetch(url, withAuthorization(options, token));
+  if (isBrowserSessionRequest(url)) return response;
   if (await redirectIfTwoFactorSetupRequired(response)) {
     return response;
   }
@@ -612,6 +635,7 @@ if (typeof window !== 'undefined') {
       }
       const attempt = originalRequest._authAttempt ?? captureAuthAttempt();
       if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return Promise.reject(error);
+      if (isBrowserSessionRequest(originalRequest.url)) return Promise.reject(error);
 
       if (error.response.status === 403) {
         const setupToken = getTwoFactorSetupToken(error.response.data);

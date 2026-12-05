@@ -5,6 +5,7 @@ import axios, { AxiosHeaders } from 'axios';
 import { readTwoFactorSetupToken, clearTwoFactorSetupToken } from './twoFactor';
 import { getTokenHeader, setTokenHeader } from './headers-helpers';
 import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE } from './config';
+import * as endpoints from './api-endpoints';
 import request from './request';
 
 interface AuthRecoveryWindow extends Window {
@@ -103,6 +104,97 @@ describe('two-factor enrollment responses outside the interceptors', () => {
       expect(getTokenHeader()).toBe('Bearer still-valid-access-token');
     },
   );
+
+  it.each([
+    ['/api/agents/chat/browser/run', 401],
+    ['/api/agents/chat/browser/run/run-1/navigate', 503],
+    ['/api/agents/chat/browser/passwords/credential-1', 403],
+    ['/api/agents/chat/browser-viewer?conversationId=conversation-1', 401],
+  ])('keeps Browser failure local for %s status %i', async (url, status) => {
+    const payload = window.btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 }));
+    const bearer = `header.${payload}.signature`;
+    setTokenHeader(bearer);
+    const calls: string[] = [];
+    const authorizations: unknown[] = [];
+    axios.defaults.adapter = jest.fn((config) => {
+      calls.push(config.url ?? '');
+      authorizations.push(config.headers?.get('Authorization'));
+      return Promise.reject({
+        response: { status, data: status === 403 ? enrollmentBody : {} },
+        config,
+      });
+    }) as typeof axios.defaults.adapter;
+
+    await expect(axios.get(url)).rejects.toMatchObject({ response: { status } });
+    expect(calls).toEqual([url]);
+    expect(authorizations).toEqual([`Bearer ${bearer}`]);
+    expect(redirectEvents).toHaveLength(0);
+    expect(getTokenHeader()).toBe(`Bearer ${bearer}`);
+    expect(readTwoFactorSetupToken()).toBe('');
+  });
+
+  it('isolates an absolute same-origin Browser URL with a query', async () => {
+    setTokenHeader('existing-app-token');
+    const url = `${window.location.origin}/api/agents/chat/browser/run/run-1?view=1`;
+    const adapter = jest.fn((config) =>
+      Promise.reject({ response: { status: 401, data: {} }, config }),
+    );
+    axios.defaults.adapter = adapter as typeof axios.defaults.adapter;
+    await expect(axios.delete(url)).rejects.toMatchObject({ response: { status: 401 } });
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(redirectEvents).toHaveLength(0);
+    expect(getTokenHeader()).toBe('Bearer existing-app-token');
+  });
+
+  it('isolates a Browser request under the configured app base path', async () => {
+    jest.spyOn(endpoints, 'apiBaseUrl').mockReturnValue('/riverchat');
+    setTokenHeader('existing-app-token');
+    const url = '/riverchat/api/agents/chat/browser/run/run-1';
+    const adapter = jest.fn((config) =>
+      Promise.reject({ response: { status: 401, data: {} }, config }),
+    );
+    axios.defaults.adapter = adapter as typeof axios.defaults.adapter;
+    await expect(axios.delete(url)).rejects.toMatchObject({ response: { status: 401 } });
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(redirectEvents).toHaveLength(0);
+    expect(getTokenHeader()).toBe('Bearer existing-app-token');
+  });
+
+  it('does not classify a different origin as the app Browser endpoint', async () => {
+    setTokenHeader('still-valid-access-token');
+    const refreshFailure = {
+      response: { status: 401, data: { code: 'OPENID_SESSION_MISSING' } },
+      config: { url: '/api/auth/refresh', method: 'post' },
+    };
+    axios.defaults.adapter = jest.fn((config) => {
+      if (config.url?.includes('/api/auth/refresh')) return Promise.reject(refreshFailure);
+      return Promise.reject({ response: { status: 401, data: {} }, config });
+    }) as typeof axios.defaults.adapter;
+    await expect(axios.get('https://other.example/api/agents/chat/browser/run')).rejects.toBe(
+      refreshFailure,
+    );
+    expect(redirectEvents).toHaveLength(1);
+  });
+
+  it('returns a Browser fetch 401 without refreshing or redirecting the app', async () => {
+    const payload = window.btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 }));
+    const bearer = `header.${payload}.signature`;
+    setTokenHeader(bearer);
+    const response = { status: 401 } as Response;
+    const previousFetch = globalThis.fetch;
+    const fetchMock = jest.fn().mockResolvedValue(response);
+    globalThis.fetch = fetchMock as typeof fetch;
+    try {
+      await expect(request.authenticatedFetch('/api/agents/chat/browser/run')).resolves.toBe(
+        response,
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(redirectEvents).toHaveLength(0);
+      expect(getTokenHeader()).toBe(`Bearer ${bearer}`);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
+  });
 
   it('opens setup from a parsed enrollment body', () => {
     expect(request.redirectIfTwoFactorSetupPayload(enrollmentBody)).toBe(true);
