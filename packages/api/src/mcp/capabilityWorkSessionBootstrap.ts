@@ -1,3 +1,4 @@
+import { capabilityWorkExecutionConfigSchema } from 'librechat-data-provider';
 import type { CapabilityWorkSessionRuntimePort } from '~/agents/emailCapabilityExecution';
 
 export type CapabilityWorkSessionRuntimeLimits = {
@@ -17,10 +18,6 @@ type ExecutionConfig = {
 
 type Bootstrap = { initialize(): Promise<void> };
 
-function positiveInteger(value: unknown): value is number {
-  return Number.isSafeInteger(value) && (value as number) > 0;
-}
-
 /** Creates the replica-set WorkSession runtime only when the operator enables Hub execution. */
 export function createCapabilityWorkSessionBootstrap(input: {
   app: { locals: Record<string, unknown> };
@@ -35,25 +32,15 @@ export function createCapabilityWorkSessionBootstrap(input: {
   const execution = input.appConfig?.config?.capabilityHub?.execution;
   if (execution?.enabled !== true) return { initialize: async () => undefined };
 
-  const limits = {
-    maxRuns: execution.maxRunBindingsPerWork,
-    maxOperations: execution.maxOperationsPerWork,
-    maxAttempts: execution.maxAttemptsPerWork,
-    cleanupReserve: execution.cleanupReserve,
-  };
-  if (
-    !positiveInteger(limits.maxRuns) ||
-    !positiveInteger(limits.maxOperations) ||
-    !positiveInteger(limits.maxAttempts) ||
-    !positiveInteger(limits.cleanupReserve)
-  )
-    throw new Error('CAPABILITY_WORK_CONFIG_INVALID');
+  const parsed = capabilityWorkExecutionConfigSchema.safeParse(execution);
+  if (!parsed.success) throw new Error('CAPABILITY_WORK_CONFIG_INVALID');
 
+  const config = parsed.data;
   const runtime = input.createRuntime({
-    maxRuns: limits.maxRuns,
-    maxOperations: limits.maxOperations,
-    maxAttempts: limits.maxAttempts,
-    cleanupReserve: limits.cleanupReserve,
+    maxRuns: config.maxRunBindingsPerWork,
+    maxOperations: config.maxOperationsPerWork,
+    maxAttempts: config.maxAttemptsPerWork,
+    cleanupReserve: config.cleanupReserve,
   });
   if (
     !runtime ||

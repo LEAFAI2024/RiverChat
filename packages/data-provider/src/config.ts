@@ -4275,6 +4275,18 @@ export const MIN_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS = 1_000;
 export const MAX_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS = 60_000;
 export const DEFAULT_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS = 15_000;
 
+export const capabilityWorkExecutionConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    maxOperationsPerRun: z.number().int().min(1).max(1_000).default(1_000),
+    maxRunBindingsPerWork: z.number().int().min(1).max(1_000).default(128),
+    maxOperationsPerWork: z.number().int().min(1).max(1_000).default(128),
+    maxAttemptsPerWork: z.number().int().min(1).max(1_000).default(1_000),
+    maxWorkDocumentBytes: z.number().int().min(65_536).max(12_582_912).default(8_388_608),
+    cleanupReserve: z.number().int().min(1).max(128).default(16),
+  })
+  .strict();
+
 export const configSchema = z.object({
   /** Operator-owned USER definition authority; never changes user identity or content scope. */
   systemRoleDirectory: z
@@ -4563,18 +4575,7 @@ export const configSchema = z.object({
   capabilityHub: z
     .object({
       registry: capabilityRegistryConfigSchema,
-      execution: z
-        .object({
-          enabled: z.boolean().default(false),
-          maxOperationsPerRun: z.number().int().min(1).max(1_000).default(1_000),
-          maxRunBindingsPerWork: z.number().int().min(1).max(1_000).default(128),
-          maxOperationsPerWork: z.number().int().min(1).max(1_000).default(128),
-          maxAttemptsPerWork: z.number().int().min(1).max(1_000).default(1_000),
-          maxWorkDocumentBytes: z.number().int().min(65_536).max(12_582_912).default(8_388_608),
-          cleanupReserve: z.number().int().min(1).max(128).default(16),
-        })
-        .strict()
-        .default(() => ({ enabled: false, maxOperationsPerRun: 1_000, cleanupReserve: 16 })),
+      execution: capabilityWorkExecutionConfigSchema.default({}),
       browserTransport: z
         .object({
           maximumLifetimeMs: z.number().int().positive().default(300_000),
