@@ -8,6 +8,7 @@ import type {
   CapabilityRegistryEntry,
 } from 'librechat-data-provider';
 import type {
+  CapabilityEmailSendAclAuthority,
   CapabilityEmailReadAclAuthority,
   CapabilityWhatsAppSendWorkEnrollmentInput,
   CapabilityWhatsAppSendPublicationAuthority,
@@ -43,11 +44,19 @@ export type CapabilityWorkSessionRuntimeLimits = Pick<
 export type CapabilityWorkSessionRequestAuthorities =
   | {
       emailReadAclAuthority: CapabilityEmailReadAclAuthority;
+      emailSendAclAuthority?: never;
       whatsAppSendAclAuthority?: never;
       executionAuthority: CapabilityWorkExecutionAuthority;
     }
   | {
       emailReadAclAuthority?: never;
+      emailSendAclAuthority: CapabilityEmailSendAclAuthority;
+      whatsAppSendAclAuthority?: never;
+      executionAuthority: CapabilityWorkExecutionAuthority;
+    }
+  | {
+      emailReadAclAuthority?: never;
+      emailSendAclAuthority?: never;
       whatsAppSendAclAuthority: CapabilityWhatsAppSendAclAuthority;
       executionAuthority: CapabilityWorkExecutionAuthority;
     };
@@ -96,7 +105,7 @@ function unavailableOperationAuthority(): CapabilityOperationAuthority {
 }
 
 /**
- * Creates a Mongo-backed composition for Email read and WhatsApp send WorkSession slices. Work
+ * Creates a Mongo-backed composition for Email read/send and WhatsApp send WorkSession slices. Work
  * and operation bindings for enrolled runs are resolved from the persisted ledger inside the
  * transaction methods. Other source kinds remain fail-closed until they provide an explicit
  * persisted source authority. Callers must supply request-bound source ACL and evidence verifiers.
@@ -289,9 +298,14 @@ export function createCapabilityWorkSessionRuntime(
     async createRequestStore(authorities) {
       const hasEmailReadAuthority =
         typeof authorities?.emailReadAclAuthority?.resolve === 'function';
+      const hasEmailSendAuthority =
+        typeof authorities?.emailSendAclAuthority?.resolve === 'function';
       const hasWhatsAppSendAuthority =
         typeof authorities?.whatsAppSendAclAuthority?.resolve === 'function';
-      const authorityCount = Number(hasEmailReadAuthority) + Number(hasWhatsAppSendAuthority);
+      const authorityCount =
+        Number(hasEmailReadAuthority) +
+        Number(hasEmailSendAuthority) +
+        Number(hasWhatsAppSendAuthority);
       if (
         authorityCount !== 1 ||
         !authorities.executionAuthority ||
@@ -310,6 +324,7 @@ export function createCapabilityWorkSessionRuntime(
         operationAuthority: unavailableOperationAuthority(),
         executionAuthority: authorities.executionAuthority,
         emailReadAclAuthority: authorities.emailReadAclAuthority,
+        emailSendAclAuthority: authorities.emailSendAclAuthority,
         whatsAppSendAclAuthority: authorities.whatsAppSendAclAuthority,
       });
       // The index initializer is memoized by the connected Mongo Db; this only marks this
