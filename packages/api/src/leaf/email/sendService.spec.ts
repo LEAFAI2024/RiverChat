@@ -161,6 +161,8 @@ describe('private email send service candidate', () => {
         operationId: 'hub-operation',
         attemptId: 'hub-attempt',
         toolCallId: operation.toolCall.id,
+        workId: 'work',
+        argumentsDigest: 'e'.repeat(64),
       };
       const coordinates = {
         ...owner,

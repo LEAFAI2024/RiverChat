@@ -44,9 +44,12 @@ type Journal = Partial<Pick<PrivateEmailSendJournal, 'bindWorkSessionAttempt'>> 
   cancelBeforeProviderCall: (reservation: PrivateEmailSendReservation) => Promise<void>;
 };
 /** Supplied only by the authenticated WorkSession adapter after attempt admission. */
-type PrivateEmailSendWorkSession = NonNullable<
-  PrivateEmailSendReservation['workSessionBinding']
+type PrivateEmailSendWorkSession = Omit<
+  NonNullable<PrivateEmailSendReservation['workSessionBinding']>,
+  'workScope'
 > & {
+  workId: string;
+  argumentsDigest: string;
   beforeDispatch(): Promise<void>;
 };
 
@@ -318,6 +321,7 @@ export function createPrivateEmailSendService(deps: Dependencies) {
           operationId: workSession.operationId,
           attemptId: workSession.attemptId,
           toolCallId: workSession.toolCallId,
+          workScope: { workId: workSession.workId, argumentsDigest: workSession.argumentsDigest },
         },
       }),
     });

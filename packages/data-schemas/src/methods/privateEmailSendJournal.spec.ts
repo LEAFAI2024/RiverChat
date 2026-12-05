@@ -417,6 +417,53 @@ describe('private email send journal', () => {
     });
   });
 
+  it('persists a distinct raw receipt only for the exact accepted Hub attempt', async () => {
+    await owner(async () => {
+      const binding = { operationId: 'hub-op', attemptId: 'hub-attempt', toolCallId: 'sdk-call' };
+      const workScope = { workId: 'work', argumentsDigest: 'd'.repeat(64) };
+      const reservation = { ...scope, workSessionBinding: { ...binding, workScope } };
+      await journal.reserve(reservation);
+      const evidenceRef = await journal.bindWorkSessionAttempt(reservation, scope.attemptId);
+      if (!evidenceRef) throw new Error('Expected the persisted outcome reference');
+      const rawScope = {
+        ...scope,
+        ...binding,
+        nativeAttemptId: scope.attemptId,
+        evidenceRef,
+        ...workScope,
+      };
+      await journal.markDispatch(reservation);
+      await expect(journal.recordWorkSessionRawCompletion(rawScope)).resolves.toBeNull();
+      await journal.complete(reservation);
+      await expect(
+        journal.recordWorkSessionRawCompletion({ ...rawScope, workId: 'wrong-work' }),
+      ).resolves.toBeNull();
+      const rawRef = await journal.recordWorkSessionRawCompletion(rawScope);
+      if (!rawRef) throw new Error('Expected the persisted raw reference');
+      expect(rawRef).not.toBe(evidenceRef);
+      await expect(journal.recordWorkSessionRawCompletion(rawScope)).resolves.toBe(rawRef);
+      await expect(journal.readWorkSessionRawCompletion(rawScope, rawRef)).resolves.toBe(true);
+      await expect(journal.readWorkSessionRawCompletion(rawScope, evidenceRef)).resolves.toBe(
+        false,
+      );
+      for (const mismatch of [
+        { attemptId: 'other-attempt' },
+        { toolCallId: 'other-call' },
+        { mailboxRevision: scope.mailboxRevision + 1 },
+        { sessionId: 'e'.repeat(64) },
+        { workId: 'other-work' },
+        { argumentsDigest: 'f'.repeat(64) },
+      ]) {
+        await expect(
+          journal.readWorkSessionRawCompletion({ ...rawScope, ...mismatch }, rawRef),
+        ).resolves.toBe(false);
+        await expect(
+          journal.recordWorkSessionRawCompletion({ ...rawScope, ...mismatch }),
+        ).resolves.toBeNull();
+      }
+    });
+  });
+
   it('records pre-provider cancellation as a released attempt without consuming the grant', async () => {
     await owner(async () => {
       await expect(journal.reserve(scope)).resolves.toBe('acquired');

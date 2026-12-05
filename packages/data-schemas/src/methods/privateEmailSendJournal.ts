@@ -20,6 +20,7 @@ export type PrivateEmailSendReservation = {
     operationId: string;
     attemptId: string;
     toolCallId: string;
+    workScope?: { workId: string; argumentsDigest: string };
   };
 };
 
@@ -32,12 +33,19 @@ type Record = Omit<PrivateEmailSendReservation, 'sessionId' | 'workSessionBindin
   grantConsumed?: boolean;
   sealedIntent?: string;
   sentCopy?: PrivateEmailSentReference;
+  workSessionRawCompletion?: {
+    outcomeEvidenceRef: string;
+    workId: string;
+    argumentsDigest: string;
+    rawEvidenceRef: string;
+  };
   draftKey?: string;
   workSessionBindings?: Array<{
     operationId: string;
     attemptId: string;
     toolCallId: string;
     nativeAttemptId: string;
+    workScope?: { workId: string; argumentsDigest: string };
     evidenceRef: string;
   }>;
 };
@@ -97,6 +105,11 @@ export type PrivateEmailSendWorkSessionEvidence = {
   state: Record['state'] | 'released';
 };
 
+type SendRawCompletionScope = PrivateEmailSendWorkSessionEvidenceScope & {
+  workId: string;
+  argumentsDigest: string;
+};
+
 export type PrivateEmailSendJournal = {
   armGrant: (
     reservation: PrivateEmailSendReservation,
@@ -151,6 +164,11 @@ export type PrivateEmailSendJournal = {
   resolveWorkSessionEvidence: (
     scope: PrivateEmailSendWorkSessionLookupScope,
   ) => Promise<(PrivateEmailSendWorkSessionEvidence & { evidenceRef: string }) | null>;
+  recordWorkSessionRawCompletion: (scope: SendRawCompletionScope) => Promise<string | null>;
+  readWorkSessionRawCompletion: (
+    scope: SendRawCompletionScope,
+    rawEvidenceRef: string,
+  ) => Promise<boolean>;
   releaseBeforeDispatch: (reservation: PrivateEmailSendReservation) => Promise<void>;
   cancelBeforeProviderCall: (reservation: PrivateEmailSendReservation) => Promise<void>;
 };
@@ -265,7 +283,48 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
     if (prior.state === 'released') return 'absent';
     throw new Error('EMAIL_SEND_JOURNAL_INVARIANT');
   }
-  return {
+  const rawCompletionFilter = (scope: SendRawCompletionScope) => ({
+    tenantId: scope.tenantId,
+    userId: scope.userId,
+    sessionHash: createHash('sha256').update(scope.sessionId).digest('hex'),
+    projectId: scope.projectId,
+    conversationId: scope.conversationId,
+    mailboxId: scope.mailboxId,
+    mailboxRevision: scope.mailboxRevision,
+    attemptId: scope.nativeAttemptId,
+    state: 'sent' as const,
+    workSessionBindings: {
+      $elemMatch: {
+        operationId: scope.operationId,
+        attemptId: scope.attemptId,
+        toolCallId: scope.toolCallId,
+        nativeAttemptId: scope.nativeAttemptId,
+        evidenceRef: scope.evidenceRef,
+        'workScope.workId': scope.workId,
+        'workScope.argumentsDigest': scope.argumentsDigest,
+      },
+    },
+  });
+  const rawCompletionIdentity = (scope: SendRawCompletionScope) => ({
+    'workSessionRawCompletion.workId': scope.workId,
+    'workSessionRawCompletion.argumentsDigest': scope.argumentsDigest,
+    'workSessionRawCompletion.outcomeEvidenceRef': scope.evidenceRef,
+  });
+  const validateRawCompletionScope = (
+    scope: Pick<SendRawCompletionScope, 'workId' | 'argumentsDigest'>,
+  ) => {
+    if (
+      typeof scope.workId !== 'string' ||
+      !scope.workId ||
+      scope.workId.length > 256 ||
+      scope.workId.trim() !== scope.workId ||
+      /\p{Cc}/u.test(scope.workId) ||
+      !/^[0-9a-f]{64}$/.test(scope.argumentsDigest)
+    )
+      throw new Error('EMAIL_SEND_WORK_SESSION_EVIDENCE_SCOPE_INVALID');
+  };
+
+  const journal: PrivateEmailSendJournal = {
     lookup,
     async armGrant(reservation, grant) {
       validateGrant(grant);
@@ -493,6 +552,7 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
     async bindWorkSessionAttempt(reservation, nativeAttemptId) {
       const binding = reservation.workSessionBinding;
       if (!binding) return null;
+      if (binding.workScope) validateRawCompletionScope(binding.workScope);
       if (
         typeof nativeAttemptId !== 'string' ||
         !nativeAttemptId ||
@@ -529,6 +589,7 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
         attemptId: binding.attemptId,
         toolCallId: binding.toolCallId,
         nativeAttemptId,
+        ...(binding.workScope && { workScope: binding.workScope }),
       };
       const prior = await db.findOne(
         { ...identity, workSessionBindings: { $elemMatch: key } },
@@ -784,6 +845,48 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
       );
       if (result.modifiedCount !== 1) throw new Error('EMAIL_SEND_JOURNAL_CONFLICT');
     },
+    async recordWorkSessionRawCompletion(scope) {
+      validateRawCompletionScope(scope);
+      const outcome = await journal.readWorkSessionEvidence(scope);
+      if (outcome?.state !== 'sent') return null;
+      const filter = rawCompletionFilter(scope);
+      const db = collection(scope);
+      const rawEvidenceRef = `private-email-send-raw:v1:${randomUUID()}`;
+      const result = await db.updateOne(
+        { ...filter, workSessionRawCompletion: { $exists: false } },
+        {
+          $set: {
+            workSessionRawCompletion: {
+              outcomeEvidenceRef: scope.evidenceRef,
+              workId: scope.workId,
+              argumentsDigest: scope.argumentsDigest,
+              rawEvidenceRef,
+            },
+          },
+        },
+        { writeConcern },
+      );
+      if (result.modifiedCount === 1) return rawEvidenceRef;
+      const existing = await db.findOne(
+        { ...filter, ...rawCompletionIdentity(scope) },
+        { projection: { workSessionRawCompletion: 1 }, readPreference: 'primary' },
+      );
+      return existing?.workSessionRawCompletion?.rawEvidenceRef ?? null;
+    },
+    async readWorkSessionRawCompletion(scope, rawEvidenceRef) {
+      validateRawCompletionScope(scope);
+      if (!/^private-email-send-raw:v1:[0-9a-f-]{36}$/.test(rawEvidenceRef)) return false;
+      const outcome = await journal.readWorkSessionEvidence(scope);
+      if (outcome?.state !== 'sent') return false;
+      return !!(await collection(scope).findOne(
+        {
+          ...rawCompletionFilter(scope),
+          ...rawCompletionIdentity(scope),
+          'workSessionRawCompletion.rawEvidenceRef': rawEvidenceRef,
+        },
+        { projection: { _id: 1 }, readPreference: 'primary' },
+      ));
+    },
     /** Only the winning caller may invoke this before it has called the provider. */
     async cancelBeforeProviderCall(reservation: PrivateEmailSendReservation): Promise<void> {
       const entry = record(reservation);
@@ -798,4 +901,5 @@ export function createPrivateEmailSendJournal(connection: Connection): PrivateEm
       if (result.modifiedCount !== 1) throw new Error('EMAIL_SEND_JOURNAL_CONFLICT');
     },
   };
+  return journal;
 }
