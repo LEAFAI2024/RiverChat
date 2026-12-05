@@ -24,6 +24,8 @@ beforeAll(async () => {
   );
   await Promise.all([store.initializeAudit(), store.initializeAudit()]);
   await pool.query("INSERT INTO leaf_foundation.projects VALUES ('tenant','project-a')");
+  await pool.query("INSERT INTO leaf_foundation.projects VALUES ('tenant','801')");
+  await pool.query("INSERT INTO leaf_foundation.memberships VALUES ('other-tenant','801',NULL)");
 });
 afterAll(async () => {
   await pool.end();
@@ -67,4 +69,46 @@ it('writes the project change and its before/after authority audit in one transa
     ['tenant', 'project-a', 'browser'],
   );
   expect(state.rows).toEqual([{ enabled: true }]);
+});
+
+it('allows a canonical project and refuses a membership-only project in another tenant', async () => {
+  const resource = {
+    serverUrl: 'https://files.example.test',
+    realm: 'tenant-realm',
+    rootPath: 'Documents://801',
+    displayName: 'Canonical project',
+  };
+  await expect(
+    store.setFilexResource({
+      tenantId: 'tenant',
+      groupId: '801',
+      resource,
+      actorUserId: 'user-a',
+      validateEffectiveResources: () => {},
+    }),
+  ).resolves.toMatchObject({ groupId: '801', resource: { rootPath: 'Documents://801' } });
+
+  await expect(
+    store.setFilexEnabled({
+      tenantId: 'other-tenant',
+      groupId: '801',
+      enabled: true,
+      actorUserId: 'user-a',
+    }),
+  ).rejects.toMatchObject({ code: 'PROJECT_SERVICE_PROJECT_NOT_FOUND' });
+  await expect(
+    store.setFilexResource({
+      tenantId: 'other-tenant',
+      groupId: '801',
+      resource: { ...resource, rootPath: 'Documents://801' },
+      actorUserId: 'user-a',
+      validateEffectiveResources: () => {},
+    }),
+  ).rejects.toMatchObject({ code: 'PROJECT_SERVICE_PROJECT_NOT_FOUND' });
+
+  const result = await pool.query(
+    'SELECT group_id,enabled FROM leaf_foundation.project_services WHERE tenant_id=$1 AND service_key=$2 ORDER BY group_id',
+    ['other-tenant', 'filex'],
+  );
+  expect(result.rows).toEqual([]);
 });

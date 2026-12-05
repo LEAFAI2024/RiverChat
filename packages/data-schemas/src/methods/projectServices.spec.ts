@@ -36,6 +36,9 @@ class ProjectServicesTestDatabase implements ProjectServicePool {
   private readonly riverchatSettings = new Map<string, StoredRiverchatSetting>();
   private readonly browserSettings = new Map<string, StoredBrowserSetting>();
   readonly browserSettingQueries: string[] = [];
+  readonly projectExistenceQueries: string[] = [];
+  readonly projectServiceWrites: string[] = [];
+  readonly membershipOnlyProjects = new Set<string>();
   private readonly lockTails = new Map<string, Promise<void>>();
 
   async connect(): Promise<ProjectServiceClient> {
@@ -60,7 +63,13 @@ class ProjectServicesTestDatabase implements ProjectServicePool {
             unlock?.();
           };
         } else if (sql.includes('SELECT EXISTS (')) {
-          rows = [{ present: true }];
+          this.projectExistenceQueries.push(sql);
+          const [tenantId, groupId] = values as [string, string];
+          rows = [
+            {
+              present: !this.membershipOnlyProjects.has(JSON.stringify([tenantId, groupId])),
+            },
+          ];
         } else if (
           sql.includes('SELECT group_id,service_key,enabled,updated_by_user_id,updated_at')
         ) {
@@ -138,6 +147,7 @@ class ProjectServicesTestDatabase implements ProjectServicePool {
               service_config: setting.resource,
             }));
         } else if (sql.includes('INSERT INTO leaf_foundation.project_services')) {
+          this.projectServiceWrites.push(sql);
           const [tenantId, groupId, actorUserId, resourceJson] = values as [
             string,
             string,
@@ -310,6 +320,30 @@ test('rejects a multiply encoded traversal root before any database write', asyn
     }),
   ).rejects.toMatchObject({ code: 'PROJECT_SERVICE_RESOURCE_INVALID' });
 });
+
+test.each(['enable', 'configure'] as const)(
+  'rejects a membership-only project when attempting to %s FileX',
+  async (operation) => {
+    const database = new ProjectServicesTestDatabase();
+    const store = new ProjectServicesStore(database);
+    const tenantId = 'tenant-b';
+    const groupId = '801';
+    database.membershipOnlyProjects.add(JSON.stringify([tenantId, groupId]));
+
+    const result =
+      operation === 'enable'
+        ? store.setFilexEnabled({ tenantId, groupId, enabled: true, actorUserId: 'admin-user' })
+        : store.setFilexResource(input(tenantId, groupId));
+
+    await expect(result).rejects.toMatchObject({
+      code: 'PROJECT_SERVICE_PROJECT_NOT_FOUND',
+    });
+    expect(database.projectExistenceQueries).toHaveLength(1);
+    expect(database.projectExistenceQueries[0]).toContain('FROM leaf_foundation.projects');
+    expect(database.projectExistenceQueries[0]).not.toContain('leaf_foundation.memberships');
+    expect(database.projectServiceWrites).toHaveLength(0);
+  },
+);
 
 test('keeps RiverChat switches separate from existing FileX settings', async () => {
   const store = new ProjectServicesStore(new ProjectServicesTestDatabase());

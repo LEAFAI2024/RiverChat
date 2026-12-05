@@ -597,9 +597,6 @@ export class ProjectServicesStore {
       const project = await client.query<{ present: boolean }>(
         `SELECT EXISTS (
            SELECT 1 FROM leaf_foundation.projects WHERE tenant_id=$1 AND group_id=$2
-           UNION ALL
-           SELECT 1 FROM leaf_foundation.memberships
-           WHERE tenant_id=$1 AND group_id=$2 AND revoked_at IS NULL
          ) AS present`,
         [input.tenantId, input.groupId],
       );
@@ -714,8 +711,6 @@ export class ProjectServicesStore {
       const project = await client.query<{ present: boolean }>(
         `SELECT EXISTS (
            SELECT 1 FROM leaf_foundation.projects WHERE tenant_id=$1 AND group_id=$2
-           UNION ALL SELECT 1 FROM leaf_foundation.memberships
-           WHERE tenant_id=$1 AND group_id=$2 AND revoked_at IS NULL
          ) AS present`,
         [input.tenantId, input.groupId],
       );
