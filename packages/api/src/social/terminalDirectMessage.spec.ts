@@ -1,4 +1,47 @@
-import { dispatchTerminalDirectMessage, getTerminalDirectText } from './terminalDirectMessage';
+import {
+  createTerminalDirectMessageStreamFilter,
+  dispatchTerminalDirectMessage,
+  getTerminalDirectText,
+  isTerminalDirectMessage,
+} from './terminalDirectMessage';
+
+describe('terminal direct-message stream filter', () => {
+  it('withholds a split #DM command and its remaining chunks', () => {
+    const filter = createTerminalDirectMessageStreamFilter();
+    const delta = (text: string) => ({ id: 'message-1', delta: { content: [{ type: 'text', text }] } });
+
+    expect(filter(delta('#'))).toBeNull();
+    expect(filter(delta('DM '))).toBeNull();
+    expect(filter(delta('@Staff Assistant: hello'))).toBeNull();
+  });
+
+  it('preserves natural text when a possible command prefix diverges', () => {
+    const filter = createTerminalDirectMessageStreamFilter();
+
+    expect(filter({ id: 'message-1', delta: { content: [{ type: 'text', text: '#D' }] } })).toBeNull();
+    expect(
+      filter({ id: 'message-1', delta: { content: [{ type: 'text', text: 'X is ordinary text' }] } }),
+    ).toEqual({
+      id: 'message-1',
+      delta: { content: [{ type: 'text', text: '#DX is ordinary text' }] },
+    });
+  });
+
+  it('keeps normal responses streaming and isolates concurrent message ids', () => {
+    const filter = createTerminalDirectMessageStreamFilter();
+    const normal = { id: 'message-1', delta: { content: [{ type: 'text', text: 'Hello' }] } };
+    expect(filter(normal)).toBe(normal);
+    expect(filter({ id: 'message-2', delta: { content: [{ type: 'text', text: '#DM ' }] } })).toBeNull();
+    expect(
+      filter({ id: 'message-1', delta: { content: [{ type: 'text', text: ' there' }] } }),
+    ).toEqual({ id: 'message-1', delta: { content: [{ type: 'text', text: ' there' }] } });
+  });
+});
+
+it('recognizes only the reserved terminal command prefix', () => {
+  expect(isTerminalDirectMessage('#DM @Staff: hello')).toBe(true);
+  expect(isTerminalDirectMessage('#DMX is ordinary text')).toBe(false);
+});
 
 it('uses only an unambiguous complete terminal text', () => {
   expect(getTerminalDirectText({ content: [{ type: 'text', text: '#DM @Staff: hello' }] })).toBe(

@@ -80,6 +80,7 @@ export interface IMessage extends Document {
   sender?: string;
   socialSource?: { kind: 'openim'; agentId: string; agentName: string };
   socialDelivery?: SocialDelivery;
+  socialCommand?: { kind: 'openim_dm' };
   agentMessageHistory?: AgentMessageHistoryEntry[];
   text?: string;
   summary?: string;

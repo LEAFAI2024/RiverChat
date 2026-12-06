@@ -67,6 +67,9 @@ function setup(
   const agents = [
     { id: 'agent_master', name: 'Master Agent', tenantId: 'tenant-1' },
     { id: 'agent_staff', name: 'Staff Agent', tenantId: 'tenant-1' },
+    { id: 'agent_marketing', name: 'Marketing Agent', tenantId: 'tenant-1' },
+    { id: 'agent_operations', name: 'Operations Agent', tenantId: 'tenant-1' },
+    { id: 'agent_sales', name: 'Sales Agent', tenantId: 'tenant-1' },
     { id: 'agent_staff_colon', name: 'Staff Agent:', tenantId: 'tenant-1' },
     { id: 'agent_staff_colon_hello', name: 'Staff Agent: Hello', tenantId: 'tenant-1' },
     { id: 'agent_staff_assistant', name: 'Staff Agent Assistant', tenantId: 'tenant-1' },
@@ -120,14 +123,21 @@ function setup(
       },
     });
     if (req.headers['x-test-social'] === '1') Object.assign(req, { _isSocialAgentTrigger: true });
-    Object.assign(res.locals, {
-      leafMasterConversation: req.headers['x-test-special'] !== '1',
-      leafMasterAgentId: req.headers['x-test-special'] === '1' ? null : 'agent_master',
-      leafCanonicalMasterRecipientId:
-        req.headers['x-test-no-canonical'] === '1' ? null : 'agent_master',
-      leafSpecialAgentId: req.headers['x-test-special'] === '1' ? 'agent_staff' : null,
-      leafMasterTenantId: 'tenant-1',
-    });
+    if (req.headers['x-test-unbound'] !== '1') {
+      Object.assign(res.locals, {
+        leafMasterConversation: req.headers['x-test-special'] !== '1',
+        leafMasterAgentId: req.headers['x-test-special'] === '1' ? null : 'agent_master',
+        leafCanonicalMasterRecipientId:
+          req.headers['x-test-no-canonical'] === '1' ? null : 'agent_master',
+        leafSpecialAgentId:
+          req.headers['x-test-marketing'] === '1'
+            ? 'agent_marketing'
+            : req.headers['x-test-special'] === '1'
+              ? 'agent_staff'
+              : null,
+        leafMasterTenantId: 'tenant-1',
+      });
+    }
     next();
   });
   app.use(
@@ -257,7 +267,7 @@ it('rechecks the allowed sender action before #DM transport', async () => {
   expect(s.send).toHaveBeenCalledTimes(1);
 });
 
-it('rechecks the request-bound action policy when the agent tool sends', async () => {
+it('does not expose the communication port when sender action authorization denies', async () => {
   const action = jest.fn().mockResolvedValue(false);
   const s = setup(undefined, action);
   await request(s.app)
@@ -265,15 +275,26 @@ it('rechecks the request-bound action policy when the agent tool sends', async (
     .set('x-test-special', '1')
     .send({ ...body, text: 'ordinary message' })
     .expect(204);
-  const port = s.initializeModel.mock.calls[0][1].locals.agentCommunicationSend;
-  await expect(
-    port({ senderAgentId: 'agent_staff', recipientAgentName: 'Master Agent', text: 'test' }),
-  ).rejects.toThrow('SOCIAL_AGENT_DM_UNAUTHORIZED');
+  const locals = s.initializeModel.mock.calls[0][1].locals;
+  expect(locals.agentCommunicationSend).toBeUndefined();
+  expect(locals.agentCommunicationContext).toBeUndefined();
   expect(action).toHaveBeenCalledWith(expect.anything(), {
     senderAgentId: 'agent_staff',
     conversationId,
   });
   expect(s.send).not.toHaveBeenCalled();
+});
+it('does not bind a direct-message turn to a compaction anchor', async () => {
+  const s = setup();
+  await request(s.app)
+    .post('/')
+    .send({ ...body, text: 'Summarize the conversation.', compact: true })
+    .expect(204);
+
+  const locals = s.initializeModel.mock.calls[0][1].locals;
+  expect(locals.bindAgentCommunicationForConversation).toBeUndefined();
+  expect(locals.agentCommunicationSend).toBeUndefined();
+  expect(locals.agentCommunicationContext).toBeUndefined();
 });
 
 it('uses the server-validated conversation for a resume with no body conversation ID', async () => {
@@ -444,6 +465,196 @@ it('continues an incoming Agent turn when diagnostic logging fails', async () =>
     .expect(204);
   expect(s.initializeModel).toHaveBeenCalledTimes(1);
   expect(s.initializeModel.mock.calls[0][1].locals.agentCommunicationSend).toBeInstanceOf(Function);
+});
+it('binds a new conversation only after its trusted owner and Agent scope are captured', async () => {
+  const s = setup();
+  await request(s.app)
+    .post('/')
+    .set('x-test-unbound', '1')
+    .send({ ...body, text: 'Please tell Staff Agent good morning.' })
+    .expect(204);
+
+  const res = s.initializeModel.mock.calls[0][1];
+  expect(res.locals.agentCommunicationSend).toBeUndefined();
+  expect(res.locals.bindAgentCommunicationForConversation).toBeInstanceOf(Function);
+
+  Object.assign(res.locals, {
+    leafMasterConversation: true,
+    leafMasterAgentId: 'agent_master',
+    leafCanonicalMasterRecipientId: 'agent_master',
+    leafSpecialAgentId: null,
+    leafMasterTenantId: 'tenant-1',
+  });
+  const bind = res.locals.bindAgentCommunicationForConversation;
+  await expect(
+    bind({ ownerUserId: 'another-user', conversationId, turnId: 'user-message-1' }),
+  ).resolves.toBe(false);
+  await expect(
+    bind({
+      ownerUserId: 'user-1',
+      conversationId: 'another-conversation',
+      turnId: 'user-message-1',
+    }),
+  ).resolves.toBe(false);
+  await expect(
+    bind({ ownerUserId: 'user-1', conversationId, turnId: 'x'.repeat(129) }),
+  ).resolves.toBe(false);
+  await expect(
+    bind({ ownerUserId: 'user-1', conversationId, turnId: 'user-message-1' }),
+  ).resolves.toBe(true);
+
+  expect(res.locals.agentCommunicationSenderId).toBe('agent_master');
+  Object.assign(res.locals, {
+    leafMasterConversation: false,
+    leafMasterAgentId: null,
+    leafSpecialAgentId: 'agent_staff',
+  });
+  await expect(
+    res.locals.agentCommunicationSend({
+      senderAgentId: 'agent_master',
+      recipientAgentName: 'Staff Agent',
+      text: 'Good morning.',
+      directOperationId: 'assistant-response-id',
+    }),
+  ).rejects.toThrow('SOCIAL_AGENT_DM_UNAUTHORIZED');
+  expect(s.send).not.toHaveBeenCalled();
+  Object.assign(res.locals, {
+    leafMasterConversation: true,
+    leafMasterAgentId: 'agent_master',
+    leafSpecialAgentId: null,
+  });
+
+  await res.locals.agentCommunicationSend({
+    senderAgentId: 'agent_master',
+    recipientAgentName: 'Staff Agent',
+    text: 'Good morning.',
+    directOperationId: 'assistant-response-id',
+  });
+  expect(s.send).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      senderAgentId: 'agent_master',
+      recipientAgentId: 'agent_staff',
+    }),
+  );
+  expect(s.reserveFence).toHaveBeenCalledWith(
+    expect.objectContaining({
+      ownerUserId: 'user-1',
+      conversationId,
+      turnId: 'user-message-1',
+      senderAgentId: 'agent_master',
+      recipientAgentId: 'agent_staff',
+    }),
+    expect.any(String),
+    expect.any(String),
+  );
+  await expect(
+    bind({ ownerUserId: 'another-user', conversationId, turnId: 'user-message-1' }),
+  ).resolves.toBe(false);
+  expect(res.locals.agentCommunicationSend).toBeUndefined();
+  expect(res.locals.agentCommunicationSenderId).toBeUndefined();
+  expect(s.send).toHaveBeenCalledTimes(1);
+});
+const agentMessagePeers = [
+  ['Staff', 'agent_staff', 'Staff Agent'],
+  ['Marketing', 'agent_marketing', 'Marketing Agent'],
+  ['Operations', 'agent_operations', 'Operations Agent'],
+  ['Sales', 'agent_sales', 'Sales Agent'],
+] as const;
+
+it.each(
+  agentMessagePeers.flatMap(([senderName, senderId]) =>
+    agentMessagePeers
+      .filter(([, recipientId]) => recipientId !== senderId)
+      .map(([, recipientId, recipientName]) => [
+        senderName,
+        senderId,
+        recipientName,
+        recipientId,
+      ]),
+  ),
+)(
+  'applies the same new-conversation send contract to %s',
+  async (_name, senderId, recipientName, recipientId) => {
+    const action = jest.fn().mockResolvedValue(true);
+    const s = setup(undefined, action);
+    await request(s.app)
+      .post('/')
+      .set('x-test-unbound', '1')
+      .send({ ...body, text: 'Please tell Staff good morning.' })
+      .expect(204);
+    const res = s.initializeModel.mock.calls[0][1];
+    Object.assign(res.locals, {
+      leafMasterConversation: false,
+      leafMasterAgentId: null,
+      leafCanonicalMasterRecipientId: 'agent_master',
+      leafSpecialAgentId: senderId,
+      leafMasterTenantId: 'tenant-1',
+    });
+
+    await expect(
+      res.locals.bindAgentCommunicationForConversation({
+        ownerUserId: 'user-1',
+        conversationId,
+        turnId: 'server-assigned-turn',
+      }),
+    ).resolves.toBe(true);
+    await res.locals.agentCommunicationSend({
+      senderAgentId: senderId,
+      recipientAgentName: recipientName,
+      text: 'Good morning.',
+      directOperationId: 'assistant-response-id',
+    });
+
+    expect(action).toHaveBeenCalledWith(expect.anything(), {
+      senderAgentId: senderId,
+      conversationId,
+    });
+    expect(s.authorize).toHaveBeenCalledWith(expect.anything(), recipientId, 'view');
+    expect(s.send).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ senderAgentId: senderId, recipientAgentId: recipientId }),
+    );
+    expect(s.reserveFence).toHaveBeenCalledWith(
+      expect.objectContaining({ senderAgentId: senderId, recipientAgentId: recipientId }),
+      expect.any(String),
+      expect.any(String),
+    );
+  },
+);
+it('does not bind a new conversation when sender action authorization denies', async () => {
+  const action = jest.fn().mockResolvedValue(false);
+  const s = setup(undefined, action);
+  await request(s.app)
+    .post('/')
+    .set('x-test-unbound', '1')
+    .send({ ...body, text: 'Please tell Staff Agent good morning.' })
+    .expect(204);
+
+  const res = s.initializeModel.mock.calls[0][1];
+  Object.assign(res.locals, {
+    leafMasterConversation: true,
+    leafMasterAgentId: 'agent_master',
+    leafCanonicalMasterRecipientId: 'agent_master',
+    leafSpecialAgentId: null,
+    leafMasterTenantId: 'tenant-1',
+  });
+  await expect(
+    res.locals.bindAgentCommunicationForConversation({
+      ownerUserId: 'user-1',
+      conversationId,
+      turnId: 'user-message-1',
+    }),
+  ).resolves.toBe(false);
+
+  expect(action).toHaveBeenCalledWith(expect.anything(), {
+    senderAgentId: 'agent_master',
+    conversationId,
+  });
+  expect(res.locals.agentCommunicationSenderId).toBeUndefined();
+  expect(res.locals.agentCommunicationSend).toBeUndefined();
+  expect(res.locals.agentCommunicationContext).toBeUndefined();
+  expect(s.send).not.toHaveBeenCalled();
 });
 it('binds an incoming continuation using its server-assigned user message ID', async () => {
   const s = setup();

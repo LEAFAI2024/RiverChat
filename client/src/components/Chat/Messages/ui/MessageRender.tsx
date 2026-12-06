@@ -165,6 +165,12 @@ const MessageRender = memo(function MessageRender({
   );
 
   const deliveryState = getOpenIMDeliveryState(msg);
+  if (
+    msg?.socialCommand?.kind === 'openim_dm' ||
+    (msg?.isCreatedByUser === false && /^\s*#DM\b/iu.test(replyText))
+  ) {
+    return null;
+  }
   if (deliveryState != null && msg) {
     const labels = {
       pending: 'com_ui_openim_dm_sending',

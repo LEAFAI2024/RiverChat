@@ -950,6 +950,7 @@ export const tMessageSchema = z.object({
       recipientAgentId: z.string().min(1),
     })
     .optional(),
+  socialCommand: z.object({ kind: z.literal('openim_dm') }).optional(),
   text: z.string(),
   /** @deprecated */
   generation: z.string().nullable().optional(),

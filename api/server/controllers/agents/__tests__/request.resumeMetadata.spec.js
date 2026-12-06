@@ -465,6 +465,7 @@ const { getMCPRequestContext } = require('~/server/services/MCPRequestContext');
 
 function createResumableResponse() {
   const res = new EventEmitter();
+  res.locals = {};
   res.headersSent = false;
   res.writableEnded = false;
   res.finished = false;
@@ -1580,6 +1581,36 @@ describe('ResumableAgentController resume metadata', () => {
     expect(jobOptions.initialMetadata.userMessage.messageId).toBe(requestBody.parentMessageId);
     expect(jobOptions.initialMetadata.mcpRequestBody).toBe(requestBody);
     expect(requestBody.messageId).not.toBe(req.body.messageId);
+  });
+
+  it('binds DM capability after assigning a new conversation and stable turn identity', async () => {
+    const initializeClient = jest.fn().mockRejectedValue(new Error('stop after DM binding'));
+    const req = {
+      user: { id: 'user-123' },
+      body: {
+        text: 'Tell Staff Agent good morning.',
+        messageId: 'incoming-client-message',
+        conversationId: 'new',
+        endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+      },
+      config: {},
+    };
+    const res = createResumableResponse();
+    const bindCommunication = jest.fn().mockResolvedValue(true);
+    res.locals = { bindAgentCommunicationForConversation: bindCommunication };
+
+    await AgentController(req, res, jest.fn(), initializeClient, null);
+
+    expect(bindCommunication).toHaveBeenCalledWith({
+      ownerUserId: 'user-123',
+      conversationId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      turnId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+    });
+    expect(bindCommunication.mock.invocationCallOrder[0]).toBeLessThan(
+      initializeClient.mock.invocationCallOrder[0],
+    );
+    expect(req.body.conversationId).toBe(bindCommunication.mock.calls[0][0].conversationId);
+    expect(bindCommunication.mock.calls[0][0].turnId).not.toBe(req.body.messageId);
   });
 
   it('pins a normalized code-environment decision before provider execution', async () => {

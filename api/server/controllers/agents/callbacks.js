@@ -26,6 +26,7 @@ const {
   createToolExecuteHandler,
   createOwnedToolEndHandler,
   createBackgroundCodeResultHandler: createCodeHarvestHandler,
+  createTerminalDirectMessageStreamFilter,
   HOST_FILE_AUTHORING_ARTIFACT_KEY,
   isCodeSessionToolName,
   isCodeArtifactToolOutput,
@@ -456,6 +457,7 @@ function getDefaultHandlers({
       checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node),
     sink: res.locals?.leafMatterObservationSink,
   });
+  const terminalDirectMessageStreamFilter = createTerminalDirectMessageStreamFilter();
   const eventActivityPhases = {
     [GraphEvents.ON_RUN_STEP]: 'run_step',
     [GraphEvents.ON_RUN_STEP_DELTA]: 'run_step_delta',
@@ -747,12 +749,13 @@ function getDefaultHandlers({
        */
       handle: async (event, data, metadata) => {
         const eventData = matterObservationStream.transform(data, metadata, 'message');
+        const visibleEventData = terminalDirectMessageStreamFilter(eventData);
         if (checkIfLastAgent(metadata?.last_agent_id, metadata?.langgraph_node)) {
           aggregateContent({ event, data: eventData });
-          await emitForJob({ event, data: eventData });
+          if (visibleEventData) await emitForJob({ event, data: visibleEventData });
         } else if (!metadata?.hide_sequential_outputs) {
           aggregateContent({ event, data: eventData });
-          await emitForJob({ event, data: eventData });
+          if (visibleEventData) await emitForJob({ event, data: visibleEventData });
         } else {
           aggregateContent({ event, data: eventData });
         }

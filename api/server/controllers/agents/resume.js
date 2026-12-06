@@ -67,6 +67,7 @@ const {
   announceReply,
   dispatchTerminalDirectMessage,
   getTerminalDirectText,
+  isTerminalDirectMessage,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const { decryptMetadata } = require('~/server/services/ActionService');
@@ -516,6 +517,12 @@ async function finalizeResumedTurn({
     ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
     ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
   };
+  const terminalDirectText = getTerminalDirectText(responseMessage);
+  if (isTerminalDirectMessage(terminalDirectText)) {
+    responseMessage.text = '';
+    responseMessage.content = [];
+    responseMessage.socialCommand = { kind: 'openim_dm' };
+  }
   if (meta.agent_id ?? req.body?.agent_id) {
     responseMessage.agent_id = meta.agent_id ?? req.body.agent_id;
   }
@@ -609,7 +616,7 @@ async function finalizeResumedTurn({
       'api/server/controllers/agents/resume.js - recovered resumed response reference',
     );
     await dispatchTerminalDirectMessage({
-      text: getTerminalDirectText(responseMessage),
+      text: terminalDirectText,
       durable: responseReferenceRecovered === true,
       unfinished: responseMessage.unfinished === true || responseMessage.error === true,
       senderAgentId: res.locals?.agentCommunicationSenderId,

@@ -78,6 +78,7 @@ const {
   captureCompletedTencentTurn,
   dispatchTerminalDirectMessage,
   getTerminalDirectText,
+  isTerminalDirectMessage,
   getVerifiedOpenIMSourceStamp,
   logOpenIMFailure,
   admitMatterTurn,
@@ -1743,6 +1744,17 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     overrideUserMessageId,
     overrideParentMessageId,
   });
+  /** Route middleware runs before new conversations receive their LEAF owner,
+   * tenant, and Agent binding. Bind only after the trusted conversation scope
+   * and this turn's stable message identity are available. */
+  if (typeof res.locals?.bindAgentCommunicationForConversation === 'function') {
+    await res.locals.bindAgentCommunicationForConversation({
+      ownerUserId: userId,
+      conversationId,
+      turnId: preallocatedUserMessageId,
+    });
+  }
+
   const overrideConversationId = rawOverrideConversationId
     ? rawOverrideConversationId.split(Constants.COMMON_DIVIDER)[0]
     : undefined;
@@ -2989,6 +3001,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             ? stripMatterObservationMessage(rawResponse)
             : { message: rawResponse };
         const response = sanitizedResponse.message;
+        const terminalDirectText = getTerminalDirectText(response);
+        if (isTerminalDirectMessage(terminalDirectText)) {
+          response.text = '';
+          response.content = [];
+          response.socialCommand = { kind: 'openim_dm' };
+        }
         matterTurn.observe(sanitizedResponse.observations ?? sanitizedResponse.observation);
 
         // HITL: the turn paused for human review (see AgentClient.handleRunInterrupt).
@@ -3373,7 +3391,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           { requireConversation: true },
         );
         await dispatchTerminalDirectMessage({
-          text: getTerminalDirectText(response),
+          text: terminalDirectText,
           durable:
             convoSignal.recordedMessageReference(savedResponseMessage?._id) ||
             responseReferenceRecovered === true,

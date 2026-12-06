@@ -736,6 +736,15 @@ describe('tMessageSchema context fading', () => {
     };
     expect(() => tMessageSchema.parse({ ...message, contextMeta })).toThrow();
   });
+
+  it('preserves the terminal OpenIM command marker on saved messages', () => {
+    expect(
+      tMessageSchema.parse({
+        ...message,
+        socialCommand: { kind: 'openim_dm' },
+      }).socialCommand,
+    ).toEqual({ kind: 'openim_dm' });
+  });
 });
 
 describe('tMessageSchema user-submitted provenance', () => {

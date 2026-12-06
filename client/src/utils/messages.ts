@@ -686,6 +686,7 @@ export function areMessageFieldsEqual(
     prevMsg.socialDelivery?.parentMessageId === nextMsg.socialDelivery?.parentMessageId &&
     prevMsg.socialDelivery?.senderAgentId === nextMsg.socialDelivery?.senderAgentId &&
     prevMsg.socialDelivery?.recipientAgentId === nextMsg.socialDelivery?.recipientAgentId &&
+    prevMsg.socialCommand?.kind === nextMsg.socialCommand?.kind &&
     (prevMsg.children?.length ?? 0) === (nextMsg.children?.length ?? 0) &&
     prevMsg.content === nextMsg.content &&
     prevMsg.model === nextMsg.model &&

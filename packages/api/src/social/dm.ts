@@ -20,6 +20,9 @@ type DirectMessageRequest = Request & {
   };
 };
 
+const CONVERSATION_ID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function hasDirectPrincipal(req: Request): req is DirectMessageRequest {
   return (
     req.user != null &&
@@ -375,16 +378,18 @@ export function createDirectMessageHandler(deps: {
     };
     const freshTurn =
       req.path !== '/resume' &&
+      req.body?.compact !== true &&
       !req.body?.isRegenerate &&
       !req.body?.isContinued &&
       req.body?.editedContent == null;
-    const currentSenderId = resolveOpenIMAgentSenderId({
-      provider: hasDirectPrincipal(req) ? req.user.provider : undefined,
-      isMasterConversation: res.locals.leafMasterConversation === true,
-      masterAgentId: res.locals.leafMasterAgentId,
-      specialAgentId: res.locals.leafSpecialAgentId,
-    });
-    const currentMasterAgentId =
+    const getCurrentSenderId = () =>
+      resolveOpenIMAgentSenderId({
+        provider: hasDirectPrincipal(req) ? req.user.provider : undefined,
+        isMasterConversation: res.locals.leafMasterConversation === true,
+        masterAgentId: res.locals.leafMasterAgentId,
+        specialAgentId: res.locals.leafSpecialAgentId,
+      });
+    const getCurrentMasterAgentId = () =>
       res.locals.leafMasterConversation === true
         ? res.locals.leafMasterAgentId
         : res.locals.leafCanonicalMasterRecipientId;
@@ -393,6 +398,7 @@ export function createDirectMessageHandler(deps: {
       conversationId: unknown,
     ): Promise<boolean> => {
       if (!hasDirectPrincipal(req)) return false;
+      if (senderAgentId !== getCurrentSenderId()) return false;
       if (!deps.authorizeSenderAction) {
         return req.user?.provider === 'leaf' ? false : deps.authorize(req, senderAgentId, 'edit');
       }
@@ -405,19 +411,44 @@ export function createDirectMessageHandler(deps: {
       if (!deps.tenantId || res.locals.leafMasterTenantId !== deps.tenantId) return false;
       return deps.authorizeSenderAction(req, { senderAgentId, conversationId });
     };
+    let boundCommunicationKey: string | undefined;
+    const clearCommunicationBinding = () => {
+      delete res.locals.agentCommunicationSenderId;
+      delete res.locals.agentCommunicationSend;
+      delete res.locals.agentCommunicationContext;
+      boundCommunicationKey = undefined;
+    };
     const bindCommunication = async (
       turnId: string | undefined,
       resumedConversationId?: string,
-    ): Promise<void> => {
+    ): Promise<boolean> => {
+      const currentSenderId = getCurrentSenderId();
+      const currentMasterAgentId = getCurrentMasterAgentId();
+      const conversationId = resumedConversationId ?? req.body?.conversationId;
       if (
         deps.enabled &&
         currentSenderId &&
         hasDirectPrincipal(req) &&
         deps.tenantId &&
-        res.locals.leafMasterTenantId === deps.tenantId
+        res.locals.leafMasterTenantId === deps.tenantId &&
+        typeof conversationId === 'string' &&
+        CONVERSATION_ID_PATTERN.test(conversationId) &&
+        typeof turnId === 'string' &&
+        turnId.trim() === turnId &&
+        turnId.length > 0 &&
+        turnId.length <= 128
       ) {
+        const bindingKey = `${req.user.id}:${conversationId}:${currentSenderId}:${turnId}`;
+        if (boundCommunicationKey === bindingKey) return true;
+        clearCommunicationBinding();
+        let senderActionAllowed = false;
+        try {
+          senderActionAllowed = await authorizeSender(currentSenderId, conversationId);
+        } catch {
+          // An unavailable authority service must not expose the send capability.
+        }
+        if (!senderActionAllowed) return false;
         res.locals.agentCommunicationSenderId = currentSenderId;
-        const conversationId = resumedConversationId ?? req.body?.conversationId;
         const reserveMessage = createMessageFenceReservation(deps, {
           ownerUserId: req.user.id,
           conversationId,
@@ -456,6 +487,7 @@ export function createDirectMessageHandler(deps: {
           colleagues: [],
         };
         res.locals.agentCommunicationContext = communicationContext;
+        boundCommunicationKey = bindingKey;
         try {
           const accessibleAgentIds = await deps.getAccessibleAgentIds(req);
           const agentRecords = await deps.listAgents(accessibleAgentIds);
@@ -481,14 +513,40 @@ export function createDirectMessageHandler(deps: {
         } catch {
           deps.logCommunicationContextUnavailable?.();
         }
+        return true;
       }
+      clearCommunicationBinding();
+      return false;
     };
-    if (freshTurn) {
+    if (freshTurn && deps.enabled && hasDirectPrincipal(req)) {
+      res.locals.bindAgentCommunicationForConversation = async (input: {
+        ownerUserId: string;
+        conversationId: string;
+        turnId: string;
+      }): Promise<boolean> => {
+        if (
+          !hasDirectPrincipal(req) ||
+          input.ownerUserId !== req.user.id ||
+          input.conversationId !== req.body?.conversationId ||
+          typeof input.conversationId !== 'string' ||
+          !CONVERSATION_ID_PATTERN.test(input.conversationId) ||
+          typeof input.turnId !== 'string' ||
+          !input.turnId.trim() ||
+          input.turnId.trim() !== input.turnId ||
+          input.turnId.length > 128
+        ) {
+          clearCommunicationBinding();
+          return false;
+        }
+        return bindCommunication(input.turnId, input.conversationId);
+      };
+    }
+    if (freshTurn && deps.enabled && hasDirectPrincipal(req)) {
       await bindCommunication(req.body?.messageId ?? req.body?.overrideUserMessageId);
     } else if (
       req.path === '/resume' &&
       deps.enabled &&
-      currentSenderId &&
+      getCurrentSenderId() &&
       hasDirectPrincipal(req) &&
       deps.tenantId &&
       res.locals.leafMasterTenantId === deps.tenantId
@@ -507,7 +565,7 @@ export function createDirectMessageHandler(deps: {
           (req.body?.conversationId && input.conversationId !== req.body.conversationId) ||
           typeof input.agentId !== 'string' ||
           !input.agentId.trim() ||
-          input.agentId !== currentSenderId ||
+          input.agentId !== getCurrentSenderId() ||
           typeof input.turnId !== 'string' ||
           !input.turnId.trim() ||
           input.turnId.trim() !== input.turnId
@@ -523,7 +581,7 @@ export function createDirectMessageHandler(deps: {
           deps.logAgentCommunicationAvailability?.({
             enabled: deps.enabled,
             principal: hasDirectPrincipal(req),
-            senderBound: Boolean(currentSenderId),
+            senderBound: Boolean(getCurrentSenderId()),
             tenantMatches: Boolean(
               deps.tenantId && res.locals.leafMasterTenantId === deps.tenantId,
             ),
@@ -543,7 +601,7 @@ export function createDirectMessageHandler(deps: {
         deps.logSocialCommunicationBinding?.({
           enabled: deps.enabled,
           principal: hasDirectPrincipal(req),
-          senderBound: Boolean(currentSenderId),
+          senderBound: Boolean(getCurrentSenderId()),
           tenantMatches: Boolean(deps.tenantId && res.locals.leafMasterTenantId === deps.tenantId),
           freshTurn,
           turnIdPresent: Boolean(req.body?.messageId ?? req.body?.overrideUserMessageId),
@@ -633,6 +691,7 @@ export function createDirectMessageHandler(deps: {
       const recipientNames = [
         ...new Set(command.candidates.flatMap((candidate) => candidate.recipientNames)),
       ];
+      const currentMasterAgentId = getCurrentMasterAgentId();
       const canonicalMasterAgentId =
         typeof currentMasterAgentId === 'string' &&
         currentMasterAgentId.length > 0 &&

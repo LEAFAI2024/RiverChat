@@ -180,6 +180,31 @@ function renderMessage(
 }
 
 describe('MessageRender wake-up rows', () => {
+  it('does not render a persisted terminal #DM control message as chat text', () => {
+    renderMessage('#DM @Staff Assistant: hello', 'agent_lia', false, false, undefined, false, undefined, {
+      socialCommand: { kind: 'openim_dm' },
+    });
+
+    expect(screen.queryByText(/#DM @Staff Assistant/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('message-content')).not.toBeInTheDocument();
+  });
+
+  it('hides legacy assistant #DM control text while preserving ordinary #DMX text', () => {
+    const { unmount } = renderMessage(
+      '#DM @Staff Assistant: hello',
+      'agent_lia',
+      false,
+      false,
+      undefined,
+      false,
+    );
+    expect(screen.queryByText(/#DM @Staff Assistant/)).not.toBeInTheDocument();
+    unmount();
+
+    renderMessage('#DMX is ordinary text', 'agent_lia', false, false, undefined, false);
+    expect(screen.getByTestId('message-content')).toBeInTheDocument();
+  });
+
   it.each([
     ['pending', 'com_ui_openim_dm_sending'],
     ['accepted', 'com_ui_openim_dm_sent'],

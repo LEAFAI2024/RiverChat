@@ -81,6 +81,13 @@ const messageSchema: Schema<IMessage> = new Schema(
       ),
       default: undefined,
     },
+    socialCommand: {
+      type: new Schema(
+        { kind: { type: String, enum: ['openim_dm'], required: true } },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     text: {
       type: String,
       meiliIndex: true,

@@ -14,8 +14,10 @@ export {
 } from './social/messageHistory';
 export { buildAgentCommunicationInstructions } from './social/communication';
 export {
+  createTerminalDirectMessageStreamFilter,
   dispatchTerminalDirectMessage,
   getTerminalDirectText,
+  isTerminalDirectMessage,
 } from './social/terminalDirectMessage';
 export type { AgentCommunicationContext } from './social/communication';
 export * from './app';
