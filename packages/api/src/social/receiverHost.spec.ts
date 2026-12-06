@@ -98,6 +98,18 @@ it('reports malformed tenant configuration without starting receivers', async ()
   expect(s.input.createReceiver).not.toHaveBeenCalled();
 });
 
+it('rejects missing or out-of-range reconciliation config before loading Agent inventory', async () => {
+  const s = setup();
+  s.input.getConfig.mockResolvedValue({
+    config: { leafAgentMessaging: { reconcileIntervalMs: 0 } },
+  });
+  await expect(s.host.startSocialOpenIMAgentReceivers()).rejects.toThrow(
+    'OPENIM_AGENT_RECEIVER_CONFIG_INVALID',
+  );
+  expect(s.input.listAgents).not.toHaveBeenCalled();
+  expect(s.input.createReceiver).not.toHaveBeenCalled();
+});
+
 it('uses the configured interval to discover an Agent added after startup', async () => {
   jest.useFakeTimers();
   const s = setup();

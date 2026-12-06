@@ -1,14 +1,22 @@
 import path from 'node:path';
-import { configSchema } from 'librechat-data-provider';
+import type {
+  AgentReceiver,
+  AgentReceiverLifecycle,
+  AgentReceiverStatus,
+} from './receiverLifecycle';
 import type { createOpenIMAgentReceiverSupervisor as ReceiverFactory } from './openIMAgentReceiver';
 import type { createOpenIMRecoveryHost as RecoveryFactory } from './openIMRecoveryHost';
-import type { AgentReceiver, AgentReceiverStatus } from './receiverLifecycle';
 import { createOpenIMAgentReceiverSupervisor } from './openIMAgentReceiver';
 import { createAgentReceiverLifecycle } from './receiverLifecycle';
 import { createOpenIMRecoveryHost } from './openIMRecoveryHost';
 
 type ReceiverOptions = Parameters<typeof ReceiverFactory>[0];
 type RecoveryOptions = Parameters<typeof RecoveryFactory>[0];
+
+export type AgentReceiverHost = {
+  startSocialOpenIMAgentReceivers: () => Promise<AgentReceiverLifecycle | null>;
+  startSocialOpenIMAgentReceiversAfterReadiness: () => void;
+};
 
 /** App wiring supplies storage, authority, configuration and process ownership. */
 export function createAgentReceiverHost(input: {
@@ -31,16 +39,22 @@ export function createAgentReceiverHost(input: {
   registerCleanup: (name: string, cleanup: () => Promise<void>, priority: number) => void;
   onError: (code: string) => void;
   onStatus: (status: AgentReceiverStatus) => void;
-}) {
+}): AgentReceiverHost {
   const env = input.env;
   async function startSocialOpenIMAgentReceivers() {
     if (env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED !== 'true') return null;
     const tenantId = env.SOCIAL_TENANT_ID || env.LEAF_TENANT_ID;
     if (!tenantId || tenantId.trim() !== tenantId)
       throw new Error('SOCIAL_OPENIM_AGENT_RECEIVER_CONFIG_INVALID');
-    const settings = configSchema.shape.leafAgentMessaging.parse(
-      (await input.getConfig()).config?.leafAgentMessaging,
-    );
+    const settings = (await input.getConfig()).config?.leafAgentMessaging;
+    if (
+      !settings ||
+      !Number.isSafeInteger(settings.reconcileIntervalMs) ||
+      settings.reconcileIntervalMs < 1000 ||
+      settings.reconcileIntervalMs > 300000
+    ) {
+      throw new Error('OPENIM_AGENT_RECEIVER_CONFIG_INVALID');
+    }
     const lifecycle = createAgentReceiverLifecycle({
       tenantId,
       intervalMs: settings.reconcileIntervalMs,
@@ -123,5 +137,8 @@ export function createAgentReceiverHost(input: {
     }
     start();
   }
-  return { startSocialOpenIMAgentReceivers, startSocialOpenIMAgentReceiversAfterReadiness };
+  return {
+    startSocialOpenIMAgentReceivers,
+    startSocialOpenIMAgentReceiversAfterReadiness,
+  };
 }

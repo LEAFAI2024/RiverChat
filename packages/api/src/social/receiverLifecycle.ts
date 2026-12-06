@@ -13,6 +13,14 @@ export type AgentReceiverStatus = {
   ready: number;
 };
 
+export type AgentReceiverLifecycle = {
+  start: () => Promise<void>;
+  refresh: () => Promise<void>;
+  getStatus: () => AgentReceiverStatus;
+  stop: () => Promise<void>;
+  isReady: () => boolean;
+};
+
 /** Reconciles saved identities; this service never grants human Agent access. */
 export function createAgentReceiverLifecycle(input: {
   tenantId: string;
@@ -22,7 +30,7 @@ export function createAgentReceiverLifecycle(input: {
   createReceiver: (selector: Selector) => AgentReceiver;
   onError: (code: string) => void;
   onStatus?: (status: AgentReceiverStatus) => void;
-}) {
+}): AgentReceiverLifecycle {
   if (!input.tenantId || !Number.isSafeInteger(input.intervalMs) || input.intervalMs < 1)
     throw new Error('OPENIM_AGENT_LIFECYCLE_CONFIG_INVALID');
 
