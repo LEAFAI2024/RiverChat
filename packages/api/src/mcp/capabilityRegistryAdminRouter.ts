@@ -7,8 +7,8 @@ import {
   capabilityRegistryKeySchema,
   capabilityRegistryListSchema,
 } from 'librechat-data-provider';
-import type { RequestHandler } from 'express';
 import type { CapabilityRegistryMethods } from '@librechat/data-schemas';
+import type { RequestHandler } from 'express';
 import type { RequestTenantSource } from '../middleware/tenant';
 import { nativePrincipalGuard } from '../middleware/tenant';
 
@@ -24,7 +24,10 @@ const id = z
   .refine((value) => value.trim() === value && !/\p{Cc}/u.test(value));
 const listQuery = z
   .object({
-    limit: z.string().regex(/^[1-9]\d{0,3}$/).transform(Number),
+    limit: z
+      .string()
+      .regex(/^[1-9]\d{0,3}$/)
+      .transform(Number),
     after: z.string().optional(),
     sourceRef: id.optional(),
     enabled: z.enum(['true', 'false']).optional(),
@@ -33,7 +36,11 @@ const listQuery = z
 const enabledInput = capabilityRegistryKeySchema
   .extend({
     enabled: z.boolean(),
-    expectedVersion: z.number().int().positive().max(Number.MAX_SAFE_INTEGER - 1),
+    expectedVersion: z
+      .number()
+      .int()
+      .positive()
+      .max(Number.MAX_SAFE_INTEGER - 1),
     expectedDescriptor: capabilityExecutionDescriptorSchema,
   })
   .strict();
@@ -46,15 +53,11 @@ export interface CapabilityRegistryAdminRouterOptions {
   reportUnavailable(): void;
 }
 
-function requestId(request: Request): string {
-  const candidate = (request as Request & { requestId?: unknown; id?: unknown }).requestId ??
-    (request as Request & { id?: unknown }).id;
-  return typeof candidate === 'string' && candidate.length > 0 && candidate.length <= 256
-    ? candidate
-    : randomUUID();
+function requestId(): string {
+  return randomUUID();
 }
 
-/** Tenant-owner-only read and CAS enable/disable access to the canonical Hub registry. */
+/** System Owner-only read and CAS enable/disable access to the active tenant's Hub registry. */
 export function createCapabilityRegistryAdminRouter(
   options: CapabilityRegistryAdminRouterOptions,
 ): ReturnType<typeof Router> {
@@ -119,11 +122,7 @@ export function createCapabilityRegistryAdminRouter(
     try {
       const access = await options.readAdministrationAccess(actor);
       check();
-      if (
-        access.isOwner !== true ||
-        access.userId !== actor ||
-        access.ownerUserId !== actor
-      ) {
+      if (access.isOwner !== true || access.userId !== actor || access.ownerUserId !== actor) {
         response.status(403).json({ code: 'CAPABILITY_REGISTRY_FORBIDDEN' });
         return;
       }
@@ -137,12 +136,13 @@ export function createCapabilityRegistryAdminRouter(
         tenantId: context.tenantId,
         userId: actor,
         store,
-        requestId: requestId(request),
+        requestId: requestId(),
         check,
       });
     } catch (error) {
       if (error instanceof Error && error.message === 'CAPABILITY_REGISTRY_FORBIDDEN') {
-        if (!response.headersSent) response.status(403).json({ code: 'CAPABILITY_REGISTRY_FORBIDDEN' });
+        if (!response.headersSent)
+          response.status(403).json({ code: 'CAPABILITY_REGISTRY_FORBIDDEN' });
         return;
       }
       options.reportUnavailable();
@@ -197,26 +197,30 @@ export function createCapabilityRegistryAdminRouter(
       response.status(400).json({ code: 'CAPABILITY_REGISTRY_INPUT_INVALID' });
       return;
     }
-    await withOwner(request, response, async ({ tenantId, userId, store, requestId: idValue, check }) => {
-      const result = await store.setRegistryEntryEnabled(tenantId, {
-        capabilityId: input.data.capabilityId,
-        operation: input.data.operation,
-        enabled: input.data.enabled,
-        expectedVersion: input.data.expectedVersion,
-        expectedDescriptor: input.data.expectedDescriptor,
-        actorUserId: userId,
-        requestId: idValue,
-      });
-      check();
-      if (!result.ok) {
-        response.status(409).json({ code: result.error.code });
-        return;
-      }
-      response.status(200).json(result.value);
-    });
+    await withOwner(
+      request,
+      response,
+      async ({ tenantId, userId, store, requestId: idValue, check }) => {
+        const result = await store.setRegistryEntryEnabled(tenantId, {
+          capabilityId: input.data.capabilityId,
+          operation: input.data.operation,
+          enabled: input.data.enabled,
+          expectedVersion: input.data.expectedVersion,
+          expectedDescriptor: input.data.expectedDescriptor,
+          actorUserId: userId,
+          requestId: idValue,
+        });
+        check();
+        if (!result.ok) {
+          response.status(409).json({ code: result.error.code });
+          return;
+        }
+        response.status(200).json(result.value);
+      },
+    );
   });
 
-  router.all('*', (_request, response) => {
+  router.use((_request, response) => {
     response.status(405).json({ code: 'METHOD_NOT_ALLOWED' });
   });
   return router;

@@ -7,7 +7,6 @@ module.exports = createCapabilityRegistryAdminRouter({
   requireJwtAuth,
   currentScope: () => tenantStorage.getStore(),
   readAdministrationAccess: (userId) => db.readAdministrationAccess(userId),
-  resolveRegistry: (request) =>
-    request.app.locals.capabilityHubWorkSessionRuntime?.registry,
+  resolveRegistry: (request) => request.app.locals.capabilityHubWorkSessionRuntime?.registry,
   reportUnavailable: () => logger.error('[capability-registry] Management unavailable'),
 });
