@@ -12,8 +12,7 @@ const mockLogger = {
   warn: jest.fn(),
 };
 const mockCaptureConversation = jest.fn();
-const mockAuthorizeAgentMessageSender = jest.fn();
-const mockReadRoleForRequest = jest.fn();
+const mockAuthorizeAgentMessageAction = jest.fn();
 const mockCanAccessAgentResource = jest.fn(() => (_req, _res, next) => next());
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -68,8 +67,7 @@ jest.mock('~/server/controllers/agents/resume', () => jest.fn());
 jest.mock('~/server/services/Endpoints/agents/title', () => jest.fn());
 jest.mock('~/server/services/leaf', () => ({
   captureConversation: (...args) => mockCaptureConversation(...args),
-  authorizeAgentMessageSender: (...args) => mockAuthorizeAgentMessageSender(...args),
-  readRoleForRequest: (...args) => mockReadRoleForRequest(...args),
+  authorizeAgentMessageAction: (...args) => mockAuthorizeAgentMessageAction(...args),
 }));
 jest.mock('~/models', () => ({
   getFiles: mockGetFiles,
@@ -115,20 +113,13 @@ describe('agents chat content filtering', () => {
     );
   });
 
-  it('passes the verified tenant and live role reader to the sender action authority', async () => {
+  it('delegates LEAF sender authorization to the runtime action authority with conversation binding', async () => {
     const req = { user: { id: 'user-1', provider: 'leaf' } };
-    const context = { senderAgentId: 'agent-1', tenantId: 'tenant-1' };
-    mockAuthorizeAgentMessageSender.mockResolvedValueOnce(true);
-    mockReadRoleForRequest.mockResolvedValue({ name: 'USER' });
+    const context = { senderAgentId: 'agent-1', conversationId: 'convo-1' };
+    mockAuthorizeAgentMessageAction.mockResolvedValueOnce(true);
 
     await expect(directMessageConfig.authorizeSenderAction(req, context)).resolves.toBe(true);
-    expect(mockAuthorizeAgentMessageSender).toHaveBeenCalledWith(
-      req,
-      { senderAgentId: context.senderAgentId, tenantId: context.tenantId },
-      expect.any(Function),
-    );
-    await mockAuthorizeAgentMessageSender.mock.calls[0][2]('USER');
-    expect(mockReadRoleForRequest).toHaveBeenCalledWith(req, 'USER');
+    expect(mockAuthorizeAgentMessageAction).toHaveBeenCalledWith(req, context);
   });
 
   it('retains Agent EDIT authorization for a non-LEAF user', async () => {

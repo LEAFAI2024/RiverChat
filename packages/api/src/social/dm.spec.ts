@@ -210,7 +210,7 @@ it('denies #DM when the request-bound sender action policy denies', async () => 
   await request(s.app).post('/').send(body).expect(403);
   expect(action).toHaveBeenCalledWith(
     expect.objectContaining({ user: expect.objectContaining({ id: 'user-1' }) }),
-    { senderAgentId: 'agent_master', tenantId: 'tenant-1' },
+    { senderAgentId: 'agent_master', conversationId },
   );
   expect(s.send).not.toHaveBeenCalled();
   expect(s.saveUserMessage).not.toHaveBeenCalled();
@@ -271,7 +271,7 @@ it('rechecks the request-bound action policy when the agent tool sends', async (
   ).rejects.toThrow('SOCIAL_AGENT_DM_UNAUTHORIZED');
   expect(action).toHaveBeenCalledWith(expect.anything(), {
     senderAgentId: 'agent_staff',
-    tenantId: 'tenant-1',
+    conversationId,
   });
   expect(s.send).not.toHaveBeenCalled();
 });
@@ -301,7 +301,7 @@ it('uses the server-validated conversation for a resume with no body conversatio
   ).rejects.toThrow('SOCIAL_AGENT_DM_FENCE_UNAVAILABLE');
   expect(action).toHaveBeenCalledWith(expect.anything(), {
     senderAgentId: 'agent_staff',
-    tenantId: 'tenant-1',
+    conversationId,
   });
   expect(s.send).not.toHaveBeenCalled();
 });

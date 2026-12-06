@@ -209,15 +209,10 @@ router.use(
         permission === 'edit' ? PermissionBits.EDIT : PermissionBits.VIEW,
       ),
     authorizeSenderAction:
-      typeof leaf?.authorizeAgentMessageSender === 'function' &&
-      typeof leaf?.readRoleForRequest === 'function'
+      typeof leaf?.authorizeAgentMessageAction === 'function'
         ? (req, context) =>
             req.user?.provider === 'leaf'
-              ? leaf.authorizeAgentMessageSender(
-                  req,
-                  { senderAgentId: context.senderAgentId, tenantId: context.tenantId },
-                  (name) => leaf.readRoleForRequest(req, name),
-                )
+              ? leaf.authorizeAgentMessageAction(req, context)
               : authorizeAgentResource(req, context.senderAgentId, PermissionBits.EDIT)
         : undefined,
     send: socialAgents.sendOpenIMChatMessage,

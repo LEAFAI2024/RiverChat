@@ -332,10 +332,10 @@ export function createDirectMessageHandler(deps: {
     agentId: string,
     permission: 'edit' | 'view',
   ) => Promise<boolean>;
-  /** Checks message.create for the server-bound sender in the verified tenant. */
+  /** Revalidates the server-bound sender against the owned conversation and live action ACL. */
   authorizeSenderAction?: (
     req: DirectMessageRequest,
-    context: { senderAgentId: string; tenantId: string },
+    context: { senderAgentId: string; conversationId: string },
   ) => Promise<boolean>;
   send: (
     req: DirectMessageRequest,
@@ -403,7 +403,7 @@ export function createDirectMessageHandler(deps: {
       )
         return false;
       if (!deps.tenantId || res.locals.leafMasterTenantId !== deps.tenantId) return false;
-      return deps.authorizeSenderAction(req, { senderAgentId, tenantId: deps.tenantId });
+      return deps.authorizeSenderAction(req, { senderAgentId, conversationId });
     };
     const bindCommunication = async (
       turnId: string | undefined,
