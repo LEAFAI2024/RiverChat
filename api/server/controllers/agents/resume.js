@@ -519,8 +519,6 @@ async function finalizeResumedTurn({
   };
   const terminalDirectText = getTerminalDirectText(responseMessage);
   if (isTerminalDirectMessage(terminalDirectText)) {
-    responseMessage.text = '';
-    responseMessage.content = [];
     responseMessage.socialCommand = { kind: 'openim_dm' };
   }
   if (meta.agent_id ?? req.body?.agent_id) {

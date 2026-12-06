@@ -7,6 +7,7 @@ import type { TMessageProps, TMessageIcon, TMessageChatContext } from '~/common'
 import {
   cn,
   isSameTailRelation,
+  isEmptyContentPart,
   getMessageAriaLabel,
   areMessageFieldsEqual,
   getHeaderPrefixForScreenReader,
@@ -130,13 +131,14 @@ const MessageRender = memo(function MessageRender({
   );
   const isLatestMessage = msg?.messageId === latestMessageId;
 
+  const isCurrentUser = isCurrentUserMessage(msg);
   const iconData: TMessageIcon = useMemo(
     () => ({
       endpoint: msg?.endpoint ?? conversation?.endpoint,
       model: msg?.model ?? conversation?.model,
       iconURL: msg?.iconURL,
       modelLabel: messageLabel,
-      isCreatedByUser: isCurrentUserMessage(msg),
+      isCreatedByUser: isCurrentUser,
     }),
     [
       messageLabel,
@@ -145,8 +147,7 @@ const MessageRender = memo(function MessageRender({
       msg?.model,
       msg?.iconURL,
       msg?.endpoint,
-      msg?.socialSource?.kind,
-      isCurrentUserMessage(msg),
+      isCurrentUser,
     ],
   );
 
@@ -164,13 +165,16 @@ const MessageRender = memo(function MessageRender({
     [messageId, conversation?.conversationId, isSubmitting, isLatestMessage],
   );
 
-  const deliveryState = getOpenIMDeliveryState(msg);
-  if (
+  const isDirectCommand =
     msg?.socialCommand?.kind === 'openim_dm' ||
-    (msg?.isCreatedByUser === false && /^\s*#DM\b/iu.test(replyText))
-  ) {
-    return null;
-  }
+    (msg?.isCreatedByUser === false && /^\s*#DM\b/iu.test(replyText));
+  const hasMessageBody =
+    replyText.trim().length > 0 ||
+    msg?.content?.some((part) => part != null && !isEmptyContentPart(part)) ||
+    Boolean(msg?.attachments?.length || msg?.files?.length);
+  // Preserve actual reply content. Older erased commands have no body or verified outcome.
+  const deliveryState =
+    getOpenIMDeliveryState(msg) ?? (isDirectCommand && !hasMessageBody ? 'unknown' : null);
   if (deliveryState != null && msg) {
     const labels = {
       pending: 'com_ui_openim_dm_sending',
@@ -207,7 +211,6 @@ const MessageRender = memo(function MessageRender({
     return null;
   }
 
-  const isCurrentUser = isCurrentUserMessage(msg);
   const showOwnerText = !edit && isCurrentUser && Boolean(msg.privacyRevision);
   const subagentWakeup =
     !edit && wakeupDisplay?.kind === 'subagent' ? wakeupDisplay.tasks[0] : undefined;

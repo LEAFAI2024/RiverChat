@@ -3003,8 +3003,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         const response = sanitizedResponse.message;
         const terminalDirectText = getTerminalDirectText(response);
         if (isTerminalDirectMessage(terminalDirectText)) {
-          response.text = '';
-          response.content = [];
           response.socialCommand = { kind: 'openim_dm' };
         }
         matterTurn.observe(sanitizedResponse.observations ?? sanitizedResponse.observation);

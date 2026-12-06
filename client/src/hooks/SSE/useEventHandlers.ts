@@ -85,6 +85,7 @@ import { useApplyAgentTemplate } from '~/hooks/Agents';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { MESSAGE_UPDATE_INTERVAL } from '~/common';
 import { useLiveAnnouncer } from '~/Providers';
+import useLocalize from '~/hooks/useLocalize';
 import store from '~/store';
 
 type TSyncData = {
@@ -468,6 +469,7 @@ export default function useEventHandlers({
     },
     [newConversation, queryClient],
   );
+  const localize = useLocalize();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -847,7 +849,6 @@ export default function useEventHandlers({
     },
     [
       commitSubmissionMessages,
-      getMessages,
       queryClient,
       setAbortScroll,
       isAddedRequest,
@@ -912,7 +913,8 @@ export default function useEventHandlers({
       submission: EventSubmission,
       composerLeases?: Map<string, ComposerLease>,
     ) => {
-      const { requestMessage, responseMessage, conversation, runMessages } = data;
+      const { requestMessage, conversation, runMessages } = data;
+      let { responseMessage } = data;
       const {
         messages,
         conversation: submissionConvo,
@@ -983,11 +985,12 @@ export default function useEventHandlers({
         }
 
         if (responseMessage?.attachments && responseMessage.attachments.length > 0) {
+          const attachmentMessageId = responseMessage.messageId;
           // Process each attachment through the attachmentHandler
           responseMessage.attachments.forEach((attachment) => {
             const attachmentData = {
               ...attachment,
-              messageId: responseMessage.messageId,
+              messageId: attachmentMessageId,
             };
 
             attachmentHandler({
@@ -1056,6 +1059,30 @@ export default function useEventHandlers({
             navigate(`/c/${Constants.NEW_CONVO}`, { replace: true });
           }
           return;
+        }
+
+        // A saved final response with no body is a failed turn, even in an existing chat.
+        // Keep any streamed parts and the submitted user message; never resubmit the request.
+        if (
+          responseMessage != null &&
+          responseMessage.socialCommand?.kind !== 'openim_dm' &&
+          !responseMessage.text?.trim() &&
+          !responseMessage.content?.some((part) => part != null && !isEmptyContentPart(part)) &&
+          !responseMessage.attachments?.length &&
+          !responseMessage.files?.length
+        ) {
+          const responseId = responseMessage.messageId;
+          const streamed = currentMessages.find((message) => message.messageId === responseId);
+          const content = getStreamedContent(streamed);
+          if (content.length === 0 && streamed?.text?.trim()) {
+            content.push({ type: ContentTypes.TEXT, text: streamed.text });
+          }
+          responseMessage = {
+            ...responseMessage,
+            text: '',
+            error: true,
+            content: appendErrorPart(content, localize('com_error_empty_response')),
+          };
         }
 
         /* Update messages; if assistants endpoint, client doesn't receive responseMessage */
@@ -1203,6 +1230,7 @@ export default function useEventHandlers({
     },
     [
       navigate,
+      localize,
       getMessages,
       commitSubmissionMessages,
       queryClient,

@@ -58,7 +58,7 @@ jest.mock('~/components/Chat/Messages/Content/Wakeup', () => ({
 }));
 jest.mock('~/components/Chat/Messages/Content/MessageContent', () => ({
   __esModule: true,
-  default: () => <div data-testid="message-content" />,
+  default: ({ text }: { text: string }) => <div data-testid="message-content">{text}</div>,
 }));
 jest.mock('~/components/Chat/Selection/PreviewReferenceLoader', () => ({
   __esModule: true,
@@ -180,16 +180,35 @@ function renderMessage(
 }
 
 describe('MessageRender wake-up rows', () => {
-  it('does not render a persisted terminal #DM control message as chat text', () => {
-    renderMessage('#DM @Staff Assistant: hello', 'agent_lia', false, false, undefined, false, undefined, {
+  it('preserves a persisted terminal #DM reply body', () => {
+    renderMessage(
+      '#DM @Staff Assistant: hello',
+      'agent_lia',
+      false,
+      false,
+      undefined,
+      false,
+      undefined,
+      {
+        socialCommand: { kind: 'openim_dm' },
+      },
+    );
+
+    expect(screen.getByText('#DM @Staff Assistant: hello')).toBeInTheDocument();
+    expect(screen.getByTestId('message-content')).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('shows a saved empty command as unconfirmed rather than a blank assistant row', () => {
+    renderMessage('', 'agent_lia', false, false, undefined, false, undefined, {
+      content: [],
       socialCommand: { kind: 'openim_dm' },
     });
-
-    expect(screen.queryByText(/#DM @Staff Assistant/)).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_openim_dm_unconfirmed');
     expect(screen.queryByTestId('message-content')).not.toBeInTheDocument();
   });
 
-  it('hides legacy assistant #DM control text while preserving ordinary #DMX text', () => {
+  it('preserves legacy assistant #DM and ordinary #DMX reply text', () => {
     const { unmount } = renderMessage(
       '#DM @Staff Assistant: hello',
       'agent_lia',
@@ -198,7 +217,8 @@ describe('MessageRender wake-up rows', () => {
       undefined,
       false,
     );
-    expect(screen.queryByText(/#DM @Staff Assistant/)).not.toBeInTheDocument();
+    expect(screen.getByText('#DM @Staff Assistant: hello')).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
     unmount();
 
     renderMessage('#DMX is ordinary text', 'agent_lia', false, false, undefined, false);

@@ -10,8 +10,6 @@ jest.mock('@librechat/api', () => ({
   writeAttachmentEvent: jest.fn(),
   createMatterObservationStreamAdapter:
     jest.requireActual('@librechat/api').createMatterObservationStreamAdapter,
-  createTerminalDirectMessageStreamFilter:
-    jest.requireActual('@librechat/api').createTerminalDirectMessageStreamFilter,
   isFilexCapabilityToolName: jest.requireActual('@librechat/api').isFilexCapabilityToolName,
   recordModelUsageToolResult: jest.fn(),
   createOwnedToolEndHandler: jest.fn((callback) => ({ handle: callback })),
@@ -673,14 +671,14 @@ describe('Agent message routing stream visibility', () => {
     ['Marketing', 'marketing-agent'],
     ['Staff', 'staff-agent'],
     ['LEAF', 'master-agent'],
-  ])('keeps terminal #DM control text out of the visible chat stream for %s', async (_role, senderId) => {
+  ])('preserves terminal #DM text in the visible chat stream for %s', async (_role, senderId) => {
     const { GenerationJobManager } = require('@librechat/api');
     const { handlers } = createHandlers(senderId);
     await openMessageStep(handlers, 'message');
     await sendDelta(handlers, 'message', '#D', senderId);
     await sendDelta(handlers, 'message', 'M @Staff Assistant: 早安!', senderId);
     await closeMessage(handlers, 'message');
-    expect(visibleStreamText(GenerationJobManager)).toBe('');
+    expect(visibleStreamText(GenerationJobManager)).toBe('#DM @Staff Assistant: 早安!');
   });
 });
 

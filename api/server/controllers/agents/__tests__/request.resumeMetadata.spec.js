@@ -6907,6 +6907,15 @@ describe('ResumableAgentController resume metadata', () => {
         responseContent: [{ type: 'text', text: '#DM @Master Agent: synthetic' }],
         resLocals: { agentCommunicationSend: send, agentCommunicationSenderId: 'staff-agent' },
       });
+      const savedResponse = mockSaveMessage.mock.calls
+        .map(([, message]) => message)
+        .find((message) => message?.messageId === 'response-msg');
+      const terminal = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1)?.[1];
+      expect(savedResponse.content).toEqual([
+        { type: 'text', text: '#DM @Master Agent: synthetic' },
+      ]);
+      expect(terminal.responseMessage.content).toEqual(savedResponse.content);
+      expect(send).toHaveBeenCalledTimes(1);
       expect(send).toHaveBeenCalledWith({
         senderAgentId: 'staff-agent',
         recipientAgentName: 'Master Agent',

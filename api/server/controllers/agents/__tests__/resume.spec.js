@@ -3865,10 +3865,14 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     });
 
     it('dispatches resumed #DM after the saved response reference', async () => {
-      directMessageSend = jest.fn().mockResolvedValue({ serverMsgID: 'server', clientMsgID: 'client' });
+      directMessageSend = jest
+        .fn()
+        .mockResolvedValue({ serverMsgID: 'server', clientMsgID: 'client' });
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
       mockInitializeClient.mockResolvedValue({
-        client: makeClient({ contentParts: [{ type: 'text', text: '#DM @Master Agent: synthetic' }] }),
+        client: makeClient({
+          contentParts: [{ type: 'text', text: '#DM @Master Agent: synthetic' }],
+        }),
         userMCPAuthMap: {},
       });
       mockSaveMessage.mockImplementation(async (_ctx, message) => ({ ...message, _id: 'row-id' }));
@@ -3877,6 +3881,15 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       await settled;
       await flush();
 
+      const savedResponse = mockSaveMessage.mock.calls
+        .map(([, message]) => message)
+        .find((message) => message?.messageId === RESPONSE_MSG_ID);
+      const terminal = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1)?.[1];
+      expect(savedResponse.content).toEqual([
+        { type: 'text', text: '#DM @Master Agent: synthetic' },
+      ]);
+      expect(terminal.responseMessage.content).toEqual(savedResponse.content);
+      expect(directMessageSend).toHaveBeenCalledTimes(1);
       expect(directMessageSend).toHaveBeenCalledWith({
         senderAgentId: 'staff-agent',
         recipientAgentName: 'Master Agent',
@@ -3892,7 +3905,9 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       directMessageSend = jest.fn();
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
       mockInitializeClient.mockResolvedValue({
-        client: makeClient({ contentParts: [{ type: 'text', text: '#DM @Master Agent: synthetic' }] }),
+        client: makeClient({
+          contentParts: [{ type: 'text', text: '#DM @Master Agent: synthetic' }],
+        }),
         userMCPAuthMap: {},
       });
       mockSaveMessage.mockResolvedValue(undefined);
@@ -3907,7 +3922,9 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       directMessageSend = jest.fn();
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
       mockInitializeClient.mockResolvedValue({
-        client: makeClient({ contentParts: [{ type: 'text', text: '#DM @Master Agent: synthetic' }] }),
+        client: makeClient({
+          contentParts: [{ type: 'text', text: '#DM @Master Agent: synthetic' }],
+        }),
         userMCPAuthMap: {},
       });
       mockSaveMessage.mockImplementation(async (_ctx, message) => ({ ...message, _id: 'row-id' }));

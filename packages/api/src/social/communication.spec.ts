@@ -1,5 +1,20 @@
 import { buildAgentCommunicationInstructions } from './communication';
 
+it.each(['Master Agent', 'Special Agent'] as const)(
+  'keeps a new user greeting separate from historical dispatches for %s',
+  (role) => {
+    const instructions = buildAgentCommunicationInstructions('Assistant', {
+      role,
+      colleagues: [],
+    });
+    expect(instructions).toContain('Respond to the current speaker in normal conversation text');
+    expect(instructions).toContain('does not authorize another dispatch on this turn');
+    expect(instructions).toContain('current inbound message requests or requires');
+    expect(instructions).toContain('durable system receipt correlated to this exact action');
+    expect(instructions).toContain('#DM @<exact colleague name>');
+  },
+);
+
 it('instructs direct #DM without asking the model to call a messaging tool', () => {
   const instructions = buildAgentCommunicationInstructions('Master Agent', {
     role: 'Master Agent',

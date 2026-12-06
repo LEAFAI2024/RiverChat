@@ -7,6 +7,7 @@ import type { EventSubmission, TConversation, TMessage } from 'librechat-data-pr
 import type { ReactNode } from 'react';
 import { useIsReplacingConversationCodeEnvironment } from '~/data-provider/CodeEnvironments';
 import useEventHandlers from '../useEventHandlers';
+import { setDraft } from '~/utils';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -25,6 +26,7 @@ jest.mock('~/store', () => ({
   __esModule: true,
   default: { abortScroll: 'abortScroll' },
 }));
+jest.mock('~/hooks/useLocalize', () => () => (key: string) => key);
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({}) }));
 jest.mock('~/Providers', () => ({ useLiveAnnouncer: () => ({ announcePolite: jest.fn() }) }));
 jest.mock('~/hooks/Agents', () => ({ useApplyAgentTemplate: () => jest.fn() }));
@@ -68,7 +70,7 @@ jest.mock('~/utils', () => ({
   findManualConvoTitleInAllQueries: () => undefined,
   preserveStreamedContentIdentity: (_old: unknown, current: unknown) => current,
   isEmptyContentPart: () => false,
-  getPartKeyIndex: jest.fn(),
+  getPartKeyIndex: jest.requireActual('~/utils/messages').getPartKeyIndex,
   CONVERSATION_LIST_KEYS: [],
 }));
 
@@ -187,6 +189,69 @@ describe('local cancellation decision reconciliation', () => {
       }),
     );
   });
+
+  it.each(['empty', 'streamed', 'legacy', 'tool', 'attachment', 'command'])(
+    'settles an existing conversation with a %s final response',
+    (kind) => {
+      const textPart = { type: 'text', text: 'streamed answer' };
+      const toolPart = { type: 'tool_call', tool_call: { id: 'call', name: 'search' } };
+      const finalResponse = {
+        ...response,
+        ...(kind === 'command' ? { socialCommand: { kind: 'openim_dm' } } : {}),
+        ...(kind === 'legacy' ? { text: 'legacy answer' } : {}),
+        ...(kind === 'tool' ? { content: [toolPart] } : {}),
+        ...(kind === 'attachment' ? { files: [{ file_id: 'file' }] } : {}),
+      } as TMessage;
+      const currentMessages = [
+        user,
+        kind === 'streamed' ? { ...response, content: [textPart] } : response,
+      ] as TMessage[];
+      const setMessages = jest.fn();
+      const queryClient = new QueryClient();
+      const wrapper = ({ children }: { children: ReactNode }) =>
+        createElement(
+          Provider,
+          { store: createStore() },
+          createElement(QueryClientProvider, { client: queryClient }, children),
+        );
+      const { result } = renderHook(
+        () =>
+          useEventHandlers({
+            getMessages: () => currentMessages,
+            setMessages,
+            setCompleted: jest.fn(),
+            setIsSubmitting: jest.fn(),
+            setShowStopButton: jest.fn(),
+          }),
+        { wrapper },
+      );
+
+      act(() =>
+        result.current.finalHandler(
+          {
+            conversation: { conversationId: 'saved' },
+            requestMessage: user,
+            responseMessage: finalResponse,
+          },
+          submission,
+        ),
+      );
+
+      const messages = setMessages.mock.calls.at(-1)?.[0] as TMessage[];
+      expect(messages[0]).toEqual(user);
+      if (kind === 'empty' || kind === 'streamed') {
+        expect(messages[1].error).toBe(true);
+        expect(messages[1].content?.at(-1)).toEqual({
+          type: 'error',
+          error: 'com_error_empty_response',
+        });
+        if (kind === 'streamed') expect(messages[1].content?.[0]).toEqual(textPart);
+      } else {
+        expect(messages[1]).toEqual(finalResponse);
+      }
+      expect(setDraft).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(['streamed', 'minimal', 'navigated'])(
     'does not use a synthetic %s cancel as evidence that the server settled',
