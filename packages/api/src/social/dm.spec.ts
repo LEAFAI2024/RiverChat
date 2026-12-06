@@ -556,6 +556,7 @@ it('binds a new conversation only after its trusted owner and Agent scope are ca
   expect(s.send).toHaveBeenCalledTimes(1);
 });
 const agentMessagePeers = [
+  ['Master', 'agent_master', 'Master Agent'],
   ['Staff', 'agent_staff', 'Staff Agent'],
   ['Marketing', 'agent_marketing', 'Marketing Agent'],
   ['Operations', 'agent_operations', 'Operations Agent'],
@@ -584,11 +585,12 @@ it.each(
       .send({ ...body, text: 'Please tell Staff good morning.' })
       .expect(204);
     const res = s.initializeModel.mock.calls[0][1];
+    const isMaster = senderId === 'agent_master';
     Object.assign(res.locals, {
-      leafMasterConversation: false,
-      leafMasterAgentId: null,
+      leafMasterConversation: isMaster,
+      leafMasterAgentId: isMaster ? senderId : null,
       leafCanonicalMasterRecipientId: 'agent_master',
-      leafSpecialAgentId: senderId,
+      leafSpecialAgentId: isMaster ? null : senderId,
       leafMasterTenantId: 'tenant-1',
     });
 
