@@ -11,6 +11,11 @@ jest.mock('react-router-dom', () => ({
 }));
 
 jest.mock('~/hooks/AuthContext', () => ({
+  AuthContext: jest.requireActual('react').createContext({
+    user: null,
+    isAuthenticated: false,
+    roles: {},
+  }),
   useAuthContext: () => ({ user: null }),
 }));
 

@@ -26,6 +26,11 @@ const mockMobileProps = jest.fn();
 let mockLeafLifecycle: unknown;
 let mockUser: { id: string } | null = null;
 let mockMatterAccess = false;
+const mockPanelLabels = {
+  closeMatter: 'Close Matter',
+  openSidebar: 'Open sidebar manually',
+  closeSidebar: 'Close sidebar manually',
+};
 jest.mock('~/components/Leaf/FeatureAccess', () => ({ useFeatureAccess: () => mockMatterAccess }));
 jest.mock('~/components/Leaf/MatterPage', () => ({
   __esModule: true,
@@ -33,7 +38,7 @@ jest.mock('~/components/Leaf/MatterPage', () => ({
     const [detail, setDetail] = jest.requireActual('react').useState(false);
     return (
       <div>
-        <button onClick={onClose}>Close Matter</button>
+        <button onClick={onClose}>{mockPanelLabels.closeMatter}</button>
         <button onClick={() => setDetail(!detail)}>
           {detail ? 'Matter detail' : 'Matter list'}
         </button>
@@ -486,6 +491,7 @@ describe('ChatView Browser panel workspace', () => {
         }),
     );
     const begin = jest.spyOn(dataService, 'beginBrowserRun');
+    const attach = jest.spyOn(dataService, 'attachBrowserRun').mockResolvedValue(undefined);
     const store = createStore();
     store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'stuck-run' });
     store.set(browserWorkspaceOpenAtom, true);
@@ -503,10 +509,121 @@ describe('ChatView Browser panel workspace', () => {
         <ChatViewHarness messagesQuery={{ ...emptyMessagesQuery }} />
       </JotaiProvider>,
     );
+    expect(attach).not.toHaveBeenCalled();
     await act(async () => finishClose());
     expect(begin).not.toHaveBeenCalled();
+    expect(attach).not.toHaveBeenCalled();
+    expect(store.get(browserViewerStateAtom)).toEqual(
+      expect.objectContaining({ conversationId: 'new', browserRunId: 'stuck-run' }),
+    );
+    view.unmount();
     close.mockRestore();
     begin.mockRestore();
+    attach.mockRestore();
+  });
+
+  test('does not attach a retained Browser run to another chat after recovery close fails', async () => {
+    const close = jest
+      .spyOn(dataService, 'closeBrowserRun')
+      .mockRejectedValue(new Error('cleanup unverified'));
+    const begin = jest.spyOn(dataService, 'beginBrowserRun');
+    const attach = jest.spyOn(dataService, 'attachBrowserRun').mockResolvedValue(undefined);
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'stuck-run' });
+    store.set(browserWorkspaceOpenAtom, true);
+    const view = render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+    try {
+      fireEvent.click(await screen.findByTestId('reconnect-browser'));
+      await waitFor(() => expect(close).toHaveBeenCalledWith('stuck-run'));
+      mockParams.mockReturnValue({ conversationId: 'another-chat' });
+      mockConversation.mockReturnValue({ conversationId: 'another-chat', title: 'Another' });
+      view.rerender(
+        <JotaiProvider store={store}>
+          <ChatViewHarness messagesQuery={{ ...emptyMessagesQuery }} />
+        </JotaiProvider>,
+      );
+      await act(async () => undefined);
+      expect(attach).not.toHaveBeenCalled();
+      expect(begin).not.toHaveBeenCalled();
+      expect(store.get(browserViewerStateAtom)).toEqual(
+        expect.objectContaining({ conversationId: 'new', browserRunId: 'stuck-run' }),
+      );
+      expect(screen.queryByTestId('browser-panel')).not.toBeInTheDocument();
+    } finally {
+      view.unmount();
+      close.mockRestore();
+      begin.mockRestore();
+      attach.mockRestore();
+    }
+  });
+
+  test('keeps close ownership through remount and explicit viewer reopen', async () => {
+    let finishClose!: () => void;
+    const close = jest.spyOn(dataService, 'closeBrowserRun').mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishClose = resolve;
+        }),
+    );
+    const begin = jest.spyOn(dataService, 'beginBrowserRun');
+    const attach = jest.spyOn(dataService, 'attachBrowserRun').mockResolvedValue(undefined);
+    const navigate = jest.spyOn(dataService, 'navigateBrowserRun').mockResolvedValue(undefined);
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'stuck-run' });
+    store.set(browserWorkspaceOpenAtom, true);
+    const view = render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+    let remounted: ReturnType<typeof render> | undefined;
+    try {
+      fireEvent.click(await screen.findByTestId('reconnect-browser'));
+      await waitFor(() => expect(close).toHaveBeenCalledWith('stuck-run'));
+      view.unmount();
+      expect(store.get(browserViewerStateAtom)).toEqual(
+        expect.objectContaining({
+          conversationId: 'new',
+          browserRunId: 'stuck-run',
+          closingRunId: 'stuck-run',
+        }),
+      );
+      expect(store.get(browserViewerStateAtom)?.hidden).not.toBe(true);
+      mockParams.mockReturnValue({ conversationId: 'another-chat' });
+      mockConversation.mockReturnValue({ conversationId: 'another-chat', title: 'Another' });
+      remounted = render(
+        <JotaiProvider store={store}>
+          <ChatViewHarness messagesQuery={{ ...emptyMessagesQuery }} />
+        </JotaiProvider>,
+      );
+      expect(attach).not.toHaveBeenCalled();
+      act(() => store.set(browserViewerConversationAtom, 'another-chat'));
+      fireEvent.click(await screen.findByTestId('start-browser'));
+      fireEvent.click(screen.getByTestId('retry-browser-start'));
+      await act(async () => finishClose());
+      expect(attach).not.toHaveBeenCalled();
+      expect(begin).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(store.get(browserViewerStateAtom)).toEqual(
+        expect.objectContaining({
+          conversationId: 'another-chat',
+          browserRunId: 'stuck-run',
+          closingRunId: 'stuck-run',
+        }),
+      );
+    } finally {
+      await act(async () => finishClose());
+      view.unmount();
+      remounted?.unmount();
+      close.mockRestore();
+      begin.mockRestore();
+      attach.mockRestore();
+      navigate.mockRestore();
+    }
   });
 
   test('does not open a replacement when the old Browser session cannot be closed', async () => {
@@ -1252,8 +1369,8 @@ function SetSidebarForMatter() {
   return (
     <>
       <span data-testid="sidebar-state">{String(value)}</span>
-      <button onClick={() => set(true)}>Open sidebar manually</button>
-      <button onClick={() => set(false)}>Close sidebar manually</button>
+      <button onClick={() => set(true)}>{mockPanelLabels.openSidebar}</button>
+      <button onClick={() => set(false)}>{mockPanelLabels.closeSidebar}</button>
     </>
   );
 }

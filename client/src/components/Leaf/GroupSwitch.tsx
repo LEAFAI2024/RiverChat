@@ -123,7 +123,8 @@ function AccountGroupSwitch({
     );
   }
   const room = view?.room ?? null;
-  const projectsPending = !projects.data && !projects.error && (projects.isLoading || projects.isFetching);
+  const projectsPending =
+    (projects.isLoading || projects.isFetching) && !projects.data && !projects.error;
   const stateLabels = {
     READY: localize('com_ui_leaf_state_ready'),
     REVOKED: localize('com_ui_leaf_state_revoked'),
@@ -224,26 +225,30 @@ function AccountGroupSwitch({
             {localize('com_ui_leaf_first_access_checking')}
           </p>
         )}
-        {!room && !projectsPending && availableGroups.length === 0 && refresh.error && !refresh.isRefreshing && (
-          <div
-            role="alert"
-            className="text-text-primary flex basis-full flex-wrap items-center gap-2 text-xs"
-          >
-            <span>{localize('com_ui_leaf_first_access_failed')}</span>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!online || refresh.isRefreshing}
-              onClick={() =>
-                void refresh.refresh('manual').catch(() => {
-                  /* The lifecycle state exposes the retry result here. */
-                })
-              }
+        {!room &&
+          !projectsPending &&
+          availableGroups.length === 0 &&
+          refresh.error &&
+          !refresh.isRefreshing && (
+            <div
+              role="alert"
+              className="text-text-primary flex basis-full flex-wrap items-center gap-2 text-xs"
             >
-              {localize(refresh.isRefreshing ? 'com_ui_leaf_refreshing' : 'com_ui_leaf_retry')}
-            </Button>
-          </div>
-        )}
+              <span>{localize('com_ui_leaf_first_access_failed')}</span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!online || refresh.isRefreshing}
+                onClick={() =>
+                  void refresh.refresh('manual').catch(() => {
+                    /* The lifecycle state exposes the retry result here. */
+                  })
+                }
+              >
+                {localize(refresh.isRefreshing ? 'com_ui_leaf_refreshing' : 'com_ui_leaf_retry')}
+              </Button>
+            </div>
+          )}
         {!room &&
           !projectsPending &&
           availableGroups.length === 0 &&
@@ -259,11 +264,15 @@ function AccountGroupSwitch({
             {localize('com_ui_leaf_unavailable_groups_hidden')}
           </p>
         )}
-        {!room && !projectsPending && groups.length === 0 && !refresh.isRefreshing && !refresh.error && (
-          <p role="status" className="text-text-secondary basis-full text-xs">
-            {localize('com_ui_leaf_access_no_group')}
-          </p>
-        )}
+        {!room &&
+          !projectsPending &&
+          groups.length === 0 &&
+          !refresh.isRefreshing &&
+          !refresh.error && (
+            <p role="status" className="text-text-secondary basis-full text-xs">
+              {localize('com_ui_leaf_access_no_group')}
+            </p>
+          )}
         {room?.type === 'all-group' && (
           <DropdownPopup
             portal={true}

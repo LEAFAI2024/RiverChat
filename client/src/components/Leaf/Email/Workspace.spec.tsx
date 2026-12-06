@@ -1,9 +1,6 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import {
-  dataService,
-  privateEmailSourcePreviewUrl,
-} from 'librechat-data-provider';
+import { dataService, privateEmailSourcePreviewUrl } from 'librechat-data-provider';
+import type { PrivateEmailMailboxSummary } from 'librechat-data-provider';
 import EmailWorkspace from './Workspace';
 
 let mockIsAuthenticated = true;
@@ -156,7 +153,15 @@ jest.mock('~/hooks', () => ({
 
 const roundcubeOrigin = 'https://mail.example.test';
 
-const mailboxes = [{ id: 'mailbox-a', emailAddress: 'owner@example.test' }];
+const mailboxes: PrivateEmailMailboxSummary[] = [
+  {
+    id: 'mailbox-a',
+    emailAddress: 'owner@example.test',
+    authMode: 'password',
+    active: true,
+    revision: 1,
+  },
+];
 
 function getFrame() {
   const frame = document.querySelector('iframe');
@@ -446,7 +451,9 @@ it('opens the FileX picker for a verified reply compose session', async () => {
     );
   });
   await announceRoundcube({ type: 'riverchat:roundcube:filex-picker' });
-  expect(screen.getByRole('heading', { name: 'com_ui_email_filex_picker_title' })).toBeInTheDocument();
+  expect(
+    screen.getByRole('heading', { name: 'com_ui_email_filex_picker_title' }),
+  ).toBeInTheDocument();
 });
 
 it('posts the one-time ticket from a frame with its own origin policy, leaving the app document unchanged', async () => {
@@ -482,9 +489,7 @@ it('opens a source-email deep link only in the exact active mailbox revision', a
     }),
     'https://app.example.test',
   ).hash;
-  const { submit } = renderConnectedMailbox([
-    { id: mailboxId, emailAddress: 'owner@example.test', revision: 2 },
-  ]);
+  const { submit } = renderConnectedMailbox([{ ...mailboxes[0], id: mailboxId, revision: 2 }]);
 
   await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
   expect(mockSignInTicket).toHaveBeenCalledWith({ mailboxId });

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import type { VirtualLayout } from './layout';
 import '@testing-library/jest-dom';
 import { installVirtualLayout, makeAgents } from './layout';

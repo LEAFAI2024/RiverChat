@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import { Dropdown } from '@librechat/client';
 import { ArrowDownWideNarrow } from 'lucide-react';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import { useLocalize, TranslationKeys } from '~/hooks';
 
 /**

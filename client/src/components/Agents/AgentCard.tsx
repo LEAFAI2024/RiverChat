@@ -1,7 +1,7 @@
 import React, { forwardRef, memo, useId } from 'react';
 import { motion } from 'framer-motion';
 import { ArrowUpRight } from 'lucide-react';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import { agentMorphId, CARD_HANDOFF_VARIANTS, MORPH_CLOSE_TRANSITION } from './morph';
 import AgentContact, { resolveAgentContact } from './AgentContact';
 import { getPlainDescription } from '~/components/ui/Description';

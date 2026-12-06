@@ -13,7 +13,7 @@ import {
   OGDialogHeader,
   OGDialogTitle,
 } from '@librechat/client';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import {
   agentMorphId,
   DETAIL_ENTER,

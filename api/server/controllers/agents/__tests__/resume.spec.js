@@ -3864,6 +3864,32 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockDisposeClient).toHaveBeenCalledTimes(1);
     });
 
+    it('persists and publishes a failed resumed completion without reporting schedule success', async () => {
+      const errorContent = [{ type: 'error', error: 'synthetic private provider detail' }];
+      mockGenerationJobManager.getJob.mockResolvedValue(
+        makeToolApprovalJob({ metadata: { scheduleId: 'schedule-error' } }),
+      );
+      mockInitializeClient.mockResolvedValue({
+        client: makeClient({ contentParts: errorContent }),
+        userMCPAuthMap: {},
+      });
+      await post(approveBody());
+      await settled;
+      await flush();
+      const saved = mockSaveMessage.mock.calls
+        .map(([, message]) => message)
+        .find((message) => message?.messageId === RESPONSE_MSG_ID);
+      const terminal = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1)?.[1];
+      expect(saved).toMatchObject({ error: true, unfinished: false, content: errorContent });
+      expect(terminal.responseMessage).toMatchObject({ error: true, content: errorContent });
+      expect(mockRecordScheduleOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'error', error: 'Scheduled run failed' }),
+      );
+      expect(JSON.stringify(mockRecordScheduleOutcome.mock.calls)).not.toContain(
+        'synthetic private provider detail',
+      );
+    });
+
     it('dispatches resumed #DM after the saved response reference', async () => {
       directMessageSend = jest
         .fn()

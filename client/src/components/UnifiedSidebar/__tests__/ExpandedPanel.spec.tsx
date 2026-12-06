@@ -11,7 +11,7 @@ import { ActivePanelProvider, DEFAULT_PANEL, activePanelAtom } from '~/Providers
 
 const mockNewConversation = jest.fn();
 const mockClearMessagesCache = jest.fn();
-let mockProvider = 'local';
+const mockProvider = 'local';
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ user: { provider: mockProvider } }),
 }));
@@ -252,11 +252,13 @@ describe('ExpandedPanel', () => {
           'leaf-notebook',
           'prompts',
           'browser-viewer',
-        ].map((id) => ({
-          title: 'com_ui_chat_history',
-          icon: MessagesSquare,
-          id,
-        })),
+        ].map(
+          (id): NavLink => ({
+            title: 'com_ui_chat_history',
+            icon: MessagesSquare,
+            id,
+          }),
+        ),
       ];
       const { container } = renderPanel({ links });
 

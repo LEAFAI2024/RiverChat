@@ -1,6 +1,6 @@
 import { RecoilRoot } from 'recoil';
-import { render, screen } from '@testing-library/react';
 import { ContentTypes, QueryKeys } from 'librechat-data-provider';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ParentSubagentSummary, TMessage } from 'librechat-data-provider';
 import type { RefObject } from 'react';
@@ -121,6 +121,7 @@ function renderMessage(
   isCreatedByUser = true,
   socialSource?: TMessage['socialSource'],
   messageOverrides?: Partial<TMessage>,
+  isSubmitting = false,
 ) {
   const queryClient = new QueryClient();
   queryClient.setQueryData(
@@ -146,7 +147,14 @@ function renderMessage(
     text,
     ...messageOverrides,
   } as unknown as TMessage;
-  const row = <MessageRender message={message} chatContext={chatContext} currentEditId={null} />;
+  const row = (
+    <MessageRender
+      message={message}
+      chatContext={chatContext}
+      currentEditId={null}
+      isSubmitting={isSubmitting}
+    />
+  );
   const sharedReply: TMessage = {
     messageId: 'shared-reply',
     parentMessageId: 'wake',
@@ -180,6 +188,33 @@ function renderMessage(
 }
 
 describe('MessageRender wake-up rows', () => {
+  it.each(['settled', 'submitting', 'unfinished'] as const)(
+    'renders a reloaded empty assistant row in %s state',
+    (state) => {
+      renderMessage(
+        '',
+        'agent_lia',
+        false,
+        false,
+        undefined,
+        false,
+        undefined,
+        {
+          content: [],
+          unfinished: state === 'unfinished',
+        },
+        state === 'submitting',
+      );
+      if (state === 'settled') {
+        expect(screen.getByRole('alert')).toHaveTextContent('com_error_empty_response');
+        expect(screen.getByRole('heading', { name: /Lia$/ })).toBeInTheDocument();
+      } else {
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.getByTestId('message-content')).toBeInTheDocument();
+      }
+    },
+  );
+
   it('preserves a persisted terminal #DM reply body', () => {
     renderMessage(
       '#DM @Staff Assistant: hello',
@@ -495,11 +530,15 @@ it('uses the validated spawning lane for a private self wake-up', () => {
   expect(screen.getByTestId('author-face')).toHaveAttribute('data-agent', 'Code Reviewer');
 });
 
-it('aligns a System event footer with its transcript body', () => {
+it('aligns a System event footer with its transcript body', async () => {
   renderMessage(backgroundWakeup);
-  expect(screen.getByTestId('sibling-footer').parentElement).not.toHaveClass('justify-end');
+  fireEvent.click(screen.getByRole('button', { name: 'Message actions' }));
+  expect((await screen.findByTestId('sibling-footer')).parentElement).not.toHaveClass(
+    'justify-end',
+  );
 });
-it('does not reorder System sibling controls to the user edge', () => {
+it('does not reorder System sibling controls to the user edge', async () => {
   renderMessage(backgroundWakeup);
-  expect(screen.getByTestId('sibling-footer')).not.toHaveClass('order-last');
+  fireEvent.click(screen.getByRole('button', { name: 'Message actions' }));
+  expect(await screen.findByTestId('sibling-footer')).not.toHaveClass('order-last');
 });

@@ -10,7 +10,7 @@ import * as requests from '~/data-provider';
  * hooks in `~/data-provider` read this context and so import this module back.
  */
 export const defaultChatTransport: Transport = {
-  stream: ({ token }) => createSSETransport({ token }),
+  stream: (options) => createSSETransport(options),
   start: ({ server, payload }, options) =>
     requests.postGenerationRequest<unknown>(server, payload, options),
   abort: (params) => requests.abortStream(params),

@@ -286,7 +286,7 @@ export type PrivateEmailSourceDetailResponse = {
     body: string;
     bodyTruncated: boolean;
     bodyUnavailable: boolean;
-    attachments: { filename: string; mimeType: string; size: number | null }[];
+    attachments: { partId?: string; filename: string; mimeType: string; size: number | null }[];
     attachmentsTruncated: boolean;
   };
   source: { sourceId: string; sourceRevision: string };

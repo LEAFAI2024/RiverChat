@@ -14,7 +14,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { OGDialog, OGDialogTrigger, useToastContext } from '@librechat/client';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import '@testing-library/jest-dom';
 import { MarketplaceHostContext } from '../MarketplaceContext';
 import AgentDetailContent from '../AgentDetailContent';

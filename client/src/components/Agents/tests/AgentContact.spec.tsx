@@ -51,7 +51,12 @@ describe('AgentContact', () => {
   });
 
   it('omits missing contact information in compact card footers', () => {
-    render(<AgentContact compact agent={{ support_contact: { name: '  ', email: ' ' } }} />);
+    render(
+      <AgentContact
+        compact
+        agent={{ support_contact: { name: '  ', email: ' ' }, owner_contact: undefined }}
+      />,
+    );
     expect(screen.queryByText('No contact available')).not.toBeInTheDocument();
     expect(screen.queryByText('Contact:')).not.toBeInTheDocument();
   });
@@ -60,7 +65,10 @@ describe('AgentContact', () => {
     render(
       <AgentContact
         compact
-        agent={{ support_contact: { name: '  Support Team ', email: ' support@example.com ' } }}
+        agent={{
+          support_contact: { name: '  Support Team ', email: ' support@example.com ' },
+          owner_contact: undefined,
+        }}
       />,
     );
     expect(screen.getByRole('link', { name: 'Support Team' })).toHaveAttribute(

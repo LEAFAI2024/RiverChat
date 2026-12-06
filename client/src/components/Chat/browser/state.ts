@@ -17,6 +17,8 @@ export type BrowserViewerIndicatorStatus =
 export type BrowserViewerState = {
   conversationId: string;
   browserRunId?: string;
+  /** A close request owns this exact run until it is removed or replaced. */
+  closingRunId?: string;
   hidden?: boolean;
   /** The assistant generation whose Browser tool activity opened this panel. */
   autoOpenedGenerationAt?: number;
@@ -59,6 +61,9 @@ export const browserViewerConversationAtom = atom(
       startOnOpen: true,
       ...(shouldPreserveRun && {
         browserRunId: current.browserRunId,
+        ...(current.closingRunId === current.browserRunId && {
+          closingRunId: current.closingRunId,
+        }),
         initialNavigationFailed: current.initialNavigationFailed,
         openFailed: current.openFailed,
       }),

@@ -5,7 +5,7 @@ import { useStore, useSetAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import { abortScrollFamily, showStopButtonByIndex } from '@librechat/chat/react';
 import { startedAsNewConversation, buildCreatedInitialResponse } from '@librechat/chat';
-import { StepEvents, createPayload, removeNullishValues } from 'librechat-data-provider';
+import { request, StepEvents, createPayload, removeNullishValues } from 'librechat-data-provider';
 import type {
   Agents,
   TMessage,
@@ -369,7 +369,13 @@ export default function useSSE(
     const controller = new AbortController();
     setIsSubmitting(true);
     transport
-      .stream({ token })
+      .stream({
+        token,
+        auth: {
+          isCurrent: ownsRefresh,
+          publishToken: (nextToken) => request.dispatchTokenUpdatedEvent(nextToken, authAttempt),
+        },
+      })
       .send({ server: payloadData.server, payload }, { signal: controller.signal, onEvent });
 
     return () => {

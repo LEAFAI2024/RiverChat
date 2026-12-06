@@ -83,7 +83,7 @@ describe('buildThreadIndex', () => {
 describe('resolveThreadRows', () => {
   it('keeps a detached newer chain visible after the normal conversation branch', () => {
     const oldMessages: TMessage[] = [];
-    let parent = ROOT;
+    let parent: string = ROOT;
     for (let i = 0; i < 28; i += 1) {
       const id = `old-${i}`;
       oldMessages.push(message(id, parent));

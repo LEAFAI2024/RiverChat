@@ -4,7 +4,7 @@ import { DIALOG_SCRIM_CLASS, OGDialog } from '@librechat/client';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual';
 import type { Range } from '@tanstack/react-virtual';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import {
   BACKDROP_ENTER_TRANSITION,
   BACKDROP_EXIT_TRANSITION,

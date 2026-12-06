@@ -58,7 +58,11 @@ describe('useContentHandler message reconciliation', () => {
       },
     } as unknown as EventSubmission;
     const { result } = renderHook(
-      () => useContentHandler({ setMessages, getMessages: () => messages }),
+      () =>
+        useContentHandler({
+          commitMessages: (_submission, nextMessages) => setMessages(nextMessages),
+          getMessages: () => messages,
+        }),
       { wrapper },
     );
 
@@ -137,7 +141,11 @@ describe('useContentHandler message reconciliation', () => {
       },
     } as unknown as EventSubmission;
     const { result } = renderHook(
-      () => useContentHandler({ setMessages, getMessages: () => messages }),
+      () =>
+        useContentHandler({
+          commitMessages: (_submission, nextMessages) => setMessages(nextMessages),
+          getMessages: () => messages,
+        }),
       { wrapper },
     );
 

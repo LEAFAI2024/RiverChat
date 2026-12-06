@@ -168,7 +168,9 @@ test('reads and uploads once, then queues one attachment for each selected exist
     'special-agent-a',
     'special-agent-b',
   ]);
-  expect(queue?.targets.every(({ file }) => file.file_id === uploadedFile.file_id)).toBe(true);
+  expect(
+    queue?.targets.every(({ file }) => file != null && file.file_id === uploadedFile.file_id),
+  ).toBe(true);
   expect(queue?.sourceMediaUrl).toContain(
     '/accounts/personal-account/chats/source-chat%40s.whatsapp.net/messages/source-message/media',
   );
@@ -218,7 +220,10 @@ test('saves a separate copy to the selected Agent context library before queuein
   expect(uploadForm.get('agent_id')).toBe('special-agent-a');
   expect(uploadForm.get('tool_resource')).toBe(EToolResources.context);
   expect(uploadForm.get('message_file')).toBeNull();
-  expect(store.get(whatsappAgentShareAtom)?.targets[0]?.file.file_id).toBe(uploadedFile.file_id);
+  const queuedFile = store.get(whatsappAgentShareAtom)?.targets[0]?.file;
+  expect(queuedFile).toBeDefined();
+  if (!queuedFile) throw new Error('Expected the shared attachment in the Agent queue');
+  expect(queuedFile.file_id).toBe(uploadedFile.file_id);
 });
 
 test('does not queue or open an Agent when the upload fails', async () => {

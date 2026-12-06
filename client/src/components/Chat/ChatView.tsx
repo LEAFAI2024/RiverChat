@@ -223,8 +223,9 @@ function ChatView({
     if (!runId) throw new Error('BROWSER_RUN_UNAVAILABLE');
     const closingRunId = runId;
     setBrowserViewerState((current) =>
-      current?.conversationId === activeConversation && !current.browserRunId
-        ? { ...current, browserRunId: closingRunId }
+      current?.conversationId === activeConversation &&
+      (!current.browserRunId || current.browserRunId === closingRunId)
+        ? { ...current, browserRunId: closingRunId, closingRunId }
         : current,
     );
     await dataService.closeBrowserRun(runId);
@@ -237,6 +238,7 @@ function ChatView({
         setBrowserViewerState({
           ...current,
           browserRunId: undefined,
+          closingRunId: undefined,
           initialNavigationFailed: undefined,
           openFailed: undefined,
           startOnOpen: true,
@@ -275,6 +277,13 @@ function ChatView({
       const activeConversation = conversationId ?? Constants.NEW_CONVO;
       const conversation =
         activeConversation === Constants.NEW_CONVO ? {} : { conversationId: activeConversation };
+      const current = browserStore.get(browserViewerStateAtom);
+      if (
+        current?.conversationId === activeConversation &&
+        current.browserRunId &&
+        current.closingRunId === current.browserRunId
+      )
+        return false;
       if (
         !replaceEndedRun &&
         browserViewerState?.browserRunId &&
@@ -329,6 +338,7 @@ function ChatView({
             ? {
                 ...current,
                 browserRunId: run.runId,
+                closingRunId: current.closingRunId === run.runId ? current.closingRunId : undefined,
                 initialNavigationFailed: run.initialNavigationFailed,
                 openFailed: 'openFailed' in run ? run.openFailed : undefined,
               }
@@ -344,6 +354,7 @@ function ChatView({
     [
       browserViewerState?.browserRunId,
       browserViewerState?.conversationId,
+      browserStore,
       conversationId,
       setBrowserViewerState,
     ],
@@ -367,6 +378,11 @@ function ChatView({
       const runId =
         current?.conversationId === activeConversation ? current.browserRunId : undefined;
       if (runId) {
+        setBrowserViewerState((current) =>
+          current?.conversationId === activeConversation && current.browserRunId === runId
+            ? { ...current, closingRunId: runId }
+            : current,
+        );
         try {
           // Do not create a replacement until Engine confirms the old session is closed.
           await dataService.closeBrowserRun(runId);
@@ -382,9 +398,18 @@ function ChatView({
         latest.browserRunId !== runId
       )
         return false;
+      if (runId) {
+        setBrowserViewerState((current) =>
+          current?.conversationId === activeConversation &&
+          current.browserRunId === runId &&
+          current.closingRunId === runId
+            ? { ...current, browserRunId: undefined, closingRunId: undefined }
+            : current,
+        );
+      }
       return startBrowser(url, true);
     },
-    [browserStore, conversationId, startBrowser],
+    [browserStore, conversationId, setBrowserViewerState, startBrowser],
   );
   const browserViewerOpen =
     index === 0 && openBrowserConversation === (conversationId ?? Constants.NEW_CONVO);
@@ -458,6 +483,8 @@ function ChatView({
       browserViewerState?.conversationId === Constants.NEW_CONVO
         ? browserViewerState.browserRunId
         : undefined;
+    // A pending or failed close still owns this run; route navigation cannot promote it.
+    if (draftRun && draftRun === browserViewerState?.closingRunId) return;
     if (draftOpen || draftRun) {
       const existing =
         draftOpen ??
@@ -503,6 +530,7 @@ function ChatView({
     });
   }, [
     browserViewerState?.browserRunId,
+    browserViewerState?.closingRunId,
     browserViewerState?.conversationId,
     browserViewerState?.hidden,
     browserViewerState?.initialNavigationFailed,

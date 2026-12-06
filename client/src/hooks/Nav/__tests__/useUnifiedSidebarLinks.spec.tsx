@@ -315,7 +315,7 @@ it('reads the Browser rail status once without polling or focus-triggered reques
     .spyOn(dataService, 'getBrowserRunStatus')
     .mockResolvedValue({ status: 'session-open' });
   let view: { result: { current: NavLink[] }; unmount: () => void } | undefined;
-  let iconView: ReturnType<typeof render> | undefined;
+  let iconView: { unmount: () => void } | undefined;
   try {
     grantBrowser();
     mockPathname = '/c/conversation-1';

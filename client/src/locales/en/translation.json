@@ -4571,6 +4571,7 @@
   "com_ui_filex_unassigned": "FileX has not been connected to this group yet.",
   "com_ui_filex_unavailable": "FileX could not verify access or read these files. Please retry or contact your administrator.",
   "com_ui_filex_session_expired": "Your RiverChat session could not be verified. Sign in again, then reopen FileX.",
+  "com_ui_filex_files_project_required": "Select a project to view its files.",
   "com_ui_filex_project_service_disabled": "FileX is disabled for this project. Ask a project administrator to enable the FileX service.",
   "com_ui_filex_access_denied": "Your account is not authorized to access this project's FileX files. Ask a project administrator to check your project access.",
   "com_ui_filex_resource_unassigned": "No FileX storage is assigned to this project. Ask an administrator to check the project's FileX storage binding.",

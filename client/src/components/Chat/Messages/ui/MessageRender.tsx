@@ -211,11 +211,48 @@ const MessageRender = memo(function MessageRender({
     return null;
   }
 
+  const isEmptyAssistantResponse =
+    !isSubmitting &&
+    !edit &&
+    msg.isCreatedByUser === false &&
+    !msg.unfinished &&
+    wakeupDisplay == null &&
+    !hasMessageBody;
   const showOwnerText = !edit && isCurrentUser && Boolean(msg.privacyRevision);
   const subagentWakeup =
     !edit && wakeupDisplay?.kind === 'subagent' ? wakeupDisplay.tasks[0] : undefined;
   const Row = subagentWakeup == null ? MessageRow : WakeupRow;
   const isUserSide = isCurrentUser && (edit || wakeupDisplay == null || subagentWakeup != null);
+
+  let body: React.ReactNode;
+  if (showOwnerText) {
+    body = <PrivateText message={msg} />;
+  } else if (isEmptyAssistantResponse) {
+    body = (
+      <p role="alert" className="text-text-secondary">
+        {localize('com_error_empty_response')}
+      </p>
+    );
+  } else if (wakeupDisplay != null && !edit) {
+    body = <Wakeup display={wakeupDisplay} conversationId={conversation?.conversationId} />;
+  } else {
+    body = (
+      <MessageContent
+        ask={ask}
+        edit={edit}
+        isLast={isLast}
+        text={msg.text || ''}
+        message={msg}
+        enterEdit={enterEdit}
+        error={!!(msg.error ?? false)}
+        isSubmitting={isSubmitting}
+        unfinished={msg.unfinished ?? false}
+        isCreatedByUser={msg.isCreatedByUser ?? true}
+        siblingIdx={siblingIdx ?? 0}
+        setSiblingIdx={setSiblingIdx ?? (() => ({}))}
+      />
+    );
+  }
 
   return (
     <Row
@@ -324,26 +361,7 @@ const MessageRender = memo(function MessageRender({
     >
       <MessageContext.Provider value={messageContextValue}>
         <PreviewReferenceLoader message={msg} targetRef={previewTargetRef} />
-        {showOwnerText && <PrivateText message={msg} />}
-        {!showOwnerText &&
-          (wakeupDisplay != null && !edit ? (
-            <Wakeup display={wakeupDisplay} conversationId={conversation?.conversationId} />
-          ) : (
-            <MessageContent
-              ask={ask}
-              edit={edit}
-              isLast={isLast}
-              text={msg.text || ''}
-              message={msg}
-              enterEdit={enterEdit}
-              error={!!(msg.error ?? false)}
-              isSubmitting={isSubmitting}
-              unfinished={msg.unfinished ?? false}
-              isCreatedByUser={msg.isCreatedByUser ?? true}
-              siblingIdx={siblingIdx ?? 0}
-              setSiblingIdx={setSiblingIdx ?? (() => ({}))}
-            />
-          ))}
+        {body}
       </MessageContext.Provider>
     </Row>
   );

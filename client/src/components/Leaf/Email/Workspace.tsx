@@ -13,12 +13,12 @@ import {
   usePrivateEmailMailboxes,
   usePrivateEmailSignInTicket,
 } from '~/data-provider/Leaf/privateEmail';
+import FilexAttachmentDialog from '~/components/Leaf/WhatsApp/FilexAttachmentDialog';
 import useChatReturn from '~/components/UnifiedSidebar/useChatReturn';
 import SettingsDialog from '~/components/Nav/Settings/Dialog';
 import ShareWithAgentDialog from './ShareWithAgentDialog';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
-import FilexAttachmentDialog from '~/components/Leaf/WhatsApp/FilexAttachmentDialog';
 import { getResponseStatus } from '~/utils';
 
 const MAX_EMAIL_FILE_BYTES = 25 * 1024 * 1024;
@@ -195,7 +195,7 @@ export default function EmailWorkspace() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shareSelection, setShareSelection] = useState<EmailShareSelection>();
   const [filexPickerOpen, setFilexPickerOpen] = useState(false);
-  const [filexPickerError, setFilexPickerError] = useState<string>();
+  const [filexPickerError, setFilexPickerError] = useState<TranslationKeys>();
   useEffect(() => {
     setFrameState({ status: 'loading' });
     const frame = roundcubeFrame.current;
@@ -251,7 +251,9 @@ export default function EmailWorkspace() {
           message.task !== undefined ||
           typeof message.folder !== 'string' ||
           !message.folder.trim() ||
-          /[\u0000-\u001f\u007f]/.test(message.folder) ||
+          Array.from(message.folder).some(
+            (char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127,
+          ) ||
           typeof message.uidValidity !== 'string' ||
           !/^[1-9]\d{0,9}$/.test(message.uidValidity) ||
           !Array.isArray(message.uids) ||
@@ -282,9 +284,9 @@ export default function EmailWorkspace() {
         return;
       }
       if (message.type === 'riverchat:roundcube:compose-state') {
-        composeReady.current = ['compose', 'reply', 'forward', 'draft', 'edit'].includes(
-          message.action,
-        );
+        composeReady.current =
+          typeof message.action === 'string' &&
+          ['compose', 'reply', 'forward', 'draft', 'edit'].includes(message.action);
         if (!composeReady.current) {
           filexUploadPending.current = false;
           setFilexPickerOpen(false);

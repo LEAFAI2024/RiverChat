@@ -6804,6 +6804,7 @@ describe('ResumableAgentController resume metadata', () => {
       databaseResult,
       responseContent = [{ type: 'text', text: 'Truncated answer' }],
       resLocals,
+      scheduled = false,
     } = {}) => {
       let signalFinished;
       const finished = new Promise((resolve) => {
@@ -6846,8 +6847,11 @@ describe('ResumableAgentController resume metadata', () => {
         }),
       };
       const req = {
+        _isScheduledFire: scheduled,
         user: { id: 'user-123' },
         body: {
+          scheduleId: scheduled ? 'schedule-error' : undefined,
+          scheduledFor: scheduled ? '2026-12-06T00:00:00.000Z' : undefined,
           text: 'First message',
           messageId: 'user-msg',
           parentMessageId: Constants.NO_PARENT,
@@ -6896,6 +6900,23 @@ describe('ResumableAgentController resume metadata', () => {
         expect(mockDispatchAgentCommunication).not.toHaveBeenCalled();
       },
     );
+
+    it('persists and publishes a failed request completion without reporting schedule success', async () => {
+      const errorContent = [{ type: 'error', error: 'synthetic private provider detail' }];
+      await runFirstTurn({ responseContent: errorContent, scheduled: true });
+      const saved = mockSaveMessage.mock.calls
+        .map(([, message]) => message)
+        .find((message) => message?.messageId === 'response-msg');
+      const terminal = mockGenerationJobManager.publishTerminalClaim.mock.calls.at(-1)?.[1];
+      expect(saved).toMatchObject({ error: true, unfinished: false, content: errorContent });
+      expect(terminal.responseMessage).toMatchObject({ error: true, content: errorContent });
+      expect(mockRecordScheduleOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'error', error: 'Scheduled run failed' }),
+      );
+      expect(JSON.stringify(mockRecordScheduleOutcome.mock.calls)).not.toContain(
+        'synthetic private provider detail',
+      );
+    });
 
     it('dispatches terminal #DM only after the response and its reference are saved', async () => {
       const send = jest.fn().mockResolvedValue({ serverMsgID: 'server', clientMsgID: 'client' });

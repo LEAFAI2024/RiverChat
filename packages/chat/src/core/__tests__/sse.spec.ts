@@ -1,5 +1,6 @@
 import { request } from 'librechat-data-provider';
 import type { ChatEvent, TPayload } from 'librechat-data-provider';
+import type { SSEAuthLifecycle } from '../transport';
 import { createSSETransport } from '../transport';
 
 /**
@@ -91,8 +92,8 @@ describe('createSSETransport', () => {
   let controller: AbortController;
 
   const current = () => xhrs[xhrs.length - 1];
-  const send = (token = 'token-1') =>
-    createSSETransport({ token }).send(turn, {
+  const send = (token = 'token-1', auth?: SSEAuthLifecycle) =>
+    createSSETransport({ token, auth }).send(turn, {
       signal: controller.signal,
       onEvent: (event) => events.push(event),
     });
@@ -185,6 +186,67 @@ describe('createSSETransport', () => {
 
     expect(events).toEqual([{ type: 'error', data: undefined, status: 500 }]);
   });
+
+  it.each([
+    ['logout', 'token'],
+    ['logout', 'enrollment'],
+    ['replacement login', 'token'],
+    ['replacement login', 'enrollment'],
+  ] as const)('keeps a deferred refresh retired after %s with %s', async (_transition, result) => {
+    let resolveRefresh!: (value: { token: string } | typeof enrollmentPayload) => void;
+    const pending = new Promise<{ token: string } | typeof enrollmentPayload>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    jest.spyOn(request, 'refreshToken').mockReturnValueOnce(pending as never);
+    const redirect = jest.spyOn(request, 'redirectIfTwoFactorSetupPayload').mockReturnValue(false);
+    const defaultPublish = jest.spyOn(request, 'dispatchTokenUpdatedEvent');
+    const publishToken = jest.fn(() => true);
+    let active = true;
+    send('token-1', { isCurrent: () => active, publishToken });
+    const original = current();
+    original.status = 401;
+    original.write('Unauthorized');
+    active = false;
+    resolveRefresh(result === 'token' ? { token: 'retired-token' } : enrollmentPayload);
+    await new Promise(process.nextTick);
+    expect(xhrs).toHaveLength(1);
+    expect(original.headers.Authorization).toBe('Bearer token-1');
+    expect(publishToken).not.toHaveBeenCalled();
+    expect(defaultPublish).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+  });
+
+  it('does not refresh or redirect an already retired subscription', async () => {
+    const refresh = jest.spyOn(request, 'refreshToken');
+    const redirect = jest.spyOn(request, 'redirectIfTwoFactorSetupPayload');
+    const publishToken = jest.fn(() => true);
+    let active = true;
+    send('token-1', { isCurrent: () => active, publishToken });
+    active = false;
+    current().status = 401;
+    current().write('Unauthorized');
+    await new Promise(process.nextTick);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+    expect(publishToken).not.toHaveBeenCalled();
+    expect(xhrs).toHaveLength(1);
+  });
+
+  it.each([true, false])(
+    'retries only when current host publication is accepted: %s',
+    async (accepted) => {
+      jest.spyOn(request, 'refreshToken').mockResolvedValue({ token: 'token-2' } as never);
+      const publishToken = jest.fn(() => accepted);
+      send('token-1', { isCurrent: () => true, publishToken });
+      current().status = 401;
+      current().write('Unauthorized');
+      await new Promise(process.nextTick);
+      expect(publishToken).toHaveBeenCalledWith('token-2');
+      expect(xhrs).toHaveLength(accepted ? 2 : 1);
+      expect(current().headers.Authorization).toBe(accepted ? 'Bearer token-2' : 'Bearer token-1');
+    },
+  );
 
   it('refreshes the token once on a 401 and retries on a new connection', async () => {
     jest.spyOn(request, 'refreshToken').mockResolvedValue({ token: 'token-2' } as never);
@@ -333,8 +395,8 @@ describe('createSSETransport().reconnectToStream', () => {
   let controller: AbortController;
 
   const current = () => xhrs[xhrs.length - 1];
-  const attach = (token = 'token-1') =>
-    createSSETransport({ token }).reconnectToStream(stream, {
+  const attach = (token = 'token-1', auth?: SSEAuthLifecycle) =>
+    createSSETransport({ token, auth }).reconnectToStream(stream, {
       signal: controller.signal,
       onEvent: (event) => events.push(event),
     });
@@ -497,6 +559,67 @@ describe('createSSETransport().reconnectToStream', () => {
       { type: 'error', status: 0 },
     ]);
   });
+
+  it.each([
+    ['logout', 'token'],
+    ['logout', 'enrollment'],
+    ['replacement login', 'token'],
+    ['replacement login', 'enrollment'],
+  ] as const)('keeps a deferred refresh retired after %s with %s', async (_transition, result) => {
+    let resolveRefresh!: (value: { token: string } | typeof enrollmentPayload) => void;
+    const pending = new Promise<{ token: string } | typeof enrollmentPayload>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    jest.spyOn(request, 'refreshToken').mockReturnValueOnce(pending as never);
+    const redirect = jest.spyOn(request, 'redirectIfTwoFactorSetupPayload').mockReturnValue(false);
+    const defaultPublish = jest.spyOn(request, 'dispatchTokenUpdatedEvent');
+    const publishToken = jest.fn(() => true);
+    let active = true;
+    attach('token-1', { isCurrent: () => active, publishToken });
+    const original = current();
+    original.status = 401;
+    original.write('Unauthorized');
+    active = false;
+    resolveRefresh(result === 'token' ? { token: 'retired-token' } : enrollmentPayload);
+    await new Promise(process.nextTick);
+    expect(xhrs).toHaveLength(1);
+    expect(original.headers.Authorization).toBe('Bearer token-1');
+    expect(publishToken).not.toHaveBeenCalled();
+    expect(defaultPublish).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+  });
+
+  it('does not refresh or redirect an already retired subscription', async () => {
+    const refresh = jest.spyOn(request, 'refreshToken');
+    const redirect = jest.spyOn(request, 'redirectIfTwoFactorSetupPayload');
+    const publishToken = jest.fn(() => true);
+    let active = true;
+    attach('token-1', { isCurrent: () => active, publishToken });
+    active = false;
+    current().status = 401;
+    current().write('Unauthorized');
+    await new Promise(process.nextTick);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+    expect(publishToken).not.toHaveBeenCalled();
+    expect(xhrs).toHaveLength(1);
+  });
+
+  it.each([true, false])(
+    'retries only when current host publication is accepted: %s',
+    async (accepted) => {
+      jest.spyOn(request, 'refreshToken').mockResolvedValue({ token: 'token-2' } as never);
+      const publishToken = jest.fn(() => accepted);
+      attach('token-1', { isCurrent: () => true, publishToken });
+      current().status = 401;
+      current().write('Unauthorized');
+      await new Promise(process.nextTick);
+      expect(publishToken).toHaveBeenCalledWith('token-2');
+      expect(xhrs).toHaveLength(accepted ? 2 : 1);
+      expect(current().headers.Authorization).toBe(accepted ? 'Bearer token-2' : 'Bearer token-1');
+    },
+  );
 
   it('refreshes the token on a 401 and reattaches with the request headers', async () => {
     jest.spyOn(request, 'refreshToken').mockResolvedValue({ token: 'token-2' } as never);

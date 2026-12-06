@@ -18,7 +18,7 @@ export default function Status({
   purpose = 'request',
 }: {
   loading?: boolean;
-  error?: Error | null;
+  error?: unknown;
   retry?: () => void;
   purpose?: 'request' | 'sync' | 'history-refresh';
 }) {

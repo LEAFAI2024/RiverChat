@@ -76,6 +76,7 @@ const {
   resolveDisconnectSnapshotMode,
   markAbortedCompactionContent,
   captureCompletedTencentTurn,
+  resolveAgentCompletion,
   dispatchTerminalDirectMessage,
   getTerminalDirectText,
   isTerminalDirectMessage,
@@ -3351,7 +3352,14 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         /** BaseClient can add the id to savedMessageIds even when its model-layer
          * save resolved falsy. Re-save the terminal row idempotently and require
          * the returned durable row before publishing the normal FINAL. */
-        const responseIsUnfinished = terminalWasAborted || preemptIncomplete || stepLimitReached;
+        const completion = resolveAgentCompletion({
+          response,
+          aborted: terminalWasAborted,
+          preemptIncomplete,
+          stepLimitReached,
+        });
+        response.error = completion.error;
+        const responseIsUnfinished = completion.unfinished;
         const savedResponseMessage = await saveMessage(
           reqCtx,
           {
@@ -3476,18 +3484,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           await titleEventPromise;
         }
 
-        let scheduleCompletionError;
-        if (terminalWasAborted) {
-          scheduleCompletionError = 'Scheduled run was stopped';
-        } else if (preemptIncomplete) {
-          scheduleCompletionError = 'Scheduled run was interrupted before completion';
-        } else if (stepLimitReached) {
-          scheduleCompletionError = 'Scheduled run reached its tool call limit before completion';
-        }
-        await settleScheduledRun({
-          status: responseIsUnfinished ? 'interrupted' : 'success',
-          ...(scheduleCompletionError != null && { error: scheduleCompletionError }),
-        });
+        await settleScheduledRun(completion.schedule);
 
         let terminalPublicationStarted = false;
         try {

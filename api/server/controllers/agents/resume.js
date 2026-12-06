@@ -65,6 +65,7 @@ const {
   applyForcedTemporaryRequest,
   persistForcedTemporaryMetadata,
   announceReply,
+  resolveAgentCompletion,
   dispatchTerminalDirectMessage,
   getTerminalDirectText,
   isTerminalDirectMessage,
@@ -500,6 +501,11 @@ async function finalizeResumedTurn({
   /** Same honest-incomplete contract for a resumed turn that runs out of steps. */
   const stepLimitReached = client?.stepLimitReached === true;
 
+  const completion = resolveAgentCompletion({
+    response: { content },
+    preemptIncomplete,
+    stepLimitReached,
+  });
   const responseMessage = {
     messageId: responseMessageId,
     parentMessageId,
@@ -509,9 +515,9 @@ async function finalizeResumedTurn({
     endpoint: meta.endpoint,
     iconURL: meta.iconURL,
     model: meta.model,
-    unfinished: preemptIncomplete || stepLimitReached,
+    unfinished: completion.unfinished,
     ...(stepLimitReached && { finish_reason: Constants.TOOL_CALL_LIMIT_FINISH_REASON }),
-    error: false,
+    error: completion.error,
     isCreatedByUser: false,
     user: userId,
     ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
@@ -714,15 +720,8 @@ async function finalizeResumedTurn({
         scheduledFor: meta.scheduledFor,
         streamId,
         jobCreatedAt: job.createdAt,
-        status: preemptIncomplete || stepLimitReached ? 'interrupted' : 'success',
+        ...completion.schedule,
         conversationId,
-        ...(preemptIncomplete && {
-          error: 'Scheduled run was interrupted before completion',
-        }),
-        ...(stepLimitReached &&
-          !preemptIncomplete && {
-            error: 'Scheduled run reached its tool call limit before completion',
-          }),
       });
     }
 

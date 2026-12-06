@@ -4,7 +4,7 @@ import '@testing-library/jest-dom';
 import { dataService, EModelEndpoint } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import Marketplace from '../Marketplace';
 
 const mockCategories = [
@@ -42,7 +42,8 @@ const mockLocalize = jest.fn(
       com_agents_integration_google_contacts: 'Google Contacts',
       com_agents_integration_google_contacts_description: 'People and contact details.',
       com_agents_integration_google_drive: 'Google Drive',
-      com_agents_integration_google_drive_description: 'Files and documents stored in Google Drive.',
+      com_agents_integration_google_drive_description:
+        'Files and documents stored in Google Drive.',
       com_agents_integration_onedrive: 'Microsoft OneDrive',
       com_agents_integration_onedrive_description: 'Files and folders stored in OneDrive.',
       com_agents_integration_setup_required: 'Setup required',

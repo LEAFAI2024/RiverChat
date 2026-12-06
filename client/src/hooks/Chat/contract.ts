@@ -11,6 +11,7 @@ import type {
   ChatTransportRequest,
 } from 'librechat-data-provider';
 import type { SetStateAction, Dispatch, MouseEvent } from 'react';
+import type { SSEAuthLifecycle } from '@librechat/chat';
 import type {
   ArmSteerParams,
   ArmSteerResponse,
@@ -267,7 +268,7 @@ export interface Transport {
    * The stream side for one bearer token: `send` streams a turn that carries its own response
    * (Assistants), `reconnectToStream` attaches to a generation running on the server.
    */
-  stream: (auth: { token?: string }) => ChatTransport;
+  stream: (options: { token?: string; auth?: SSEAuthLifecycle }) => ChatTransport;
   /**
    * POSTs a turn to a resumable generation route. Resolves to the start response, which names
    * the stream to attach to; rejects with the HTTP failure, its body on `response.data`.

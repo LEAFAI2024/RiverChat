@@ -8,11 +8,11 @@ import {
   getPrivateEmailSourceDetail,
   issuePrivateEmailSearchReference,
 } from 'librechat-data-provider';
+import { whatsappAgentShareAtom } from '~/data-provider/Leaf/whatsappAgentShare';
 import { useUploadFileMutation } from '~/data-provider/Files/mutations';
 import { useListAgentsQuery } from '~/data-provider/Agents/queries';
-import { useLeafContext } from '~/data-provider/Leaf/hooks';
 import useSpecialAgent from '~/data-provider/Leaf/useSpecialAgent';
-import { whatsappAgentShareAtom } from '~/data-provider/Leaf/whatsappAgentShare';
+import { useLeafContext } from '~/data-provider/Leaf/hooks';
 import ShareWithAgentDialog from './ShareWithAgentDialog';
 import translation from '~/locales/en/translation.json';
 
@@ -127,6 +127,9 @@ function setup() {
           subject: `Subject ${uid}`,
           from: 'sender@example.com',
           to: 'recipient@example.com',
+          cc: '',
+          size: null,
+          flags: [],
           date: '2026-11-23',
         },
         body: `Summary snippet for ${uid}. ${'Private full body detail. '.repeat(30)}Confidential ending sentinel`,
@@ -135,7 +138,7 @@ function setup() {
         attachments: [],
         attachmentsTruncated: false,
       },
-    } as Awaited<ReturnType<typeof getPrivateEmailSourceDetail>>;
+    };
   });
 
   render(

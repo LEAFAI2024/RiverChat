@@ -730,6 +730,11 @@ describe('GroupSwitch shell', () => {
       groupId: String(index + 1),
       name: `Source ${index + 1}`,
     }));
+    mockAvailableProjects.mockReturnValue({
+      data: value.groups.map(({ groupId, name }) => ({ groupId, name })),
+      isLoading: false,
+      error: null,
+    });
     mockContext.mockReturnValue({ data: value, locked: false, error: null });
     render(<GroupSwitch />);
     fireEvent.change(screen.getByLabelText('group-select'), { target: { value: 'all' } });

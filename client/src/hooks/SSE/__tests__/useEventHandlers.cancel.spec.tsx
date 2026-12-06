@@ -190,68 +190,86 @@ describe('local cancellation decision reconciliation', () => {
     );
   });
 
-  it.each(['empty', 'streamed', 'legacy', 'tool', 'attachment', 'command'])(
-    'settles an existing conversation with a %s final response',
-    (kind) => {
-      const textPart = { type: 'text', text: 'streamed answer' };
-      const toolPart = { type: 'tool_call', tool_call: { id: 'call', name: 'search' } };
-      const finalResponse = {
-        ...response,
-        ...(kind === 'command' ? { socialCommand: { kind: 'openim_dm' } } : {}),
-        ...(kind === 'legacy' ? { text: 'legacy answer' } : {}),
-        ...(kind === 'tool' ? { content: [toolPart] } : {}),
-        ...(kind === 'attachment' ? { files: [{ file_id: 'file' }] } : {}),
-      } as TMessage;
-      const currentMessages = [
-        user,
-        kind === 'streamed' ? { ...response, content: [textPart] } : response,
-      ] as TMessage[];
-      const setMessages = jest.fn();
-      const queryClient = new QueryClient();
-      const wrapper = ({ children }: { children: ReactNode }) =>
-        createElement(
-          Provider,
-          { store: createStore() },
-          createElement(QueryClientProvider, { client: queryClient }, children),
-        );
-      const { result } = renderHook(
-        () =>
-          useEventHandlers({
-            getMessages: () => currentMessages,
-            setMessages,
-            setCompleted: jest.fn(),
-            setIsSubmitting: jest.fn(),
-            setShowStopButton: jest.fn(),
-          }),
-        { wrapper },
+  it.each([
+    'empty',
+    'streamed',
+    'legacy',
+    'tool',
+    'attachment',
+    'command',
+    'runMessages',
+    'runMessagesWithContent',
+  ])('settles an existing conversation with a %s final response', (kind) => {
+    const textPart = { type: 'text', text: 'streamed answer' };
+    const toolPart = { type: 'tool_call', tool_call: { id: 'call', name: 'search' } };
+    const finalResponse = {
+      ...response,
+      ...(kind === 'command' ? { socialCommand: { kind: 'openim_dm' } } : {}),
+      ...(kind === 'legacy' ? { text: 'legacy answer' } : {}),
+      ...(kind === 'tool' ? { content: [toolPart] } : {}),
+      ...(kind === 'attachment' ? { files: [{ file_id: 'file' }] } : {}),
+    } as TMessage;
+    const currentMessages = [
+      user,
+      kind === 'streamed' ? { ...response, content: [textPart] } : response,
+    ] as TMessage[];
+    const setMessages = jest.fn();
+    const queryClient = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        Provider,
+        { store: createStore() },
+        createElement(QueryClientProvider, { client: queryClient }, children),
       );
+    const { result } = renderHook(
+      () =>
+        useEventHandlers({
+          getMessages: () => currentMessages,
+          setMessages,
+          setCompleted: jest.fn(),
+          setIsSubmitting: jest.fn(),
+          setShowStopButton: jest.fn(),
+        }),
+      { wrapper },
+    );
 
-      act(() =>
-        result.current.finalHandler(
-          {
-            conversation: { conversationId: 'saved' },
-            requestMessage: user,
-            responseMessage: finalResponse,
-          },
-          submission,
-        ),
-      );
+    act(() =>
+      result.current.finalHandler(
+        {
+          conversation: { conversationId: 'saved' },
+          requestMessage: user,
+          responseMessage: finalResponse,
+          ...(['runMessages', 'runMessagesWithContent'].includes(kind)
+            ? {
+                runMessages: [
+                  user,
+                  kind === 'runMessagesWithContent'
+                    ? { ...finalResponse, text: 'run answer' }
+                    : finalResponse,
+                ],
+              }
+            : {}),
+        },
+        submission,
+      ),
+    );
 
-      const messages = setMessages.mock.calls.at(-1)?.[0] as TMessage[];
-      expect(messages[0]).toEqual(user);
-      if (kind === 'empty' || kind === 'streamed') {
-        expect(messages[1].error).toBe(true);
-        expect(messages[1].content?.at(-1)).toEqual({
-          type: 'error',
-          error: 'com_error_empty_response',
-        });
-        if (kind === 'streamed') expect(messages[1].content?.[0]).toEqual(textPart);
-      } else {
-        expect(messages[1]).toEqual(finalResponse);
-      }
-      expect(setDraft).not.toHaveBeenCalled();
-    },
-  );
+    const messages = setMessages.mock.calls.at(-1)?.[0] as TMessage[];
+    expect(messages[0]).toEqual(user);
+    if (kind === 'empty' || kind === 'streamed' || kind === 'runMessages') {
+      expect(messages[1].error).toBe(true);
+      expect(messages[1].content?.at(-1)).toEqual({
+        type: 'error',
+        error: 'com_error_empty_response',
+      });
+      if (kind === 'streamed') expect(messages[1].content?.[0]).toEqual(textPart);
+    } else if (kind === 'runMessagesWithContent') {
+      expect(messages[1]).toEqual({ ...finalResponse, text: 'run answer' });
+    } else {
+      expect(messages[1]).toEqual(finalResponse);
+    }
+    expect(setDraft).not.toHaveBeenCalled();
+  });
 
   it.each(['streamed', 'minimal', 'navigated'])(
     'does not use a synthetic %s cancel as evidence that the server settled',

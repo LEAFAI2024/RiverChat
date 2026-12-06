@@ -1,3 +1,4 @@
+export { resolveAgentCompletion } from './agents/completion';
 export {
   createDirectChatDelivery,
   toDirectPeer,

@@ -2,7 +2,7 @@ import React, { useRef } from 'react';
 import userEvent from '@testing-library/user-event';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import type { VirtualLayout } from './layout';
 import { installVirtualLayout, makeAgents } from './layout';
 import VirtualizedAgentGrid from '../VirtualizedAgentGrid';

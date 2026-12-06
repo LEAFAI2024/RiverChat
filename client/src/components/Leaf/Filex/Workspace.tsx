@@ -1,22 +1,22 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useAtom } from 'jotai';
 import { isAxiosError } from 'axios';
 import { useQuery } from '@tanstack/react-query';
-import { MessageCircle } from 'lucide-react';
-import { useAtom } from 'jotai';
 import { Alert, Button } from '@librechat/client';
 import { useSearchParams } from 'react-router-dom';
 import { FileManager } from '@brftech/filex-react';
-import type { FilexSelectionChangeDetail } from '@brftech/filex-react';
 import { applyAccountDensity } from '@brftech/filex-core';
 import { dataService, filexNativeBase, QueryKeys } from 'librechat-data-provider';
+import type { FilexSelectionChangeDetail } from '@brftech/filex-react';
 import type { ExplorerConfig } from '@brftech/filex-react';
+import type { TranslationKeys } from '~/hooks';
 import type { FileSelection } from './Preview';
+import { whatsappAgentShareCompletionAtom } from '~/data-provider/Leaf/whatsappAgentShare';
 import { useLeafContext, useLeafConversationRoom } from '~/data-provider/Leaf/hooks';
+import AgentShareCompletionDialog from '../WhatsApp/AgentShareCompletionDialog';
+import ShareWithAgentDialog from './ShareWithAgentDialog';
 import { useAuthContext, useLocalize } from '~/hooks';
 import Preview from './Preview';
-import ShareWithAgentDialog from './ShareWithAgentDialog';
-import AgentShareCompletionDialog from '../WhatsApp/AgentShareCompletionDialog';
-import { whatsappAgentShareCompletionAtom } from '~/data-provider/Leaf/whatsappAgentShare';
 
 type FilexDownloadErrorKey =
   | 'com_ui_filex_download_failed'
@@ -48,6 +48,10 @@ function openOfficeWorkspace(selection: FileSelection, conversationId?: string):
   window.open(url.toString(), '_blank', 'noopener,noreferrer');
 }
 
+function hasControlCharacters(value: string): boolean {
+  return Array.from(value).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127);
+}
+
 function initialFolderPath(rootPath: string, relativePath: string | null): string | null {
   if (relativePath == null || relativePath === '') return rootPath;
   if (
@@ -55,7 +59,7 @@ function initialFolderPath(rootPath: string, relativePath: string | null): strin
     relativePath.startsWith('/') ||
     relativePath.includes('\\') ||
     relativePath.includes('//') ||
-    /[\u0000-\u001f\u007f]/.test(relativePath) ||
+    hasControlCharacters(relativePath) ||
     relativePath.split('/').some((segment) => !segment || segment === '.' || segment === '..')
   )
     return null;
@@ -70,7 +74,7 @@ export default function FilexWorkspace({
     action: {
       count: number;
       disabled: boolean;
-      titleKey?: string;
+      titleKey?: TranslationKeys;
       onShare: () => void;
     } | null,
   ) => void;
@@ -114,11 +118,8 @@ export default function FilexWorkspace({
   const requestedGroupMatchesRoom = !bound || roomGroupId === requestedProjectId;
   const invalidFolderTarget =
     requestedProjectId != null && (!requestedGroup || !requestedGroupMatchesRoom);
-  const groupId = requestedProjectId
-    ? invalidFolderTarget
-      ? undefined
-      : requestedProjectId
-    : roomGroupId;
+  const groupId =
+    requestedProjectId && invalidFolderTarget ? undefined : requestedProjectId || roomGroupId;
   const group = context.data?.groups.find((item) => item.groupId === groupId);
   useEffect(() => {
     setFailed(false);
@@ -514,7 +515,8 @@ export default function FilexWorkspace({
           }
           const nameHasOfficeExtension = /\.(docx|xlsx|pptx|pdf|csv)$/i.test(detail.basename);
           const pathName = relative.split('/').at(-1) ?? '';
-          const officeFile = nameHasOfficeExtension || /\.(docx|xlsx|pptx|pdf|csv)$/i.test(pathName);
+          const officeFile =
+            nameHasOfficeExtension || /\.(docx|xlsx|pptx|pdf|csv)$/i.test(pathName);
           const fileSelection = {
             userId: user.id,
             projectId: groupId,
@@ -533,7 +535,7 @@ export default function FilexWorkspace({
             setSelectedFiles([]);
             return;
           }
-          const payload: unknown = event.detail;
+          const payload: unknown = event instanceof CustomEvent ? event.detail : undefined;
           const detail: unknown =
             Array.isArray(payload) && payload.length === 1 && Array.isArray(payload[0])
               ? payload[0]
@@ -645,7 +647,7 @@ function filexRelativePathFromManagerPath(rootPath: string, path: string | null)
   if (
     !relativePath ||
     relativePath.length > 1024 ||
-    /[\u0000-\u001f\u007f]/.test(relativePath) ||
+    hasControlCharacters(relativePath) ||
     relativePath.split('/').some((segment) => !segment || segment === '.' || segment === '..')
   )
     return null;

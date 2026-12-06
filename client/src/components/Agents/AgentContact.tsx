@@ -1,5 +1,5 @@
 import { UserRound } from 'lucide-react';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 

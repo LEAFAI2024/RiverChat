@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useState } from 'react';
-import { ArrowLeft, Files, MessageCircle } from 'lucide-react';
 import { Alert, Button } from '@librechat/client';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
+import { ArrowLeft, Files, MessageCircle } from 'lucide-react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import type { TranslationKeys } from '~/hooks';
 import useChatReturn from '~/components/UnifiedSidebar/useChatReturn';
 import { useAuthContext, useLocalize } from '~/hooks';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
@@ -13,20 +14,19 @@ const Workspace = lazy(() => import('./Workspace'));
 type FilexHeaderAction = {
   count: number;
   disabled: boolean;
-  titleKey?: string;
+  titleKey?: TranslationKeys;
   onShare: () => void;
 };
 
 export default function FilexPage() {
   const localize = useLocalize();
-  const navigate = useNavigate();
   const [params] = useSearchParams();
   const conversationId = params.get('conversationId');
   const chatPath =
     conversationId && conversationId !== 'new'
       ? `/c/${encodeURIComponent(conversationId)}`
       : '/c/new';
-  const returnToChat = useChatReturn(() => navigate(chatPath));
+  const returnToChat = useChatReturn(() => chatPath);
   const { roles, user, roleLoadFailed, roleLoadRequestId, retryRoles } = useAuthContext();
   const [headerAction, setHeaderAction] = useState<FilexHeaderAction | null>(null);
   const updateHeaderAction = useCallback((action: FilexHeaderAction | null) => {

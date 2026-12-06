@@ -13,6 +13,11 @@ type StreamErrorEvent = MessageEvent & { responseCode?: number };
 type ReadyStateChangeEvent = Event & { readyState?: number };
 type EventCallback = (event: ChatEvent) => void;
 
+export type SSEAuthLifecycle = {
+  isCurrent(): boolean;
+  publishToken(token: string): boolean | void;
+};
+
 const jsonHeaders = (token?: string) => ({
   'Content-Type': 'application/json',
   Authorization: `Bearer ${token}`,
@@ -46,9 +51,11 @@ const emitFrame = (onEvent: EventCallback) => (e: MessageEvent) => {
  * expired first turns enrollment enforcement into a 401 the stream cannot read, so the refresh is
  * where enrollment surfaces: it succeeds without a token, which is not a failure to report.
  */
-async function refreshToken(): Promise<string | null | false> {
+async function refreshToken(isCurrent: () => boolean): Promise<string | null | false> {
+  if (!isCurrent()) return false;
   try {
     const refreshResponse = await request.refreshToken();
+    if (!isCurrent()) return false;
     if (request.redirectIfTwoFactorSetupPayload(refreshResponse)) {
       return false;
     }
@@ -92,10 +99,17 @@ function parseErrorBody(body: unknown, status?: number): ChatErrorData | undefin
  * retry on a 401. A frame that is not JSON is logged and skipped, so the
  * frames behind it in the same chunk still dispatch.
  */
-export function createSSETransport({ token }: { token?: string }): ChatTransport {
+export function createSSETransport({
+  token,
+  auth,
+}: {
+  token?: string;
+  auth?: SSEAuthLifecycle;
+}): ChatTransport {
   return {
     send({ server, payload }, { signal, onEvent }) {
-      if (signal.aborted) {
+      const isCurrent = () => !signal.aborted && (auth?.isCurrent() ?? true);
+      if (!isCurrent()) {
         return;
       }
 
@@ -123,20 +137,24 @@ export function createSSETransport({ token }: { token?: string }): ChatTransport
        * live until the retry settles, so an abort meanwhile must still cancel. */
       let refreshing = false;
       sse.addEventListener('error', async (e: StreamErrorEvent) => {
+        if (!isCurrent()) return;
         if (isTwoFactorSetupRefusal(e)) {
           return;
         }
         if (e.responseCode === 401 && !refreshed) {
           refreshed = true;
           refreshing = true;
-          const refreshedToken = await refreshToken();
+          const refreshedToken = await refreshToken(isCurrent);
           refreshing = false;
-          if (signal.aborted || refreshedToken === false) {
+          if (!isCurrent() || refreshedToken === false) {
             return;
           }
           if (refreshedToken) {
+            const published = auth
+              ? auth.publishToken(refreshedToken)
+              : request.dispatchTokenUpdatedEvent(refreshedToken);
+            if ((auth && published === false) || !isCurrent()) return;
             sse.headers = jsonHeaders(refreshedToken);
-            request.dispatchTokenUpdatedEvent(refreshedToken);
             sse.stream();
             return;
           }
@@ -173,7 +191,8 @@ export function createSSETransport({ token }: { token?: string }): ChatTransport
     },
 
     reconnectToStream({ url, headers }, { signal, onEvent }): ChatStreamConnection {
-      if (signal.aborted) {
+      const isCurrent = () => !signal.aborted && (auth?.isCurrent() ?? true);
+      if (!isCurrent()) {
         return { closed: true };
       }
 
@@ -207,19 +226,23 @@ export function createSSETransport({ token }: { token?: string }): ChatTransport
 
       let refreshed = false;
       sse.addEventListener('error', async (e: StreamErrorEvent) => {
+        if (!isCurrent()) return;
         failureSeen = true;
         if (isTwoFactorSetupRefusal(e)) {
           return;
         }
         if (e.responseCode === 401 && !refreshed) {
           refreshed = true;
-          const refreshedToken = await refreshToken();
-          if (signal.aborted || refreshedToken === false) {
+          const refreshedToken = await refreshToken(isCurrent);
+          if (!isCurrent() || refreshedToken === false) {
             return;
           }
           if (refreshedToken) {
+            const published = auth
+              ? auth.publishToken(refreshedToken)
+              : request.dispatchTokenUpdatedEvent(refreshedToken);
+            if ((auth && published === false) || !isCurrent()) return;
             sse.headers = { ...sse.headers, Authorization: `Bearer ${refreshedToken}` };
-            request.dispatchTokenUpdatedEvent(refreshedToken);
             sse.stream();
             return;
           }

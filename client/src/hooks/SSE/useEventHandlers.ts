@@ -169,6 +169,14 @@ const getStreamedContent = (message?: TMessage): TMessageContentParts[] => {
   return preserveStreamedContentIdentity(streamed, parts) ?? parts;
 };
 
+const hasResponseContent = (message: TMessage): boolean =>
+  Boolean(
+    message.text?.trim() ||
+      message.content?.some((part) => part != null && !isEmptyContentPart(part)) ||
+      message.attachments?.length ||
+      message.files?.length,
+  );
+
 /** Keys the appended failure past every key the kept parts render under, physical or stamped. */
 const appendErrorPart = (
   content: TMessageContentParts[],
@@ -1066,10 +1074,7 @@ export default function useEventHandlers({
         if (
           responseMessage != null &&
           responseMessage.socialCommand?.kind !== 'openim_dm' &&
-          !responseMessage.text?.trim() &&
-          !responseMessage.content?.some((part) => part != null && !isEmptyContentPart(part)) &&
-          !responseMessage.attachments?.length &&
-          !responseMessage.files?.length
+          !hasResponseContent(responseMessage)
         ) {
           const responseId = responseMessage.messageId;
           const streamed = currentMessages.find((message) => message.messageId === responseId);
@@ -1088,7 +1093,15 @@ export default function useEventHandlers({
         /* Update messages; if assistants endpoint, client doesn't receive responseMessage */
         let finalMessages: TMessage[] = [];
         if (runMessages) {
-          finalMessages = [...runMessages];
+          const projectedResponse =
+            responseMessage !== data.responseMessage ? responseMessage : undefined;
+          finalMessages = runMessages.map((message) =>
+            projectedResponse != null &&
+            message.messageId === projectedResponse.messageId &&
+            !hasResponseContent(message)
+              ? projectedResponse
+              : message,
+          );
         } else if (isRegenerate && responseMessage) {
           finalMessages = mergeRegenerateFinalMessages({
             messages: submission.regenerateMessages ?? currentMessages ?? messages,

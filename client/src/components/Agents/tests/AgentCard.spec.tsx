@@ -2,7 +2,7 @@ import React from 'react';
 import userEvent from '@testing-library/user-event';
 import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import AgentCard from '../AgentCard';
 
 jest.mock('~/utils', () => ({

@@ -1,0 +1,34 @@
+{
+  "registryVersion": "1.0.0",
+  "scope": "Partial source registry for this delivery; saved Agent instructions and runtime bundles remain unregistered unless separately verified",
+  "assets": [
+    {
+      "assetId": "agent.communication.native-dm",
+      "version": "1.2.0",
+      "previousVersion": "1.1.0",
+      "previousCommit": "24edab40392c32b62947a3e84d33dd43ca32024c",
+      "previousBlob": "1e336d82bf929f42720946440a15135bfd5b814b",
+      "commit": "989ce733fea83325a4aa2e9e132599793e375d13",
+      "blob": "ab46618aa362f00c16fc6b3f9de76a1703acb06e",
+      "path": "packages/api/src/social/communication.ts",
+      "appliedBaseCommit": "b66fb2db2bc67e56cee58d4d5445343bbe31bb2b",
+      "appliedBaseBlob": "3bd3696af5cccb02c8003fd301fa8e53c2b90f68",
+      "previousCandidateDeployed": false,
+      "status": "source-registered-not-deployed",
+      "reason": "Current ordinary user turns were followed by terminal DM model replies; command body removal and UI hiding made these appear blank",
+      "diffSummary": "Treat current inbound message as task; prior dispatch requests and ACK/test markers do not authorize another action; address current speaker normally unless this turn requires colleague communication; claim delivery only from correlated durable system receipt. Server and UI preservation are separate non-prompt changes in the same source checkpoint.",
+      "affectedRoutes": [
+        "LEAF primary Agent initialization when native communication is available",
+        "Normal request and approval-resume terminal DM output; dispatch still requires existing authority and durable reference"
+      ],
+      "verification": {
+        "promptAssembly": "Four exact-source assembly cases passed; no real model call",
+        "server": "Three suites/five named preservation and durable-order cases pass, 415 skipped; synthetic provider/network zero",
+        "frontend": "Final source regression verification is recorded in the delivery receipt; this source registration alone is not browser acceptance",
+        "hook": "Actual .husky/pre-commit passed via per-command core.hooksPath=.husky; TypeScript is not included in that hook pass",
+        "acceptance": "No real model, deployment, or visible-browser acceptance claimed"
+      },
+      "priorVersionDiff": "git diff 24edab40392c32b62947a3e84d33dd43ca32024c 989ce733fea83325a4aa2e9e132599793e375d13 -- packages/api/src/social/communication.ts"
+    }
+  ]
+}

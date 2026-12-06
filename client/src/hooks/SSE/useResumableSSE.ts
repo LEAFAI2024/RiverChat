@@ -6,6 +6,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ABORT_SWEEP_STATUSES, selectLocalSteersForQueue } from '@librechat/chat';
 import {
   Constants,
+  request,
   QueryKeys,
   dataService,
   createPayload,
@@ -496,7 +497,19 @@ export default function useResumableSSE(
           setShowStopButton,
           setSubmission,
           setStreamId,
-          setGenerationEpoch: updateActiveGenerationCreatedAt,
+          setGenerationEpoch: (id, epoch, expected, protocolVersion) => {
+            const accepted = updateActiveGenerationCreatedAt(id, epoch, expected, protocolVersion);
+            if (
+              accepted &&
+              epoch != null &&
+              generationCreatedAt != null &&
+              epoch !== generationCreatedAt
+            ) {
+              endPendingNativeVoice(runIndex, id, clientRequestId, generationCreatedAt);
+              stopNativeVoice(runIndex, id, generationCreatedAt, true);
+            }
+            return accepted;
+          },
           setPendingAction: (actionConversationId, action) => {
             if (!isCurrentSubscription()) return;
             endPendingNativeVoice(
@@ -512,13 +525,9 @@ export default function useResumableSSE(
             clearComposerDrafts(runIndex, conversationId, { ...options, leases: composerLeases });
           },
           publishRunEnd: (end, options) => {
-            endPendingNativeVoice(
-              runIndex,
-              end.conversationId,
-              clientRequestId,
-              end.generationCreatedAt,
-            );
-            stopNativeVoice(runIndex, end.conversationId, end.generationCreatedAt);
+            const endedEpoch = end.generationCreatedAt ?? generationCreatedAt;
+            endPendingNativeVoice(runIndex, end.conversationId, clientRequestId, endedEpoch);
+            stopNativeVoice(runIndex, end.conversationId, endedEpoch);
             setRunEnd(end, options);
           },
           setAbortScroll,
@@ -667,7 +676,13 @@ export default function useResumableSSE(
           seedLiveFromContent: (content, usageSubmission) =>
             seedLive(countTrailingOutputChars(content), usageSubmission),
         },
-        stream: transport.stream({ token }),
+        stream: transport.stream({
+          token,
+          auth: {
+            isCurrent: isCurrentSubscription,
+            publishToken: (nextToken) => request.dispatchTokenUpdatedEvent(nextToken, authAttempt),
+          },
+        }),
         exposeDebugControls: import.meta.env.DEV
           ? ({ killNetwork, closeClean }) => {
               // Debug hooks for testing reconnection vs clean close behavior (dev only)

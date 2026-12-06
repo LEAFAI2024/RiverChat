@@ -41,6 +41,25 @@ describe('browserViewerConversationAtom', () => {
     });
   });
 
+  it('preserves exact close ownership when explicitly reopening a draft run', () => {
+    const store = createStore();
+    store.set(browserViewerStateAtom, {
+      conversationId: 'new',
+      browserRunId: 'run-1',
+      closingRunId: 'run-1',
+    });
+
+    store.set(browserViewerConversationAtom, 'conversation-1');
+
+    expect(store.get(browserViewerStateAtom)).toEqual({
+      conversationId: 'conversation-1',
+      browserRunId: 'run-1',
+      closingRunId: 'run-1',
+      startOnOpen: true,
+      hidden: false,
+    });
+  });
+
   it('clears a run when switching between existing conversations', () => {
     const store = createStore();
     store.set(browserViewerStateAtom, { conversationId: 'conversation-1', browserRunId: 'run-1' });
