@@ -34,6 +34,7 @@ import type {
 import type { SetterOrUpdater } from 'recoil';
 import type { TResData, TFinalResData, ConvoGenerator } from '~/common';
 import type { ComposerLease } from '~/data-provider/Leaf/composer';
+import type { MessageSnapshotCommit } from '~/hooks/Chat/cache';
 import type { ConvoTitleState } from '~/utils/convos';
 import {
   logger,
@@ -77,6 +78,7 @@ import { getFailedCodeDecisionRequest } from '~/hooks/Agents/codeDecision';
 import { shouldResetSubagentAtomsOnConversationChange } from './cleanup';
 import useAttachmentHandler from '~/hooks/SSE/useAttachmentHandler';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
+import { getMessagesConversationId } from '~/hooks/Chat/cache';
 import useContentHandler from '~/hooks/SSE/useContentHandler';
 import useStepHandler from '~/hooks/SSE/useStepHandler';
 import { useApplyAgentTemplate } from '~/hooks/Agents';
@@ -135,8 +137,8 @@ export type EventHandlerParams = {
   isAddedRequest?: boolean;
   runIndex?: number;
   setCompleted: React.Dispatch<React.SetStateAction<Set<unknown>>>;
-  setMessages: (messages: TMessage[]) => void;
-  getMessages: () => TMessage[] | undefined;
+  setMessages: (messages: TMessage[], commit?: MessageSnapshotCommit) => void;
+  getMessages: (targetConversationId?: string | null) => TMessage[] | undefined;
   setIsSubmitting: SetterOrUpdater<boolean>;
   setConversation?: SetterOrUpdater<TConversation | null>;
   newConversation?: ConvoGenerator;
@@ -193,12 +195,14 @@ const createErrorMessage = ({
   submission,
   error,
 }: {
-  getMessages: () => TMessage[] | undefined;
+  getMessages: (conversationId?: string | null) => TMessage[] | undefined;
   errorMetadata?: Partial<TMessage>;
   submission: EventSubmission;
   error?: Error | unknown;
 }): TMessage => {
-  const currentMessages = getMessages();
+  const conversationId =
+    submission.userMessage.conversationId ?? submission.conversation?.conversationId;
+  const currentMessages = getMessages(conversationId);
   const latestMessage = currentMessages?.[currentMessages.length - 1];
   const text = submission.initialResponse.text.length > 45 ? submission.initialResponse.text : '';
   const errorText =
@@ -298,7 +302,7 @@ export const resolveErrorTurn = ({
 }: {
   data?: TResData;
   submission: EventSubmission;
-  getMessages: () => TMessage[] | undefined;
+  getMessages: (conversationId?: string | null) => TMessage[] | undefined;
   isNewConversationRoute: boolean;
 }): ErrorTurn => {
   const { userMessage, initialResponse } = submission;
@@ -490,7 +494,30 @@ export default function useEventHandlers({
   const { token } = useAuthContext();
   const transport = useChatTransport();
 
-  const { contentHandler, resetContentHandler } = useContentHandler({ setMessages, getMessages });
+  const commitSubmissionMessages = useCallback(
+    (submission: EventSubmission, messages: TMessage[], conversationId?: string | null) => {
+      const sourceConversationId =
+        getMessagesConversationId(messages) ??
+        submission.conversation?.conversationId ??
+        submission.userMessage.conversationId;
+      const targetConversationId =
+        conversationId ?? sourceConversationId ?? messages.at(-1)?.conversationId;
+      if (!targetConversationId) {
+        return;
+      }
+      setMessages(messages, {
+        conversationId: targetConversationId,
+        baseMessages: submission.messages,
+        ephemeralMessageId: submission.initialResponse?.messageId,
+      });
+    },
+    [setMessages],
+  );
+
+  const { contentHandler, resetContentHandler } = useContentHandler({
+    commitMessages: commitSubmissionMessages,
+    getMessages,
+  });
   /** `refetchType: 'all'` so cached-but-unmounted skill queries refresh too:
    *  they opt out of `refetchOnMount`, so a plain invalidation would leave
    *  the Skills panel stale until a manual refresh. */
@@ -515,7 +542,7 @@ export default function useEventHandlers({
     cancelPendingDeltaFlush,
     flushPendingDeltas,
   } = useStepHandler({
-    setMessages,
+    commitMessages: commitSubmissionMessages,
     getMessages,
     announcePolite,
     lastAnnouncementTimeRef,
@@ -590,25 +617,16 @@ export default function useEventHandlers({
       }
 
       if (isRegenerate) {
-        setMessages([
-          ...messages,
-          {
-            ...initialResponse,
-            text,
-          },
-        ]);
+        commitSubmissionMessages(submission, [...messages, { ...initialResponse, text }]);
       } else {
-        setMessages([
+        commitSubmissionMessages(submission, [
           ...messages,
           userMessage,
-          {
-            ...initialResponse,
-            text,
-          },
+          { ...initialResponse, text },
         ]);
       }
     },
-    [setMessages, announcePolite, setIsSubmitting],
+    [commitSubmissionMessages, announcePolite, setIsSubmitting],
   );
 
   const cancelHandler = useCallback(
@@ -623,12 +641,12 @@ export default function useEventHandlers({
         const messagesUpdate = (
           [...messages, responseMessage] as Array<TMessage | undefined>
         ).filter((msg) => msg);
-        setMessages(messagesUpdate as TMessage[]);
+        commitSubmissionMessages(submission, messagesUpdate as TMessage[]);
       } else {
         const messagesUpdate = (
           [...messages, requestMessage, responseMessage] as Array<TMessage | undefined>
         ).filter((msg) => msg);
-        setMessages(messagesUpdate as TMessage[]);
+        commitSubmissionMessages(submission, messagesUpdate as TMessage[]);
       }
 
       const isNewConvo = conversation.conversationId !== submission.conversation.conversationId;
@@ -648,7 +666,7 @@ export default function useEventHandlers({
 
       setIsSubmitting(false);
     },
-    [setMessages, setConversation, isAddedRequest, queryClient, setIsSubmitting],
+    [commitSubmissionMessages, setConversation, isAddedRequest, queryClient, setIsSubmitting],
   );
 
   const syncHandler = useCallback(
@@ -671,7 +689,7 @@ export default function useEventHandlers({
         ...responseMessage,
       };
 
-      setMessages([...messages, nextResponseMessage]);
+      commitSubmissionMessages(submission, [...messages, nextResponseMessage], conversationId);
 
       announcePolite({
         message: 'start',
@@ -726,7 +744,14 @@ export default function useEventHandlers({
 
       setShowStopButton(true);
     },
-    [queryClient, setMessages, isAddedRequest, announcePolite, setConversation, setShowStopButton],
+    [
+      queryClient,
+      commitSubmissionMessages,
+      isAddedRequest,
+      announcePolite,
+      setConversation,
+      setShowStopButton,
+    ],
   );
 
   const focusRegeneratedResponse = useFocusRegeneratedResponse();
@@ -753,10 +778,10 @@ export default function useEventHandlers({
         isRegenerate,
       });
       if (isRegenerate) {
-        setMessages([...messages, initialResponse]);
+        commitSubmissionMessages(submission, [...messages, initialResponse]);
         focusRegeneratedResponse(initialResponse.parentMessageId);
       } else {
-        setMessages([...messages, userMessage, initialResponse]);
+        commitSubmissionMessages(submission, [...messages, userMessage, initialResponse]);
       }
 
       const { conversationId, parentMessageId } = userMessage;
@@ -821,7 +846,8 @@ export default function useEventHandlers({
       scrollToEnd(() => setAbortScroll(false));
     },
     [
-      setMessages,
+      commitSubmissionMessages,
+      getMessages,
       queryClient,
       setAbortScroll,
       isAddedRequest,
@@ -912,14 +938,10 @@ export default function useEventHandlers({
             const abortMessages = getExistingConversationAbortMessages({
               messages,
               isRegenerate,
-              currentMessages: getMessages(),
+              currentMessages: getMessages(currentConvoId),
               regenerateMessages: submission.regenerateMessages,
             });
-            setMessages(abortMessages);
-            queryClient.setQueryData<TMessage[]>(
-              [QueryKeys.messages, currentConvoId],
-              abortMessages,
-            );
+            commitSubmissionMessages(submission, abortMessages, currentConvoId);
             if (!isNativeLeafComposer() || composerLeases?.has(currentConvoId)) {
               setDraft({
                 id: currentConvoId,
@@ -940,8 +962,7 @@ export default function useEventHandlers({
             queryClient.removeQueries({ queryKey: [QueryKeys.conversation, currentConvoId] });
             queryClient.removeQueries({ queryKey: [QueryKeys.messages, currentConvoId] });
           }
-          setMessages([]);
-          queryClient.setQueryData<TMessage[]>([QueryKeys.messages, Constants.NEW_CONVO], []);
+          commitSubmissionMessages(submission, [], Constants.NEW_CONVO);
           const draftId = getConversationDraftId(runIndex, Constants.NEW_CONVO);
           if (!isNativeLeafComposer() || composerLeases?.has(draftId)) {
             setDraft({
@@ -978,7 +999,7 @@ export default function useEventHandlers({
 
         setCompleted((prev) => new Set(prev.add(submission.initialResponse.messageId)));
 
-        const currentMessages = getMessages();
+        const currentMessages = getMessages(submissionConvo.conversationId);
         /* Early return if messages are empty; i.e., the user navigated away */
         if (!currentMessages || currentMessages.length === 0) {
           return;
@@ -996,8 +1017,7 @@ export default function useEventHandlers({
         }
 
         const setFinalMessages = (id: string | null, _messages: TMessage[]) => {
-          setMessages(_messages);
-          queryClient.setQueryData<TMessage[]>([QueryKeys.messages, id], _messages);
+          commitSubmissionMessages(submission, _messages, id);
         };
 
         const hasNoResponse =
@@ -1085,10 +1105,7 @@ export default function useEventHandlers({
           (!submissionConvo.conversationId ||
             submissionConvo.conversationId === Constants.NEW_CONVO)
         ) {
-          queryClient.setQueryData<TMessage[]>(
-            [QueryKeys.messages, conversation.conversationId],
-            [...currentMessages],
-          );
+          commitSubmissionMessages(submission, [...currentMessages], conversation.conversationId);
         }
 
         if (isNewConvo && submissionConvo.conversationId) {
@@ -1187,7 +1204,7 @@ export default function useEventHandlers({
     [
       navigate,
       getMessages,
-      setMessages,
+      commitSubmissionMessages,
       queryClient,
       setCompleted,
       runIndex,
@@ -1217,8 +1234,7 @@ export default function useEventHandlers({
         isNewConversationRoute: paramId === Constants.NEW_CONVO,
       });
       const finalMessages = mergeErrorMessages({ ...submission, errorMessage: errorResponse });
-      setMessages(finalMessages);
-      queryClient.setQueryData<TMessage[]>([QueryKeys.messages, conversationId], finalMessages);
+      commitSubmissionMessages(submission, finalMessages, conversationId);
       const settled = resolveSettledErrorReadState({ data, submission, conversationId });
       if (settled) {
         markLocallyCommittedReply(queryClient, conversationId, settled.lastResponseAt);
@@ -1232,7 +1248,7 @@ export default function useEventHandlers({
     },
     [
       setCompleted,
-      setMessages,
+      commitSubmissionMessages,
       paramId,
       setIsSubmitting,
       setSubmissionStart,
@@ -1327,7 +1343,8 @@ export default function useEventHandlers({
         }
       } catch (error) {
         const errorResponse = createErrorMessage({
-          getMessages,
+          getMessages: (targetConversationId) =>
+            getMessages(targetConversationId ?? conversationId),
           submission,
           error,
         });
@@ -1335,10 +1352,14 @@ export default function useEventHandlers({
          *  the turn hangs off, which `messages` already holds. Writing it here
          *  would duplicate that id as an empty, self-parented user message,
          *  a phantom root the thread then folds into. */
-        setMessages(
+        const errorMessages =
           submission.compact === true
             ? [...submission.messages, errorResponse]
-            : [...submission.messages, submission.userMessage, errorResponse],
+            : [...submission.messages, submission.userMessage, errorResponse];
+        commitSubmissionMessages(
+          submission,
+          errorMessages,
+          conversationId || errorResponse.conversationId,
         );
         recoverConversation(conversationId || errorResponse.conversationId || v4(), submission);
         setIsSubmitting(false);
@@ -1348,7 +1369,7 @@ export default function useEventHandlers({
       token,
       transport,
       getMessages,
-      setMessages,
+      commitSubmissionMessages,
       finalHandler,
       cancelHandler,
       setIsSubmitting,

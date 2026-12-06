@@ -40,8 +40,12 @@ import { MESSAGE_UPDATE_INTERVAL } from '~/common';
 
 type TUseStepHandler = {
   announcePolite: (options: AnnounceOptions) => void;
-  setMessages: (messages: TMessage[]) => void;
-  getMessages: () => TMessage[] | undefined;
+  commitMessages: (
+    submission: EventSubmission,
+    messages: TMessage[],
+    conversationId?: string | null,
+  ) => void;
+  getMessages: (conversationId?: string | null) => TMessage[] | undefined;
   lastAnnouncementTimeRef: React.MutableRefObject<number>;
   /**
    * Fired when a completed `create_file`/`edit_file` call targeted a
@@ -53,7 +57,7 @@ type TUseStepHandler = {
 };
 
 export default function useStepHandler({
-  setMessages,
+  commitMessages,
   getMessages,
   announcePolite,
   lastAnnouncementTimeRef,
@@ -384,11 +388,17 @@ export default function useStepHandler({
           }
         }
       }
-      const ctx: StepContext = { submission, getMessages, setMessages };
+      const sourceConversationId =
+        submission.conversation?.conversationId ?? submission.userMessage.conversationId;
+      const ctx: StepContext = {
+        submission,
+        getMessages: () => getMessages(sourceConversationId),
+        setMessages: (messages) => commitMessages(submission, messages, sourceConversationId),
+      };
       applyEffects(reduceStep(stream.current, stepEvent, ctx), ctx);
       return mainAnswers;
     },
-    [getMessages, setMessages, announcePolite, applyEffects, lastAnnouncementTimeRef],
+    [getMessages, commitMessages, announcePolite, applyEffects, lastAnnouncementTimeRef],
   );
 
   /** Cancels a queued delta flush so it can't overwrite a terminal write:

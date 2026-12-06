@@ -16,8 +16,10 @@ import {
   useClearSubmissions,
 } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
+import type { MessageSnapshotCommit } from './cache';
 import type { ChatContract } from './contract';
 import { stopRequestedByConvoId, drainAfterAbortByIndex, runEndByIndex } from '~/hooks/Chat/queue';
+import { commitMessageSnapshot, getMessageCacheIds, getMessagesConversationId } from './cache';
 import { useLatestMessage, useLatestMessageId } from '~/hooks/Messages/useLatestMessage';
 import { useAbortStreamMutation, supportsGenerationProtocolV2 } from '~/data-provider';
 import { siblingIdxFamily, siblingKey } from '~/components/Chat/Messages/Thread/state';
@@ -27,7 +29,6 @@ import useSteerConvert from '~/hooks/Chat/useSteerConvert';
 import { resolveAbortSteerTarget } from '~/utils';
 import { stopNativeVoice } from '~/voice/native';
 import useNewConvo from '~/hooks/useNewConvo';
-import { getMessageCacheIds } from './cache';
 import { useAbortCleanup } from './abort';
 import store from '~/store';
 
@@ -126,8 +127,10 @@ export default function useChatHelpers(
   setSiblingIdxRef.current = setSiblingIdx;
 
   const setMessages = useCallback(
-    (messages: TMessage[]) => {
-      const messageCacheIds = getMessageCacheIds({ queryParam, conversationId, messages });
+    (messages: TMessage[], commit?: MessageSnapshotCommit) => {
+      const messageCacheIds = commit
+        ? [commit.conversationId]
+        : getMessageCacheIds({ queryParam, conversationId, messages });
       for (const messageCacheId of messageCacheIds) {
         queryClient.setQueryData([QueryKeys.messagePageState, messageCacheId], {
           mode: 'latest',
@@ -136,7 +139,11 @@ export default function useChatHelpers(
           queryKey: [QueryKeys.messagePageNewerCursor, messageCacheId],
           exact: true,
         });
-        queryClient.setQueryData<TMessage[]>([QueryKeys.messages, messageCacheId], messages);
+        if (commit) {
+          commitMessageSnapshot(queryClient, commit, messages);
+        } else {
+          queryClient.setQueryData<TMessage[]>([QueryKeys.messages, messageCacheId], messages);
+        }
       }
     },
     [queryParam, queryClient, conversationId],

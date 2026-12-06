@@ -195,18 +195,24 @@ export default function useSSE(
        * produced, so apply any queued delta before reading the cache. */
       flushPendingDeltas();
       const pendingConversationId =
-        pendingAction.conversationId ?? submission.conversation?.conversationId;
+        pendingAction.conversationId ??
+        currentSubmission.userMessage.conversationId ??
+        submission.conversation?.conversationId;
       if (pendingConversationId) {
         jotaiStore.set(pendingApprovalActionFamily(pendingConversationId), pendingAction);
-      }
-      const messages = getMessages() ?? [];
-      const index = findPendingActionMessageIndex(messages, pendingAction);
-      if (index >= 0) {
-        const updated = applyPendingAction(messages[index], pendingAction);
-        if (updated !== messages[index]) {
-          const nextMessages = [...messages];
-          nextMessages[index] = updated;
-          setMessages(nextMessages);
+        const messages = getMessages(pendingConversationId) ?? [];
+        const index = findPendingActionMessageIndex(messages, pendingAction);
+        if (index >= 0) {
+          const updated = applyPendingAction(messages[index], pendingAction);
+          if (updated !== messages[index]) {
+            const nextMessages = [...messages];
+            nextMessages[index] = updated;
+            setMessages(nextMessages, {
+              conversationId: pendingConversationId,
+              baseMessages: currentSubmission.messages,
+              ephemeralMessageId: currentSubmission.initialResponse.messageId,
+            });
+          }
         }
       }
     };
@@ -226,7 +232,9 @@ export default function useSSE(
       }
 
       setCompleted((prev) => new Set(prev.add(streamKey)));
-      const latestMessages = getMessages();
+      const sourceConversationId =
+        currentSubmission.userMessage.conversationId ?? submission.conversation?.conversationId;
+      const latestMessages = sourceConversationId ? getMessages(sourceConversationId) : undefined;
       const conversationId = latestMessages?.[latestMessages.length - 1]?.conversationId;
       /** Attribute usage billed before the stop to the partial response (the
        *  branch tail), then reset pending, so it neither drops nor leaks into

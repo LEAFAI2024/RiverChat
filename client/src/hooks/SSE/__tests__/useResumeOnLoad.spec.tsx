@@ -264,11 +264,12 @@ describe('useResumeOnLoad', () => {
   });
 
   it('does not check for resume when a null-conversation submission matches a loaded user message', () => {
-    renderUseResumeOnLoad({
+    const { getMessages } = renderUseResumeOnLoad({
       submission: buildSubmission(null),
       messages: [buildUserMessage(CONVERSATION_ID)],
     });
 
+    expect(getMessages).toHaveBeenCalledWith(CONVERSATION_ID);
     expect(mockUseStreamStatus).toHaveBeenCalledWith(CONVERSATION_ID, false);
   });
 

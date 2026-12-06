@@ -65,7 +65,11 @@ describe('useStepHandler', () => {
   const mockLastAnnouncementTimeRef = { current: 0 };
 
   const createHookParams = () => ({
-    setMessages: mockSetMessages,
+    commitMessages: (_submission: EventSubmission, messages: TMessage[]) =>
+      mockSetMessages(
+        messages,
+        _submission.conversation?.conversationId ?? _submission.userMessage.conversationId,
+      ),
     getMessages: mockGetMessages,
     announcePolite: mockAnnouncePolite,
     lastAnnouncementTimeRef: mockLastAnnouncementTimeRef,
@@ -256,6 +260,7 @@ describe('useStepHandler', () => {
 
       expect(mockSetMessages).toHaveBeenCalled();
       const setMessagesCall = mockSetMessages.mock.calls[0][0];
+      expect(mockSetMessages.mock.calls[0][1]).toBe('conv-1');
       expect(setMessagesCall).toContainEqual(
         expect.objectContaining({ messageId: 'response-msg-1' }),
       );

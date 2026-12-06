@@ -115,16 +115,16 @@ import {
   fetchRecentConversationMessages,
 } from '~/data-provider';
 import {
-  recoveryDispositionsFamily,
-  canRestoreRecovery,
-  blockRecovery,
-} from '~/components/Chat/Steering/recovery';
-import {
   captureLeafSession,
   captureAuthAttempt,
   isAuthAttemptCurrent,
   canRefreshAuthContext,
 } from '~/data-provider/Leaf/session';
+import {
+  recoveryDispositionsFamily,
+  canRestoreRecovery,
+  blockRecovery,
+} from '~/components/Chat/Steering/recovery';
 import { pendingApprovalActionFamily } from '~/components/Chat/approval/state';
 import { captureComposerStream } from '~/data-provider/Leaf/native-composer';
 import { matterCaptureStatusAtom } from '~/components/Leaf/Matter/target';
@@ -303,7 +303,7 @@ export default function useResumableSSE(
       const optimisticMessages = getOptimisticMessages(
         currentSubmission,
         conversationId,
-        getMessages(),
+        getMessages(Constants.NEW_CONVO),
       );
 
       queryClient.setQueryData<TConversation>(

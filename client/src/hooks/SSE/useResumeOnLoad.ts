@@ -69,7 +69,7 @@ const ACTIVE_JOB_REARM_INTERVAL_MS = 5_000;
  */
 export default function useResumeOnLoad(
   conversationId: string | undefined,
-  getMessages: () => TMessage[] | undefined,
+  getMessages: (conversationId?: string | null) => TMessage[] | undefined,
   runIndex = 0,
   messagesLoaded = true,
 ) {
@@ -145,7 +145,7 @@ export default function useResumeOnLoad(
 
   // Check for active stream when conversation changes
   const submissionConvoId = currentSubmission?.conversation?.conversationId;
-  const loadedMessages = messagesLoaded ? getMessages() : undefined;
+  const loadedMessages = messagesLoaded ? getMessages(conversationId) : undefined;
   const hasExplicitSubmissionMatch = !!conversationId && submissionConvoId === conversationId;
   const hasHydratedMessageMatch =
     submissionConvoId == null &&
@@ -641,7 +641,7 @@ export default function useResumeOnLoad(
         streamStatusUpdatedAt >= historyUpdatedAt &&
         streamStatusUpdatedAt > Date.parse(pendingReveal.revealedAt) &&
         !isQueuedTurnSuccessorOwed(queuedTurnReceipts) &&
-        (getMessages() ?? []).some(
+        (getMessages(conversationId) ?? []).some(
           (message) => message.parentMessageId === pendingReveal.parentMessageId,
         )
       ) {
@@ -666,7 +666,7 @@ export default function useResumeOnLoad(
       // The run is terminal, so any remaining local pending chip is stale:
       // its steer either applied (inline part in the saved message) or rode
       // `unrecoveredSteers` above — same empty-list reconcile as the resume path.
-      settleAppliedSteerParts(conversationId, getMessages());
+      settleAppliedSteerParts(conversationId, getMessages(conversationId));
       restoreSteerChips(conversationId, undefined);
       /** A run this pane stopped watching when the user left has ended on the server, which
        *  deleted the job. Its persisted response tells how it ended; parking that end lets the
@@ -684,7 +684,7 @@ export default function useResumeOnLoad(
           jotaiStore.set(detachedFamily, null);
           return;
         }
-        const end = resolveDetachedRunEnd(conversationId, detachedRun, getMessages());
+        const end = resolveDetachedRunEnd(conversationId, detachedRun, getMessages(conversationId));
         if (end == null) {
           return;
         }
@@ -729,7 +729,7 @@ export default function useResumeOnLoad(
       resumeState: streamStatus.resumeState,
     });
 
-    const messages = getMessages() || [];
+    const messages = getMessages(conversationId) || [];
     /** Fill the elapsed baseline only when none survives: a reattach to the run
      *  this session already anchored keeps its original start (the atom outlives
      *  the submission). A run it never anchored — after a reload, or started by

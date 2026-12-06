@@ -105,6 +105,89 @@ describe('local cancellation decision reconciliation', () => {
   beforeEach(() => jest.clearAllMocks());
   afterEach(() => jest.restoreAllMocks());
 
+  it('binds stream snapshots to the submitted conversation', () => {
+    const currentMessages = [user, response];
+    const setMessages = jest.fn();
+    const store = createStore();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        Provider,
+        { store },
+        createElement(QueryClientProvider, { client: queryClient }, children),
+      );
+    const { result } = renderHook(
+      () =>
+        useEventHandlers({
+          getMessages: () => currentMessages,
+          setMessages,
+          setCompleted: jest.fn(),
+          setIsSubmitting: jest.fn(),
+          setShowStopButton: jest.fn(),
+        }),
+      { wrapper },
+    );
+
+    act(() => result.current.messageHandler('partial response', submission));
+
+    expect(setMessages).toHaveBeenCalledWith(
+      [user, { ...response, text: 'partial response' }],
+      expect.objectContaining({
+        conversationId: 'saved',
+        baseMessages: submission.messages,
+        ephemeralMessageId: response.messageId,
+      }),
+    );
+  });
+
+  it('binds final snapshots to the server conversation returned by the stream', () => {
+    const currentMessages = [user, response];
+    const setMessages = jest.fn();
+    const store = createStore();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(
+        Provider,
+        { store },
+        createElement(QueryClientProvider, { client: queryClient }, children),
+      );
+    const { result } = renderHook(
+      () =>
+        useEventHandlers({
+          getMessages: () => currentMessages,
+          setMessages,
+          setCompleted: jest.fn(),
+          setIsSubmitting: jest.fn(),
+          setShowStopButton: jest.fn(),
+        }),
+      { wrapper },
+    );
+
+    act(() =>
+      result.current.finalHandler(
+        {
+          conversation: { conversationId: 'saved' },
+          requestMessage: user,
+          responseMessage: { ...response, text: 'finished response' },
+        },
+        submission,
+      ),
+    );
+
+    expect(setMessages).toHaveBeenCalledWith(
+      [user, { ...response, text: 'finished response' }],
+      expect.objectContaining({
+        conversationId: 'saved',
+        baseMessages: submission.messages,
+        ephemeralMessageId: response.messageId,
+      }),
+    );
+  });
+
   it.each(['streamed', 'minimal', 'navigated'])(
     'does not use a synthetic %s cancel as evidence that the server settled',
     async (kind) => {

@@ -72,16 +72,22 @@ describe('resolveErrorTurn', () => {
       ...regenerateSubmission,
       regenerateMessages: [userMessage, ...siblings],
     };
+    const getMessages = jest.fn(() => [
+      userMessage,
+      siblings[0],
+      regenerateSubmission.initialResponse,
+    ]);
     const { errorResponse } = resolveErrorTurn({
       data: {
         text: 'Model spec mismatch',
         metadata: { streamStartFailed: true },
       } as unknown as TResData,
       submission: failedSubmission,
-      getMessages: () => [userMessage, siblings[0], regenerateSubmission.initialResponse],
+      getMessages,
       isNewConversationRoute: false,
     });
 
+    expect(getMessages).toHaveBeenCalledWith('conversation-1');
     expect(errorResponse.messageId).toBe('response-id_');
     expect(errorResponse.parentMessageId).toBe(userMessage.messageId);
     expect(errorResponse.text).toBe('Model spec mismatch');

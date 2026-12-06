@@ -15,8 +15,12 @@ import type {
 import { addFileToCache } from '~/utils';
 
 type TUseContentHandler = {
-  setMessages: (messages: TMessage[]) => void;
-  getMessages: () => TMessage[] | undefined;
+  commitMessages: (
+    submission: EventSubmission,
+    messages: TMessage[],
+    conversationId?: string | null,
+  ) => void;
+  getMessages: (conversationId?: string | null) => TMessage[] | undefined;
 };
 
 type TContentHandler = {
@@ -24,7 +28,7 @@ type TContentHandler = {
   submission: EventSubmission;
 };
 
-export default function useContentHandler({ setMessages, getMessages }: TUseContentHandler) {
+export default function useContentHandler({ commitMessages, getMessages }: TUseContentHandler) {
   const queryClient = useQueryClient();
   const messageMap = useMemo(() => new Map<string, TMessage>(), []);
 
@@ -36,7 +40,11 @@ export default function useContentHandler({ setMessages, getMessages }: TUseCont
   const handler = useCallback(
     ({ data, submission }: TContentHandler) => {
       const { type, messageId, thread_id, conversationId, index } = data;
-      const _messages = getMessages() ?? [];
+      const sourceConversationId =
+        conversationId ??
+        submission.userMessage.conversationId ??
+        submission.conversation?.conversationId;
+      const _messages = getMessages(sourceConversationId) ?? [];
       const messages: TMessage[] = [];
       let existingMessage: TMessage | undefined;
       for (const msg of _messages) {
@@ -60,7 +68,7 @@ export default function useContentHandler({ setMessages, getMessages }: TUseCont
         response = {
           ...responseBase,
           parentMessageId: userMessage?.messageId ?? '',
-          conversationId,
+          conversationId: sourceConversationId,
           messageId,
           ...(responseThreadId != null ? { thread_id: responseThreadId } : {}),
         };
@@ -94,9 +102,9 @@ export default function useContentHandler({ setMessages, getMessages }: TUseCont
         response.content.push(initialContentPart);
       }
 
-      setMessages([...messages, response]);
+      commitMessages(submission, [...messages, response], sourceConversationId);
     },
-    [queryClient, getMessages, messageMap, setMessages],
+    [queryClient, getMessages, messageMap, commitMessages],
   );
 
   return { contentHandler: handler, resetContentHandler: resetMessageMap };

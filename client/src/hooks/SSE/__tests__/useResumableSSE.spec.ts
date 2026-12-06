@@ -155,7 +155,9 @@ type DrainAfterAbortState =
 const applyLastDrainAfterAbortUpdate = (current: DrainAfterAbortState): DrainAfterAbortState => {
   const calls = mockSetDrainAfterAbort.mock.calls;
   const update = calls[calls.length - 1]?.[0] as
-    DrainAfterAbortState | ((armed: DrainAfterAbortState) => DrainAfterAbortState) | undefined;
+    | DrainAfterAbortState
+    | ((armed: DrainAfterAbortState) => DrainAfterAbortState)
+    | undefined;
   if (typeof update !== 'function') {
     throw new Error('Expected a functional drain-after-abort update');
   }
@@ -2041,6 +2043,7 @@ describe('useResumableSSE', () => {
       [QueryKeys.conversation, 'stream-123'],
       expect.any(Function),
     );
+    expect(chatHelpers.getMessages).toHaveBeenCalledWith(Constants.NEW_CONVO);
     expect(mockSetQueryData).toHaveBeenCalledWith(
       [QueryKeys.messages, 'stream-123'],
       expect.arrayContaining([

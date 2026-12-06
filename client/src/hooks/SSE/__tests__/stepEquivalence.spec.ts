@@ -468,7 +468,7 @@ function run(hook: typeof useStepHandler, row: Row) {
   const { result } = renderHook(
     () => ({
       handler: hook({
-        setMessages: (messages) => {
+        commitMessages: (_submission, messages) => {
           cache = messages;
           log.writes.push(JSON.stringify(messages));
         },

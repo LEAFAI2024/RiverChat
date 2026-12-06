@@ -33,6 +33,7 @@ import type {
 } from '~/common';
 import type { LeafSessionLifetime } from '~/data-provider/Leaf/session';
 import type { MessagesEditing } from '~/Providers/MessagesViewContext';
+import type { MessageSnapshotCommit } from './cache';
 import type { PendingSteer } from './queue';
 
 /** Options accepted by {@link ChatConversationContract.newConversation}: the shared params plus
@@ -86,8 +87,8 @@ export type ChatMessagesContract = {
    * AI SDK: the chat `id`.
    */
   messagesKey: string;
-  /** Writes the full message list to every cache key this pane reads. AI SDK: `setMessages`. */
-  setMessages: (messages: TMessage[]) => void;
+  /** Writes a full list, or commits a stream snapshot to its owning conversation. */
+  setMessages: (messages: TMessage[], commit?: MessageSnapshotCommit) => void;
   /** Selects the visible sibling under the latest message's parent. */
   setSiblingIdx: (update: SetStateAction<number>) => void;
   /** Id of the tail of the active branch, if loaded. */
