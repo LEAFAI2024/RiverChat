@@ -13,7 +13,9 @@ function setup(
   createMessageFenceStore?:
     | Parameters<typeof createDirectMessageHandler>[0]['createMessageFenceStore']
     | null,
-  authorizeSenderAction?: Parameters<typeof createDirectMessageHandler>[0]['authorizeSenderAction'],
+  authorizeSenderAction?:
+    | Parameters<typeof createDirectMessageHandler>[0]['authorizeSenderAction']
+    | null,
   reportAgentSendRejection = jest.fn(),
 ) {
   const reserveFence = jest
@@ -37,6 +39,10 @@ function setup(
   });
   const effectiveCreateMessageFenceStore =
     createMessageFenceStore === null ? undefined : (createMessageFenceStore ?? defaultFenceStore);
+  const effectiveAuthorizeSenderAction =
+    authorizeSenderAction === null
+      ? undefined
+      : (authorizeSenderAction ?? jest.fn().mockResolvedValue(true));
   const send: jest.MockedFunction<Parameters<typeof createDirectMessageHandler>[0]['send']> =
     jest.fn(async (_req, message) => ({
       serverMsgID: 'server-1',
@@ -137,7 +143,9 @@ function setup(
       findAgentsByName,
       getAgentTenantId,
       authorize,
-      authorizeSenderAction,
+      ...(effectiveAuthorizeSenderAction && {
+        authorizeSenderAction: effectiveAuthorizeSenderAction,
+      }),
       send,
       claim,
       getMessages,
@@ -180,10 +188,10 @@ const body = {
   messageId: 'user-message-1',
   conversationId,
 };
-it('retains the existing EDIT requirement when no action authority is configured', async () => {
-  const s = setup();
-  s.authorize.mockImplementation(async (_req, _id, permission) => permission !== 'edit');
+it('fails closed for LEAF when the message action authority is unavailable', async () => {
+  const s = setup(undefined, null);
   await request(s.app).post('/').send(body).expect(403);
+  expect(s.authorize).not.toHaveBeenCalledWith(expect.anything(), 'agent_master', 'edit');
   expect(s.send).not.toHaveBeenCalled();
 });
 
@@ -202,7 +210,7 @@ it('denies #DM when the request-bound sender action policy denies', async () => 
   await request(s.app).post('/').send(body).expect(403);
   expect(action).toHaveBeenCalledWith(
     expect.objectContaining({ user: expect.objectContaining({ id: 'user-1' }) }),
-    { senderAgentId: 'agent_master', conversationId },
+    { senderAgentId: 'agent_master', tenantId: 'tenant-1' },
   );
   expect(s.send).not.toHaveBeenCalled();
   expect(s.saveUserMessage).not.toHaveBeenCalled();
@@ -263,7 +271,7 @@ it('rechecks the request-bound action policy when the agent tool sends', async (
   ).rejects.toThrow('SOCIAL_AGENT_DM_UNAUTHORIZED');
   expect(action).toHaveBeenCalledWith(expect.anything(), {
     senderAgentId: 'agent_staff',
-    conversationId,
+    tenantId: 'tenant-1',
   });
   expect(s.send).not.toHaveBeenCalled();
 });
@@ -293,7 +301,7 @@ it('uses the server-validated conversation for a resume with no body conversatio
   ).rejects.toThrow('SOCIAL_AGENT_DM_FENCE_UNAVAILABLE');
   expect(action).toHaveBeenCalledWith(expect.anything(), {
     senderAgentId: 'agent_staff',
-    conversationId,
+    tenantId: 'tenant-1',
   });
   expect(s.send).not.toHaveBeenCalled();
 });
