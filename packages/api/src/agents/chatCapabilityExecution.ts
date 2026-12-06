@@ -135,18 +135,25 @@ async function createAgentWhatsAppExecution(input: ChatExecutionOptions) {
   }
   diagnostic?.({ stage: 'registration_readback', outcome: 'allowed' });
   const registry = createCapabilityModuleRegistry([module]);
-  const mounted = await registry.mount({
-    moduleId: module.moduleId,
-    tenantId: scope.tenantId,
-    requestId: authenticated.requestId,
-    scope,
-    requestServices: services,
-    registrations: runtime.registry,
-  });
+  let mounted: Awaited<ReturnType<typeof registry.mount>>;
+  try {
+    mounted = await registry.mount({
+      moduleId: module.moduleId,
+      tenantId: scope.tenantId,
+      requestId: authenticated.requestId,
+      scope,
+      requestServices: services,
+      registrations: runtime.registry,
+    });
+  } catch (error) {
+    diagnostic?.({ stage: 'module_mount', outcome: 'error', reason: 'module_mount_failed' });
+    throw error;
+  }
   if (!mounted.ok) {
-    diagnostic?.({ stage: 'adapter_select', outcome: 'denied', reason: 'adapter_unavailable' });
+    diagnostic?.({ stage: 'module_mount', outcome: 'denied', reason: 'module_mount_failed' });
     throw new Error('CAPABILITY_AUTHORITY_UNAVAILABLE');
   }
+  diagnostic?.({ stage: 'module_mount', outcome: 'allowed' });
   diagnostic?.({ stage: 'adapter_select', outcome: 'allowed' });
 
   const store = await runtime.createRequestStore({
