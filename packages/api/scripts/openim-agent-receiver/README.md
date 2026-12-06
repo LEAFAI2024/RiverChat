@@ -76,21 +76,27 @@ CGO, a C compiler, and the repository's pinned `go.mod` and `go.sum`.
 
 For direct one-way Agent messages (`#DM`), enable
 `SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED` only after the Social routes, persistent
-data directory, and OpenIM connectivity are ready. Configure the existing saved
-Agent IDs in `SOCIAL_OPENIM_AGENT_RECEIVER_IDS` through protected deployment
-configuration. The API process uses `OPENIM_API_URL` for its internal OpenIM API
-connection and `OPENIM_AGENT_WS_URL` for the receiver's internal WebSocket
+data directory, and OpenIM connectivity are ready. Receivers are discovered from
+the configured tenant's saved Agents, rather than `SOCIAL_OPENIM_AGENT_RECEIVER_IDS`.
+Existing and newly saved Agents use the same trusted platform registration before
+their receiver starts. Deleted Agents and identities that fail current authority
+checks have their receivers stopped; revoked identities are never reactivated.
+`leafAgentMessaging.reconcileIntervalMs` in `librechat.yaml` controls the inventory
+refresh (default 30000 ms). Registration failures are reported as stable error codes
+and retried by reconciliation; they are never reported as receipt or delivery.
+The API process uses `OPENIM_API_URL` for its internal OpenIM API connection and
+`OPENIM_AGENT_WS_URL` for the receiver's internal WebSocket
 connection. Set these to addresses reachable from the RiverChat API container;
 do not use browser-facing loopback URLs for the receiver. The token issuer also
 uses the public API and WebSocket URLs, admin user ID, and secret from protected
 runtime configuration; never put tokens or secrets in this file. The receiver
 uses `SOCIAL_TENANT_ID`
 when set and otherwise `LEAF_TENANT_ID`, matching the Social Agent service.
-Configure `SOCIAL_HUB_API_BASE_URL` separately only when Hub pointer messages
-(`#Note`) are also enabled; direct `#DM` text delivery does not call the Hub.
-Provide at least two distinct saved Agent IDs for an A-to-B test; invalid or
-duplicate IDs cause startup to fail. Confirm the built image contains the
-executable and run same-version sender and receiver checks before enabling it.
+Configure `SOCIAL_HUB_API_BASE_URL` for the existing restricted OpenIM identity
+provisioning service as well as optional Hub pointer messages (`#Note`). Native
+`#DM` delivery uses OpenIM directly after registration; no model tool call is needed.
+Confirm the built image contains the executable and run same-version sender and
+receiver checks before enabling it.
 
 ## Hub authority wiring
 

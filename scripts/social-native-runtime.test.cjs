@@ -68,22 +68,18 @@ catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_OPENIM_INVENTORY_INVALID')
 `);
 });
 
-test('Social preflight reports missing config by name and checks receiver IDs', () => {
+test('Social preflight requires authority config without a hand-maintained Agent list', () => {
   run(`
 $envConfig = @{
   SOCIAL_HUB_API_BASE_URL='http://leaf-hub:3050'
   SOCIAL_HUB_OIDC_PRIVATE_KEY='test'
   SOCIAL_HUB_RESOLVER_JWT_PUBLIC_KEY='test'
-  SOCIAL_OPENIM_AGENT_RECEIVER_IDS='agent_a,agent_b'
   SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED='true'
   LEAF_TENANT_ID='test'
   OPENIM_PUBLIC_API_URL='http://127.0.0.1:18002'
   OPENIM_PUBLIC_WS_URL='ws://127.0.0.1:18001'
 }
 Assert-SocialRuntimeEnvironment $envConfig
-$envConfig.SOCIAL_OPENIM_AGENT_RECEIVER_IDS='agent_a,agent_a'
-try { Assert-SocialRuntimeEnvironment $envConfig; throw 'DUPLICATE_IDS_ACCEPTED' }
-catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_RECEIVER_IDS_INVALID') { throw } }
 $envConfig.Remove('SOCIAL_HUB_OIDC_PRIVATE_KEY')
 try { Assert-SocialRuntimeEnvironment $envConfig; throw 'MISSING_KEY_ACCEPTED' }
 catch { if ($_.Exception.Message -cne 'RUNTIME_SOCIAL_MISSING_ENV_SOCIAL_HUB_OIDC_PRIVATE_KEY') { throw } }
@@ -136,7 +132,6 @@ try {
   $settings = @{
     SOCIAL_TENANT_ID='test'
     SOCIAL_HUB_API_BASE_URL='http://leaf-hub:3050'
-    SOCIAL_OPENIM_AGENT_RECEIVER_IDS='agent_a,agent_b'
     OPENIM_PUBLIC_API_URL='http://127.0.0.1:18002'
     OPENIM_PUBLIC_WS_URL='ws://127.0.0.1:18001'
   }

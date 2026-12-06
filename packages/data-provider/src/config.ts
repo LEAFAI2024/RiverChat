@@ -4381,6 +4381,13 @@ export const configSchema = z.object({
       revocationInviteSettleMs: 60_000,
       connectionReadyTimeoutMs: DEFAULT_SOCIAL_ROOM_CONNECTION_READY_TIMEOUT_MS,
     })),
+  /** Saved-Agent inventory is the authority for native messaging receivers. */
+  leafAgentMessaging: z
+    .object({
+      reconcileIntervalMs: z.number().int().min(1000).max(300000).default(30000),
+    })
+    .strict()
+    .default(() => ({ reconcileIntervalMs: 30000 })),
   /** Admission threshold for private assistant intent observations. */
   leafMatter: z
     .object({

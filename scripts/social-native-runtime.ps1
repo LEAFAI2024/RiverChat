@@ -68,7 +68,7 @@ function Assert-SocialRuntimeEnvironment {
   param([object]$Environment)
   $required = @(
     'SOCIAL_HUB_API_BASE_URL', 'SOCIAL_HUB_OIDC_PRIVATE_KEY',
-    'SOCIAL_HUB_RESOLVER_JWT_PUBLIC_KEY', 'SOCIAL_OPENIM_AGENT_RECEIVER_IDS',
+    'SOCIAL_HUB_RESOLVER_JWT_PUBLIC_KEY',
     'SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED', 'OPENIM_PUBLIC_API_URL', 'OPENIM_PUBLIC_WS_URL'
   )
   foreach ($name in $required) {
@@ -82,11 +82,6 @@ function Assert-SocialRuntimeEnvironment {
   }
   if ($Environment.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED -cne 'true') {
     throw 'RUNTIME_SOCIAL_RECEIVERS_DISABLED'
-  }
-  $agents = @($Environment.SOCIAL_OPENIM_AGENT_RECEIVER_IDS -csplit ',' | ForEach-Object { $_.Trim() })
-  if ($agents.Count -lt 2 -or @($agents | Where-Object { $_ -cnotmatch '^agent_[A-Za-z0-9_-]+$' }).Count -or
-      @($agents | Select-Object -Unique).Count -ne $agents.Count) {
-    throw 'RUNTIME_SOCIAL_RECEIVER_IDS_INVALID'
   }
   foreach ($pair in @(@('SOCIAL_HUB_API_BASE_URL','https?'), @('OPENIM_PUBLIC_API_URL','https?'), @('OPENIM_PUBLIC_WS_URL','wss?'))) {
     $url = $null
@@ -151,7 +146,7 @@ function New-SocialRuntimeEnvironment {
     [System.Collections.IDictionary]$Settings,
     [scriptblock]$AssertProtectedPath, [scriptblock]$AssertKeySource = ${function:Assert-SocialRuntimeKeySource}
   )
-  $keys = @('SOCIAL_TENANT_ID', 'SOCIAL_HUB_API_BASE_URL', 'SOCIAL_OPENIM_AGENT_RECEIVER_IDS',
+  $keys = @('SOCIAL_TENANT_ID', 'SOCIAL_HUB_API_BASE_URL',
     'OPENIM_PUBLIC_API_URL', 'OPENIM_PUBLIC_WS_URL')
   if ($Settings.Count -ne $keys.Count -or @($Settings.Keys | Where-Object { $_ -cnotin $keys }).Count) {
     throw 'RUNTIME_SOCIAL_ENV_SETTINGS_INVALID'

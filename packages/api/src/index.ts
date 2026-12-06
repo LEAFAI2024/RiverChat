@@ -45,6 +45,7 @@ export { createAgentReply } from './social/agentReply';
 export { createHubOpenIMUserProvisionClient } from './social/hubOpenIMProvision';
 export { createHubOpenIMUserSessionClient } from './social/hubOpenIMSession';
 export { createOpenIMAgentReceiverSupervisor } from './social/openIMAgentReceiver';
+export { createAgentReceiverHost } from './social/receiverHost';
 export {
   createOpenIMAgentChatSendPort,
   resolveOpenIMAgentSenderId,

@@ -1,0 +1,127 @@
+import path from 'node:path';
+import { configSchema } from 'librechat-data-provider';
+import type { createOpenIMAgentReceiverSupervisor as ReceiverFactory } from './openIMAgentReceiver';
+import type { createOpenIMRecoveryHost as RecoveryFactory } from './openIMRecoveryHost';
+import type { AgentReceiver, AgentReceiverStatus } from './receiverLifecycle';
+import { createOpenIMAgentReceiverSupervisor } from './openIMAgentReceiver';
+import { createAgentReceiverLifecycle } from './receiverLifecycle';
+import { createOpenIMRecoveryHost } from './openIMRecoveryHost';
+
+type ReceiverOptions = Parameters<typeof ReceiverFactory>[0];
+type RecoveryOptions = Parameters<typeof RecoveryFactory>[0];
+
+/** App wiring supplies storage, authority, configuration and process ownership. */
+export function createAgentReceiverHost(input: {
+  env: NodeJS.ProcessEnv;
+  getConfig: () => Promise<{ config?: { leafAgentMessaging?: { reconcileIntervalMs: number } } }>;
+  listAgents: (tenantId: string) => Promise<Array<{ id: string; tenantId: string }>>;
+  ensureIdentity: (selector: { tenantId: string; agentId: string }) => Promise<void>;
+  getAddress: (selector: { tenantId: string; hubAddress: string }) => Promise<{
+    status: string;
+    record?: { status: string; hubAddress: string; openIMUserId: string };
+  }>;
+  getSession: ReceiverOptions['getSession'];
+  processPointer: ReceiverOptions['processPointer'];
+  processDirectMessage: NonNullable<ReceiverOptions['processDirectMessage']>;
+  inTenantScope: RecoveryOptions['inTenantScope'];
+  getPeer: RecoveryOptions['getPeer'];
+  createStore: RecoveryOptions['createStore'];
+  spawn: ReceiverOptions['spawn'];
+  createReceiver?: (selector: { tenantId: string; agentId: string }) => AgentReceiver;
+  registerCleanup: (name: string, cleanup: () => Promise<void>, priority: number) => void;
+  onError: (code: string) => void;
+  onStatus: (status: AgentReceiverStatus) => void;
+}) {
+  const env = input.env;
+  async function startSocialOpenIMAgentReceivers() {
+    if (env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED !== 'true') return null;
+    const tenantId = env.SOCIAL_TENANT_ID || env.LEAF_TENANT_ID;
+    if (!tenantId || tenantId.trim() !== tenantId)
+      throw new Error('SOCIAL_OPENIM_AGENT_RECEIVER_CONFIG_INVALID');
+    const settings = configSchema.shape.leafAgentMessaging.parse(
+      (await input.getConfig()).config?.leafAgentMessaging,
+    );
+    const lifecycle = createAgentReceiverLifecycle({
+      tenantId,
+      intervalMs: settings.reconcileIntervalMs,
+      listAgents: () => input.listAgents(tenantId),
+      ensureIdentity: async (selector) => {
+        const hubAddress = `agent:${selector.agentId}`;
+        const [peer, address] = await Promise.all([
+          input.getPeer(selector.tenantId, selector.agentId),
+          input.getAddress({ tenantId: selector.tenantId, hubAddress }),
+        ]);
+        if (
+          peer?.agentId === selector.agentId &&
+          address.status === 'found' &&
+          address.record?.status === 'active' &&
+          address.record.hubAddress === hubAddress &&
+          address.record.openIMUserId === peer.openIMUserId
+        )
+          return;
+        await input.ensureIdentity(selector);
+      },
+      onError: input.onError,
+      onStatus: input.onStatus,
+      createReceiver:
+        input.createReceiver ??
+        (({ agentId }) => {
+          const agentIds = [agentId];
+          return createOpenIMAgentReceiverSupervisor({
+            tenantId,
+            agentIds,
+            binaryPath:
+              env.SOCIAL_OPENIM_AGENT_RECEIVER_BINARY || '/usr/local/bin/openim-agent-receiver',
+            dataDirectory:
+              env.SOCIAL_OPENIM_AGENT_RECEIVER_DATA_DIR ||
+              path.join(env.DATA_DIR || '/app/data', 'openim-agent-receivers'),
+            getSession: input.getSession,
+            processPointer: input.processPointer,
+            processDirectMessage: input.processDirectMessage,
+            recovery: createOpenIMRecoveryHost({
+              tenantId,
+              agentIds,
+              inTenantScope: input.inTenantScope,
+              getPeer: input.getPeer,
+              createStore: input.createStore,
+            }),
+            spawn: input.spawn,
+            onError: input.onError,
+          });
+        }),
+    });
+    input.registerCleanup('Social OpenIM Agent lifecycle', () => lifecycle.stop(), 30);
+    await lifecycle.start();
+    return lifecycle;
+  }
+
+  function startSocialOpenIMAgentReceiversAfterReadiness() {
+    if (env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED !== 'true') return;
+    let stopped = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let starting: ReturnType<typeof startSocialOpenIMAgentReceivers> | undefined;
+    input.registerCleanup(
+      'Social OpenIM Agent startup',
+      async () => {
+        stopped = true;
+        clearTimeout(retry);
+        const lifecycle = await starting;
+        await lifecycle?.stop();
+      },
+      29,
+    );
+    function start() {
+      starting = startSocialOpenIMAgentReceivers().catch(() => {
+        input.onError('OPENIM_AGENT_RECEIVER_START_FAILED');
+        if (!stopped) {
+          // Preserve the existing startup retry cadence; reconciliation is configured separately.
+          retry = setTimeout(start, 5000);
+          retry.unref();
+        }
+        return null;
+      });
+    }
+    start();
+  }
+  return { startSocialOpenIMAgentReceivers, startSocialOpenIMAgentReceiversAfterReadiness };
+}
