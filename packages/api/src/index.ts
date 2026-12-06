@@ -341,6 +341,8 @@ export { createCapabilityCatalogRouter } from './mcp/catalogRouter';
 export { createCatalogOwnerPolicies } from './mcp/catalogOwner';
 export type { CapabilityCatalogOwnerPolicies } from './mcp/catalogOwner';
 export { createOwnerCatalogRouter } from './mcp/catalogOwnerRouter';
+export { createCapabilityRegistryAdminRouter } from './mcp/capabilityRegistryAdminRouter';
+export type { CapabilityRegistryAdminRouterOptions } from './mcp/capabilityRegistryAdminRouter';
 export { createOpenIMRecoveryHost } from './social/openIMRecoveryHost';
 export {
   createBrowserAccessMutationHandler,

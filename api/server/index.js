@@ -560,6 +560,7 @@ const startServer = async () => {
   app.use('/api/tags', routes.tags);
   app.use('/api/mcp', routes.mcp);
   app.use('/api/admin/capability-catalog', require('./routes/admin/capabilityCatalog'));
+  app.use('/api/admin/capability-registry', require('./routes/admin/capabilityRegistry'));
   app.use('/api/rum', routes.rum);
 
   app.use('/metrics', metricsRouter);
