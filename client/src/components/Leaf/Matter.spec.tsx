@@ -1015,7 +1015,7 @@ it('keeps an unavailable middle source in place without shifting neighboring met
   }
 });
 
-it('renders verified user text as event content and opens only the encoded existing conversation route', () => {
+it('renders verified user text and leaves the Matter view open when its source link is activated', () => {
   const onOpenConversation = jest.fn();
   render(
     <MemoryRouter initialEntries={['/']}>
@@ -1044,14 +1044,29 @@ it('renders verified user text as event content and opens only the encoded exist
   fireEvent.click(screen.getByText('com_ui_matter_evidence'));
   const link = screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' });
   expect(link).toHaveAttribute('href', '/c/conversation%2Fsynthetic%3Fvalue%3D1');
+  expect(link).toHaveAttribute('target', '_blank');
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   expect(link).not.toHaveAttribute('href', expect.stringContaining('messageId='));
   expect(screen.queryByText('com_ui_matter_source_open_unavailable')).not.toBeInTheDocument();
   fireEvent.click(link);
-  expect(onOpenConversation).toHaveBeenCalledWith('conversation/synthetic?value=1');
-  expect(screen.getByText('Existing conversation route reached')).toBeVisible();
+  expect(onOpenConversation).not.toHaveBeenCalled();
+  expect(screen.queryByText('Existing conversation route reached')).not.toBeInTheDocument();
+  expect(
+    screen.getByRole('heading', {
+      name: /Synthetic original user message: inspect the reported leak/,
+    }),
+  ).toBeVisible();
+  expect(document.querySelector('details[open]')).toBeInTheDocument();
+  expect(
+    screen.getByText(availableUserSource.sourceText, { selector: 'blockquote' }),
+  ).toBeVisible();
 });
 
-it('leaves modified source-link clicks to the browser without closing the host panel', () => {
+it.each([
+  ['Ctrl-click', { button: 0, ctrlKey: true }],
+  ['Command-click', { button: 0, metaKey: true }],
+  ['middle-click', { button: 1 }],
+] as const)('leaves %s Source activation to the browser', (_method, clickOptions) => {
   const onOpenConversation = jest.fn();
   render(
     <MemoryRouter initialEntries={['/']}>
@@ -1070,10 +1085,12 @@ it('leaves modified source-link clicks to the browser without closing the host p
     </MemoryRouter>,
   );
   fireEvent.click(screen.getByText('com_ui_matter_evidence'));
-  fireEvent.click(screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' }), {
-    ctrlKey: true,
-  });
+  const link = screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' });
+  const click = new MouseEvent('click', { bubbles: true, cancelable: true, ...clickOptions });
+  link.dispatchEvent(click);
+  expect(click.defaultPrevented).toBe(false);
   expect(onOpenConversation).not.toHaveBeenCalled();
+  expect(screen.queryByText('Conversation route')).not.toBeInTheDocument();
 });
 
 it('keeps unavailable source typed and shows one notice without fabricated text or links', () => {
@@ -1209,13 +1226,9 @@ it('removes the verified author and Source link when source access becomes unava
   expect(screen.queryByRole('link')).not.toBeInTheDocument();
 });
 
-it('activates the inline Source link with Enter and closes the panel before navigation', async () => {
+it('keeps expanded Matter evidence visible after keyboard activation of its native Source link', async () => {
   const user = userEvent.setup();
-  const order: string[] = [];
-  function Destination() {
-    order.push('navigated');
-    return <p>{'Source conversation reached'}</p>;
-  }
+  const onOpenConversation = jest.fn();
   render(
     <MemoryRouter initialEntries={['/']}>
       <Routes>
@@ -1224,22 +1237,28 @@ it('activates the inline Source link with Enter and closes the panel before navi
           element={
             <MatterWorkspace
               {...verifiedSourceProps([availableUserSource])}
-              onOpenConversation={() => order.push('closed')}
+              onOpenConversation={onOpenConversation}
             />
           }
         />
-        <Route path="/c/:conversationId" element={<Destination />} />
+        <Route path="/c/:conversationId" element={<p>{'Source conversation reached'}</p>} />
       </Routes>
     </MemoryRouter>,
   );
   await user.click(screen.getByText('com_ui_matter_evidence'));
   const link = screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' });
+  expect(link).toHaveAttribute('target', '_blank');
+  expect(link).toHaveAttribute('rel', 'noopener noreferrer');
   link.focus();
   expect(link).toHaveFocus();
   await user.keyboard('{Enter}');
-  expect(screen.getByText('Source conversation reached')).toBeVisible();
-  expect(order[0]).toBe('closed');
-  expect(order[1]).toBe('navigated');
+  expect(link.tagName).toBe('A');
+  expect(onOpenConversation).not.toHaveBeenCalled();
+  expect(screen.queryByText('Source conversation reached')).not.toBeInTheDocument();
+  expect(document.querySelector('details[open]')).toBeInTheDocument();
+  expect(
+    screen.getByText(availableUserSource.sourceText, { selector: 'blockquote' }),
+  ).toBeVisible();
 });
 
 describe('readable expanded source attribution', () => {
@@ -1284,9 +1303,11 @@ describe('readable expanded source attribution', () => {
         expect(sourceItem.lastElementChild).toBe(text);
         expect(header).toHaveTextContent(author ?? 'Conversation');
         const link = within(sourceItem).getByRole('link', {
-          name: `Source: open conversation for original message ${index + 1}`,
+          name: `Open source conversation for original message ${index + 1} in a new tab`,
         });
         expect(link).toHaveTextContent('▸Source');
+        expect(link).toHaveAttribute('target', '_blank');
+        expect(link).toHaveAttribute('rel', 'noopener noreferrer');
         expect(header).toContainElement(link);
         expect(link).toHaveAttribute('href', `/c/synthetic-conversation-${index + 1}`);
         expect(header.querySelector('time')).toHaveAttribute(

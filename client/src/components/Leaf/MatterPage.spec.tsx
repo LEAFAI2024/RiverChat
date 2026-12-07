@@ -558,11 +558,11 @@ it('places scope controls and close in one wrapping toolbar', async () => {
 });
 
 it.each([
-  { initialPath: '/c/chat-1', target: 'chat-1', expectedFocus: false },
-  { initialPath: '/matter', target: 'chat-target', expectedFocus: true },
+  { initialPath: '/c/chat-1', target: 'chat-1' },
+  { initialPath: '/matter', target: 'chat-target' },
 ])(
-  'closes the Matter panel and handles conversation navigation from $initialPath',
-  async ({ initialPath, target, expectedFocus }) => {
+  'keeps the Matter panel and original route open for Source from $initialPath',
+  async ({ initialPath, target }) => {
     mockConversationId = target === 'chat-1' ? 'chat-1' : 'different-current-chat';
     (getMatterList as jest.Mock).mockResolvedValue({
       scope: { type: 'community', id: '766' },
@@ -649,13 +649,16 @@ it.each([
     fireEvent.click(await screen.findByRole('button', { name: /Matter with source/ }));
     await screen.findAllByText('Synthetic source content');
     fireEvent.click(screen.getByText('com_ui_matter_evidence'));
-    fireEvent.click(screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' }));
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('route-path')).toHaveTextContent(
-      initialPath === '/matter' ? `/c/${target}` : initialPath,
-    );
-    expect(screen.queryByRole('heading', { name: 'com_ui_matter_title' })).not.toBeInTheDocument();
-    expect(consumeChatFocus()).toBe(expectedFocus);
+    const link = screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' });
+    expect(link).toHaveAttribute('href', `/c/${target}`);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    fireEvent.click(link);
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByTestId('route-path')).toHaveTextContent(initialPath);
+    expect(screen.getByRole('heading', { name: 'com_ui_matter_title' })).toBeVisible();
+    expect(screen.getByText('Synthetic source content', { selector: 'blockquote' })).toBeVisible();
+    expect(consumeChatFocus()).toBe(false);
     client.clear();
   },
 );

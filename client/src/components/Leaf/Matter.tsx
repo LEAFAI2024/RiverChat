@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { Button } from '@librechat/client';
 import { Mail, MessageSquare, ClipboardList, FileText } from 'lucide-react';
 import type { MatterSourceEvidence, MatterSourceLocator } from 'librechat-data-provider';
@@ -107,7 +106,7 @@ export interface MatterWorkspaceProps {
   /** Host performs authorized mutation, scoped idempotency, and query invalidation. */
   createMatter?: (scopeId: string, input: ManualMatterInput, requestId: string) => Promise<void>;
   openEvidence?: (evidenceId: string) => void;
-  /** Closes the host panel before the conversation link navigates. */
+  /** Retained for the host integration; Source links use native new-tab navigation. */
   onOpenConversation?: (conversationId: string) => void;
   /** The host owns and authorizes the matter-bound chat. */
   chat?: { scopeId: string; matterId: string; content: ReactNode };
@@ -231,7 +230,6 @@ export default function MatterWorkspace({
   loadPage,
   createMatter,
   openEvidence,
-  onOpenConversation,
   chat,
 }: MatterWorkspaceProps) {
   const localize = useLocalize();
@@ -805,33 +803,19 @@ export default function MatterWorkspace({
                                         <MatterSource kind="riverchat_message" />
                                       )}
                                       {source.status === 'available' && (
-                                        <Link
+                                        <a
                                           className="text-accent-primary inline-flex min-h-6 shrink-0 items-center gap-1 rounded underline underline-offset-2 focus-visible:outline focus-visible:outline-2"
-                                          to={`/c/${encodeURIComponent(source.conversationTarget.conversationId)}`}
+                                          href={`/c/${encodeURIComponent(source.conversationTarget.conversationId)}`}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
                                           aria-label={localize(
                                             'com_ui_matter_open_source_conversation',
-                                            {
-                                              number: index + 1,
-                                            },
+                                            { number: index + 1 },
                                           )}
-                                          onClick={(click) => {
-                                            if (
-                                              click.defaultPrevented ||
-                                              click.button !== 0 ||
-                                              click.metaKey ||
-                                              click.ctrlKey ||
-                                              click.shiftKey ||
-                                              click.altKey
-                                            )
-                                              return;
-                                            onOpenConversation?.(
-                                              source.conversationTarget.conversationId,
-                                            );
-                                          }}
                                         >
                                           <span aria-hidden="true">{'▸'}</span>
                                           {localize('com_ui_matter_source_link')}
-                                        </Link>
+                                        </a>
                                       )}
                                       {locator && 'sourceCreatedAt' in locator ? (
                                         <MatterTime value={locator.sourceCreatedAt} />

@@ -6308,5 +6308,5 @@
   "com_ui_matter_original_message": "Original message",
   "com_ui_matter_source_no_text": "This source message contains no text.",
   "com_ui_matter_source_link": "Source",
-  "com_ui_matter_open_source_conversation": "Source: open conversation for original message {{number}}"
+  "com_ui_matter_open_source_conversation": "Open source conversation for original message {{number}} in a new tab"
 }
