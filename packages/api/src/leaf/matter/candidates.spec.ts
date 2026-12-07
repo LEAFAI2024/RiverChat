@@ -177,6 +177,7 @@ test('verifies every candidate source across bounded batches when there are more
     revision,
   }));
   const authorizeSource = jest.fn(async () => 'allowed' as const);
+  const measuredStages: Array<{ stage: string; durationMs: number }> = [];
   let activeReads = 0;
   let peakReads = 0;
   const getMatterSource = jest.fn(
@@ -205,6 +206,9 @@ test('verifies every candidate source across bounded batches when there are more
     ...opts,
     authorizeSource,
     getMatterSource,
+    recordStageTiming: (stage: string, durationMs: number) => {
+      measuredStages.push({ stage, durationMs });
+    },
   };
   const projection = await projectMatterCandidatesWithSources(
     [{ ...candidate('1'), sources }],
@@ -220,6 +224,12 @@ test('verifies every candidate source across bounded batches when there are more
   expect(authorizeSource).toHaveBeenCalledTimes(202);
   expect(getMatterSource).toHaveBeenCalledTimes(202);
   expect(peakReads).toBe(16);
+  expect(measuredStages.filter(({ stage }) => stage === 'message_lookup')).toHaveLength(202);
+  expect(measuredStages.filter(({ stage }) => stage === 'source_validation')).toHaveLength(202);
+  expect(
+    measuredStages.every(({ durationMs }) => Number.isFinite(durationMs) && durationMs >= 0),
+  ).toBe(true);
+  expect(JSON.stringify(measuredStages)).not.toContain('conversation-0');
 });
 test('privacy or missing source is hidden while service failure aborts', async () => {
   expect(

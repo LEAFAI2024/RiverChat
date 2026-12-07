@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { matterSourceLocatorSchema } from 'librechat-data-provider';
 import type { MatterSourceEvidence, MatterSourceLocator } from 'librechat-data-provider';
 
@@ -113,7 +114,33 @@ export interface MatterSourceAuthorizationOptions {
   authorizeSource(conversationId: string): Promise<'allowed' | 'denied'>;
 }
 
+export type MatterCandidateStage =
+  | 'candidate_page_fetch'
+  | 'runtime_ready'
+  | 'conversation_lookup'
+  | 'binding_lookup'
+  | 'conversation_verify'
+  | 'group_access'
+  | 'message_lookup'
+  | 'source_validation';
+export type MatterCandidateStageTiming = (stage: MatterCandidateStage, durationMs: number) => void;
+
+export async function measureMatterCandidateStage<T>(
+  recordStageTiming: MatterCandidateStageTiming | undefined,
+  stage: MatterCandidateStage,
+  operation: () => Promise<T>,
+): Promise<T> {
+  if (!recordStageTiming) return operation();
+  const startedAt = performance.now();
+  try {
+    return await operation();
+  } finally {
+    recordStageTiming(stage, Math.max(0, performance.now() - startedAt));
+  }
+}
+
 export interface MatterCandidateOptions extends MatterSourceAuthorizationOptions {
+  recordStageTiming?: MatterCandidateStageTiming;
   getMatterSource(input: {
     tenantId: string;
     actorId: string;
@@ -448,28 +475,32 @@ async function candidateSourceIsCurrent(
   const sourceKey = JSON.stringify([sourceLocator.conversationId, sourceLocator.messageId]);
   let source = sources.get(sourceKey);
   if (!source) {
-    source = options.getMatterSource({
-      tenantId: options.tenantId,
-      actorId: options.actorId,
-      conversationId: sourceLocator.conversationId,
-      messageId: sourceLocator.messageId,
-    });
+    source = measureMatterCandidateStage(options.recordStageTiming, 'message_lookup', () =>
+      options.getMatterSource({
+        tenantId: options.tenantId,
+        actorId: options.actorId,
+        conversationId: sourceLocator.conversationId,
+        messageId: sourceLocator.messageId,
+      }),
+    );
     sources.set(sourceKey, source);
   }
   const row = await source;
-  return Boolean(
-    row &&
-      row.tenantId === options.tenantId &&
-      row.user === options.actorId &&
-      row.conversationId === sourceLocator.conversationId &&
-      row.messageId === sourceLocator.messageId &&
-      row.isCreatedByUser === true &&
-      row.isTemporary !== true &&
-      row.privacyRevision == null &&
-      row.unfinished !== true &&
-      row.error !== true &&
-      typeof row.text === 'string' &&
-      createHash('sha256').update(row.text, 'utf8').digest('hex') === sourceLocator.revision,
+  return measureMatterCandidateStage(options.recordStageTiming, 'source_validation', async () =>
+    Boolean(
+      row &&
+        row.tenantId === options.tenantId &&
+        row.user === options.actorId &&
+        row.conversationId === sourceLocator.conversationId &&
+        row.messageId === sourceLocator.messageId &&
+        row.isCreatedByUser === true &&
+        row.isTemporary !== true &&
+        row.privacyRevision == null &&
+        row.unfinished !== true &&
+        row.error !== true &&
+        typeof row.text === 'string' &&
+        createHash('sha256').update(row.text, 'utf8').digest('hex') === sourceLocator.revision,
+    ),
   );
 }
 

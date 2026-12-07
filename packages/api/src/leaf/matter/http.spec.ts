@@ -450,6 +450,34 @@ it('projects the Matter list once after reauthorization and verifies source pair
   ]);
 });
 
+it('reports aggregate source-check durations without request identifiers', async () => {
+  const app = express();
+  app.use(
+    createMatterReadRouter({
+      requireAuth: (_req, _res, next) => next(),
+      authorize: async () => {},
+      resolve: async () => ({ owner, scope }),
+      call: async () => ({ status: 200, body: { items: [], total: 0, open: 0, nextCursor: null } }),
+      projectCandidateList: async (_req, _context, recordStageTiming) => {
+        recordStageTiming?.('conversation_lookup', 2);
+        recordStageTiming?.('conversation_lookup', 4);
+        return { candidates: [], sourcePairs: [] };
+      },
+      verifyCandidateSources: async (_req, _context, _sources, recordStageTiming) => {
+        recordStageTiming?.('message_lookup', 3);
+        return true;
+      },
+    }),
+  );
+
+  const response = await request(app).get('/personal').expect(200);
+  const timing = response.headers['server-timing'];
+  expect(timing).toContain('matter_candidate_conversation_lookup;dur=6.0;desc="count:2;max:4.0"');
+  expect(timing).toMatch(/matter_fence_message_lookup;dur=3\.0;desc="count:1;max:3\.0"/);
+  expect(timing).not.toContain('conversationId');
+  expect(timing).not.toContain('messageId');
+});
+
 it('does not return list candidates when an end-of-projection source fence detects a change', async () => {
   const app = express();
   app.use(

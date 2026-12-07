@@ -4,6 +4,8 @@ import { performance } from 'node:perf_hooks';
 import { matterSourceEvidenceSchema, matterSourceLocatorSchema } from 'librechat-data-provider';
 import type { Request, RequestHandler } from 'express';
 import type {
+  MatterCandidateStage,
+  MatterCandidateStageTiming,
   MatterCandidateProjection,
   MatterCandidateSourcePair,
   MatterDetailSourceInput,
@@ -129,11 +131,13 @@ export function createMatterReadRouter(options: {
   projectCandidateList?(
     request: Request,
     context: MatterContext,
+    recordStageTiming?: MatterCandidateStageTiming,
   ): Promise<MatterCandidateProjection>;
   verifyCandidateSources?(
     request: Request,
     context: MatterContext,
     sources: MatterCandidateSourcePair[],
+    recordStageTiming?: MatterCandidateStageTiming,
   ): Promise<boolean>;
   projectCandidateDetail?(
     request: Request,
@@ -145,18 +149,35 @@ export function createMatterReadRouter(options: {
   router.use(options.requireAuth);
   const read: RequestHandler = async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    const timings: Array<{ name: string; duration: number; count?: number }> = [];
+    const timings: Array<{ name: string; duration: number; count?: number; max?: number }> = [];
+    const stageTimings = new Map<string, { duration: number; count: number; max: number }>();
     const addTiming = (name: string, startedAt: number, count?: number) => {
       timings.push({ name, duration: Math.max(0, performance.now() - startedAt), count });
     };
+    const recordStageTiming =
+      (phase: 'candidate' | 'fence'): MatterCandidateStageTiming =>
+      (stage: MatterCandidateStage, durationMs: number) => {
+        const name = `matter_${phase}_${stage}`;
+        const current = stageTimings.get(name) ?? { duration: 0, count: 0, max: 0 };
+        const duration = Math.max(0, durationMs);
+        // Totals include concurrent pair checks; max preserves the slowest individual call.
+        current.duration += duration;
+        current.count += 1;
+        current.max = Math.max(current.max, duration);
+        stageTimings.set(name, current);
+      };
     const writeTimings = () => {
-      if (timings.length === 0) return;
+      if (timings.length === 0 && stageTimings.size === 0) return;
+      const metrics = [
+        ...timings,
+        ...[...stageTimings].map(([name, metric]) => ({ name, ...metric })),
+      ];
       res.setHeader(
         'Server-Timing',
-        timings
+        metrics
           .map(
-            ({ name, duration, count }) =>
-              `${name};dur=${duration.toFixed(1)}${count === undefined ? '' : `;desc="count:${count}"`}`,
+            ({ name, duration, count, max }) =>
+              `${name};dur=${duration.toFixed(1)}${count === undefined ? '' : `;desc="count:${count}${max === undefined ? '' : `;max:${max.toFixed(1)}`}"`}`,
           )
           .join(', '),
       );
@@ -287,7 +308,11 @@ export function createMatterReadRouter(options: {
       }
       if (needsCandidateListProjection && options.projectCandidateList) {
         const projectStartedAt = performance.now();
-        const projection = await options.projectCandidateList(req, current);
+        const projection = await options.projectCandidateList(
+          req,
+          current,
+          recordStageTiming('candidate'),
+        );
         addTiming('matter_candidates', projectStartedAt, projection.candidates.length);
         if (!options.verifyCandidateSources)
           throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
@@ -296,6 +321,7 @@ export function createMatterReadRouter(options: {
           req,
           current,
           projection.sourcePairs,
+          recordStageTiming('fence'),
         );
         addTiming('matter_source_fence', fenceStartedAt, projection.sourcePairs.length);
         if (!sourcesCurrent) throw new FoundationError('MATTER_SOURCE_ACCESS_CHANGED');

@@ -46,6 +46,7 @@ import type {
   WhatsAppCapabilityDiagnostic,
   WhatsAppCapabilityDiagnosticReporter,
 } from '../whatsapp/capabilityDiagnostic';
+import type { MatterCandidateSourcePair, MatterCandidateStageTiming } from '../matter/candidates';
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
 import type { WhatsAppCapabilityRequestServices } from '../whatsapp/capabilityModule';
 import type { WhatsAppActionTerminalHandler } from '../../actionGovernance/terminal';
@@ -64,7 +65,6 @@ import type { LeafFeatureDependencies } from '../features/permissions';
 import type { BrowserProjectScope } from '../../browser/projectAccess';
 import type { CapabilityRequestLocals } from '../capabilities/request';
 import type { PrivateEmailSenderDependencies } from '../email/sender';
-import type { MatterCandidateSourcePair } from '../matter/candidates';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
 import type { PrivateEmailInitialAssistant } from '../email/initial';
 import type { LeafPrivateEmailHostOptions } from '../email/runtime';
@@ -96,6 +96,13 @@ import {
   createLeafRequestAuth,
 } from '../features/permissions';
 import {
+  measureMatterCandidateStage,
+  projectMatterCandidatePages,
+  projectMatterCandidatePagesWithSources,
+  projectMatterDetailSources,
+  verifyMatterCandidateSources,
+} from '../matter/candidates';
+import {
   calendarCapabilityIds,
   reportGenerationCapabilityId,
   workOrderQueryCapabilityId,
@@ -109,12 +116,6 @@ import {
   getLeafRequestSessionId,
   prepareLeafRequestSession,
 } from './session';
-import {
-  projectMatterCandidatePages,
-  projectMatterCandidatePagesWithSources,
-  projectMatterDetailSources,
-  verifyMatterCandidateSources,
-} from '../matter/candidates';
 import {
   createPrivateEmailAiProjectCheck,
   createPrivateEmailConversationGroupCheck,
@@ -2389,6 +2390,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   const createMatterSourceFenceAuthorizer = (
     request: Request,
     context: import('../matter/context').MatterContext,
+    recordStageTiming?: MatterCandidateStageTiming,
   ) => {
     const userId = options.getNativeUserId(request);
     const sessionId = getLeafRequestSessionId(request);
@@ -2402,26 +2404,38 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       throw new FoundationError('SESSION_INVALID');
     return async (conversationId: string) => {
       try {
-        await ready;
-        const room = await conversations.get(context.owner, conversationId);
+        await measureMatterCandidateStage(recordStageTiming, 'runtime_ready', () => ready);
+        const room = await measureMatterCandidateStage(
+          recordStageTiming,
+          'conversation_lookup',
+          () => conversations.get(context.owner, conversationId),
+        );
         if (!room || room.state !== 'READY' || room.type !== 'single' || room.groupIds.length !== 1)
           return 'denied' as const;
         const projectId = room.groupIds[0];
         if (context.scope.type === 'community' && context.scope.id !== projectId)
           return 'denied' as const;
-        const binding = await rcConversations.findBinding(context.owner.tenantId, conversationId);
+        const binding = await measureMatterCandidateStage(recordStageTiming, 'binding_lookup', () =>
+          rcConversations.findBinding(context.owner.tenantId, conversationId),
+        );
         if (binding) {
-          const verified = await verifyRcConversation(request, conversationId);
+          const verified = await measureMatterCandidateStage(
+            recordStageTiming,
+            'conversation_verify',
+            () => verifyRcConversation(request, conversationId),
+          );
           if (!verified.ok) return 'denied' as const;
         }
-        const allowed = await foundation.verifyUserGroupAccess(
-          {
-            tenantId: context.owner.tenantId,
-            userId: context.owner.riverUserId,
-            leafUserId: context.owner.leafUserId,
-          },
-          projectId,
-          { moduleCode: 'MODULE__PMS', capability: 'read' },
+        const allowed = await measureMatterCandidateStage(recordStageTiming, 'group_access', () =>
+          foundation.verifyUserGroupAccess(
+            {
+              tenantId: context.owner.tenantId,
+              userId: context.owner.riverUserId,
+              leafUserId: context.owner.leafUserId,
+            },
+            projectId,
+            { moduleCode: 'MODULE__PMS', capability: 'read' },
+          ),
         );
         return allowed ? ('allowed' as const) : ('denied' as const);
       } catch (error) {
@@ -2461,18 +2475,23 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     request: Request,
     context: import('../matter/context').MatterContext,
     sourceInstance: string,
+    recordStageTiming?: MatterCandidateStageTiming,
   ) => {
     if (!matterCaptureCall || !options.matterPending)
       throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
     const captureCall = matterCaptureCall;
     return projectMatterCandidatePagesWithSources(
-      (cursor) => captureCall({ method: 'CANDIDATES', context, cursor }),
+      (cursor) =>
+        measureMatterCandidateStage(recordStageTiming, 'candidate_page_fetch', () =>
+          captureCall({ method: 'CANDIDATES', context, cursor }),
+        ),
       {
         tenantId: context.owner.tenantId,
         actorId: context.owner.riverUserId,
         sourceInstance,
+        recordStageTiming,
         getMatterSource: options.matterPending.getMatterSource,
-        authorizeSource: createMatterSourceFenceAuthorizer(request, context),
+        authorizeSource: createMatterSourceFenceAuthorizer(request, context, recordStageTiming),
       },
     );
   };
@@ -2481,6 +2500,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     context: import('../matter/context').MatterContext,
     sourceInstance: string,
     sourcePairs: MatterCandidateSourcePair[],
+    recordStageTiming?: MatterCandidateStageTiming,
   ) => {
     if (!matterSourceAccess || !options.matterPending)
       throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
@@ -2488,8 +2508,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       tenantId: context.owner.tenantId,
       actorId: context.owner.riverUserId,
       sourceInstance,
+      recordStageTiming,
       getMatterSource: options.matterPending.getMatterSource,
-      authorizeSource: createMatterSourceFenceAuthorizer(request, context),
+      authorizeSource: createMatterSourceFenceAuthorizer(request, context, recordStageTiming),
     });
   };
   const projectVisibleMatterDetail = async (
@@ -4244,10 +4265,21 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             ? {
                 projectCandidates: (request, context) =>
                   projectVisibleMatterCandidates(request, context, sourceInstance),
-                projectCandidateList: (request, context) =>
-                  projectVisibleMatterCandidateList(request, context, sourceInstance),
-                verifyCandidateSources: (request, context, sources) =>
-                  verifyVisibleMatterCandidateSources(request, context, sourceInstance, sources),
+                projectCandidateList: (request, context, recordStageTiming) =>
+                  projectVisibleMatterCandidateList(
+                    request,
+                    context,
+                    sourceInstance,
+                    recordStageTiming,
+                  ),
+                verifyCandidateSources: (request, context, sources, recordStageTiming) =>
+                  verifyVisibleMatterCandidateSources(
+                    request,
+                    context,
+                    sourceInstance,
+                    sources,
+                    recordStageTiming,
+                  ),
                 projectCandidateDetail: (request, context, detail) =>
                   projectVisibleMatterDetail(request, context, sourceInstance, detail),
               }
