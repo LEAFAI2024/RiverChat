@@ -209,6 +209,45 @@ it('parses the typed verified-source detail contract, including unavailable cont
   expect(result.item.timeline[0].sourceEvidence).toEqual(item.timeline[0].sourceEvidence);
 });
 
+it('preserves every locator and evidence entry when a detail has more than 100', async () => {
+  const locator = {
+    kind: 'email_message',
+    sourceInstance: 'mailbox-1',
+    reference: 'message-1',
+    revision: 'a'.repeat(64),
+    occurredAt: '2026-11-25T00:00:00.000Z',
+  };
+  const item = {
+    id: '00000000-0000-4000-8000-000000000001',
+    title: 'Matter',
+    status: 'open',
+    version: 1,
+    origin: 'ai' as const,
+    summary: null,
+    intentSummary: 'Follow up',
+    sourceRef: null,
+    timeline: [
+      {
+        id: '00000000-0000-4000-8000-000000000002',
+        type: 'observation_recorded' as const,
+        sequence: 1,
+        occurredAt: '2026-11-25T00:01:00.000Z',
+        sourceLocators: Array.from({ length: 101 }, (_, index) => ({
+          ...locator,
+          reference: `message-${index}`,
+        })),
+        sourceEvidence: Array.from({ length: 101 }, () => ({ status: 'unavailable' as const })),
+      },
+    ],
+  };
+  get.mockResolvedValueOnce({ scope: { type: 'personal' }, item });
+
+  const result = await getMatterDetail({ mode: 'personal' }, item.id);
+
+  expect(result.item.timeline[0].sourceLocators).toHaveLength(101);
+  expect(result.item.timeline[0].sourceEvidence).toHaveLength(101);
+});
+
 it('rejects unverified or malformed Matter source locators', async () => {
   get.mockResolvedValue({
     scope: { type: 'personal' },

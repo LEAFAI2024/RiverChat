@@ -35,8 +35,7 @@ const candidate = item
           })
           .strict(),
       )
-      .min(1)
-      .max(100),
+      .min(1),
   })
   .strict();
 type Candidate = z.infer<typeof candidate>;
@@ -90,6 +89,7 @@ export interface MatterCapturePair {
   response: MatterSourceRow;
 }
 export interface MatterDetailTimelineEvent {
+  sourceOccurredAt?: string | null;
   sourceLocators?: MatterSourceLocator[];
   sourceEvidence?: MatterSourceEvidence[];
 }
@@ -99,6 +99,7 @@ export interface MatterDetailSourceInput {
   status: 'open' | 'closed';
   version: number;
   origin?: 'manual' | 'ai' | 'ai_inferred';
+  sourceOccurredAt?: string | null;
   sourceLocators?: MatterSourceLocator[];
   timeline: MatterDetailTimelineEvent[];
 }
@@ -188,10 +189,11 @@ function textContent(content: unknown[] | undefined): string | null {
 }
 
 function sourceContentIsSafe(
-  source: MatterSourceRow & { text: string },
+  source: MatterSourceRow,
   locator: StoredChatLocator,
-): boolean {
+): source is MatterSourceRow & { text: string } {
   return (
+    typeof source.text === 'string' &&
     source.isUserSubmitted !== false &&
     !source.sender?.startsWith('agent:') &&
     source.socialSource == null &&
@@ -250,35 +252,14 @@ export async function projectMatterDetailSources<T extends MatterDetailSourceInp
     ...(detail.sourceLocators ?? []),
     ...detail.timeline.flatMap((event) => event.sourceLocators ?? []),
   ];
-  const locators: StoredChatLocator[] = [];
+  if (rawLocators.length === 0) return null;
+  const locators: MatterSourceLocator[] = [];
   for (const locator of rawLocators) {
-    if (!isStoredChatLocator(locator)) throw new Error('MATTER_CANDIDATE_INVALID');
     const parsed = matterSourceLocatorSchema.safeParse(locator);
-    if (!parsed.success || locator.sourceInstance !== options.sourceInstance)
-      throw new Error('MATTER_CANDIDATE_INVALID');
-    locators.push(locator);
+    if (!parsed.success) throw new Error('MATTER_CANDIDATE_INVALID');
+    locators.push(parsed.data);
   }
-  const uniqueLocators = [
-    ...new Map(
-      locators.map((locator) => [
-        JSON.stringify([
-          locator.sourceInstance,
-          locator.conversationId,
-          locator.messageId,
-          locator.responseMessageId,
-          locator.revision,
-          locator.responseRevision,
-        ]),
-        locator,
-      ]),
-    ).values(),
-  ];
-  if (uniqueLocators.length === 0) return null;
-  if (uniqueLocators.length > 100) throw new Error('MATTER_CANDIDATE_INVALID');
-
-  const authorization = new Map<string, Promise<'allowed' | 'denied'>>();
-  const verified = new Map<string, MatterSourceEvidence>();
-  const keyOf = (locator: StoredChatLocator) =>
+  const pairIdentity = (locator: StoredChatLocator) =>
     JSON.stringify([
       locator.sourceInstance,
       locator.conversationId,
@@ -287,6 +268,32 @@ export async function projectMatterDetailSources<T extends MatterDetailSourceInp
       locator.revision,
       locator.responseRevision,
     ]);
+  const keyOf = (locator: StoredChatLocator) =>
+    JSON.stringify([pairIdentity(locator), locator.sourceCreatedAt, locator.responseCreatedAt]);
+  const fullPairByIdentity = new Map<string, StoredChatLocator>();
+  const uniqueLocatorsByKey = new Map<string, StoredChatLocator>();
+  for (const locator of locators) {
+    if (!isStoredChatLocator(locator)) continue;
+    const identity = pairIdentity(locator);
+    const previous = fullPairByIdentity.get(identity);
+    if (
+      previous &&
+      (previous.sourceCreatedAt !== locator.sourceCreatedAt ||
+        previous.responseCreatedAt !== locator.responseCreatedAt)
+    )
+      throw new Error('MATTER_CANDIDATE_INVALID');
+    fullPairByIdentity.set(identity, locator);
+    if (locator.sourceInstance === options.sourceInstance)
+      uniqueLocatorsByKey.set(keyOf(locator), locator);
+  }
+  const uniqueLocators = [...uniqueLocatorsByKey.values()];
+
+  const authorization = new Map<string, Promise<'allowed' | 'denied'>>();
+  const unavailable: MatterSourceEvidence = { status: 'unavailable' };
+  const verified = new Map<
+    string,
+    { evidence: MatterSourceEvidence; sourceCreatedAt: string | null }
+  >();
   for (let index = 0; index < uniqueLocators.length; index += 8) {
     const entries = await Promise.all(
       uniqueLocators.slice(index, index + 8).map(async (locator) => {
@@ -296,7 +303,7 @@ export async function projectMatterDetailSources<T extends MatterDetailSourceInp
           authorization.set(locator.conversationId, permission);
         }
         const allowed = await permission;
-        if (allowed === 'denied') return { locator, denied: true as const };
+        if (allowed === 'denied') return { locator, evidence: unavailable, sourceCreatedAt: null };
         if (allowed !== 'allowed') throw new Error('MATTER_AUTHORIZATION_INVALID');
         const pair = await options.getMatterCaptureMessages({
           tenantId: options.tenantId,
@@ -306,29 +313,77 @@ export async function projectMatterDetailSources<T extends MatterDetailSourceInp
           responseMessageId: locator.responseMessageId,
         });
         if (!pair || !sourceMatchesLocator(pair.source, locator, options))
-          return { locator, denied: true as const };
-        return { locator, evidence: pairEvidence(pair, locator, options) };
+          return { locator, evidence: unavailable, sourceCreatedAt: null };
+        return {
+          locator,
+          evidence: pairEvidence(pair, locator, options),
+          sourceCreatedAt: sourceContentIsSafe(pair.source, locator)
+            ? locator.sourceCreatedAt
+            : null,
+        };
       }),
     );
     for (const entry of entries) {
-      if (entry.denied) return null;
-      verified.set(keyOf(entry.locator), entry.evidence);
+      verified.set(keyOf(entry.locator), {
+        evidence: entry.evidence,
+        sourceCreatedAt: entry.sourceCreatedAt,
+      });
     }
   }
+
+  const verifiedSourceDate = (
+    sourceOccurredAt: string | null | undefined,
+    sourceLocators: MatterSourceLocator[],
+  ): string | null | undefined => {
+    if (sourceOccurredAt === undefined || sourceOccurredAt === null) return sourceOccurredAt;
+    if (sourceLocators.length === 0) return null;
+    const sourceTimes: string[] = [];
+    for (const locator of sourceLocators) {
+      if (!isStoredChatLocator(locator) || locator.sourceInstance !== options.sourceInstance)
+        return null;
+      const evidence = verified.get(keyOf(locator));
+      if (!evidence?.sourceCreatedAt) return null;
+      sourceTimes.push(evidence.sourceCreatedAt);
+    }
+    const earliestSourceTime = sourceTimes.sort()[0];
+    return sourceOccurredAt === earliestSourceTime ? earliestSourceTime : null;
+  };
 
   return {
     detail: {
       ...detail,
+      ...(detail.sourceOccurredAt !== undefined
+        ? {
+            sourceOccurredAt: verifiedSourceDate(
+              detail.sourceOccurredAt,
+              detail.sourceLocators ?? [],
+            ),
+          }
+        : {}),
       timeline: detail.timeline.map((event) => {
-        const eventLocators = (event.sourceLocators ?? []).filter(isStoredChatLocator);
-        if (eventLocators.length === 0) return event;
+        const eventLocators = event.sourceLocators ?? [];
+        const sourceOccurredAt = verifiedSourceDate(event.sourceOccurredAt, eventLocators);
+        const eventWithoutEvidence = { ...event };
+        delete eventWithoutEvidence.sourceEvidence;
+        if (eventLocators.length === 0 && sourceOccurredAt === event.sourceOccurredAt)
+          return eventWithoutEvidence;
         return {
-          ...event,
-          sourceEvidence: eventLocators.map((locator) => {
-            const evidence = verified.get(keyOf(locator));
-            if (!evidence) throw new Error('MATTER_SOURCE_EVIDENCE_MISSING');
-            return evidence;
-          }),
+          ...eventWithoutEvidence,
+          sourceOccurredAt,
+          ...(eventLocators.length > 0
+            ? {
+                sourceEvidence: eventLocators.map((locator) => {
+                  if (
+                    !isStoredChatLocator(locator) ||
+                    locator.sourceInstance !== options.sourceInstance
+                  )
+                    return { status: 'unavailable' as const };
+                  return (
+                    verified.get(keyOf(locator))?.evidence ?? { status: 'unavailable' as const }
+                  );
+                }),
+              }
+            : {}),
         };
       }),
     },
@@ -425,8 +480,10 @@ export async function projectMatterCandidates(
     return true;
   };
   const check = async (c: Candidate) => {
-    const checks = await Promise.all(c.sources.map(checkSource));
-    if (checks.some((allowed) => allowed !== true)) return null;
+    for (let index = 0; index < c.sources.length; index += 8) {
+      const checks = await Promise.all(c.sources.slice(index, index + 8).map(checkSource));
+      if (checks.some((allowed) => allowed !== true)) return null;
+    }
     return {
       item: {
         id: c.id,

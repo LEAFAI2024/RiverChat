@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { MatterDetailSourceInput } from './candidates';
 import {
   detailMatterCandidate,
   paginateMatterItems,
@@ -99,6 +100,49 @@ test('only authorized unmodified real sources enter totals and pagination', asyn
   expect(result.open).toBe(1);
   expect(result.items[0].title).toBe('Title 1');
   expect(detailMatterCandidate(visible, candidate('2').id)).toBeNull();
+});
+test('verifies every candidate source across bounded batches when there are more than 100', async () => {
+  const sources = Array.from({ length: 101 }, (_, index) => ({
+    sourceInstance: 'instance',
+    conversationId: `conversation-${index}`,
+    messageId: `message-${index}`,
+    revision,
+  }));
+  const authorizeSource = jest.fn(async () => 'allowed' as const);
+  let activeReads = 0;
+  let peakReads = 0;
+  const getMatterSource = jest.fn(
+    async (input: {
+      tenantId: string;
+      actorId: string;
+      conversationId: string;
+      messageId: string;
+    }) => {
+      activeReads += 1;
+      peakReads = Math.max(peakReads, activeReads);
+      await Promise.resolve();
+      activeReads -= 1;
+      return {
+        tenantId: input.tenantId,
+        user: input.actorId,
+        conversationId: input.conversationId,
+        messageId: input.messageId,
+        text,
+        isCreatedByUser: true,
+      };
+    },
+  );
+
+  const projected = await projectMatterCandidates([{ ...candidate('1'), sources }], {
+    ...opts,
+    authorizeSource,
+    getMatterSource,
+  });
+
+  expect(projected).toHaveLength(1);
+  expect(authorizeSource).toHaveBeenCalledTimes(101);
+  expect(getMatterSource).toHaveBeenCalledTimes(101);
+  expect(peakReads).toBe(8);
 });
 test('privacy or missing source is hidden while service failure aborts', async () => {
   expect(
@@ -240,11 +284,11 @@ test('projects one persisted detail with source text only after fresh pair and r
   };
   const getMatterCaptureMessages = jest.fn(async () => ({ source, response }));
   const authorizeSource = jest.fn(async () => 'allowed' as const);
-  const input = {
+  const input: MatterDetailSourceInput = {
     ...candidate('1'),
     origin: 'ai_inferred' as const,
     sourceLocators: [locator],
-    timeline: [{ sourceLocators: [locator] }],
+    timeline: [{ sourceOccurredAt: sourceCreatedAt, sourceLocators: [locator] }],
   };
   const projected = await projectMatterDetailSources(input, {
     ...opts,
@@ -269,7 +313,7 @@ test('projects one persisted detail with source text only after fresh pair and r
   expect(getMatterCaptureMessages).toHaveBeenCalledTimes(1);
 });
 
-test('hides a detail when source access is revoked and returns typed unavailable for a stale response pair', async () => {
+test('keeps the Matter detail and removes source evidence when fresh source access is revoked', async () => {
   const sourceCreatedAt = '2026-12-01T10:00:00.000Z';
   const responseCreatedAt = '2026-12-01T10:01:00.000Z';
   const responseText = 'current response';
@@ -305,29 +349,31 @@ test('hides a detail when source access is revoked and returns typed unavailable
     createdAt: new Date(responseCreatedAt),
     content: [{ type: 'text', text: responseText }],
   };
-  const input = {
+  const input: MatterDetailSourceInput = {
     ...candidate('1'),
     origin: 'ai_inferred' as const,
     sourceLocators: [locator],
-    timeline: [{ sourceLocators: [locator] }],
+    timeline: [{ sourceOccurredAt: sourceCreatedAt, sourceLocators: [locator] }],
   };
-  expect(
-    await projectMatterDetailSources(input, {
-      ...opts,
-      authorizeSource: async () => 'denied',
-      getMatterCaptureMessages: async () => ({ source, response }),
-    }),
-  ).toBeNull();
+  const deniedCapture = jest.fn(async () => ({ source, response }));
+  const denied = await projectMatterDetailSources(input, {
+    ...opts,
+    authorizeSource: async () => 'denied',
+    getMatterCaptureMessages: deniedCapture,
+  });
+  expect(denied?.detail.timeline[0].sourceEvidence).toEqual([{ status: 'unavailable' }]);
+  expect(denied?.detail.timeline[0].sourceOccurredAt).toBeNull();
+  expect(denied?.sourcePairsChecked).toBe(1);
+  expect(deniedCapture).not.toHaveBeenCalled();
 
-  const getMatterSource = jest.fn(opts.getMatterSource);
-  expect(
-    await projectMatterDetailSources(input, {
-      ...opts,
-      getMatterSource,
-      getMatterCaptureMessages: async () => null,
-    }),
-  ).toBeNull();
-  expect(getMatterSource).not.toHaveBeenCalled();
+  const getMatterCaptureMessages = jest.fn(async () => null);
+  const missingPair = await projectMatterDetailSources(input, {
+    ...opts,
+    getMatterCaptureMessages,
+  });
+  expect(missingPair?.detail.timeline[0].sourceEvidence).toEqual([{ status: 'unavailable' }]);
+  expect(missingPair?.detail.timeline[0].sourceOccurredAt).toBeNull();
+  expect(getMatterCaptureMessages).toHaveBeenCalledTimes(1);
 
   const projected = await projectMatterDetailSources(input, {
     ...opts,
@@ -335,6 +381,271 @@ test('hides a detail when source access is revoked and returns typed unavailable
   });
   expect(projected?.detail.timeline[0].sourceEvidence).toEqual([{ status: 'unavailable' }]);
   expect(JSON.stringify(projected)).not.toContain(text);
+});
+
+test('keeps legacy history details while marking unresolved source evidence unavailable', async () => {
+  const historyLocator = {
+    kind: 'riverchat_message' as const,
+    sourceInstance: 'instance',
+    reference: 'legacy-message-reference',
+    revision: 'a'.repeat(64),
+    occurredAt: '2026-12-01T10:00:00.000Z',
+  };
+  const input: MatterDetailSourceInput = {
+    ...candidate('1'),
+    origin: 'ai_inferred' as const,
+    sourceOccurredAt: historyLocator.occurredAt,
+    sourceLocators: [historyLocator],
+    timeline: [
+      {
+        sourceOccurredAt: historyLocator.occurredAt,
+        sourceLocators: [historyLocator],
+      },
+    ],
+  };
+  const authorizeSource = jest.fn(opts.authorizeSource);
+  const getMatterCaptureMessages = jest.fn(async () => null);
+
+  const projected = await projectMatterDetailSources(input, {
+    ...opts,
+    authorizeSource,
+    getMatterCaptureMessages,
+  });
+
+  expect(projected?.detail.sourceOccurredAt).toBeNull();
+  expect(projected?.detail.timeline[0]).toMatchObject({
+    sourceOccurredAt: null,
+    sourceEvidence: [{ status: 'unavailable' }],
+  });
+  expect(projected?.sourcePairsChecked).toBe(0);
+  expect(authorizeSource).not.toHaveBeenCalled();
+  expect(getMatterCaptureMessages).not.toHaveBeenCalled();
+});
+
+test('does not pass through source evidence that has no locator to validate', async () => {
+  const input = {
+    ...candidate('1'),
+    origin: 'ai_inferred' as const,
+    sourceLocators: [
+      {
+        kind: 'riverchat_message' as const,
+        sourceInstance: 'instance',
+        reference: 'legacy-source-reference',
+        revision: 'a'.repeat(64),
+        occurredAt: '2026-12-01T10:00:00.000Z',
+      },
+    ],
+    timeline: [
+      {
+        sourceEvidence: [
+          {
+            status: 'available' as const,
+            sourceText: 'stale source text',
+            conversationTarget: {
+              kind: 'riverchat_conversation' as const,
+              conversationId: 'stale-conversation',
+              sourceMessageId: 'stale-source',
+              responseMessageId: 'stale-response',
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const projected = await projectMatterDetailSources(input, {
+    ...opts,
+    getMatterCaptureMessages: async () => null,
+  });
+
+  expect(projected?.detail.timeline[0]).not.toHaveProperty('sourceEvidence');
+  expect(JSON.stringify(projected)).not.toContain('stale source text');
+});
+
+test('rejects conflicting timestamps for the same source pair and revisions', async () => {
+  const responseText = 'assistant response';
+  const locator = {
+    kind: 'riverchat_message' as const,
+    sourceInstance: 'instance',
+    conversationId: 'conversation1',
+    messageId: 'message1',
+    responseMessageId: 'response1',
+    sourceCreatedAt: '2026-12-01T10:00:00.000Z',
+    responseCreatedAt: '2026-12-01T10:02:00.000Z',
+    revision,
+    responseRevision: createHash('sha256').update(responseText).digest('hex'),
+    segmentKey: 'segment1',
+  };
+  const conflictingLocator = {
+    ...locator,
+    sourceCreatedAt: '2026-12-01T10:00:01.000Z',
+  };
+  const authorizeSource = jest.fn(opts.authorizeSource);
+
+  await expect(
+    projectMatterDetailSources(
+      {
+        ...candidate('1'),
+        origin: 'ai_inferred',
+        sourceLocators: [locator, conflictingLocator],
+        timeline: [{ sourceLocators: [locator, conflictingLocator] }],
+      },
+      {
+        ...opts,
+        authorizeSource,
+        getMatterCaptureMessages: async () => null,
+      },
+    ),
+  ).rejects.toThrow('MATTER_CANDIDATE_INVALID');
+  expect(authorizeSource).not.toHaveBeenCalled();
+});
+
+test('suppresses an event date that does not match the verified source timestamp', async () => {
+  const sourceCreatedAt = '2026-12-01T10:00:00.000Z';
+  const responseCreatedAt = '2026-12-01T10:01:00.000Z';
+  const responseText = 'assistant response';
+  const locator = {
+    kind: 'riverchat_message' as const,
+    sourceInstance: 'instance',
+    conversationId: 'conversation1',
+    messageId: 'message1',
+    responseMessageId: 'response1',
+    sourceCreatedAt,
+    responseCreatedAt,
+    revision,
+    responseRevision: createHash('sha256').update(responseText).digest('hex'),
+    segmentKey: 'segment1',
+  };
+  const pair = {
+    source: {
+      tenantId: 'tenant',
+      user: 'actor',
+      conversationId: locator.conversationId,
+      messageId: locator.messageId,
+      text,
+      isCreatedByUser: true,
+      isUserSubmitted: true,
+      createdAt: new Date(sourceCreatedAt),
+    },
+    response: {
+      tenantId: 'tenant',
+      user: 'actor',
+      conversationId: locator.conversationId,
+      messageId: locator.responseMessageId,
+      parentMessageId: locator.messageId,
+      isCreatedByUser: false,
+      isUserSubmitted: false,
+      createdAt: new Date(responseCreatedAt),
+      content: [{ type: 'text', text: responseText }],
+    },
+  };
+  const mismatchedDate = '2026-12-01T09:00:00.000Z';
+
+  const projected = await projectMatterDetailSources(
+    {
+      ...candidate('1'),
+      origin: 'ai_inferred',
+      sourceOccurredAt: mismatchedDate,
+      sourceLocators: [locator],
+      timeline: [{ sourceOccurredAt: mismatchedDate, sourceLocators: [locator] }],
+    },
+    {
+      ...opts,
+      getMatterCaptureMessages: async () => pair,
+    },
+  );
+
+  expect(projected?.detail.sourceOccurredAt).toBeNull();
+  expect(projected?.detail.timeline[0]).toMatchObject({
+    sourceOccurredAt: null,
+    sourceEvidence: [{ status: 'available', sourceText: text }],
+  });
+});
+
+test('verifies every source pair across batches when a detail has more than 100', async () => {
+  const sourceCreatedAt = '2026-12-01T10:00:00.000Z';
+  const responseCreatedAt = '2026-12-01T10:01:00.000Z';
+  const responseText = 'assistant response';
+  const responseRevision = createHash('sha256').update(responseText).digest('hex');
+  const locators = Array.from({ length: 101 }, (_, index) => ({
+    kind: 'riverchat_message' as const,
+    sourceInstance: 'instance',
+    conversationId: `conversation${index}`,
+    messageId: `message${index}`,
+    responseMessageId: `response${index}`,
+    sourceCreatedAt,
+    responseCreatedAt,
+    revision,
+    responseRevision,
+    segmentKey: `segment${index}`,
+  }));
+  const authorizeSource = jest.fn(async () => 'allowed' as const);
+  let activePairs = 0;
+  let peakPairs = 0;
+  const getMatterCaptureMessages = jest.fn(
+    async (input: {
+      tenantId: string;
+      actorId: string;
+      conversationId: string;
+      sourceMessageId: string;
+      responseMessageId: string;
+    }) => {
+      activePairs += 1;
+      peakPairs = Math.max(peakPairs, activePairs);
+      await Promise.resolve();
+      activePairs -= 1;
+      return {
+        source: {
+          tenantId: input.tenantId,
+          user: input.actorId,
+          conversationId: input.conversationId,
+          messageId: input.sourceMessageId,
+          text,
+          isCreatedByUser: true,
+          isUserSubmitted: true,
+          createdAt: new Date(sourceCreatedAt),
+        },
+        response: {
+          tenantId: input.tenantId,
+          user: input.actorId,
+          conversationId: input.conversationId,
+          messageId: input.responseMessageId,
+          parentMessageId: input.sourceMessageId,
+          isCreatedByUser: false,
+          isUserSubmitted: false,
+          createdAt: new Date(responseCreatedAt),
+          content: [{ type: 'text', text: responseText }],
+        },
+      };
+    },
+  );
+
+  const detail: MatterDetailSourceInput = {
+    ...candidate('1'),
+    origin: 'ai_inferred',
+    sourceOccurredAt: sourceCreatedAt,
+    sourceLocators: [locators[0]],
+    timeline: locators.map((locator) => ({
+      sourceOccurredAt: sourceCreatedAt,
+      sourceLocators: [locator],
+    })),
+  };
+  const projected = await projectMatterDetailSources(detail, {
+    ...opts,
+    authorizeSource,
+    getMatterCaptureMessages,
+  });
+
+  expect(projected?.sourcePairsChecked).toBe(101);
+  expect(getMatterCaptureMessages).toHaveBeenCalledTimes(101);
+  expect(peakPairs).toBe(8);
+  expect(projected?.detail.timeline[0].sourceEvidence).toEqual([
+    { status: 'available', sourceText: text, conversationTarget: expect.any(Object) },
+  ]);
+  expect(projected?.detail.timeline[100]).toMatchObject({
+    sourceOccurredAt: sourceCreatedAt,
+    sourceEvidence: [{ status: 'available', sourceText: text }],
+  });
 });
 
 test('orders the Matter list by importance, then descending display number', () => {

@@ -2367,7 +2367,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           return 'denied' as const;
         return 'allowed' as const;
       } catch (error) {
-        if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS')
+        if (
+          error instanceof FoundationError &&
+          [
+            'ACCESS_NO_GROUP_ACCESS',
+            'CONVERSATION_SCOPE_NOT_USABLE',
+            'MATTER_SOURCE_ACCESS_DENIED',
+          ].includes(error.code)
+        )
           return 'denied' as const;
         throw error;
       }

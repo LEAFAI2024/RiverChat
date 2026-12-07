@@ -1,8 +1,10 @@
 import express from 'express';
 import request from 'supertest';
 import { createHash } from 'node:crypto';
+import type { MatterDetailSourceInput } from './candidates';
 import type { MatterClientCall } from './client';
 import { projectMatterCandidates } from './candidates';
+import { FoundationError } from '../foundation/types';
 import { createMatterReadRouter } from './http';
 
 const owner = { tenantId: 't', riverUserId: 'u', leafUserId: 'l', sessionId: 's' };
@@ -182,27 +184,29 @@ it('reads an AI detail by stored matter id and rechecks only that detail source 
     ],
   };
   const projectCandidates = jest.fn(async () => []);
-  const projectCandidateDetail = jest.fn(async (_req, _context, detail) => ({
-    detail: {
-      ...detail,
-      timeline: detail.timeline.map((event) => ({
-        ...event,
-        sourceEvidence: [
-          {
-            status: 'available' as const,
-            sourceText: 'authorized source text',
-            conversationTarget: {
-              kind: 'riverchat_conversation' as const,
-              conversationId: locator.conversationId,
-              sourceMessageId: locator.messageId,
-              responseMessageId: locator.responseMessageId,
+  const projectCandidateDetail = jest.fn(
+    async (_req, _context, detail: MatterDetailSourceInput) => ({
+      detail: {
+        ...detail,
+        timeline: detail.timeline.map((event) => ({
+          ...event,
+          sourceEvidence: [
+            {
+              status: 'available' as const,
+              sourceText: 'authorized source text',
+              conversationTarget: {
+                kind: 'riverchat_conversation' as const,
+                conversationId: locator.conversationId,
+                sourceMessageId: locator.messageId,
+                responseMessageId: locator.responseMessageId,
+              },
             },
-          },
-        ],
-      })),
-    },
-    sourcePairsChecked: 1,
-  }));
+          ],
+        })),
+      },
+      sourcePairsChecked: 1,
+    }),
+  );
   const app = express();
   app.use(
     createMatterReadRouter({
@@ -261,6 +265,40 @@ it('returns not found when the persisted detail source ACL is denied', async () 
   expect(JSON.stringify(response.body)).not.toContain('Private matter');
   expect(response.headers['server-timing']).toContain('matter_source;dur=');
   expect(projectCandidates).not.toHaveBeenCalled();
+});
+
+it('maps a fresh source ACL revocation to a safe access-denied response', async () => {
+  const app = express();
+  app.use(
+    createMatterReadRouter({
+      requireAuth: (_req, _res, next) => next(),
+      authorize: async () => {},
+      resolve: async () => ({ owner, scope }),
+      call: async () => ({
+        status: 200,
+        body: {
+          id: first,
+          title: 'Private matter',
+          status: 'open',
+          version: 1,
+          origin: 'ai_inferred',
+          summary: null,
+          intentSummary: 'Private',
+          sourceRef: null,
+          timeline: [],
+        },
+      }),
+      projectCandidates: async () => [],
+      projectCandidateDetail: async () => {
+        throw new FoundationError('MATTER_SOURCE_ACCESS_DENIED');
+      },
+    }),
+  );
+
+  const response = await request(app).get(`/personal/${first}`).expect(403);
+
+  expect(response.body).toEqual({ error_code: 'MATTER_SOURCE_ACCESS_DENIED' });
+  expect(JSON.stringify(response.body)).not.toContain('Private matter');
 });
 
 it('reads a scored observation timeline from the Matter service detail', async () => {

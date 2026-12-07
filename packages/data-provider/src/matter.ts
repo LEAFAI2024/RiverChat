@@ -94,7 +94,7 @@ const itemSchema = z.object({
   createdAt: z.string().datetime({ offset: true }).optional(),
   updatedAt: z.string().datetime({ offset: true }).optional(),
   sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
-  sourceLocators: z.array(matterSourceLocatorSchema).max(100).optional(),
+  sourceLocators: z.array(matterSourceLocatorSchema).optional(),
   importanceScore: z.number().int().min(1).max(5).nullable().optional(),
 });
 const listSchema = z.object({
@@ -122,8 +122,8 @@ const detailSchema = z.object({
         importanceScore: z.number().int().min(1).max(5).nullable().optional(),
         sourceKinds: z.array(z.string()).optional(),
         sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
-        sourceLocators: z.array(matterSourceLocatorSchema).max(100).optional(),
-        sourceEvidence: z.array(matterSourceEvidenceSchema).max(100).optional(),
+        sourceLocators: z.array(matterSourceLocatorSchema).optional(),
+        sourceEvidence: z.array(matterSourceEvidenceSchema).optional(),
       }),
     ),
   }),

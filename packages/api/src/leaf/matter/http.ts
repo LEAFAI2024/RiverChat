@@ -28,7 +28,7 @@ const list = z
           createdAt: z.string().datetime({ offset: true }).optional(),
           updatedAt: z.string().datetime({ offset: true }).optional(),
           sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
-          sourceLocators: z.array(matterSourceLocatorSchema).max(100).optional(),
+          sourceLocators: z.array(matterSourceLocatorSchema).optional(),
           importanceScore: z.number().int().min(1).max(5).nullable().optional(),
         })
         .strict(),
@@ -52,7 +52,7 @@ const detail = z
     createdAt: z.string().datetime({ offset: true }).optional(),
     updatedAt: z.string().datetime({ offset: true }).optional(),
     sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
-    sourceLocators: z.array(matterSourceLocatorSchema).max(100).optional(),
+    sourceLocators: z.array(matterSourceLocatorSchema).optional(),
     importanceScore: z.number().int().min(1).max(5).nullable().optional(),
     origin: z.enum(['manual', 'ai', 'ai_inferred']).optional(),
     summary: z.string().nullable(),
@@ -70,8 +70,8 @@ const detail = z
           importanceScore: z.number().int().min(1).max(5).nullable().optional(),
           sourceKinds: z.array(z.string()).optional(),
           sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
-          sourceLocators: z.array(matterSourceLocatorSchema).max(100).optional(),
-          sourceEvidence: z.array(matterSourceEvidenceSchema).max(100).optional(),
+          sourceLocators: z.array(matterSourceLocatorSchema).optional(),
+          sourceEvidence: z.array(matterSourceEvidenceSchema).optional(),
         })
         .strict(),
     ),
@@ -323,6 +323,10 @@ export function createMatterReadRouter(options: {
       }
       if (code === 'MATTER_PROJECT_ACCESS_DENIED') {
         res.status(403).json({ error_code: code });
+        return;
+      }
+      if (code === 'MATTER_SOURCE_ACCESS_DENIED' || code === 'CONVERSATION_SCOPE_NOT_USABLE') {
+        res.status(403).json({ error_code: 'MATTER_SOURCE_ACCESS_DENIED' });
         return;
       }
       if (code === 'MATTER_SCOPE_INVALID') {
