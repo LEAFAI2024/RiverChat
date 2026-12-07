@@ -1,13 +1,14 @@
 import path from 'node:path';
 import type {
-  AgentReceiver,
+  AgentReceiverFailureStage,
   AgentReceiverLifecycle,
   AgentReceiverStatus,
+  AgentReceiver,
 } from './receiverLifecycle';
 import type { createOpenIMAgentReceiverSupervisor as ReceiverFactory } from './openIMAgentReceiver';
 import type { createOpenIMRecoveryHost as RecoveryFactory } from './openIMRecoveryHost';
+import { createAgentReceiverLifecycle, reportAgentReceiverFailure } from './receiverLifecycle';
 import { createOpenIMAgentReceiverSupervisor } from './openIMAgentReceiver';
-import { createAgentReceiverLifecycle } from './receiverLifecycle';
 import { createOpenIMRecoveryHost } from './openIMRecoveryHost';
 
 type ReceiverOptions = Parameters<typeof ReceiverFactory>[0];
@@ -44,17 +45,47 @@ export function createAgentReceiverHost(input: {
   async function startSocialOpenIMAgentReceivers() {
     if (env.SOCIAL_OPENIM_AGENT_RECEIVERS_ENABLED !== 'true') return null;
     const tenantId = env.SOCIAL_TENANT_ID || env.LEAF_TENANT_ID;
-    if (!tenantId || tenantId.trim() !== tenantId)
-      throw new Error('SOCIAL_OPENIM_AGENT_RECEIVER_CONFIG_INVALID');
-    const settings = (await input.getConfig()).config?.leafAgentMessaging;
+    if (!tenantId || tenantId.trim() !== tenantId) {
+      const error = new Error('SOCIAL_OPENIM_AGENT_RECEIVER_CONFIG_INVALID');
+      reportAgentReceiverFailure(
+        input.onError,
+        'CONFIG_VALIDATION',
+        error,
+        'OPENIM_AGENT_RECEIVER_START_FAILED',
+      );
+      throw error;
+    }
+
+    let config: Awaited<ReturnType<typeof input.getConfig>>;
+    try {
+      config = await input.getConfig();
+    } catch (error) {
+      reportAgentReceiverFailure(
+        input.onError,
+        'CONFIG_LOAD',
+        error,
+        'OPENIM_AGENT_RECEIVER_START_FAILED',
+      );
+      throw error;
+    }
+
+    const settings = config.config?.leafAgentMessaging;
     if (
       !settings ||
       !Number.isSafeInteger(settings.reconcileIntervalMs) ||
       settings.reconcileIntervalMs < 1000 ||
       settings.reconcileIntervalMs > 300000
     ) {
-      throw new Error('OPENIM_AGENT_RECEIVER_CONFIG_INVALID');
+      const error = new Error('OPENIM_AGENT_RECEIVER_CONFIG_INVALID');
+      reportAgentReceiverFailure(
+        input.onError,
+        'CONFIG_VALIDATION',
+        error,
+        'OPENIM_AGENT_RECEIVER_START_FAILED',
+      );
+      throw error;
     }
+
     const lifecycle = createAgentReceiverLifecycle({
       tenantId,
       intervalMs: settings.reconcileIntervalMs,
@@ -104,8 +135,18 @@ export function createAgentReceiverHost(input: {
           });
         }),
     });
-    input.registerCleanup('Social OpenIM Agent lifecycle', () => lifecycle.stop(), 30);
-    await lifecycle.start();
+    try {
+      input.registerCleanup('Social OpenIM Agent lifecycle', () => lifecycle.stop(), 30);
+      await lifecycle.start();
+    } catch (error) {
+      reportAgentReceiverFailure(
+        input.onError,
+        'LIFECYCLE_START',
+        error,
+        'OPENIM_AGENT_RECEIVER_START_FAILED',
+      );
+      throw error;
+    }
     return lifecycle;
   }
 
@@ -126,7 +167,6 @@ export function createAgentReceiverHost(input: {
     );
     function start() {
       starting = startSocialOpenIMAgentReceivers().catch(() => {
-        input.onError('OPENIM_AGENT_RECEIVER_START_FAILED');
         if (!stopped) {
           // Preserve the existing startup retry cadence; reconciliation is configured separately.
           retry = setTimeout(start, 5000);
