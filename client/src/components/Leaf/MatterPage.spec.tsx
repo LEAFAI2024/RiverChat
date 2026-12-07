@@ -1,4 +1,5 @@
 import { getDefaultStore } from 'jotai';
+import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { getMatterList, getMatterDetail, getMatterCaptureStatus } from 'librechat-data-provider';
@@ -760,3 +761,76 @@ it.each([403, 503])(
     client.clear();
   },
 );
+
+it('passes source-backed detail content and real supplied creation/update dates through the host adapter', async () => {
+  mockActiveGroup = '766';
+  (getMatterList as jest.Mock).mockResolvedValue({
+    scope: { type: 'community', id: '766' },
+    items: [
+      {
+        id: 'source-backed',
+        title: 'Synthetic source-backed matter',
+        status: 'open',
+        version: 1,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-06T00:00:00.000Z',
+      },
+    ],
+    total: 1,
+    open: 1,
+    nextCursor: null,
+  });
+  (getMatterDetail as jest.Mock).mockResolvedValue({
+    item: {
+      id: 'source-backed',
+      title: 'Synthetic source-backed matter',
+      status: 'open',
+      version: 1,
+      origin: 'ai',
+      summary: null,
+      intentSummary: 'Hidden annotation',
+      sourceRef: null,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-06T00:00:00.000Z',
+      timeline: [
+        {
+          id: 'source-event',
+          type: 'observation_recorded',
+          sequence: 1,
+          occurredAt: '2026-12-06T00:00:00.000Z',
+          sourceEvidence: [
+            {
+              status: 'available',
+              sourceText: 'Synthetic source text from the keyed detail DTO',
+              conversationTarget: {
+                kind: 'riverchat_conversation',
+                conversationId: 'synthetic-chat',
+                sourceMessageId: 'user-message',
+                responseMessageId: 'assistant-message',
+              },
+            },
+          ],
+        },
+      ],
+    },
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MatterPage />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /Synthetic source-backed matter/ }));
+  await screen.findByRole('heading', { name: /Synthetic source text from the keyed detail DTO/ });
+  expect(screen.queryByText('Hidden annotation')).not.toBeInTheDocument();
+  const detail = screen.getByRole('region', { name: 'com_ui_matter_details' });
+  expect(detail.querySelector('time[datetime="2026-12-01T00:00:00.000Z"]')).not.toBeNull();
+  expect(detail.querySelector('time[datetime="2026-12-06T00:00:00.000Z"]')).not.toBeNull();
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  expect(
+    screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' }),
+  ).toHaveAttribute('href', '/c/synthetic-chat');
+  client.clear();
+});

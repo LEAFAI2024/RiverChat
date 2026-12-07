@@ -19,3 +19,5 @@ Lin rejected the deployed ae251c1959becbbdc22595795d7a46a8923be528 experience. H
 - [ ] 4.5 Coordinate fresh-authorized source-backed event body and working original-source opening; locator metadata/placeholder is not completion.
 - [x] 4.6 Verify compact layout at measured905px desktop Matter container width and record geometry/before-after; this is layout-only, not source-data acceptance.
 - [ ] 4.7 Verify source data and loading in the authenticated deployed experience; reported~30s loading remains unmeasured by this owner.
+
+- [x] 4.8 Consume exact verified-source DTO in client, render original user text and encoded existing conversation route; unavailable/stale/empty-text behavior covered locally. This does not close authenticated tasks4.4/4.5/4.7.

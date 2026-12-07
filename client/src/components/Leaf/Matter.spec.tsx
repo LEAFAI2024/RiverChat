@@ -1,4 +1,6 @@
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { MatterSourceEvidence } from 'librechat-data-provider';
 import type { ComponentProps, ReactNode } from 'react';
 import type { MatterWorkspaceProps } from './Matter';
 import { formatDisplayDateTime } from '~/utils/date';
@@ -827,3 +829,126 @@ it.each(['toString', 'constructor', '__proto__'])(
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
   },
 );
+
+function verifiedSourceProps(sourceEvidence: MatterSourceEvidence[]): MatterWorkspaceProps {
+  return {
+    ...syntheticPresentation,
+    detail: {
+      status: 'ready',
+      scopeId: 'synthetic-scope',
+      data: {
+        id: 'synthetic-matter',
+        title: 'Synthetic source-backed event',
+        status: 'open',
+        summary: null,
+        timeline: [
+          {
+            id: 'verified-event',
+            type: 'observation_recorded',
+            sequence: 1,
+            occurredAt: '2026-12-07T01:00:00Z',
+            sourceKinds: ['riverchat_message'],
+            intentSummary: 'An inferred annotation must stay hidden',
+            sourceEvidence,
+          },
+        ],
+      },
+    },
+  };
+}
+const availableUserSource: MatterSourceEvidence = {
+  status: 'available',
+  sourceText: 'Synthetic original user message: inspect the reported leak.',
+  conversationTarget: {
+    kind: 'riverchat_conversation',
+    conversationId: 'conversation/synthetic?value=1',
+    sourceMessageId: 'source-user',
+    responseMessageId: 'source-answer',
+  },
+};
+
+it('renders verified user text as event content and opens only the encoded existing conversation route', () => {
+  render(
+    <MemoryRouter initialEntries={['/']}>
+      <Routes>
+        <Route
+          path="/"
+          element={<MatterWorkspace {...verifiedSourceProps([availableUserSource])} />}
+        />
+        <Route path="/c/:conversationId" element={<p>{'Existing conversation route reached'}</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  expect(
+    screen.getByRole('heading', {
+      name: /Synthetic original user message: inspect the reported leak/,
+    }),
+  ).toBeVisible();
+  expect(screen.queryByText('An inferred annotation must stay hidden')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_matter_observation_event')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_matter_event_content_unavailable')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  const link = screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' });
+  expect(link).toHaveAttribute('href', '/c/conversation%2Fsynthetic%3Fvalue%3D1');
+  expect(link).not.toHaveAttribute('href', expect.stringContaining('messageId='));
+  expect(screen.queryByText('com_ui_matter_source_open_unavailable')).not.toBeInTheDocument();
+  fireEvent.click(link);
+  expect(screen.getByText('Existing conversation route reached')).toBeVisible();
+});
+
+it('keeps unavailable source typed and shows one notice without fabricated text or links', () => {
+  const props = verifiedSourceProps([{ status: 'unavailable' }, { status: 'unavailable' }]);
+  render(<MatterWorkspace {...props} />);
+  expect(screen.getAllByText('com_ui_matter_event_content_unavailable')).toHaveLength(1);
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_matter_original_message')).not.toBeInTheDocument();
+});
+
+it('preserves unavailable state alongside an available source and renders original markup as plain text', () => {
+  const source = {
+    ...availableUserSource,
+    sourceText: 'Synthetic <script>alert("no execution")</script> original text',
+  };
+  render(
+    <MemoryRouter>
+      <MatterWorkspace {...verifiedSourceProps([source, { status: 'unavailable' }])} />
+    </MemoryRouter>,
+  );
+  expect(screen.getAllByText('com_ui_matter_event_content_unavailable')).toHaveLength(1);
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  expect(screen.getAllByText(source.sourceText)).toHaveLength(2);
+  expect(document.querySelector('script')).not.toBeInTheDocument();
+  expect(screen.getAllByRole('link')).toHaveLength(1);
+});
+
+it('distinguishes a verified empty-text message from an unavailable source', () => {
+  render(
+    <MemoryRouter>
+      <MatterWorkspace {...verifiedSourceProps([{ ...availableUserSource, sourceText: '' }])} />
+    </MemoryRouter>,
+  );
+  expect(screen.getByRole('heading', { name: /com_ui_matter_source_no_text/ })).toBeVisible();
+  expect(screen.queryByText('com_ui_matter_event_content_unavailable')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  expect(screen.getByRole('link')).toBeVisible();
+});
+
+it('removes prior verified text and source links when the typed source becomes unavailable', () => {
+  const view = render(
+    <MemoryRouter>
+      <MatterWorkspace {...verifiedSourceProps([availableUserSource])} />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  expect(screen.getByRole('link')).toBeVisible();
+  view.rerender(
+    <MemoryRouter>
+      <MatterWorkspace {...verifiedSourceProps([{ status: 'unavailable' }])} />
+    </MemoryRouter>,
+  );
+  expect(
+    screen.queryByText('Synthetic original user message: inspect the reported leak.'),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  expect(screen.getAllByText('com_ui_matter_event_content_unavailable')).toHaveLength(1);
+});
