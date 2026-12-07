@@ -13,6 +13,55 @@ export type AgentReceiverStatus = {
   ready: number;
 };
 
+export type AgentReceiverFailureStage =
+  | 'CONFIG_LOAD'
+  | 'CONFIG_VALIDATION'
+  | 'LIFECYCLE_START'
+  | 'LIFECYCLE_REFRESH'
+  | 'AGENT_START';
+
+const safeReceiverFailureCodes = new Set([
+  'SOCIAL_OPENIM_AGENT_RECEIVER_CONFIG_INVALID',
+  'OPENIM_AGENT_RECEIVER_CONFIG_INVALID',
+  'OPENIM_AGENT_LIFECYCLE_CONFIG_INVALID',
+  'OPENIM_AGENT_LIFECYCLE_FAILED',
+  'OPENIM_AGENT_RECEIVER_SESSION_UNCONFIRMED',
+  'OPENIM_AGENT_RECEIVER_PROTOCOL_PIPE_MISSING',
+  'OPENIM_AGENT_RECEIVER_START_TIMEOUT',
+  'OPENIM_AGENT_RECEIVER_SPAWN_FAILED',
+  'OPENIM_AGENT_RECEIVER_START_FAILED',
+  'OPENIM_AGENT_RECEIVER_EXITED_DURING_SDK_INIT',
+  'OPENIM_AGENT_RECEIVER_EXITED_DURING_LOGIN',
+  'OPENIM_AGENT_RECEIVER_EXITED_DURING_WEBSOCKET',
+  'OPENIM_AGENT_RECEIVER_EXITED_REPORTING_READY',
+  'OPENIM_AGENT_RECEIVER_EXITED_BEFORE_READY',
+  'OPENIM_AGENT_RECEIVER_IDENTITY_MISMATCH',
+  'OPENIM_AGENT_RECEIVER_TOKEN_EXPIRED_BEFORE_READY',
+  'OPENIM_AGENT_RECEIVER_TOKEN_INVALID_BEFORE_READY',
+  'OPENIM_AGENT_RECEIVER_SHUTDOWN_UNCONFIRMED',
+  'OPENIM_RECEIVER_INPUT_FAILED',
+  'OPENIM_RECEIVER_DATA_DIRECTORY_FAILED',
+  'OPENIM_RECEIVER_SDK_INIT_FAILED',
+  'OPENIM_RECEIVER_LOGIN_FAILED',
+  'OPENIM_RECEIVER_WEBSOCKET_FAILED',
+  'OPENIM_RECEIVER_WEBSOCKET_TIMEOUT',
+  'OPENIM_RECEIVER_LOGOUT_FAILED',
+  'OPENIM_RECEIVER_FAILED',
+]);
+
+/** Emits a fixed stage and only a source-defined code; arbitrary error text is never logged. */
+export function reportAgentReceiverFailure(
+  onError: (code: string) => void,
+  stage: AgentReceiverFailureStage,
+  error: unknown,
+  fallbackCode: 'OPENIM_AGENT_RECEIVER_START_FAILED' | 'OPENIM_AGENT_LIFECYCLE_FAILED',
+): void {
+  const candidate = error instanceof Error ? error.message : '';
+  const safeCode = safeReceiverFailureCodes.has(candidate) ? candidate : fallbackCode;
+  onError(`OPENIM_AGENT_RECEIVER_STAGE_${stage}`);
+  onError(safeCode);
+}
+
 export type AgentReceiverLifecycle = {
   start: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -97,9 +146,14 @@ export function createAgentReceiverLifecycle(input: {
       receivers.set(agent.id, receiver);
       try {
         await receiver.start();
-      } catch {
+      } catch (error) {
         await remove(agent.id);
-        input.onError('OPENIM_AGENT_RECEIVER_START_FAILED');
+        reportAgentReceiverFailure(
+          input.onError,
+          'AGENT_START',
+          error,
+          'OPENIM_AGENT_RECEIVER_START_FAILED',
+        );
       }
     }
   }
@@ -118,9 +172,14 @@ export function createAgentReceiverLifecycle(input: {
     if (!running) return;
     timer = setTimeout(() => {
       void refresh()
-        .catch(() => {
+        .catch((error: unknown) => {
           inventoryValid = false;
-          input.onError('OPENIM_AGENT_LIFECYCLE_FAILED');
+          reportAgentReceiverFailure(
+            input.onError,
+            'LIFECYCLE_REFRESH',
+            error,
+            'OPENIM_AGENT_LIFECYCLE_FAILED',
+          );
         })
         .finally(schedule);
     }, input.intervalMs);
@@ -133,9 +192,14 @@ export function createAgentReceiverLifecycle(input: {
       running = true;
       try {
         await refresh();
-      } catch {
+      } catch (error) {
         inventoryValid = false;
-        input.onError('OPENIM_AGENT_LIFECYCLE_FAILED');
+        reportAgentReceiverFailure(
+          input.onError,
+          'LIFECYCLE_START',
+          error,
+          'OPENIM_AGENT_LIFECYCLE_FAILED',
+        );
       } finally {
         schedule();
       }

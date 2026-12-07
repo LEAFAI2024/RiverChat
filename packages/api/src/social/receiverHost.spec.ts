@@ -94,8 +94,27 @@ it('reports malformed tenant configuration without starting receivers', async ()
   await expect(s.host.startSocialOpenIMAgentReceivers()).rejects.toThrow(
     'SOCIAL_OPENIM_AGENT_RECEIVER_CONFIG_INVALID',
   );
+  expect(s.input.onError).toHaveBeenNthCalledWith(
+    1,
+    'OPENIM_AGENT_RECEIVER_STAGE_CONFIG_VALIDATION',
+  );
+  expect(s.input.onError).toHaveBeenNthCalledWith(2, 'SOCIAL_OPENIM_AGENT_RECEIVER_CONFIG_INVALID');
   expect(s.input.listAgents).not.toHaveBeenCalled();
   expect(s.input.createReceiver).not.toHaveBeenCalled();
+});
+
+it('reports config loading stage without exposing rejected error text', async () => {
+  const s = setup();
+  s.input.getConfig.mockRejectedValue(new Error('TOKEN=private-config-secret'));
+  await expect(s.host.startSocialOpenIMAgentReceivers()).rejects.toThrow(
+    'TOKEN=private-config-secret',
+  );
+  expect(s.input.onError.mock.calls).toEqual([
+    ['OPENIM_AGENT_RECEIVER_STAGE_CONFIG_LOAD'],
+    ['OPENIM_AGENT_RECEIVER_START_FAILED'],
+  ]);
+  expect(JSON.stringify(s.input.onError.mock.calls)).not.toContain('private-config-secret');
+  expect(s.input.listAgents).not.toHaveBeenCalled();
 });
 
 it('rejects missing or out-of-range reconciliation config before loading Agent inventory', async () => {
@@ -106,8 +125,57 @@ it('rejects missing or out-of-range reconciliation config before loading Agent i
   await expect(s.host.startSocialOpenIMAgentReceivers()).rejects.toThrow(
     'OPENIM_AGENT_RECEIVER_CONFIG_INVALID',
   );
+  expect(s.input.onError.mock.calls).toEqual([
+    ['OPENIM_AGENT_RECEIVER_STAGE_CONFIG_VALIDATION'],
+    ['OPENIM_AGENT_RECEIVER_CONFIG_INVALID'],
+  ]);
   expect(s.input.listAgents).not.toHaveBeenCalled();
   expect(s.input.createReceiver).not.toHaveBeenCalled();
+});
+
+it('reports lifecycle startup stage without exposing cleanup error text', async () => {
+  const s = setup();
+  s.input.registerCleanup.mockImplementation(() => {
+    throw new Error('PRIVATE-TENANT-DETAIL');
+  });
+  await expect(s.host.startSocialOpenIMAgentReceivers()).rejects.toThrow('PRIVATE-TENANT-DETAIL');
+  expect(s.input.onError.mock.calls).toEqual([
+    ['OPENIM_AGENT_RECEIVER_STAGE_LIFECYCLE_START'],
+    ['OPENIM_AGENT_RECEIVER_START_FAILED'],
+  ]);
+  expect(JSON.stringify(s.input.onError.mock.calls)).not.toContain('PRIVATE-TENANT-DETAIL');
+});
+
+it('distinguishes per-Agent receiver start and preserves only a whitelisted failure code', async () => {
+  const s = setup();
+  s.input.listAgents.mockResolvedValue([
+    { id: 'staff', tenantId: 'tenant-a' },
+    { id: 'marketing', tenantId: 'tenant-a' },
+  ]);
+  s.input.createReceiver.mockImplementation(({ agentId }) => ({
+    start: jest.fn(async () => {
+      throw new Error(
+        agentId === 'staff'
+          ? 'OPENIM_AGENT_RECEIVER_START_TIMEOUT'
+          : 'OPENIM SDK TOKEN PRIVATE-DETAIL',
+      );
+    }),
+    stop: jest.fn(async () => undefined),
+    isReady: jest.fn(() => false),
+  }));
+  const lifecycle = await s.host.startSocialOpenIMAgentReceivers();
+  try {
+    expect(s.input.onError.mock.calls).toEqual([
+      ['OPENIM_AGENT_RECEIVER_STAGE_AGENT_START'],
+      ['OPENIM_AGENT_RECEIVER_START_TIMEOUT'],
+      ['OPENIM_AGENT_RECEIVER_STAGE_AGENT_START'],
+      ['OPENIM_AGENT_RECEIVER_START_FAILED'],
+    ]);
+    expect(JSON.stringify(s.input.onError.mock.calls)).not.toContain('PRIVATE-DETAIL');
+    expect(lifecycle?.isReady()).toBe(false);
+  } finally {
+    await lifecycle?.stop();
+  }
 });
 
 it('uses the configured interval to discover an Agent added after startup', async () => {

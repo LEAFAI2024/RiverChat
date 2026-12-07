@@ -1,6 +1,7 @@
+import type { AgentReceiverStatus } from './receiverLifecycle';
 import { createAgentReceiverLifecycle } from './receiverLifecycle';
 
-function setup() {
+function setup(onStatus?: (status: AgentReceiverStatus) => void) {
   let agents = [{ id: 'staff', tenantId: 'tenant' }];
   const children = new Map<string, { start: jest.Mock; stop: jest.Mock; isReady: jest.Mock }>();
   const listAgents = jest.fn(async () => agents);
@@ -24,6 +25,7 @@ function setup() {
     ensureIdentity,
     createReceiver,
     onError,
+    onStatus,
   });
   return {
     lifecycle,
@@ -32,11 +34,25 @@ function setup() {
     ensureIdentity,
     createReceiver,
     onError,
+    onStatus,
     setAgents: (next: typeof agents) => {
       agents = next;
     },
   };
 }
+
+it('reports lifecycle start stage without exposing status callback error text', async () => {
+  const s = setup(() => {
+    throw new Error('PRIVATE_STATUS_DETAIL');
+  });
+  await s.lifecycle.start();
+  expect(s.onError.mock.calls).toEqual([
+    ['OPENIM_AGENT_RECEIVER_STAGE_LIFECYCLE_START'],
+    ['OPENIM_AGENT_LIFECYCLE_FAILED'],
+  ]);
+  expect(JSON.stringify(s.onError.mock.calls)).not.toContain('PRIVATE_STATUS_DETAIL');
+  await s.lifecycle.stop();
+});
 
 it('discovers existing and newly saved Agents without a receiver allowlist', async () => {
   const s = setup();
