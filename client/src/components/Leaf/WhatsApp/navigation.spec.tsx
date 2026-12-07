@@ -1,9 +1,14 @@
-import { act, render, renderHook as renderTestHook, screen } from '@testing-library/react';
+import { getDefaultStore } from 'jotai';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { act, render, renderHook as renderTestHook, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { ActivePanelProvider, useActivePanel } from '~/Providers/ActivePanelContext';
-import { AuthContext } from '~/hooks/AuthContext';
+import {
+  ActivePanelProvider,
+  activePanelAtom,
+  useActivePanel,
+} from '~/Providers/ActivePanelContext';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
+import { AuthContext } from '~/hooks/AuthContext';
 import Navigation from './Navigation';
 
 let mockPathname = '/whatsapp';
@@ -13,18 +18,27 @@ jest.mock('react-router-dom', () => ({
   useLocation: () => ({ pathname: mockPathname }),
   useNavigate: () => mockNavigate,
 }));
-jest.mock('recoil', () => ({ useRecoilValue: () => undefined }));
+jest.mock('recoil', () => ({
+  ...jest.requireActual('recoil'),
+  useRecoilValue: () => undefined,
+}));
 jest.mock('librechat-data-provider/react-query', () => ({
   useUserKeyQuery: () => ({ data: { expiresAt: undefined } }),
 }));
 jest.mock('~/data-provider', () => ({
   useGetEndpointsQuery: () => ({ data: {} }),
   useGetStartupConfig: () => ({ data: {} }),
+  useGetUserQuery: () => ({ data: undefined }),
   useInsightsAccessQuery: () => ({ data: undefined }),
 }));
 jest.mock('~/components/UnifiedSidebar/ConversationsSection', () => ({
   __esModule: true,
   default: () => null,
+}));
+jest.mock('~/Providers', () => ({ useAgentsMapContext: () => undefined }));
+jest.mock('~/hooks/Agents/useSelectAgent', () => ({
+  __esModule: true,
+  default: () => ({ onSelect: jest.fn() }),
 }));
 jest.mock('~/hooks/Nav/useSideNavLinks', () => ({ __esModule: true, default: () => [] }));
 jest.mock('~/hooks', () => ({ useAuthContext: () => mockAuthContext() }));
@@ -84,15 +98,16 @@ test('adds WhatsApp and Contacts alongside Tasks only for authenticated Leaf nat
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
   expect(result.current.map((link) => link.id)).toEqual([
     'conversations',
+    'leaf-whatsapp',
+    'leaf-contacts',
     'leaf-tasks',
     'leaf-work-orders',
     'leaf-todos',
     'leaf-notebook',
-    'leaf-whatsapp',
-    'leaf-contacts',
   ]);
   result.current.find((link) => link.id === 'leaf-whatsapp')?.onClick?.();
-  expect(mockNavigate).not.toHaveBeenCalled();
+  expect(mockNavigate).toHaveBeenCalledWith('/whatsapp');
+  mockNavigate.mockClear();
   mockPathname = '/c/new';
   rerender();
   result.current.find((link) => link.id === 'leaf-whatsapp')?.onClick?.();
@@ -114,7 +129,7 @@ test('adds WhatsApp and Contacts alongside Tasks only for authenticated Leaf nat
   expect(result.current.some((link) => link.id === 'leaf-contacts')).toBe(false);
 });
 
-test('sets the shared desktop selection before paint and clears it after leaving WhatsApp', () => {
+test('sets the in-memory desktop selection before paint and clears it after leaving WhatsApp', () => {
   const { rerender } = render(
     <AuthProvider>
       <ActivePanelProvider>
@@ -124,7 +139,6 @@ test('sets the shared desktop selection before paint and clears it after leaving
     </AuthProvider>,
   );
   expect(screen.getByRole('status')).toHaveTextContent('leaf-whatsapp');
-  expect(localStorage.getItem('side:active-panel')).toBe('leaf-whatsapp');
   act(() => {
     mockPathname = '/c/new';
   });
@@ -137,11 +151,10 @@ test('sets the shared desktop selection before paint and clears it after leaving
     </AuthProvider>,
   );
   expect(screen.getByRole('status')).toHaveTextContent('conversations');
-  expect(localStorage.getItem('side:active-panel')).toBe('conversations');
 });
 
-test('clears a persisted WhatsApp selection on other routes', () => {
-  localStorage.setItem('side:active-panel', 'leaf-whatsapp');
+test('clears a stale WhatsApp selection on other routes', () => {
+  getDefaultStore().set(activePanelAtom, 'leaf-whatsapp');
   mockPathname = '/tasks';
   render(
     <AuthProvider>

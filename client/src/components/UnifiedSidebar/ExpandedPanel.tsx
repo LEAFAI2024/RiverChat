@@ -3,8 +3,8 @@ import { useLocation } from 'react-router-dom';
 import { Skeleton, Sidebar, Button, TooltipAnchor } from '@librechat/client';
 import type { NavLink } from '~/common';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
-import { useActivePanel, resolveActivePanel } from '~/Providers';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
+import { useActivePanel, resolveActivePanel } from '~/Providers';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { getActiveRouteLinkId } from './route';
 import { useLocalize } from '~/hooks';
@@ -37,6 +37,9 @@ const NavIconButton = memo(function NavIconButton({
   const handleClick = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
       if (link.onClick) {
+        if (link.id === 'leaf-matter') {
+          setActive(link.id);
+        }
         link.onClick(e);
         onNavigate?.();
         return;

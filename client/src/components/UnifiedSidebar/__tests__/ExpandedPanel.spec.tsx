@@ -8,6 +8,7 @@ import { render, fireEvent, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { NavLink } from '~/common';
 import { ActivePanelProvider, DEFAULT_PANEL, activePanelAtom } from '~/Providers';
+import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
 
 const mockNewConversation = jest.fn();
 const mockClearMessagesCache = jest.fn();
@@ -163,6 +164,28 @@ describe('ExpandedPanel', () => {
   });
 
   describe('NavIconButton collapse toggle', () => {
+    it('selects Matter before invoking its custom open action', () => {
+      getDefaultStore().set(matterPanelOpenAtom, false);
+      const links = [
+        ...createLinks(),
+        {
+          title: 'com_ui_matter_title' as const,
+          icon: NotebookPen,
+          id: 'leaf-matter',
+          onClick: () => getDefaultStore().set(matterPanelOpenAtom, true),
+        },
+      ];
+
+      renderPanel({ links });
+
+      const matterButton = screen.getByRole('button', { name: 'com_ui_matter_title' });
+      fireEvent.click(matterButton);
+
+      expect(getDefaultStore().get(activePanelAtom)).toBe('leaf-matter');
+      expect(getDefaultStore().get(matterPanelOpenAtom)).toBe(true);
+      expect(matterButton).toHaveAttribute('aria-pressed', 'true');
+    });
+
     it('returns to chat rather than collapsing when clicking the active chat icon', () => {
       const onLeaveInsights = jest.fn();
       const { onCollapse } = renderPanel({ expanded: true, onLeaveInsights });
