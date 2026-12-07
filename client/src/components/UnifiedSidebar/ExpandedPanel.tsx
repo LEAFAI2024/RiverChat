@@ -124,7 +124,6 @@ function ExpandedPanel({
   onExpand,
   onNavigate,
   onLeaveInsights,
-  switchToHistory,
   onChatReturn,
 }: {
   links: NavLink[];
