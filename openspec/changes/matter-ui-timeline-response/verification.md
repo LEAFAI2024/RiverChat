@@ -8,3 +8,7 @@ Performance: record click-to-heading separately from request/data-ready; no matc
 Open gaps: AI projected fallback timeline empty; no actual factual event summary or authorized event Evidence callback currently. UI-only completion does not close those data gates. Fresh source hash/ACL protections remain unchanged.
 
 Coordination update: BB2 is checking prior loading proposal/code receipts. Loading WIP is paused; visual scope and source impact remain this change. Exact previous title-first/cache/capture-refresh source remains unverified, not silently assumed complete.
+
+K scope review/release: native parent message after exact Propose HEAD 8331037fa401e7bfa59a9e704e40ea340899c47f authorizes visual/true-field Apply in this sole UI tree. Owner: matter_ui_speed; no production release authority. Loading WIP remains independent pending BB2 prior-candidate decision. Native apply instructions retrieved and context read; tasks tracked below.
+
+Loading release unblocked: K received BB2 exact-ref review finding no ready prior Host title-first candidate. K explicitly authorizes the minimal loader code batch in this same tree, separately committed before visual delivery. Visual WIP was preserved byte-for-byte under the task XYZ environment while the minimal loader batch is verified; no other owner paths touched.

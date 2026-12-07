@@ -238,7 +238,20 @@ export default function MatterWorkspace({
   const previousSelection = useRef<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const detailHeadingRef = useRef<HTMLHeadingElement>(null);
-  const detailId = detail?.status === 'ready' ? detail.data.id : null;
+  const authorizedDetail =
+    detail?.status === 'ready' &&
+    detail.scopeId === selectedScopeId &&
+    detail.data.id === selectedId
+      ? detail.data
+      : undefined;
+  // Already-authorized list metadata is a navigation shell, never loaded detail.
+  // An access/error response must not retain that shell.
+  const selectedItem =
+    detail?.status !== 'error' && list.status === 'ready' && list.scopeId === selectedScopeId
+      ? list.data.find((item) => item.id === selectedId)
+      : undefined;
+  const headingItem = authorizedDetail ?? selectedItem;
+  const detailId = headingItem?.id;
   useEffect(() => {
     setSearchField(activeListQuery.searchBy);
     setSearchValue(activeListQuery.search);
@@ -281,7 +294,7 @@ export default function MatterWorkspace({
       rowRefs.current.get(previousSelection.current)?.focus({ preventScroll: true });
     }
     previousSelection.current = selectedId;
-  }, [selectedId, detail?.status, detailId]);
+  }, [selectedId, detailId]);
   return (
     <main className="h-full min-h-0 overflow-hidden">
       <section
@@ -573,6 +586,17 @@ export default function MatterWorkspace({
           </div>
         )}
         {!selectedId && <p>{localize('com_ui_matter_select')}</p>}
+        {selectedId && headingItem && (
+          <header>
+            <h2 ref={detailHeadingRef} tabIndex={-1} className="text-base font-normal">
+              {headingItem.displayNumber && (
+                <span className="mr-2">{headingItem.displayNumber}</span>
+              )}
+              {headingItem.title}
+            </h2>
+            <p className="text-text-secondary text-sm">{headingItem.status}</p>
+          </header>
+        )}
         {selectedId &&
           (!detail ||
             detail.status === 'loading' ||
@@ -593,15 +617,6 @@ export default function MatterWorkspace({
           detail.scopeId === selectedScopeId &&
           detail.data.id === selectedId && (
             <>
-              <header>
-                <h2 ref={detailHeadingRef} tabIndex={-1} className="text-base font-normal">
-                  {detail.data.displayNumber && (
-                    <span className="mr-2">{detail.data.displayNumber}</span>
-                  )}
-                  {detail.data.title}
-                </h2>
-                <p className="text-text-secondary text-sm">{detail.data.status}</p>
-              </header>
               <section aria-labelledby="matter-summary-heading" className="space-y-2">
                 <h3 id="matter-summary-heading" className="font-semibold">
                   {localize('com_ui_matter_summary')}

@@ -2,7 +2,7 @@
 - [x] 1.1 Inspect exact source, retained requirements and reference structure; register sole worktree.
 - [x] 1.2 Record minimal UI scope, source impact, hydration gap and verification plan.
 ## 2. Apply after K scope review
-- [ ] 2.1 Implement immediate authorized heading and list/back/quick-switch/error behavior.
+- [x] 2.1 Implement immediate authorized heading and list/back/quick-switch/error behavior.
 - [ ] 2.2 Redesign compact list/detail and single-column semantic timeline using existing theme roles.
 - [ ] 2.3 Map real date/source fields; handle unavailable event hydration honestly; obtain K decision for any minimal backend dependency.
 ## 3. Verify

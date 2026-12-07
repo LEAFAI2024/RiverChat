@@ -8,6 +8,12 @@ import { showPersonalMatterAtom } from './Matter/preferences';
 import MatterPage from './MatterPage';
 
 let mockActiveGroup = '766';
+let mockUserId = 'user-a';
+let mockGeneration = 1;
+beforeEach(() => {
+  mockUserId = 'user-a';
+  mockGeneration = 1;
+});
 beforeEach(() => getDefaultStore().set(showPersonalMatterAtom('user-a'), true));
 jest.mock('~/Providers/ChatContext', () => ({
   useChatContext: () => ({ conversation: { conversationId: 'chat-1' } }),
@@ -26,7 +32,7 @@ jest.mock('librechat-data-provider', () => ({
   Permissions: { CREATE: 'CREATE' },
 }));
 jest.mock('~/hooks', () => ({
-  useAuthContext: () => ({ user: { id: 'user-a' } }),
+  useAuthContext: () => ({ user: { id: mockUserId } }),
   useLocalize: () => (key: string) => key,
 }));
 jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
@@ -43,7 +49,7 @@ jest.mock('~/data-provider/Leaf/provider', () => ({
 }));
 jest.mock('~/data-provider/Leaf/context', () => ({ currentContext: (value: object) => value }));
 jest.mock('~/data-provider/Leaf/session', () => ({
-  captureLeafSession: () => ({ accountId: 'user-a', generation: 1 }),
+  captureLeafSession: () => ({ accountId: mockUserId, generation: mockGeneration }),
   isLeafSessionCurrent: () => true,
 }));
 jest.mock('@librechat/client', () => ({
@@ -565,4 +571,179 @@ it('hides Personal by default per account without changing an existing Personal 
 
 it('defaults a new account to hidden', () => {
   expect(getDefaultStore().get(showPersonalMatterAtom('new-account-never-set'))).toBe(false);
+});
+
+// Synthetic transport fixtures: no customer content or real service calls.
+it('shows selected authorized title before delayed detail resolves and preserves list on back', async () => {
+  mockActiveGroup = '766';
+  (getMatterList as jest.Mock).mockResolvedValue({
+    scope: { type: 'community', id: '766' },
+    items: [
+      {
+        id: 'delayed',
+        displayNumber: 'M-000071',
+        title: 'Delayed synthetic matter',
+        status: 'open',
+        version: 1,
+      },
+    ],
+    total: 1,
+    open: 1,
+    nextCursor: null,
+  });
+  let resolveDetail: ((value: object) => void) | undefined;
+  (getMatterDetail as jest.Mock).mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        resolveDetail = resolve;
+      }),
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  const row = await screen.findByRole('button', { name: /Delayed synthetic matter/ });
+  const listRegion = row.closest('section');
+  if (!listRegion) throw new Error('LIST_REGION_MISSING');
+  listRegion.scrollTop = 90;
+  fireEvent.click(row);
+  const heading = screen.getByRole('heading', { name: 'M-000071 Delayed synthetic matter' });
+  expect(heading).toHaveFocus();
+  expect(screen.getByText('com_ui_matter_loading')).toBeVisible();
+  expect(screen.queryByText('Resolved synthetic summary')).not.toBeInTheDocument();
+  await act(async () =>
+    resolveDetail?.({
+      item: {
+        id: 'delayed',
+        displayNumber: 'M-000071',
+        title: 'Delayed synthetic matter',
+        status: 'open',
+        version: 1,
+        summary: 'Resolved synthetic summary',
+        intentSummary: null,
+        sourceRef: null,
+        timeline: [],
+      },
+    }),
+  );
+  await screen.findByText('Resolved synthetic summary');
+  expect(screen.queryByText('com_ui_matter_loading')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_matter_back' }));
+  expect(row).toHaveFocus();
+  expect(listRegion.scrollTop).toBe(90);
+  expect(getMatterList).toHaveBeenCalledTimes(1);
+  client.clear();
+});
+
+it('keeps a later selection when an earlier request resolves out of order', async () => {
+  mockActiveGroup = '766';
+  (getMatterList as jest.Mock).mockResolvedValue({
+    scope: { type: 'community', id: '766' },
+    items: [
+      { id: 'a', title: 'Synthetic A', status: 'open', version: 1 },
+      { id: 'b', title: 'Synthetic B', status: 'open', version: 1 },
+    ],
+    total: 2,
+    open: 2,
+    nextCursor: null,
+  });
+  const resolvers = new Map<string, (value: object) => void>();
+  (getMatterDetail as jest.Mock).mockImplementation(
+    (_scope, id) => new Promise((resolve) => resolvers.set(id, resolve)),
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /Synthetic A/ }));
+  expect(screen.getByRole('heading', { name: 'Synthetic A' })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_matter_back' }));
+  fireEvent.click(screen.getByRole('button', { name: /Synthetic B/ }));
+  expect(screen.getByRole('heading', { name: 'Synthetic B' })).toBeVisible();
+  await act(async () =>
+    resolvers.get('a')?.({
+      item: {
+        id: 'a',
+        title: 'Synthetic A',
+        status: 'open',
+        summary: 'Late private A',
+        intentSummary: null,
+        sourceRef: null,
+        timeline: [],
+      },
+    }),
+  );
+  expect(screen.getByRole('heading', { name: 'Synthetic B' })).toBeVisible();
+  expect(screen.queryByText('Late private A')).not.toBeInTheDocument();
+  client.clear();
+});
+
+it.each(['project', 'account', 'session'])(
+  'clears immediate private heading after %s context changes',
+  async (change) => {
+    mockActiveGroup = '766';
+    (getMatterList as jest.Mock)
+      .mockResolvedValueOnce({
+        scope: { type: 'community', id: '766' },
+        items: [{ id: 'one', title: 'Private prior shell', status: 'open', version: 1 }],
+        total: 1,
+        open: 1,
+        nextCursor: null,
+      })
+      .mockImplementation(() => new Promise(() => {}));
+    (getMatterDetail as jest.Mock).mockImplementation(() => new Promise(() => {}));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <MatterPage />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Private prior shell/ }));
+    expect(screen.getByRole('heading', { name: 'Private prior shell' })).toBeVisible();
+    if (change === 'project') mockActiveGroup = '767';
+    if (change === 'account') mockUserId = 'user-b';
+    if (change === 'session') mockGeneration = 2;
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <MatterPage />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByText('Private prior shell')).not.toBeInTheDocument();
+    client.clear();
+  },
+);
+
+it('removes immediate shell on denied detail and offers honest retry', async () => {
+  mockActiveGroup = '766';
+  (getMatterList as jest.Mock).mockResolvedValue({
+    scope: { type: 'community', id: '766' },
+    items: [{ id: 'denied', title: 'Revoked shell', status: 'open', version: 1 }],
+    total: 1,
+    open: 1,
+    nextCursor: null,
+  });
+  let rejectDetail: ((value: object) => void) | undefined;
+  (getMatterDetail as jest.Mock).mockImplementation(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectDetail = reject;
+      }),
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MatterPage />
+    </QueryClientProvider>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /Revoked shell/ }));
+  expect(screen.getByRole('heading', { name: 'Revoked shell' })).toBeVisible();
+  await act(async () => rejectDetail?.({ response: { status: 403 } }));
+  await screen.findByText('com_ui_matter_detail_error');
+  expect(screen.queryByText('Revoked shell')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'com_ui_matter_retry' })).toBeVisible();
+  client.clear();
 });
