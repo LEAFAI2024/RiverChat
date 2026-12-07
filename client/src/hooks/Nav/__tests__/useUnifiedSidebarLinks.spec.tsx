@@ -24,6 +24,8 @@ const mockNavigate = jest.fn();
 const mockAuthContext = jest.fn();
 const mockUseSideNavLinks = jest.fn();
 const mockSelectAgent = jest.fn();
+const mockSetActive = jest.fn();
+const mockShowToast = jest.fn();
 let mockMatterUser: { personalization?: { matterDefaultAgentId?: string } } | undefined;
 let mockAgentMap: Record<string, { id: string; name: string }> | undefined;
 let mockStartupConfig = { interface: {} as Record<string, unknown> };
@@ -38,7 +40,7 @@ jest.mock('@librechat/client', () => {
       React.createElement('div', null, children),
     Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
       React.createElement('button', props, children),
-    useToastContext: () => ({ showToast: jest.fn() }),
+    useToastContext: () => ({ showToast: mockShowToast }),
   };
 });
 
@@ -66,7 +68,10 @@ jest.mock('~/hooks/Agents/useSelectAgent', () => ({
   __esModule: true,
   default: () => ({ onSelect: mockSelectAgent }),
 }));
-jest.mock('~/Providers', () => ({ useAgentsMapContext: () => mockAgentMap }));
+jest.mock('~/Providers', () => ({
+  useActivePanel: () => ({ setActive: mockSetActive }),
+  useAgentsMapContext: () => mockAgentMap,
+}));
 jest.mock('~/components/UnifiedSidebar/ConversationsSection', () => ({
   __esModule: true,
   default: () => null,
@@ -145,9 +150,11 @@ beforeEach(() => {
   mockMatterUser = undefined;
   mockAgentMap = undefined;
   mockSelectAgent.mockReset().mockResolvedValue(undefined);
+  mockSetActive.mockReset();
+  mockShowToast.mockReset();
 });
 
-it('opens a newly selected Matter agent before showing the Matter panel', async () => {
+it('opens and selects the Matter panel while selecting a configured agent', async () => {
   mockMatterUser = { personalization: { matterDefaultAgentId: 'finance_agent' } };
   mockAgentMap = { finance_agent: { id: 'finance_agent', name: 'Finance Agent' } };
   const permissions = Object.fromEntries(
@@ -158,7 +165,51 @@ it('opens a newly selected Matter agent before showing the Matter panel', async 
   const { result } = renderHook(() => useUnifiedSidebarLinks());
   await act(async () => result.current.find((link) => link.id === 'leaf-matter')?.onClick?.());
   expect(mockSelectAgent).toHaveBeenCalledWith('finance_agent');
+  expect(mockSetActive).toHaveBeenCalledWith('leaf-matter');
   expect(getDefaultStore().get(matterPanelOpenAtom)).toBe(true);
+});
+
+it('opens the Matter panel without waiting for a configured agent selection', () => {
+  mockMatterUser = { personalization: { matterDefaultAgentId: 'finance_agent' } };
+  mockAgentMap = { finance_agent: { id: 'finance_agent', name: 'Finance Agent' } };
+  const permissions = Object.fromEntries(
+    featureTypes.map((type) => [type, { USE: true, READ: true }]),
+  );
+  permissions[PermissionTypes.LEAF_MATTER] = { USE: true, READ: true };
+  mockAuthContext.mockReturnValue(authFor('USER', 'leaf', permissions));
+  let finishSelection: (() => void) | undefined;
+  mockSelectAgent.mockReturnValue(
+    new Promise<void>((resolve) => {
+      finishSelection = resolve;
+    }),
+  );
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+
+  act(() => result.current.find((link) => link.id === 'leaf-matter')?.onClick?.());
+
+  expect(mockSelectAgent).toHaveBeenCalledWith('finance_agent');
+  expect(mockSetActive).toHaveBeenCalledWith('leaf-matter');
+  expect(getDefaultStore().get(matterPanelOpenAtom)).toBe(true);
+  finishSelection?.();
+});
+
+it('keeps the Matter panel open when its configured agent is unavailable', () => {
+  mockMatterUser = { personalization: { matterDefaultAgentId: 'missing_agent' } };
+  const permissions = Object.fromEntries(
+    featureTypes.map((type) => [type, { USE: true, READ: true }]),
+  );
+  permissions[PermissionTypes.LEAF_MATTER] = { USE: true, READ: true };
+  mockAuthContext.mockReturnValue(authFor('USER', 'leaf', permissions));
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+
+  act(() => result.current.find((link) => link.id === 'leaf-matter')?.onClick?.());
+
+  expect(mockSetActive).toHaveBeenCalledWith('leaf-matter');
+  expect(getDefaultStore().get(matterPanelOpenAtom)).toBe(true);
+  expect(mockShowToast).toHaveBeenCalledWith({
+    message: 'com_ui_matter_default_agent_unavailable',
+    status: 'error',
+  });
 });
 
 it('opens Master Agent by default', async () => {
@@ -173,6 +224,7 @@ it('opens Master Agent by default', async () => {
   await act(async () => result.current.find((link) => link.id === 'leaf-matter')?.onClick?.());
 
   expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'leaf:open-master' }));
+  expect(mockSetActive).toHaveBeenCalledWith('leaf-matter');
   expect(getDefaultStore().get(matterPanelOpenAtom)).toBe(true);
   expect(mockSelectAgent).not.toHaveBeenCalled();
 });

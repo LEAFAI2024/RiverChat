@@ -48,11 +48,11 @@ import { getBrowserIndicatorDotClass } from '~/components/Chat/browser/indicator
 import { getActiveRouteLinkId } from '~/components/UnifiedSidebar/route';
 import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
 import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
+import { useActivePanel, useAgentsMapContext } from '~/Providers';
 import useSelectAgent from '~/hooks/Agents/useSelectAgent';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import MatterIcon from '~/components/Leaf/Matter/Icon';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
-import { useAgentsMapContext } from '~/Providers';
 import useLocalize from '~/hooks/useLocalize';
 import { useAuthContext } from '~/hooks';
 import store from '~/store';
@@ -151,6 +151,7 @@ export default function useUnifiedSidebarLinks(
   const setBrowserViewerConversation = useSetAtom(browserViewerConversationAtom);
   const setBrowserViewerState = useSetAtom(browserViewerStateAtom);
   const setMatterPanelOpen = useSetAtom(matterPanelOpenAtom);
+  const { setActive } = useActivePanel();
   const { data: userPreferences } = useGetUserQuery();
   const { onSelect: selectAgent } = useSelectAgent();
   const agentsMap = useAgentsMapContext();
@@ -436,6 +437,8 @@ export default function useUnifiedSidebarLinks(
               onClick: () => {
                 const openMatter = async () => {
                   setBrowserViewerConversation(null);
+                  setActive('leaf-matter');
+                  setMatterPanelOpen(true);
                   const defaultAgentId =
                     userPreferences?.personalization?.matterDefaultAgentId ??
                     MATTER_DEFAULT_AGENT_MASTER;
@@ -451,7 +454,6 @@ export default function useUnifiedSidebarLinks(
                     }
                     await selectAgent(defaultAgentId);
                   }
-                  setMatterPanelOpen(true);
                 };
                 if (location.pathname.startsWith('/c/') && location.pathname !== '/c/new') {
                   void openMatter();
@@ -499,6 +501,7 @@ export default function useUnifiedSidebarLinks(
     hasMatterAccess,
     returnToChat,
     setMatterPanelOpen,
+    setActive,
     hasWorkOrdersAccess,
     hasTodosAccess,
     hasNotebookAccess,
