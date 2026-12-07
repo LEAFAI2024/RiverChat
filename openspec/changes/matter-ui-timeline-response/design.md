@@ -20,3 +20,6 @@ Order: independent UI/loading slice, verify same-source mapping, K minimal hydra
 
 # Risks / Rollback
 Stale private metadata: clear on denied response and scope/session changes. Time ambiguity: label record creation/recorded/source-event distinctly; no request/render mtime or guessed latest update. Source labels derive only explicit kinds. Unknown event summary cannot be replaced by intent. Rollback is this batch's code commit only, no data migration.
+
+# Loading-line Coordination
+Loading behavior follows the existing Matter loading/performance work, not a new independent performance architecture. BB2 is checking the exact prior proposal/candidate ref; its code-ready status is unverified. Existing selection-shell WIP is preserved but paused until K resolves that overlap. Visual work must not become a prerequisite for an independently ready loading fix. No claim that the Center page-size release implements Host title-first behavior.
