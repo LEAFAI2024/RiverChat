@@ -624,6 +624,7 @@ describe('Capability WorkSession runtime replica-set integration', () => {
       };
       let allowed = true;
       const provider = jest.fn();
+      const sourceExecutions = { count: 0 };
       const approvalScope = JSON.stringify([requestId, 123]);
       const port: PrivateEmailSendAssistantPort = {
         authorize: async () => undefined,
@@ -637,6 +638,7 @@ describe('Capability WorkSession runtime replica-set integration', () => {
           },
         },
         send: async (_input, invocation, _signal, attempt) => {
+          sourceExecutions.count += 1;
           expect(invocation).toMatchObject({ toolCall: { id: attempt?.toolCallId } });
           if (scenario === 'review-resume') {
             const configurable = (invocation as { configurable?: Record<string, unknown> })
@@ -753,19 +755,42 @@ describe('Capability WorkSession runtime replica-set integration', () => {
             });
           }
         }
-        await invokeAgentChatSend(execution, {
-          toolCallId: callToolCallId,
-          agentId,
-          args: {
-            action: 'send',
-            to: ['synthetic@example.test'],
-            subject: 'Fixture',
-            text: 'Fixture',
-          },
-          ...(scenario === 'review-resume' && {
-            configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: approvalScope },
-          }),
-        });
+        if (scenario === 'unknown') {
+          const replay = await execution.invoke({
+            toolName: descriptor.toolName,
+            toolCallId: callToolCallId,
+            executingAgentId: agentId,
+            arguments: {
+              action: 'send',
+              to: ['synthetic@example.test'],
+              subject: 'Fixture',
+              text: 'Fixture',
+            },
+          });
+          if (replay.ok) throw new Error('Uncertain WorkSession call must not replay');
+          expect([
+            'CAPABILITY_RECONCILIATION_REQUIRED',
+            'CAPABILITY_CALL_ALREADY_SETTLED',
+          ]).toContain(replay.code);
+          expect(sourceExecutions.count).toBe(1);
+          await expect(execution.readReceipt(callToolCallId)).resolves.toMatchObject({
+            disposition: { status: 'uncertain', retry: 'reconcile_only' },
+          });
+        } else {
+          await invokeAgentChatSend(execution, {
+            toolCallId: callToolCallId,
+            agentId,
+            args: {
+              action: 'send',
+              to: ['synthetic@example.test'],
+              subject: 'Fixture',
+              text: 'Fixture',
+            },
+            ...(scenario === 'review-resume' && {
+              configurable: { [TOOL_APPROVAL_EXECUTION_SCOPE_CONFIG_KEY]: approvalScope },
+            }),
+          });
+        }
         expect(provider).toHaveBeenCalledTimes(scenario === 'revoked' ? 0 : 1);
       });
     },
