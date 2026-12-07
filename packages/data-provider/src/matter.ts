@@ -2,6 +2,9 @@ import { z } from 'zod';
 import { apiBaseUrl } from './api-endpoints';
 import request from './request';
 
+export const MATTER_SOURCE_PROJECTION_HEADER = 'X-Matter-Source-Projection';
+export const MATTER_AUTHOR_PROJECTION = 'author-v1';
+
 const sourceInstanceSchema = z
   .string()
   .min(1)
@@ -208,7 +211,10 @@ export async function getMatterDetail(
   const result = detailSchema.parse(
     await request.get(`${matterUrl(selection)}/${encodeURIComponent(id)}`, {
       signal,
-      headers: scopeHeaders(selection),
+      headers: {
+        ...scopeHeaders(selection),
+        [MATTER_SOURCE_PROJECTION_HEADER]: MATTER_AUTHOR_PROJECTION,
+      },
     }),
   );
   checkScope(selection, result.scope);

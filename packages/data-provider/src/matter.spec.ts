@@ -242,6 +242,10 @@ it('parses the typed verified-source detail contract, including unavailable cont
   get.mockResolvedValueOnce({ scope: { type: 'personal' }, item });
   const result = await getMatterDetail({ mode: 'personal' }, id);
   expect(result.item.timeline[0].sourceEvidence).toEqual(item.timeline[0].sourceEvidence);
+  expect(get).toHaveBeenLastCalledWith(`/api/auth/leaf/matters/personal/${id}`, {
+    signal: undefined,
+    headers: { 'X-Matter-Source-Projection': 'author-v1' },
+  });
 });
 
 it('preserves every locator and evidence entry when a detail has more than 100', async () => {

@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { Router } from 'express';
 import { performance } from 'node:perf_hooks';
-import { matterSourceEvidenceSchema, matterSourceLocatorSchema } from 'librechat-data-provider';
+import {
+  matterSourceEvidenceSchema,
+  matterSourceLocatorSchema,
+  MATTER_AUTHOR_PROJECTION,
+  MATTER_SOURCE_PROJECTION_HEADER,
+} from 'librechat-data-provider';
 import type { Request, RequestHandler } from 'express';
 import type {
   MatterCandidateStage,
@@ -364,6 +369,8 @@ export function createMatterReadRouter(options: {
         context.scope.type === 'personal'
           ? { type: 'personal' }
           : { type: 'community', id: context.scope.id };
+      const includeSourceAuthor =
+        req.get(MATTER_SOURCE_PROJECTION_HEADER) === MATTER_AUTHOR_PROJECTION;
       writeTimings();
       res.json(
         req.params.matterId
@@ -371,6 +378,26 @@ export function createMatterReadRouter(options: {
               scope,
               item: {
                 ...parsed.data,
+                ...('timeline' in parsed.data && !includeSourceAuthor
+                  ? {
+                      timeline: parsed.data.timeline.map((event) => ({
+                        ...event,
+                        ...(event.sourceEvidence
+                          ? {
+                              sourceEvidence: event.sourceEvidence.map((evidence) =>
+                                evidence.status === 'available'
+                                  ? {
+                                      status: evidence.status,
+                                      sourceText: evidence.sourceText,
+                                      conversationTarget: evidence.conversationTarget,
+                                    }
+                                  : evidence,
+                              ),
+                            }
+                          : {}),
+                      })),
+                    }
+                  : {}),
                 origin:
                   'origin' in parsed.data &&
                   (parsed.data.origin === 'ai' || parsed.data.origin === 'ai_inferred')

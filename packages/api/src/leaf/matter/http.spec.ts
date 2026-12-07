@@ -1,6 +1,8 @@
+import { z } from 'zod';
 import express from 'express';
 import request from 'supertest';
 import { createHash } from 'node:crypto';
+import { matterSourceEvidenceSchema } from 'librechat-data-provider';
 import type { MatterDetailSourceInput } from './candidates';
 import type { MatterClientCall } from './client';
 import { projectMatterCandidates } from './candidates';
@@ -11,6 +13,142 @@ const owner = { tenantId: 't', riverUserId: 'u', leafUserId: 'l', sessionId: 's'
 const scope = { type: 'personal' as const, id: 'u' };
 const first = '00000000-0000-4000-8000-000000000001';
 const second = '00000000-0000-4000-8000-000000000002';
+
+// Exact evidence contract from 47c3d247, matter.ts blob c6310c0ff131a7be3e6de935d174d75d4229b3a8.
+const sourceInstanceSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^[\x20-\x7e]+$/u)
+  .refine((value) => value.trim() === value);
+const legacyEvidenceSchema = z.discriminatedUnion('status', [
+  z
+    .object({
+      status: z.literal('available'),
+      sourceText: z.string(),
+      conversationTarget: z
+        .object({
+          kind: z.literal('riverchat_conversation'),
+          conversationId: sourceInstanceSchema,
+          sourceMessageId: sourceInstanceSchema,
+          responseMessageId: sourceInstanceSchema,
+        })
+        .strict(),
+    })
+    .strict(),
+  z.object({ status: z.literal('unavailable') }).strict(),
+]);
+
+const legacyEvidence = {
+  status: 'available' as const,
+  sourceText: 'verified source',
+  conversationTarget: {
+    kind: 'riverchat_conversation' as const,
+    conversationId: 'conversation',
+    sourceMessageId: 'message',
+    responseMessageId: 'response',
+  },
+};
+const author = { kind: 'user' as const, displayName: 'Verified Actor' };
+const mixedVersionDetail = {
+  id: first,
+  title: 'Matter',
+  status: 'open' as const,
+  version: 1,
+  origin: 'ai' as const,
+  summary: null,
+  intentSummary: 'Verified summary',
+  sourceRef: null,
+  timeline: [
+    {
+      id: second,
+      type: 'observation_recorded' as const,
+      sequence: 1,
+      occurredAt: '2026-12-01T00:00:00.000Z',
+      sourceEvidence: [legacyEvidence],
+    },
+  ],
+};
+
+it('reproduces the exact 47c strict evidence parser rejecting an unsolicited author field', () => {
+  expect(legacyEvidenceSchema.safeParse(legacyEvidence).success).toBe(true);
+  expect(legacyEvidenceSchema.safeParse({ ...legacyEvidence, author }).success).toBe(false);
+});
+
+it.each([
+  { client: 'old', server: 'old' },
+  { client: 'old', server: 'new' },
+  { client: 'new', server: 'old' },
+  { client: 'new', server: 'new' },
+])('keeps $client client compatible with $server server', async ({ client, server }) => {
+  const app = express();
+  const authorize = jest.fn(async () => {});
+  if (server === 'old') {
+    app.get('/personal/:matterId', (_req, res) => {
+      res.json({ scope: { type: 'personal' }, item: mixedVersionDetail });
+    });
+  } else {
+    app.use(
+      createMatterReadRouter({
+        requireAuth: (_req, _res, next) => next(),
+        authorize,
+        resolve: async () => ({ owner, scope }),
+        call: async () => ({ status: 200, body: mixedVersionDetail }),
+        projectCandidateDetail: async () => ({
+          detail: {
+            ...mixedVersionDetail,
+            timeline: [
+              {
+                ...mixedVersionDetail.timeline[0],
+                sourceEvidence: [{ ...legacyEvidence, author }],
+              },
+            ],
+          },
+          sourcePairsChecked: 1,
+        }),
+      }),
+    );
+  }
+  const pending = request(app).get(`/personal/${first}`);
+  if (client === 'new') pending.set('X-Matter-Source-Projection', 'author-v1');
+  const response = await pending.expect(200);
+  const evidence = response.body.item.timeline[0].sourceEvidence[0];
+  expect(
+    (client === 'old' ? legacyEvidenceSchema : matterSourceEvidenceSchema).safeParse(evidence)
+      .success,
+  ).toBe(true);
+  if (client === 'new' && server === 'new') expect(evidence.author).toEqual(author);
+  else expect(evidence).not.toHaveProperty('author');
+  if (server === 'new') expect(authorize).toHaveBeenCalledTimes(2);
+});
+
+it.each([undefined, 'author-v1', 'future-version'])(
+  'does not invent an author or bypass denied access for projection %s',
+  async (projection) => {
+    const app = express();
+    let denied = false;
+    app.use(
+      createMatterReadRouter({
+        requireAuth: (_req, _res, next) => next(),
+        authorize: async () => {
+          if (denied) throw new FoundationError('MATTER_SOURCE_ACCESS_DENIED');
+        },
+        resolve: async () => ({ owner, scope }),
+        call: async () => ({ status: 200, body: mixedVersionDetail }),
+        projectCandidateDetail: async () => ({ detail: mixedVersionDetail, sourcePairsChecked: 1 }),
+      }),
+    );
+    const read = () => {
+      const pending = request(app).get(`/personal/${first}`);
+      return projection ? pending.set('X-Matter-Source-Projection', projection) : pending;
+    };
+    const response = await read().expect(200);
+    expect(response.body.item.timeline[0].sourceEvidence[0]).not.toHaveProperty('author');
+    denied = true;
+    const rejected = await read().expect(403);
+    expect(rejected.body).toEqual({ error_code: 'MATTER_SOURCE_ACCESS_DENIED' });
+  },
+);
 
 it('searches authorized AI items without draining a large manual list and rechecks access', async () => {
   const authorize = jest.fn(async () => {});
