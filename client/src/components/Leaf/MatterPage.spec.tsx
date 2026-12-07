@@ -754,8 +754,7 @@ it.each([403, 503])(
     await act(async () => rejectDetail?.({ response: { status } }));
     await screen.findByText('com_ui_matter_detail_error');
     expect(screen.queryByRole('heading', { name: 'Revoked shell' })).not.toBeInTheDocument();
-    if (status === 403) expect(screen.queryByText('Revoked shell')).not.toBeInTheDocument();
-    else expect(screen.getByText('Revoked shell')).not.toBeVisible();
+    expect(screen.queryByText('Revoked shell')).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveFocus();
     expect(screen.getByRole('button', { name: 'com_ui_matter_retry' })).toBeVisible();
     client.clear();
@@ -834,3 +833,86 @@ it('passes source-backed detail content and real supplied creation/update dates 
   ).toHaveAttribute('href', '/c/synthetic-chat');
   client.clear();
 });
+
+it.each([403, 409, 503, 'unavailable'] as const)(
+  'removes previously cached original text and target after fresh %s result',
+  async (outcome) => {
+    mockActiveGroup = '766';
+    const id = 'cached-source';
+    const sourceText = 'Synthetic previously authorized original source';
+    const item = {
+      id,
+      title: 'Synthetic cached matter',
+      status: 'open',
+      version: 1,
+      timeline: [
+        {
+          id: 'event',
+          type: 'observation_recorded',
+          sequence: 1,
+          occurredAt: '2026-12-06T00:00:00.000Z',
+          sourceEvidence: [
+            {
+              status: 'available',
+              sourceText,
+              conversationTarget: {
+                kind: 'riverchat_conversation',
+                conversationId: 'synthetic-cached-chat',
+                sourceMessageId: 'synthetic-user',
+                responseMessageId: 'synthetic-response',
+              },
+            },
+          ],
+        },
+      ],
+    };
+    (getMatterList as jest.Mock).mockResolvedValue({
+      scope: { type: 'community', id: '766' },
+      items: [{ id, title: item.title, status: 'open', version: 1 }],
+      nextCursor: null,
+    });
+    const getDetail = getMatterDetail as jest.Mock;
+    getDetail.mockReset().mockResolvedValueOnce({ item });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = ['leafMatters', 'user-a', 1, 'project', '766', id];
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <MatterPage />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: new RegExp(item.title) }));
+    await screen.findByRole('heading', { name: new RegExp(sourceText) });
+    fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+    expect(
+      screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' }),
+    ).toHaveAttribute('href', '/c/synthetic-cached-chat');
+    expect(JSON.stringify(client.getQueryData(key))).toContain(sourceText);
+    if (outcome === 'unavailable') {
+      getDetail.mockResolvedValue({
+        item: {
+          ...item,
+          timeline: [{ ...item.timeline[0], sourceEvidence: [{ status: 'unavailable' }] }],
+        },
+      });
+    } else {
+      getDetail.mockRejectedValue({ response: { status: outcome } });
+    }
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: key, exact: true });
+    });
+    await waitFor(() => expect(screen.queryByText(sourceText)).not.toBeInTheDocument());
+    expect(
+      screen.queryByRole('link', { name: 'com_ui_matter_open_source_conversation' }),
+    ).not.toBeInTheDocument();
+    expect(JSON.stringify(client.getQueryData(key)) ?? '').not.toContain(sourceText);
+    expect(JSON.stringify(client.getQueryData(key)) ?? '').not.toContain('synthetic-cached-chat');
+    if (outcome === 'unavailable') {
+      expect(screen.getAllByText('com_ui_matter_event_content_unavailable')).toHaveLength(1);
+    } else {
+      expect(screen.getByText('com_ui_matter_detail_error')).toBeVisible();
+    }
+    client.clear();
+  },
+);
