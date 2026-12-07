@@ -754,8 +754,7 @@ it.each([403, 503])(
     await act(async () => rejectDetail?.({ response: { status } }));
     await screen.findByText('com_ui_matter_detail_error');
     expect(screen.queryByRole('heading', { name: 'Revoked shell' })).not.toBeInTheDocument();
-    if (status === 403) expect(screen.queryByText('Revoked shell')).not.toBeInTheDocument();
-    else expect(screen.getByText('Revoked shell')).not.toBeVisible();
+    expect(screen.queryByText('Revoked shell')).not.toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveFocus();
     expect(screen.getByRole('button', { name: 'com_ui_matter_retry' })).toBeVisible();
     client.clear();
@@ -835,7 +834,7 @@ it('passes source-backed detail content and real supplied creation/update dates 
   client.clear();
 });
 
-it.each([403, 409, 'unavailable'] as const)(
+it.each([403, 409, 503, 'unavailable'] as const)(
   'removes previously cached original text and target after fresh %s result',
   async (outcome) => {
     mockActiveGroup = '766';

@@ -305,21 +305,21 @@ function MatterPageScope({
     const status = (error as { response?: { status?: number } } | null)?.response?.status;
     return status === 401 || status === 403 || status === 404 || status === 409;
   };
-  const denied =
-    (list.isError && accessDenied(list.error)) || (detail.isError && accessDenied(detail.error));
+  // A failed fresh detail read cannot confirm access to its cached original sources.
+  const blocked = (list.isError && accessDenied(list.error)) || detail.isError;
   useEffect(() => {
-    if (!denied) return;
+    if (!blocked) return;
     setAccessLost(true);
     queryClient.removeQueries({
       queryKey: [QueryKeys.leafMatters, accountId, session.generation, selection.mode, scopeId],
     });
-  }, [denied, queryClient, accountId, session.generation, selection.mode, scopeId]);
+  }, [blocked, queryClient, accountId, session.generation, selection.mode, scopeId]);
   const retryAfterDenial = () => {
     setAccessLost(false);
     void list.refetch();
   };
   let listState: MatterLoad<MatterListItem[]> = { status: 'loading' };
-  if (accessLost || denied) listState = { status: 'error', retry: retryAfterDenial };
+  if (accessLost || blocked) listState = { status: 'error', retry: retryAfterDenial };
   else if (list.isError && !list.data)
     listState = { status: 'error', retry: () => void list.refetch() };
   else if (list.data) {
@@ -332,10 +332,10 @@ function MatterPageScope({
   }
   const item = detail.data?.item;
   let detailState: MatterLoad<MatterDetail> = { status: 'loading' };
-  if (accessLost || denied || (detail.isError && !item)) {
+  if (accessLost || blocked) {
     detailState = {
       status: 'error',
-      retry: accessLost || denied ? retryAfterDenial : () => void detail.refetch(),
+      retry: retryAfterDenial,
     };
   } else if (item) {
     const sourceIntent: Pick<
@@ -354,7 +354,6 @@ function MatterPageScope({
     detailState = {
       status: 'ready',
       scopeId,
-      ...(detail.isError ? { stale: true, retry: () => void detail.refetch() } : {}),
       data: {
         id: item.id,
         displayNumber: item.displayNumber,
@@ -376,7 +375,7 @@ function MatterPageScope({
       scopeDisplay={scopeDisplay}
       selectScope={() => {}}
       statistics={
-        list.data && !accessLost && !denied
+        list.data && !accessLost && !blocked
           ? { scopeId, total: list.data.pages[0].total, open: list.data.pages[0].open }
           : null
       }
