@@ -7,3 +7,5 @@ Focused component verification: two suites 43/43 PASS, including new 403 and 503
 Dependency correction: same-lock tsdown lives in workspace-specific dependencies. Candidate-only data-provider/client/chat builds succeeded after explicit cwd+canonical npm prefix+source/config/absent-dist preflight. Full owning noEmit initially had 12 Virtualizer errors because root dependencies shadowed client-specific versions; the exact lock has client @tanstack/react-virtual 3.14.22 / virtual-core 3.19.7, versus root 3.13.23. A task-only client dependency overlay restores the intended resolution; full noEmit is being finalized, not claimed green here. No shared directories or old source declarations used.
 
 Visual WIP remains separately preserved and is not part of this focus fix. No browser process launched, service/container/DB/provider calls or deployment. Formal integration/build gate remains with K/BB2.
+
+Final owning client gate for exact235a product source: exit0/zero diagnostics (loader-235a-client-noemit.log); no workspace source changes occurred during that run.

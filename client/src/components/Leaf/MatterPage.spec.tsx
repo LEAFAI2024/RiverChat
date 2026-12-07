@@ -380,7 +380,8 @@ it('opens a full detail and returns to the existing list', async () => {
   if (!listRegion) throw new Error('LIST_REGION_MISSING');
   listRegion.scrollTop = 120;
   fireEvent.click(row);
-  await screen.findByText('Follow up');
+  await screen.findByText('com_ui_matter_timeline_empty');
+  expect(screen.queryByText('Follow up')).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'First matter' })).toHaveFocus();
   expect(screen.getByRole('button', { name: 'com_ui_matter_back' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /First matter/ })).not.toBeInTheDocument();
@@ -440,7 +441,7 @@ it('removes a detail when its source is no longer available', async () => {
         status: 'open',
         version: 1,
         origin: 'ai',
-        summary: null,
+        summary: 'Sensitive source summary',
         intentSummary: 'Sensitive intention',
         sourceRef: null,
         timeline: [],
@@ -454,10 +455,11 @@ it('removes a detail when its source is no longer available', async () => {
     </QueryClientProvider>,
   );
   fireEvent.click(await screen.findByRole('button', { name: /Private item/ }));
-  await screen.findByText('Sensitive intention');
+  await screen.findByText('Sensitive source summary');
   void client.invalidateQueries(['leafMatters', 'user-a', 1, 'project', '766', 'one']);
   await screen.findByText('com_ui_matter_detail_error');
-  expect(screen.queryByText('Sensitive intention')).not.toBeInTheDocument();
+  expect(screen.queryByText('Sensitive source summary')).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'Private item' })).not.toBeInTheDocument();
 });
 
 it('does not accept a status for a different conversation or target', async () => {

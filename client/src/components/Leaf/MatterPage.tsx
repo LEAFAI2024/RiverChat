@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '@librechat/client';
 import { useAtom, useAtomValue } from 'jotai';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -9,6 +9,7 @@ import {
   QueryKeys,
 } from 'librechat-data-provider';
 import type { MatterListQuery, MatterSelection } from 'librechat-data-provider';
+import type { ReactElement } from 'react';
 import type { MatterDetail, MatterLoad, MatterListItem } from './Matter';
 import {
   captureMatterTarget,
@@ -333,6 +334,8 @@ function MatterPageScope({
         title: item.title,
         status: item.status,
         summary: item.summary,
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
         ...sourceIntent,
         timeline: item.timeline,
       },

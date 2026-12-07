@@ -6286,5 +6286,22 @@
   "com_ui_usage_workload_total_cost": "Total estimated AI cost",
   "com_ui_usage_workload_total_rounds": "Identified task rounds",
   "com_ui_usage_workload_token_split": "Input {{input}} · Output {{output}}",
-  "com_ui_usage_not_recorded": "Not recorded"
+  "com_ui_usage_not_recorded": "Not recorded",
+  "com_ui_matter_created_date": "Created",
+  "com_ui_matter_recorded_date": "Recorded",
+  "com_ui_matter_source_event_date": "Source event",
+  "com_ui_matter_event_content_unavailable": "Source event details are not available.",
+  "com_ui_matter_source_conversation": "Conversation",
+  "com_ui_matter_source_email": "Email",
+  "com_ui_matter_source_whatsapp": "WhatsApp",
+  "com_ui_matter_source_diary": "Diary",
+  "com_ui_matter_source_action": "Action log",
+  "com_ui_matter_source_file": "File",
+  "com_ui_matter_source_unavailable": "Source unavailable",
+  "com_ui_matter_source_references_recorded": "{{count}} source reference(s) recorded",
+  "com_ui_matter_source_open_unavailable": "Opening source records is not connected.",
+  "com_ui_matter_date_unavailable": "Date unavailable",
+  "com_ui_matter_status_open": "Open",
+  "com_ui_matter_status_closed": "Closed",
+  "com_ui_matter_status_unavailable": "Status unavailable"
 }

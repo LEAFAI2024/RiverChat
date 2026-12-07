@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps, ReactNode } from 'react';
+import type { MatterWorkspaceProps } from './Matter';
 import { formatDisplayDateTime } from '~/utils/date';
 import MatterWorkspace from './Matter';
 
@@ -64,7 +65,7 @@ describe('Matter workspace', () => {
     expect(time).toHaveAttribute('title', '2026-11-25T00:00:00Z');
     expect(time).not.toHaveTextContent('2026-11-25T00:00:00Z');
   });
-  it('renders an AI observation and its score in the timeline', () => {
+  it('renders recorded event semantics without exposing Intent or diagnostic scores', () => {
     render(
       <MatterWorkspace
         scopes={[]}
@@ -99,9 +100,12 @@ describe('Matter workspace', () => {
       />,
     );
     expect(screen.getByText('com_ui_matter_observation_event')).toBeInTheDocument();
-    expect(screen.getByText('Explore potential partnership opportunities')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_matter_observation_meta_score 4/5')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_matter_observation_importance 5/5')).toBeInTheDocument();
+    expect(
+      screen.queryByText('Explore potential partnership opportunities'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_matter_event_content_unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_observation_meta_score 4/5')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_observation_importance 5/5')).not.toBeInTheDocument();
   });
   it('submits Matter search and sort selections to the authorized host', () => {
     const onListQueryChange = jest.fn();
@@ -169,7 +173,7 @@ describe('Matter workspace', () => {
     expect(screen.getByText('Matter 1')).toBeInTheDocument();
     expect(screen.getByText('M-000001')).toBeInTheDocument();
     expect(screen.getAllByText('3/5')).toHaveLength(20);
-    expect(screen.queryByText('open')).not.toBeInTheDocument();
+    expect(screen.getAllByText('com_ui_matter_status_open')).toHaveLength(20);
     expect(
       screen.getByText(formatDisplayDateTime(new Date(sourceOccurredAt), { dateStyle: 'medium' })),
     ).toHaveAttribute('datetime', sourceOccurredAt);
@@ -349,7 +353,7 @@ describe('Matter workspace', () => {
     expect(screen.queryByText('Private stale title')).not.toBeInTheDocument();
     expect(screen.queryByTestId('old-chat')).not.toBeInTheDocument();
   });
-  it('distinguishes unavailable analysis and evidence from empty results', () => {
+  it('distinguishes unavailable timeline from empty results without unrelated empty sections', () => {
     render(
       <MatterWorkspace
         scopes={[{ id: 'p', label: 'Personal' }]}
@@ -366,8 +370,9 @@ describe('Matter workspace', () => {
         openEvidence={openEvidence}
       />,
     );
-    expect(screen.getByText('com_ui_matter_intents_unavailable')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_matter_evidence_not_connected')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_matter_timeline_unavailable')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_intents_unavailable')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_evidence_not_connected')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_matter_no_intents')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_matter_no_evidence')).not.toBeInTheDocument();
   });
@@ -387,12 +392,21 @@ describe('Matter workspace', () => {
             title: 'Matter',
             status: 'open',
             summary: null,
-            evidence: [{ id: 'e', label: 'Document', state: 'available' }],
+            timeline: [
+              {
+                id: 'event-e',
+                type: 'observation_recorded',
+                sequence: 1,
+                occurredAt: '2026-12-01T00:00:00Z',
+                evidence: [{ id: 'e', label: 'Document', state: 'available' }],
+              },
+            ],
           },
         }}
         selectMatter={selectMatter}
       />,
     );
+    fireEvent.click(screen.getByText('com_ui_matter_evidence'));
     expect(screen.getByRole('button', { name: 'Document' })).toBeDisabled();
   });
   it('shows the service-assigned number in the list and full detail', () => {
@@ -430,7 +444,7 @@ describe('Matter workspace', () => {
     );
     expect(screen.getByRole('heading', { name: 'M-000001 Matter' })).toBeInTheDocument();
   });
-  it('shows omitted manual information as not provided', () => {
+  it('omits empty summary and Intent panels without fabricating content', () => {
     render(
       <MatterWorkspace
         scopes={[{ id: 'p', label: 'Personal' }]}
@@ -454,10 +468,10 @@ describe('Matter workspace', () => {
         openEvidence={openEvidence}
       />,
     );
-    expect(screen.getAllByText('com_ui_matter_manual_not_provided')).toHaveLength(2);
-    expect(screen.getByText('com_ui_matter_no_summary')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_manual_not_provided')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_no_summary')).not.toBeInTheDocument();
   });
-  it('labels an AI intention and its recorded conversation source without a fabricated link', () => {
+  it('does not transform AI intention into factual summary or inferred evidence', () => {
     render(
       <MatterWorkspace
         scopes={[{ id: 'p', label: 'Personal' }]}
@@ -481,12 +495,13 @@ describe('Matter workspace', () => {
         openEvidence={openEvidence}
       />,
     );
-    expect(screen.getByText('com_ui_matter_ai_intent')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_matter_ai_source_recorded')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_ai_intent')).not.toBeInTheDocument();
+    expect(screen.queryByText('Complete acceptance')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_ai_source_recorded')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_matter_manual_intent')).not.toBeInTheDocument();
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
-  it('renders manual source as unverified text, never a link', () => {
+  it('does not attach an unbound manual source to a timeline event or manufacture links', () => {
     render(
       <MatterWorkspace
         scopes={[{ id: 'p', label: 'Personal' }]}
@@ -513,9 +528,9 @@ describe('Matter workspace', () => {
         openEvidence={openEvidence}
       />,
     );
-    expect(screen.getByText('com_ui_matter_manual_intent')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_matter_manual_source')).toBeInTheDocument();
-    expect(screen.getByText('https://example.com/quote').tagName).not.toBe('A');
+    expect(screen.queryByText('com_ui_matter_manual_intent')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_manual_source')).not.toBeInTheDocument();
+    expect(screen.queryByText('https://example.com/quote')).not.toBeInTheDocument();
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
   it('hides stale data and chat when scope changes even if matter IDs match', () => {
@@ -557,7 +572,7 @@ describe('Matter workspace', () => {
     expect(screen.queryByTestId('private-chat')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_matter_counts')).not.toBeInTheDocument();
   });
-  it('shows separate intents sharing one source and prevents opening pending evidence', () => {
+  it('opens only authorized event-bound evidence and hides unrelated Intent diagnostics', () => {
     render(
       <MatterWorkspace
         scopes={[
@@ -586,9 +601,17 @@ describe('Matter workspace', () => {
               { id: '1', summary: 'Repair lift', sourceLabel: 'Meeting page 2' },
               { id: '2', summary: 'Arrange payment', sourceLabel: 'Meeting page 2' },
             ],
-            evidence: [
-              { id: 'e1', label: 'Meeting record', state: 'pending' },
-              { id: 'e2', label: 'Quote', state: 'available' },
+            timeline: [
+              {
+                id: 'meeting-event',
+                type: 'observation_recorded',
+                sequence: 1,
+                occurredAt: '2026-12-01T00:00:00Z',
+                evidence: [
+                  { id: 'e1', label: 'Meeting record', state: 'pending' },
+                  { id: 'e2', label: 'Quote', state: 'available' },
+                ],
+              },
             ],
           },
         }}
@@ -596,12 +619,177 @@ describe('Matter workspace', () => {
         openEvidence={openEvidence}
       />,
     );
-    expect(screen.getByText('Repair lift')).toBeInTheDocument();
-    expect(screen.getByText('Arrange payment')).toBeInTheDocument();
-    expect(screen.getAllByText('Meeting page 2')).toHaveLength(2);
+    expect(screen.queryByText('Repair lift')).not.toBeInTheDocument();
+    expect(screen.queryByText('Arrange payment')).not.toBeInTheDocument();
+    expect(screen.queryByText('Meeting page 2')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('com_ui_matter_evidence'));
     expect(screen.getByRole('button', { name: 'Meeting record' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: 'Quote' }));
     expect(openEvidence).toHaveBeenCalledWith('e2');
-    expect(screen.getByText('com_ui_matter_no_summary')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_matter_no_summary')).not.toBeInTheDocument();
   });
+});
+
+const syntheticPresentation: MatterWorkspaceProps = {
+  scopes: [],
+  selectedScopeId: 'synthetic-scope',
+  selectScope: jest.fn(),
+  list: { status: 'ready', scopeId: 'synthetic-scope', data: [] },
+  selectedId: 'synthetic-matter',
+  selectMatter: jest.fn(),
+  detail: {
+    status: 'ready',
+    scopeId: 'synthetic-scope',
+    data: { id: 'synthetic-matter', title: 'Synthetic timeline', status: 'open', summary: null },
+  },
+};
+
+it('renders a single semantic rail with explicit source time and event-local references', () => {
+  render(
+    <MatterWorkspace
+      {...syntheticPresentation}
+      detail={{
+        status: 'ready',
+        scopeId: 'synthetic-scope',
+        data: {
+          id: 'synthetic-matter',
+          title: 'Synthetic timeline',
+          status: 'open',
+          summary: null,
+          timeline: [
+            {
+              id: 'event-source',
+              type: 'observation_recorded',
+              sequence: 1,
+              occurredAt: '2026-12-07T01:00:00Z',
+              sourceOccurredAt: '2026-12-06T02:00:00Z',
+              sourceKinds: ['email_message'],
+              sourceLocators: [
+                {
+                  kind: 'email_message',
+                  sourceInstance: 'synthetic-source',
+                  reference: 'synthetic-reference',
+                  revision: 'a'.repeat(64),
+                  occurredAt: '2026-12-06T02:00:00.000Z',
+                },
+              ],
+            },
+          ],
+        },
+      }}
+    />,
+  );
+  const timeline = screen.getByRole('region', { name: 'com_ui_matter_timeline' });
+  expect(timeline.querySelectorAll('ol')).toHaveLength(1);
+  expect(timeline.querySelectorAll('li')).toHaveLength(1);
+  expect(timeline.querySelector('li')).toHaveClass('border-l');
+  expect(screen.getByText('com_ui_matter_source_event_date')).toBeVisible();
+  expect(timeline.querySelector('time')).toHaveAttribute('datetime', '2026-12-06T02:00:00Z');
+  expect(screen.getAllByText('com_ui_matter_source_email')[0]).toBeVisible();
+  expect(screen.queryByText('com_ui_matter_recorded_date')).not.toBeInTheDocument();
+  const disclosure = timeline.querySelector('details');
+  expect(disclosure).not.toHaveAttribute('open');
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  expect(disclosure).toHaveAttribute('open');
+  expect(screen.getByText('com_ui_matter_source_open_unavailable')).toBeVisible();
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  expect(screen.queryByText('synthetic-reference')).not.toBeInTheDocument();
+});
+
+it('labels record time separately and never guesses an unknown source from intent text', () => {
+  render(
+    <MatterWorkspace
+      {...syntheticPresentation}
+      detail={{
+        status: 'ready',
+        scopeId: 'synthetic-scope',
+        data: {
+          id: 'synthetic-matter',
+          title: 'Synthetic timeline',
+          status: 'open',
+          summary: null,
+          timeline: [
+            {
+              id: 'unknown-source',
+              type: 'observation_recorded',
+              sequence: 1,
+              occurredAt: '2026-12-07T01:00:00Z',
+              intentSummary: 'Email WhatsApp work order',
+              sourceKinds: ['not-a-known-source'],
+            },
+          ],
+        },
+      }}
+    />,
+  );
+  expect(screen.getByText('com_ui_matter_recorded_date')).toBeVisible();
+  expect(screen.getByText('com_ui_matter_source_unavailable')).toBeVisible();
+  expect(screen.queryByText('com_ui_matter_source_email')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_matter_source_whatsapp')).not.toBeInTheDocument();
+  expect(screen.queryByText('Email WhatsApp work order')).not.toBeInTheDocument();
+});
+
+it('reports invalid date instead of rendering current time or an Invalid Date string', () => {
+  render(
+    <MatterWorkspace
+      {...syntheticPresentation}
+      detail={{
+        status: 'ready',
+        scopeId: 'synthetic-scope',
+        data: {
+          id: 'synthetic-matter',
+          title: 'Synthetic timeline',
+          status: 'open',
+          summary: null,
+          timeline: [
+            { id: 'invalid-time', type: 'matter_created', sequence: 1, occurredAt: 'not-a-date' },
+          ],
+        },
+      }}
+    />,
+  );
+  expect(screen.getByText('com_ui_matter_date_unavailable')).toBeVisible();
+  expect(screen.queryByText('Invalid Date')).not.toBeInTheDocument();
+  expect(document.querySelector('time')).not.toBeInTheDocument();
+});
+
+it('accepts the legacy conversation history locator time without treating it as a stored-pair shape', () => {
+  render(
+    <MatterWorkspace
+      {...syntheticPresentation}
+      detail={{
+        status: 'ready',
+        scopeId: 'synthetic-scope',
+        data: {
+          id: 'synthetic-matter',
+          title: 'Synthetic timeline',
+          status: 'closed',
+          summary: null,
+          timeline: [
+            {
+              id: 'legacy-chat',
+              type: 'observation_recorded',
+              sequence: 1,
+              occurredAt: '2026-12-07T01:00:00Z',
+              sourceLocators: [
+                {
+                  kind: 'riverchat_message',
+                  sourceInstance: 'synthetic',
+                  reference: 'synthetic-reference',
+                  revision: 'b'.repeat(64),
+                  occurredAt: '2026-12-02T02:00:00.000Z',
+                },
+              ],
+            },
+          ],
+        },
+      }}
+    />,
+  );
+  expect(screen.getByText('com_ui_matter_status_closed')).toBeVisible();
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  expect(document.querySelector('details time')).toHaveAttribute(
+    'datetime',
+    '2026-12-02T02:00:00.000Z',
+  );
 });

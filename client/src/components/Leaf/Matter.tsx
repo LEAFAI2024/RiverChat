@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
+import { Mail, MessageSquare, ClipboardList, FileText } from 'lucide-react';
+import type { MatterSourceLocator } from 'librechat-data-provider';
 import type { FormEvent, ReactNode } from 'react';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
@@ -46,6 +48,8 @@ export interface MatterDetail {
   title: string;
   status: string;
   summary: string | null;
+  createdAt?: string;
+  updatedAt?: string;
   pendingEvents?: number | null;
   /** Manual text: it is neither verified evidence nor an AI-produced intent. */
   genericIntent?: string | null;
@@ -64,6 +68,10 @@ export interface MatterDetail {
     metaScore?: number | null;
     importanceScore?: number | null;
     sourceKinds?: string[];
+    sourceOccurredAt?: string | null;
+    sourceLocators?: MatterSourceLocator[];
+    /** Authorized host-owned references bound to this event, never matched by label. */
+    evidence?: MatterEvidenceItem[];
   }> | null;
 }
 
@@ -244,9 +252,9 @@ export default function MatterWorkspace({
     detail.scopeId === selectedScopeId &&
     detail.data.id === selectedId
       ? detail.data
-      : undefined;
-  // Already-authorized list metadata is a navigation shell, never loaded detail.
-  // An access/error response must not retain that shell.
+      : null;
+  // List metadata is an immediate navigation shell, never a substitute for loaded detail.
+  // An error (including revoked access) must clear this shell.
   const selectedItem =
     detail?.status !== 'error' && list.status === 'ready' && list.scopeId === selectedScopeId
       ? list.data.find((item) => item.id === selectedId)
@@ -302,11 +310,11 @@ export default function MatterWorkspace({
     }
   }, [selectedId, detail?.status]);
   return (
-    <main className="h-full min-h-0 overflow-hidden">
+    <main className="bg-surface-primary text-text-primary h-full min-h-0 overflow-hidden">
       <section
         aria-labelledby="matter-list-heading"
         hidden={!!selectedId}
-        className="h-full w-full overflow-auto p-4"
+        className="h-full w-full overflow-auto px-5 py-5 sm:px-8"
       >
         <h3 id="matter-list-heading" className="sr-only">
           {localize('com_ui_matter_title')}
@@ -464,10 +472,15 @@ export default function MatterWorkspace({
                           onClick={() => selectMatter(item.id)}
                           onMouseEnter={() => prefetchMatter?.(item.id)}
                           onFocus={() => prefetchMatter?.(item.id)}
-                          className="border-border-light hover:bg-surface-hover grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-3 py-2 text-left font-normal focus-visible:outline focus-visible:outline-2 md:grid-cols-[minmax(0,1fr)_9rem_9rem_6rem]"
+                          className="border-border-light hover:bg-surface-hover grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-3 py-4 text-left font-normal focus-visible:outline focus-visible:outline-2 md:grid-cols-[minmax(0,1fr)_9rem_9rem_6rem]"
                         >
                           <span className="flex min-w-0 flex-col items-start">
-                            <span className="max-w-full truncate font-medium">{item.title}</span>
+                            <span className="max-w-full truncate text-sm leading-6 font-medium">
+                              {item.title}
+                            </span>
+                            <span className="text-text-secondary text-xs">
+                              {localize(matterStatusLabel(item.status))}
+                            </span>
                             {item.displayNumber && (
                               <span className="text-text-secondary text-xs font-normal">
                                 {item.displayNumber}
@@ -480,7 +493,11 @@ export default function MatterWorkspace({
                                 {localize('com_ui_matter_column_date')}:{' '}
                               </span>
                               {date ? (
-                                <time dateTime={date} title={date}>
+                                <time
+                                  dateTime={date}
+                                  title={date}
+                                  aria-label={`${localize(item.sourceOccurredAt ? 'com_ui_matter_source_event_date' : 'com_ui_matter_created_date')}: ${formatDisplayDateTime(new Date(date), { dateStyle: 'medium' })}`}
+                                >
                                   {formatDisplayDateTime(new Date(date), { dateStyle: 'medium' })}
                                 </time>
                               ) : (
@@ -579,7 +596,7 @@ export default function MatterWorkspace({
       <section
         aria-label={localize('com_ui_matter_details')}
         hidden={!selectedId}
-        className="h-full w-full min-w-0 space-y-4 overflow-auto p-4"
+        className="h-full w-full min-w-0 space-y-6 overflow-auto px-5 py-4 sm:px-8"
       >
         {selectedId && (
           <Button type="button" variant="outline" onClick={() => selectMatter('')}>
@@ -593,201 +610,193 @@ export default function MatterWorkspace({
         )}
         {!selectedId && <p>{localize('com_ui_matter_select')}</p>}
         {selectedId && headingItem && (
-          <header>
-            <h2 ref={detailHeadingRef} tabIndex={-1} className="text-base font-normal">
+          <header className="border-border-light border-b pt-2 pb-6">
+            <div className="text-text-secondary mb-3 flex flex-wrap items-center gap-3 text-xs">
               {headingItem.displayNumber && (
-                <span className="mr-2">{headingItem.displayNumber}</span>
+                <span className="font-mono">{headingItem.displayNumber}</span>
+              )}
+              <span className="bg-accent-primary/10 text-accent-primary rounded-full px-2.5 py-1 font-medium">
+                {localize(matterStatusLabel(headingItem.status))}
+              </span>
+            </div>
+            <h2
+              ref={detailHeadingRef}
+              tabIndex={-1}
+              className="text-text-primary text-2xl leading-snug font-semibold tracking-tight focus-visible:outline"
+            >
+              {headingItem.displayNumber && (
+                <span className="sr-only">{headingItem.displayNumber} </span>
               )}
               {headingItem.title}
             </h2>
-            <p className="text-text-secondary text-sm">{headingItem.status}</p>
+            <dl className="text-text-secondary mt-4 flex flex-wrap gap-x-6 gap-y-2 text-xs">
+              {headingItem.createdAt && (
+                <div className="flex gap-2">
+                  <dt>{localize('com_ui_matter_created_date')}</dt>
+                  <dd>
+                    <MatterTime value={headingItem.createdAt} />
+                  </dd>
+                </div>
+              )}
+              {headingItem.updatedAt && (
+                <div className="flex gap-2">
+                  <dt>{localize('com_ui_matter_column_updated')}</dt>
+                  <dd>
+                    <MatterTime value={headingItem.updatedAt} />
+                  </dd>
+                </div>
+              )}
+            </dl>
           </header>
         )}
-        {selectedId &&
-          (!detail ||
-            detail.status === 'loading' ||
-            (detail.status === 'ready' &&
-              (detail.scopeId !== selectedScopeId || detail.data.id !== selectedId))) && (
-            <p role="status">{localize('com_ui_matter_loading')}</p>
-          )}
+        {selectedId && !authorizedDetail && detail?.status !== 'error' && (
+          <div
+            className="border-border-light text-text-secondary flex items-center gap-3 rounded-lg border border-dashed px-4 py-6"
+            aria-busy="true"
+          >
+            <progress className="h-1 w-16" aria-label={localize('com_ui_matter_loading')} />
+            <p>{localize('com_ui_matter_loading')}</p>
+          </div>
+        )}
         {selectedId && detail?.status === 'error' && (
-          <div ref={detailErrorRef} tabIndex={-1} role="alert" className="space-y-2">
+          <div ref={detailErrorRef} tabIndex={-1} role="alert" className="space-y-3 py-6">
             <p>{localize('com_ui_matter_detail_error')}</p>
             <Button type="button" variant="outline" onClick={detail.retry}>
               {localize('com_ui_matter_retry')}
             </Button>
           </div>
         )}
-        {selectedId &&
-          detail?.status === 'ready' &&
-          detail.scopeId === selectedScopeId &&
-          detail.data.id === selectedId && (
-            <>
-              <section aria-labelledby="matter-summary-heading" className="space-y-2">
-                <h3 id="matter-summary-heading" className="font-semibold">
-                  {localize('com_ui_matter_summary')}
-                </h3>
-                {detail.data.summary ? (
-                  <p className="whitespace-pre-wrap">{detail.data.summary}</p>
-                ) : (
-                  <p>{localize('com_ui_matter_no_summary')}</p>
-                )}
-                {(detail.data.pendingEvents ?? 0) > 0 && (
-                  <p role="status">
-                    {localize('com_ui_matter_pending', { count: detail.data.pendingEvents ?? 0 })}
-                  </p>
-                )}
-              </section>
-              {detail.data.genericIntent !== undefined && (
-                <section className="space-y-2">
-                  <h3 className="font-semibold">{localize('com_ui_matter_generic_intent')}</h3>
-                  <p>
-                    {detail.data.genericIntent ?? localize('com_ui_matter_manual_not_provided')}
-                  </p>
-                </section>
-              )}
-              {detail.data.aiIntent !== undefined && (
-                <section className="space-y-2">
-                  <h3 className="font-semibold">{localize('com_ui_matter_ai_intent')}</h3>
-                  <p className="whitespace-pre-wrap">
-                    {detail.data.aiIntent ?? localize('com_ui_matter_manual_not_provided')}
-                  </p>
-                </section>
-              )}
-              {detail.data.aiSource && (
-                <section className="space-y-2">
-                  <h3 className="font-semibold">{localize('com_ui_matter_ai_source')}</h3>
-                  <p>{localize('com_ui_matter_ai_source_recorded')}</p>
-                </section>
-              )}
-              {detail.data.manualIntent !== undefined && (
-                <section className="space-y-2">
-                  <h3 className="font-semibold">{localize('com_ui_matter_manual_intent')}</h3>
-                  <p className="whitespace-pre-wrap">
-                    {detail.data.manualIntent ?? localize('com_ui_matter_manual_not_provided')}
-                  </p>
-                </section>
-              )}
-              {detail.data.manualSourceRef !== undefined && (
-                <section className="space-y-2">
-                  <h3 className="font-semibold">{localize('com_ui_matter_manual_source')}</h3>
-                  <p className="whitespace-pre-wrap">
-                    {detail.data.manualSourceRef ?? localize('com_ui_matter_manual_not_provided')}
-                  </p>
-                </section>
-              )}
-              <section aria-labelledby="matter-timeline-heading" className="space-y-2">
-                <h3 id="matter-timeline-heading" className="font-semibold">
-                  {localize('com_ui_matter_timeline')}
-                </h3>
-                {detail.data.timeline == null && (
-                  <p>{localize('com_ui_matter_timeline_unavailable')}</p>
-                )}
-                {detail.data.timeline?.length === 0 && (
-                  <p>{localize('com_ui_matter_timeline_empty')}</p>
-                )}
-                {detail.data.timeline && detail.data.timeline.length > 0 && (
-                  <ol className="space-y-2">
-                    {detail.data.timeline.map((event) => {
-                      const eventLabel =
-                        event.type === 'observation_recorded'
-                          ? 'com_ui_matter_observation_event'
-                          : 'com_ui_matter_created_event';
-                      return (
-                        <li key={event.id}>
-                          <span>{localize(eventLabel)}</span>{' '}
-                          <time dateTime={event.occurredAt} title={event.occurredAt}>
-                            {formatDisplayDateTime(new Date(event.occurredAt), {
-                              dateStyle: 'medium',
-                              timeStyle: 'short',
-                            })}
-                          </time>
-                          {event.type === 'observation_recorded' && event.intentSummary && (
-                            <p>{event.intentSummary}</p>
+        {selectedId && authorizedDetail && (
+          <>
+            {authorizedDetail.summary && (
+              <p className="text-text-secondary max-w-prose leading-relaxed whitespace-pre-wrap">
+                {authorizedDetail.summary}
+              </p>
+            )}
+            {(authorizedDetail.pendingEvents ?? 0) > 0 && (
+              <p role="status">
+                {localize('com_ui_matter_pending', { count: authorizedDetail.pendingEvents ?? 0 })}
+              </p>
+            )}
+            <section aria-labelledby="matter-timeline-heading" className="pt-3">
+              <h3
+                id="matter-timeline-heading"
+                className="text-text-primary mb-6 text-sm font-semibold"
+              >
+                {localize('com_ui_matter_timeline')}
+              </h3>
+              {!authorizedDetail.timeline?.length ? (
+                <p className="text-text-secondary border-border-light border-l-2 py-4 pl-6 text-sm">
+                  {localize(
+                    authorizedDetail.timeline == null
+                      ? 'com_ui_matter_timeline_unavailable'
+                      : 'com_ui_matter_timeline_empty',
+                  )}
+                </p>
+              ) : (
+                <ol className="ml-2">
+                  {authorizedDetail.timeline.map((event) => (
+                    <li
+                      key={event.id}
+                      className="border-border-light relative border-l pb-8 pl-7 last:pb-2"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="border-accent-primary bg-surface-primary absolute top-1 -left-1.5 h-3 w-3 rounded-full border-2"
+                      />
+                      <p className="text-text-secondary mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                        <span>
+                          {localize(
+                            event.sourceOccurredAt
+                              ? 'com_ui_matter_source_event_date'
+                              : recordedTimeLabel(event.type),
                           )}
-                          {event.type === 'observation_recorded' && event.metaScore != null && (
-                            <p>
-                              {localize('com_ui_matter_observation_meta_score', {
-                                score: event.metaScore,
-                              })}
-                            </p>
-                          )}
-                          {event.type === 'observation_recorded' &&
-                            event.importanceScore != null && (
+                        </span>
+                        <MatterTime value={event.sourceOccurredAt ?? event.occurredAt} />
+                      </p>
+                      <h4 className="text-text-primary text-base font-medium">
+                        {localize(
+                          event.type === 'matter_created'
+                            ? 'com_ui_matter_created_event'
+                            : 'com_ui_matter_observation_event',
+                        )}
+                      </h4>
+                      <div className="text-text-secondary mt-3 flex flex-wrap gap-3 text-xs">
+                        {Array.from(
+                          new Set([
+                            ...(event.sourceKinds ?? []),
+                            ...(event.sourceLocators?.map((source) => source.kind) ?? []),
+                          ]),
+                        ).map((kind) => (
+                          <MatterSource key={kind} kind={kind} />
+                        ))}
+                      </div>
+                      {event.type === 'observation_recorded' && (
+                        <p className="text-text-secondary mt-3 text-sm">
+                          {localize('com_ui_matter_event_content_unavailable')}
+                        </p>
+                      )}
+                      {(!!event.sourceLocators?.length || !!event.evidence?.length) && (
+                        <details className="border-border-light mt-4 border-t pt-3 text-sm">
+                          <summary className="text-accent-primary w-fit cursor-pointer rounded py-1 font-medium focus-visible:outline focus-visible:outline-2">
+                            {localize('com_ui_matter_evidence')}
+                          </summary>
+                          <div className="text-text-secondary space-y-3 pt-3">
+                            {!!event.sourceLocators?.length && (
                               <p>
-                                {localize('com_ui_matter_observation_importance', {
-                                  score: event.importanceScore,
+                                {localize('com_ui_matter_source_references_recorded', {
+                                  count: event.sourceLocators.length,
                                 })}
                               </p>
                             )}
-                        </li>
-                      );
-                    })}
-                  </ol>
-                )}
-              </section>
-              <section aria-labelledby="matter-intents-heading" className="space-y-2">
-                <h3 id="matter-intents-heading" className="font-semibold">
-                  {localize('com_ui_matter_intents')}
-                </h3>
-                {detail.data.intents == null && (
-                  <p>{localize('com_ui_matter_intents_unavailable')}</p>
-                )}
-                {detail.data.intents?.length === 0 && <p>{localize('com_ui_matter_no_intents')}</p>}
-                {detail.data.intents && detail.data.intents.length > 0 && (
-                  <ul className="space-y-2">
-                    {detail.data.intents.map((intent) => (
-                      <li key={intent.id} className="border-border-light rounded-lg border p-3">
-                        <p>{intent.summary}</p>
-                        {intent.stage && (
-                          <p className="text-text-secondary text-sm">{intent.stage}</p>
-                        )}
-                        {intent.sourceLabel && (
-                          <p className="text-text-secondary text-sm">{intent.sourceLabel}</p>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-              <section aria-labelledby="matter-evidence-heading" className="space-y-2">
-                <h3 id="matter-evidence-heading" className="font-semibold">
-                  {localize('com_ui_matter_evidence')}
-                </h3>
-                {detail.data.evidence == null && (
-                  <p>{localize('com_ui_matter_evidence_not_connected')}</p>
-                )}
-                {detail.data.evidence?.length === 0 && (
-                  <p>{localize('com_ui_matter_no_evidence')}</p>
-                )}
-                {detail.data.evidence && detail.data.evidence.length > 0 && (
-                  <ul className="space-y-2">
-                    {detail.data.evidence.map((item) => (
-                      <li key={item.id} className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          disabled={item.state !== 'available' || !openEvidence}
-                          onClick={() => openEvidence?.(item.id)}
-                        >
-                          {item.label}
-                        </Button>
-                        {item.state !== 'available' && (
-                          <span className="text-text-secondary text-sm">
-                            {localize(
-                              item.state === 'pending'
-                                ? 'com_ui_matter_evidence_pending'
-                                : 'com_ui_matter_evidence_unavailable',
+                            {event.sourceLocators?.map((source, index) => (
+                              <p key={index} className="flex flex-wrap items-center gap-2 text-xs">
+                                <MatterSource kind={source.kind} />
+                                <MatterTime
+                                  value={
+                                    'sourceCreatedAt' in source
+                                      ? source.sourceCreatedAt
+                                      : source.occurredAt
+                                  }
+                                />
+                              </p>
+                            ))}
+                            {event.evidence?.map((evidence) => (
+                              <div key={evidence.id} className="flex flex-wrap items-center gap-2">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  disabled={evidence.state !== 'available' || !openEvidence}
+                                  onClick={() => openEvidence?.(evidence.id)}
+                                >
+                                  {evidence.label}
+                                </Button>
+                                {(evidence.state !== 'available' || !openEvidence) && (
+                                  <span className="text-xs">
+                                    {localize(
+                                      evidence.state === 'pending'
+                                        ? 'com_ui_matter_evidence_pending'
+                                        : 'com_ui_matter_evidence_unavailable',
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                            {!!event.sourceLocators?.length && !event.evidence?.length && (
+                              <p className="text-xs">
+                                {localize('com_ui_matter_source_open_unavailable')}
+                              </p>
                             )}
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </section>
-            </>
-          )}
+                          </div>
+                        </details>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          </>
+        )}
       </section>
       {selectedId &&
         detail?.status === 'ready' &&
@@ -801,4 +810,45 @@ export default function MatterWorkspace({
         )}
     </main>
   );
+}
+
+function MatterTime({ value }: { value: string }) {
+  const localize = useLocalize();
+  if (!Number.isFinite(Date.parse(value)))
+    return <span>{localize('com_ui_matter_date_unavailable')}</span>;
+  return (
+    <time dateTime={value} title={value}>
+      {formatDisplayDateTime(new Date(value), { dateStyle: 'medium', timeStyle: 'short' })}
+    </time>
+  );
+}
+
+function MatterSource({ kind }: { kind: string }) {
+  const localize = useLocalize();
+  const source = {
+    riverchat_message: { Icon: MessageSquare, label: 'com_ui_matter_source_conversation' },
+    email_message: { Icon: Mail, label: 'com_ui_matter_source_email' },
+    whatsapp_message: { Icon: MessageSquare, label: 'com_ui_matter_source_whatsapp' },
+    diary_entry: { Icon: ClipboardList, label: 'com_ui_matter_source_diary' },
+    action_log: { Icon: ClipboardList, label: 'com_ui_matter_source_action' },
+    filex_object: { Icon: FileText, label: 'com_ui_matter_source_file' },
+  } as const;
+  if (!(kind in source)) return <span>{localize('com_ui_matter_source_unavailable')}</span>;
+  const { Icon, label } = source[kind as keyof typeof source];
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <Icon aria-hidden="true" className="h-3.5 w-3.5" />
+      {localize(label)}
+    </span>
+  );
+}
+
+function recordedTimeLabel(type: 'matter_created' | 'observation_recorded') {
+  return type === 'matter_created' ? 'com_ui_matter_created_date' : 'com_ui_matter_recorded_date';
+}
+
+function matterStatusLabel(status: string) {
+  if (status === 'open') return 'com_ui_matter_status_open';
+  if (status === 'closed') return 'com_ui_matter_status_closed';
+  return 'com_ui_matter_status_unavailable';
 }
