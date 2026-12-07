@@ -833,7 +833,8 @@ function MatterSource({ kind }: { kind: string }) {
     action_log: { Icon: ClipboardList, label: 'com_ui_matter_source_action' },
     filex_object: { Icon: FileText, label: 'com_ui_matter_source_file' },
   } as const;
-  if (!(kind in source)) return <span>{localize('com_ui_matter_source_unavailable')}</span>;
+  if (!Object.hasOwn(source, kind))
+    return <span>{localize('com_ui_matter_source_unavailable')}</span>;
   const { Icon, label } = source[kind as keyof typeof source];
   return (
     <span className="inline-flex items-center gap-1.5">

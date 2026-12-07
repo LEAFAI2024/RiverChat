@@ -793,3 +793,36 @@ it('accepts the legacy conversation history locator time without treating it as 
     '2026-12-02T02:00:00.000Z',
   );
 });
+
+it.each(['toString', 'constructor', '__proto__'])(
+  'treats inherited source name %s as unavailable without crashing',
+  (kind) => {
+    render(
+      <MatterWorkspace
+        {...syntheticPresentation}
+        detail={{
+          status: 'ready',
+          scopeId: 'synthetic-scope',
+          data: {
+            id: 'synthetic-matter',
+            title: 'Synthetic timeline',
+            status: 'open',
+            summary: null,
+            timeline: [
+              {
+                id: 'inherited-source',
+                type: 'observation_recorded',
+                sequence: 1,
+                occurredAt: '2026-12-07T01:00:00Z',
+                sourceKinds: [kind],
+              },
+            ],
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText('com_ui_matter_source_unavailable')).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Synthetic timeline' })).toBeVisible();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  },
+);
