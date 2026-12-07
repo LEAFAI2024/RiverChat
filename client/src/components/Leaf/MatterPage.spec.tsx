@@ -1,23 +1,28 @@
+import { useState } from 'react';
 import { getDefaultStore } from 'jotai';
-import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { getMatterList, getMatterDetail, getMatterCaptureStatus } from 'librechat-data-provider';
 import type { ComponentProps, ReactNode } from 'react';
 import { matterCaptureTargetAtom, matterCaptureStatusAtom } from './Matter/target';
 import { showPersonalMatterAtom } from './Matter/preferences';
+import { consumeChatFocus } from '~/utils/focus';
 import MatterPage from './MatterPage';
 
 let mockActiveGroup = '766';
 let mockUserId = 'user-a';
 let mockGeneration = 1;
+let mockConversationId = 'chat-1';
 beforeEach(() => {
   mockUserId = 'user-a';
   mockGeneration = 1;
+  mockConversationId = 'chat-1';
+  consumeChatFocus();
 });
 beforeEach(() => getDefaultStore().set(showPersonalMatterAtom('user-a'), true));
 jest.mock('~/Providers/ChatContext', () => ({
-  useChatContext: () => ({ conversation: { conversationId: 'chat-1' } }),
+  useChatContext: () => ({ conversation: { conversationId: mockConversationId } }),
 }));
 afterEach(() => {
   getDefaultStore().set(matterCaptureTargetAtom, null);
@@ -551,6 +556,109 @@ it('places scope controls and close in one wrapping toolbar', async () => {
   fireEvent.click(button);
   expect(close).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  { initialPath: '/c/chat-1', target: 'chat-1', expectedFocus: false },
+  { initialPath: '/matter', target: 'chat-target', expectedFocus: true },
+])(
+  'closes the Matter panel and handles conversation navigation from $initialPath',
+  async ({ initialPath, target, expectedFocus }) => {
+    mockConversationId = target === 'chat-1' ? 'chat-1' : 'different-current-chat';
+    (getMatterList as jest.Mock).mockResolvedValue({
+      scope: { type: 'community', id: '766' },
+      items: [{ id: 'matter-link', title: 'Matter with source', status: 'open', version: 1 }],
+      total: 1,
+      open: 1,
+      nextCursor: null,
+    });
+    (getMatterDetail as jest.Mock).mockResolvedValue({
+      scope: { type: 'community', id: '766' },
+      item: {
+        id: 'matter-link',
+        title: 'Matter with source',
+        status: 'open',
+        version: 1,
+        summary: null,
+        timeline: [
+          {
+            id: 'source-event',
+            type: 'observation_recorded',
+            sequence: 1,
+            occurredAt: '2026-12-07T01:00:00Z',
+            sourceLocators: [
+              {
+                kind: 'riverchat_message',
+                sourceInstance: 'source-instance',
+                conversationId: target,
+                messageId: 'source-message',
+                responseMessageId: 'response-message',
+                sourceCreatedAt: '2026-12-06T01:00:00.000Z',
+                responseCreatedAt: '2026-12-06T01:01:00.000Z',
+                revision: 'a'.repeat(64),
+                responseRevision: 'b'.repeat(64),
+                segmentKey: 'source-segment',
+              },
+            ],
+            sourceEvidence: [
+              {
+                status: 'available',
+                sourceText: 'Synthetic source content',
+                conversationTarget: {
+                  kind: 'riverchat_conversation',
+                  conversationId: target,
+                  sourceMessageId: 'source-message',
+                  responseMessageId: 'response-message',
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const close = jest.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    function RouteLocation() {
+      const location = useLocation();
+      return <p data-testid="route-path">{location.pathname}</p>;
+    }
+    function MatterHost() {
+      const [open, setOpen] = useState(true);
+      return (
+        <>
+          <RouteLocation />
+          {open && (
+            <MatterPage
+              onClose={() => {
+                close();
+                setOpen(false);
+              }}
+            />
+          )}
+        </>
+      );
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={[initialPath]}>
+          <Routes>
+            <Route path="*" element={<MatterHost />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Matter with source/ }));
+    await screen.findAllByText('Synthetic source content');
+    fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+    fireEvent.click(screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' }));
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('route-path')).toHaveTextContent(
+      initialPath === '/matter' ? `/c/${target}` : initialPath,
+    );
+    expect(screen.queryByRole('heading', { name: 'com_ui_matter_title' })).not.toBeInTheDocument();
+    expect(consumeChatFocus()).toBe(expectedFocus);
+    client.clear();
+  },
+);
 
 it('hides Personal by default per account without changing an existing Personal capture target', async () => {
   const store = getDefaultStore();

@@ -23,6 +23,7 @@ import { currentContext } from '~/data-provider/Leaf/context';
 import { showPersonalMatterAtom } from './Matter/preferences';
 import { useChatContext } from '~/Providers/ChatContext';
 import { useAuthContext, useLocalize } from '~/hooks';
+import { requestChatFocus } from '~/utils/focus';
 import MatterWorkspace from './Matter';
 
 const captureStatusLabelKeys = {
@@ -181,7 +182,12 @@ export default function MatterPage({ onClose }: { onClose?: () => void }): React
           {localize('com_ui_matter_personal_hidden_target')}
         </p>
       ) : (
-        <MatterContextPage mode={mode} setDetailNavigation={setDetailNavigation} />
+        <MatterContextPage
+          mode={mode}
+          setDetailNavigation={setDetailNavigation}
+          onClose={onClose}
+          currentConversationId={conversation?.conversationId ?? undefined}
+        />
       )}
     </div>
   );
@@ -190,9 +196,13 @@ export default function MatterPage({ onClose }: { onClose?: () => void }): React
 function MatterContextPage({
   mode,
   setDetailNavigation,
+  onClose,
+  currentConversationId,
 }: {
   mode: 'project' | 'personal';
   setDetailNavigation: (back: (() => void) | null) => void;
+  onClose?: () => void;
+  currentConversationId?: string;
 }) {
   const localize = useLocalize();
   const lifecycle = useOptionalLeafLifecycle();
@@ -219,6 +229,8 @@ function MatterContextPage({
       key={`${user.id}:${captureLeafSession(user.id).generation}:${selection.mode}:${scopeId}`}
       accountId={user.id}
       setDetailNavigation={setDetailNavigation}
+      onClose={onClose}
+      currentConversationId={currentConversationId}
       selection={selection}
       scopeId={scopeId}
       scopeDisplay={
@@ -231,12 +243,16 @@ function MatterContextPage({
 function MatterPageScope({
   accountId,
   setDetailNavigation,
+  onClose,
+  currentConversationId,
   selection,
   scopeId,
   scopeDisplay,
 }: {
   accountId: string;
   setDetailNavigation: (back: (() => void) | null) => void;
+  onClose?: () => void;
+  currentConversationId?: string;
   selection: MatterSelection;
   scopeId: string;
   scopeDisplay: string;
@@ -385,6 +401,10 @@ function MatterPageScope({
       selectedId={selectedId}
       detail={selectedId ? detailState : null}
       selectMatter={(id) => setSelectedId(id || null)}
+      onOpenConversation={(conversationId) => {
+        onClose?.();
+        if (conversationId !== currentConversationId) requestChatFocus();
+      }}
       prefetchMatter={prefetchMatter}
       loadPage={async (page) => {
         let pages = list.data?.pages ?? [];

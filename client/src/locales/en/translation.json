@@ -6292,6 +6292,7 @@
   "com_ui_matter_source_event_date": "Source event",
   "com_ui_matter_event_content_unavailable": "Source event details are not available.",
   "com_ui_matter_source_conversation": "Conversation",
+  "com_ui_matter_source_chat": "Chat",
   "com_ui_matter_source_email": "Email",
   "com_ui_matter_source_whatsapp": "WhatsApp",
   "com_ui_matter_source_diary": "Diary",

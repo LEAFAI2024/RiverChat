@@ -107,6 +107,8 @@ export interface MatterWorkspaceProps {
   /** Host performs authorized mutation, scoped idempotency, and query invalidation. */
   createMatter?: (scopeId: string, input: ManualMatterInput, requestId: string) => Promise<void>;
   openEvidence?: (evidenceId: string) => void;
+  /** Closes the host panel before the conversation link navigates. */
+  onOpenConversation?: (conversationId: string) => void;
   /** The host owns and authorizes the matter-bound chat. */
   chat?: { scopeId: string; matterId: string; content: ReactNode };
 }
@@ -229,6 +231,7 @@ export default function MatterWorkspace({
   loadPage,
   createMatter,
   openEvidence,
+  onOpenConversation,
   chat,
 }: MatterWorkspaceProps) {
   const localize = useLocalize();
@@ -693,10 +696,7 @@ export default function MatterWorkspace({
                 {localize('com_ui_matter_timeline')}
               </h3>
               {authorizedDetail.timeline?.some(
-                (event) =>
-                  event.type === 'observation_recorded' &&
-                  (!event.sourceEvidence?.length ||
-                    event.sourceEvidence.some((source) => source.status === 'unavailable')),
+                (event) => event.type === 'observation_recorded' && !event.sourceEvidence?.length,
               ) && (
                 <p className="text-text-secondary mb-3 text-xs">
                   {localize('com_ui_matter_event_content_unavailable')}
@@ -713,9 +713,27 @@ export default function MatterWorkspace({
               ) : (
                 <ol className="ml-2">
                   {authorizedDetail.timeline.map((event) => {
-                    const availableSources =
-                      event.sourceEvidence?.filter((source) => source.status === 'available') ?? [];
-                    const firstSource = availableSources[0];
+                    const sourceEvidence = event.sourceEvidence ?? [];
+                    const sourceLocators = event.sourceLocators ?? [];
+                    const chatEvidence = sourceEvidence.map((source, index) => {
+                      if (source.status === 'unavailable') return { source, locator: null, index };
+                      const matches = sourceLocators.filter(
+                        (
+                          locator,
+                        ): locator is Extract<MatterSourceLocator, { conversationId: string }> =>
+                          isStoredChatLocator(locator) &&
+                          locator.conversationId === source.conversationTarget.conversationId &&
+                          locator.messageId === source.conversationTarget.sourceMessageId &&
+                          locator.responseMessageId === source.conversationTarget.responseMessageId,
+                      );
+                      return { source, locator: matches.length === 1 ? matches[0] : null, index };
+                    });
+                    const firstSource = chatEvidence.find(
+                      (item) => item.source.status === 'available',
+                    );
+                    const pairedLocators = new Set(
+                      chatEvidence.flatMap((item) => (item.locator ? [item.locator] : [])),
+                    );
                     return (
                       <li
                         key={event.id}
@@ -725,105 +743,113 @@ export default function MatterWorkspace({
                           aria-hidden="true"
                           className="border-accent-primary bg-surface-primary absolute top-1 -left-1.5 h-3 w-3 rounded-full border-2"
                         />
-                        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                          <p className="text-text-secondary flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
-                            <span>
-                              {localize(
-                                event.sourceOccurredAt
-                                  ? 'com_ui_matter_source_event_date'
-                                  : recordedTimeLabel(event.type),
-                              )}
-                            </span>
-                            <MatterTime value={event.sourceOccurredAt ?? event.occurredAt} />
-                          </p>
-                          <div className="text-text-secondary flex flex-wrap gap-2 text-xs">
-                            {Array.from(
-                              new Set([
-                                ...(event.sourceKinds ?? []),
-                                ...(event.sourceLocators?.map((source) => source.kind) ?? []),
-                              ]),
-                            ).map((kind) => (
-                              <MatterSource key={kind} kind={kind} />
-                            ))}
-                          </div>
-                          <h4 className="text-text-primary min-w-0 flex-1 text-sm font-medium">
-                            {firstSource ? (
-                              <>
-                                <span className="sr-only">
-                                  {localize('com_ui_matter_original_message')}:{' '}
+                        <div className="min-w-0 space-y-1">
+                          {!!sourceLocators.length ||
+                          !!event.evidence?.length ||
+                          !!sourceEvidence.length ? (
+                            <details className="block w-full min-w-0 text-xs">
+                              <summary className="text-text-secondary flex w-full cursor-pointer flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded py-1 focus-visible:outline focus-visible:outline-2">
+                                <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                                  <span>
+                                    {localize(
+                                      event.sourceOccurredAt
+                                        ? 'com_ui_matter_source_event_date'
+                                        : recordedTimeLabel(event.type),
+                                    )}
+                                  </span>
+                                  <MatterTime value={event.sourceOccurredAt ?? event.occurredAt} />
                                 </span>
-                                <span className="line-clamp-2 break-words whitespace-pre-wrap">
-                                  {firstSource.sourceText ||
-                                    localize('com_ui_matter_source_no_text')}
+                                <span className="text-accent-primary font-medium">
+                                  {localize('com_ui_matter_evidence')}
                                 </span>
-                              </>
-                            ) : (
-                              localize(
-                                event.type === 'matter_created'
-                                  ? 'com_ui_matter_created_event'
-                                  : 'com_ui_matter_observation_event',
-                              )
-                            )}
-                          </h4>
-                          {(!!event.sourceLocators?.length ||
-                            !!event.evidence?.length ||
-                            availableSources.length > 0) && (
-                            <details className="text-xs">
-                              <summary className="text-accent-primary w-fit cursor-pointer rounded py-1 font-medium focus-visible:outline focus-visible:outline-2">
-                                {localize('com_ui_matter_evidence')}
                               </summary>
-                              <div className="text-text-secondary space-y-3 pt-3">
-                                {availableSources.map((source, index) => (
+                              <div className="text-text-secondary border-border-light mt-2 w-full min-w-0 space-y-3 border-t pt-3">
+                                {chatEvidence.map(({ source, locator, index }) => (
                                   <div
-                                    key={JSON.stringify([
-                                      source.conversationTarget.conversationId,
-                                      source.conversationTarget.sourceMessageId,
-                                      source.conversationTarget.responseMessageId,
-                                      index,
-                                    ])}
-                                    className="space-y-2"
+                                    key={sourceEvidenceKey(source, index)}
+                                    className="min-w-0 space-y-2"
                                   >
-                                    <p className="text-text-secondary text-xs font-medium">
-                                      {localize('com_ui_matter_original_message')}
-                                    </p>
-                                    <blockquote className="border-border-light text-text-primary border-l-2 pl-3 text-sm break-words whitespace-pre-wrap">
-                                      {source.sourceText ||
-                                        localize('com_ui_matter_source_no_text')}
-                                    </blockquote>
-                                    <Link
-                                      className="text-accent-primary inline-flex min-h-6 items-center rounded underline underline-offset-2 focus-visible:outline focus-visible:outline-2"
-                                      to={`/c/${encodeURIComponent(source.conversationTarget.conversationId)}`}
-                                      aria-label={localize(
-                                        'com_ui_matter_open_source_conversation',
-                                        { number: index + 1 },
+                                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                                      <MatterSource kind="riverchat_message" />
+                                      {locator && 'sourceCreatedAt' in locator ? (
+                                        <MatterTime value={locator.sourceCreatedAt} />
+                                      ) : (
+                                        <span>{localize('com_ui_matter_date_unavailable')}</span>
                                       )}
-                                    >
-                                      {localize('com_ui_matter_open_conversation')}
-                                    </Link>
+                                    </div>
+                                    {source.status === 'available' ? (
+                                      <>
+                                        <p className="text-text-secondary text-xs font-medium">
+                                          {localize('com_ui_matter_original_message')}
+                                        </p>
+                                        <blockquote className="border-border-light text-text-primary min-w-0 border-l-2 pl-3 text-sm break-words whitespace-pre-wrap">
+                                          {source.sourceText ||
+                                            localize('com_ui_matter_source_no_text')}
+                                        </blockquote>
+                                        <Link
+                                          className="text-accent-primary inline-flex min-h-6 items-center rounded underline underline-offset-2 focus-visible:outline focus-visible:outline-2"
+                                          to={`/c/${encodeURIComponent(source.conversationTarget.conversationId)}`}
+                                          aria-label={localize(
+                                            'com_ui_matter_open_source_conversation',
+                                            {
+                                              number: index + 1,
+                                            },
+                                          )}
+                                          onClick={(click) => {
+                                            if (
+                                              click.defaultPrevented ||
+                                              click.button !== 0 ||
+                                              click.metaKey ||
+                                              click.ctrlKey ||
+                                              click.shiftKey ||
+                                              click.altKey
+                                            )
+                                              return;
+                                            onOpenConversation?.(
+                                              source.conversationTarget.conversationId,
+                                            );
+                                          }}
+                                        >
+                                          {localize('com_ui_matter_open_conversation')}
+                                        </Link>
+                                      </>
+                                    ) : (
+                                      <p className="text-xs">
+                                        {localize('com_ui_matter_event_content_unavailable')}
+                                      </p>
+                                    )}
                                   </div>
                                 ))}
-                                {!!event.sourceLocators?.length && (
+                                {sourceLocators.map((source, index) => {
+                                  if (isStoredChatLocator(source) && pairedLocators.has(source))
+                                    return null;
+                                  const time = locatorTime(source);
+                                  return (
+                                    <div
+                                      key={`${source.kind}-${index}`}
+                                      className="flex flex-wrap items-center gap-2 text-xs"
+                                    >
+                                      <MatterSource kind={source.kind} />
+                                      {time ? (
+                                        <MatterTime value={time} />
+                                      ) : (
+                                        <span>{localize('com_ui_matter_date_unavailable')}</span>
+                                      )}
+                                      {isStoredChatLocator(source) && (
+                                        <p className="basis-full text-xs">
+                                          {localize('com_ui_matter_source_open_unavailable')}
+                                        </p>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                                {!!sourceLocators.length && (
                                   <p>
                                     {localize('com_ui_matter_source_references_recorded', {
-                                      count: event.sourceLocators.length,
+                                      count: sourceLocators.length,
                                     })}
                                   </p>
                                 )}
-                                {event.sourceLocators?.map((source, index) => (
-                                  <p
-                                    key={index}
-                                    className="flex flex-wrap items-center gap-2 text-xs"
-                                  >
-                                    <MatterSource kind={source.kind} />
-                                    <MatterTime
-                                      value={
-                                        'sourceCreatedAt' in source
-                                          ? source.sourceCreatedAt
-                                          : source.occurredAt
-                                      }
-                                    />
-                                  </p>
-                                ))}
                                 {event.evidence?.map((evidence) => (
                                   <div
                                     key={evidence.id}
@@ -848,7 +874,7 @@ export default function MatterWorkspace({
                                     )}
                                   </div>
                                 ))}
-                                {!!event.sourceLocators?.length &&
+                                {!!sourceLocators.length &&
                                   !event.evidence?.length &&
                                   event.sourceEvidence === undefined && (
                                     <p className="text-xs">
@@ -857,7 +883,41 @@ export default function MatterWorkspace({
                                   )}
                               </div>
                             </details>
+                          ) : (
+                            <p className="text-text-secondary flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
+                              <span>{localize(recordedTimeLabel(event.type))}</span>
+                              <MatterTime value={event.occurredAt} />
+                            </p>
                           )}
+                          <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 text-sm">
+                            <MatterSource
+                              kind={
+                                firstSource?.locator?.kind ??
+                                (firstSource
+                                  ? 'riverchat_message'
+                                  : (event.sourceKinds?.[0] ?? 'unknown'))
+                              }
+                            />
+                            <h4 className="text-text-primary min-w-0 font-medium">
+                              {firstSource?.source.status === 'available' ? (
+                                <>
+                                  <span className="sr-only">
+                                    {localize('com_ui_matter_original_message')}:{' '}
+                                  </span>
+                                  <span className="line-clamp-2 break-words whitespace-pre-wrap">
+                                    {firstSource.source.sourceText ||
+                                      localize('com_ui_matter_source_no_text')}
+                                  </span>
+                                </>
+                              ) : (
+                                localize(
+                                  event.type === 'matter_created'
+                                    ? 'com_ui_matter_created_event'
+                                    : 'com_ui_matter_observation_event',
+                                )
+                              )}
+                            </h4>
+                          </div>
                         </div>
                       </li>
                     );
@@ -912,6 +972,28 @@ function MatterSource({ kind }: { kind: string }) {
       {localize(label)}
     </span>
   );
+}
+
+function isStoredChatLocator(
+  locator: MatterSourceLocator,
+): locator is Extract<MatterSourceLocator, { conversationId: string }> {
+  return locator.kind === 'riverchat_message' && 'conversationId' in locator;
+}
+
+function sourceEvidenceKey(source: MatterSourceEvidence, index: number): string {
+  if (source.status === 'unavailable') return `unavailable-${index}`;
+  const { conversationId, sourceMessageId, responseMessageId } = source.conversationTarget;
+  return JSON.stringify([conversationId, sourceMessageId, responseMessageId]);
+}
+
+function locatorTime(locator: MatterSourceLocator): string | undefined {
+  if ('sourceCreatedAt' in locator && typeof locator.sourceCreatedAt === 'string') {
+    return locator.sourceCreatedAt;
+  }
+  if ('occurredAt' in locator && typeof locator.occurredAt === 'string') {
+    return locator.occurredAt;
+  }
+  return undefined;
 }
 
 function recordedTimeLabel(type: 'matter_created' | 'observation_recorded') {

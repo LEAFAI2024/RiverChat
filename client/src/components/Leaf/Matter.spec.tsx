@@ -1,6 +1,6 @@
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { MatterSourceEvidence } from 'librechat-data-provider';
+import type { MatterSourceEvidence, MatterSourceLocator } from 'librechat-data-provider';
 import type { ComponentProps, ReactNode } from 'react';
 import type { MatterWorkspaceProps } from './Matter';
 import { formatDisplayDateTime } from '~/utils/date';
@@ -688,7 +688,7 @@ it('renders a single semantic rail with explicit source time and event-local ref
   expect(timeline.querySelector('li')).toHaveClass('border-l');
   expect(screen.getByText('com_ui_matter_source_event_date')).toBeVisible();
   expect(timeline.querySelector('time')).toHaveAttribute('datetime', '2026-12-06T02:00:00Z');
-  expect(screen.getAllByText('com_ui_matter_source_email')[0]).toBeVisible();
+  expect(screen.getAllByText('com_ui_matter_source_email').at(-1)).toBeVisible();
   expect(screen.queryByText('com_ui_matter_recorded_date')).not.toBeInTheDocument();
   const disclosure = timeline.querySelector('details');
   expect(disclosure).not.toHaveAttribute('open');
@@ -791,10 +791,11 @@ it('accepts the legacy conversation history locator time without treating it as 
   );
   expect(screen.getByText('com_ui_matter_status_closed')).toBeVisible();
   fireEvent.click(screen.getByText('com_ui_matter_evidence'));
-  expect(document.querySelector('details time')).toHaveAttribute(
-    'datetime',
-    '2026-12-02T02:00:00.000Z',
-  );
+  expect(
+    Array.from(document.querySelectorAll('details time')).some(
+      (time) => time.getAttribute('datetime') === '2026-12-02T02:00:00.000Z',
+    ),
+  ).toBe(true);
 });
 
 it.each(['toString', 'constructor', '__proto__'])(
@@ -830,7 +831,27 @@ it.each(['toString', 'constructor', '__proto__'])(
   },
 );
 
-function verifiedSourceProps(sourceEvidence: MatterSourceEvidence[]): MatterWorkspaceProps {
+function verifiedSourceProps(
+  sourceEvidence: MatterSourceEvidence[],
+  sourceLocators = sourceEvidence.flatMap((source, index): MatterSourceLocator[] =>
+    source.status === 'available'
+      ? [
+          {
+            kind: 'riverchat_message',
+            sourceInstance: 'synthetic-source',
+            conversationId: source.conversationTarget.conversationId,
+            messageId: source.conversationTarget.sourceMessageId,
+            responseMessageId: source.conversationTarget.responseMessageId,
+            sourceCreatedAt: `2026-12-0${index + 1}T02:00:00.000Z`,
+            responseCreatedAt: `2026-12-0${index + 1}T02:01:00.000Z`,
+            revision: `${index + 1}`.repeat(64),
+            responseRevision: `${index + 1}`.repeat(64),
+            segmentKey: `synthetic-segment-${index + 1}`,
+          },
+        ]
+      : [],
+  ),
+): MatterWorkspaceProps {
   return {
     ...syntheticPresentation,
     detail: {
@@ -849,6 +870,7 @@ function verifiedSourceProps(sourceEvidence: MatterSourceEvidence[]): MatterWork
             occurredAt: '2026-12-07T01:00:00Z',
             sourceKinds: ['riverchat_message'],
             intentSummary: 'An inferred annotation must stay hidden',
+            sourceLocators,
             sourceEvidence,
           },
         ],
@@ -867,13 +889,126 @@ const availableUserSource: MatterSourceEvidence = {
   },
 };
 
+it('pairs reordered chat evidence with its own source time and conversation by IDs', () => {
+  const sources = [1, 2, 3, 4].map((id) => ({
+    ...availableUserSource,
+    sourceText: `Synthetic source ${id}`,
+    conversationTarget: {
+      ...availableUserSource.conversationTarget,
+      conversationId: `conversation-${id}`,
+      sourceMessageId: `source-${id}`,
+      responseMessageId: `response-${id}`,
+    },
+  }));
+  const locators = [3, 1, 4, 2].map(
+    (id): MatterSourceLocator => ({
+      kind: 'riverchat_message',
+      sourceInstance: 'synthetic-source',
+      conversationId: `conversation-${id}`,
+      messageId: `source-${id}`,
+      responseMessageId: `response-${id}`,
+      sourceCreatedAt: `2026-12-0${id}T02:00:00.000Z`,
+      responseCreatedAt: `2026-12-0${id}T02:01:00.000Z`,
+      revision: `${id}`.repeat(64),
+      responseRevision: `${id}`.repeat(64),
+      segmentKey: `synthetic-segment-${id}`,
+    }),
+  );
+  render(
+    <MemoryRouter>
+      <MatterWorkspace {...verifiedSourceProps(sources, locators)} />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  for (const id of [1, 2, 3, 4]) {
+    const text = screen.getByText(`Synthetic source ${id}`, { selector: 'blockquote' });
+    const item = text.closest('.min-w-0.space-y-2');
+    expect(item?.querySelector('time')).toHaveAttribute('datetime', `2026-12-0${id}T02:00:00.000Z`);
+    expect(item?.querySelector('a')).toHaveAttribute('href', `/c/conversation-${id}`);
+  }
+});
+
+it('keeps an unavailable middle source in place without shifting neighboring metadata', () => {
+  const sources: MatterSourceEvidence[] = [
+    {
+      ...availableUserSource,
+      sourceText: 'Source before unavailable item',
+      conversationTarget: {
+        ...availableUserSource.conversationTarget,
+        conversationId: 'conversation-before',
+        sourceMessageId: 'source-before',
+        responseMessageId: 'response-before',
+      },
+    },
+    { status: 'unavailable' },
+    {
+      ...availableUserSource,
+      sourceText: 'Source after unavailable item',
+      conversationTarget: {
+        ...availableUserSource.conversationTarget,
+        conversationId: 'conversation-after',
+        sourceMessageId: 'source-after',
+        responseMessageId: 'response-after',
+      },
+    },
+  ];
+  const locators: MatterSourceLocator[] = [
+    {
+      kind: 'riverchat_message',
+      sourceInstance: 'synthetic-source',
+      conversationId: 'conversation-after',
+      messageId: 'source-after',
+      responseMessageId: 'response-after',
+      sourceCreatedAt: '2026-12-03T02:00:00.000Z',
+      responseCreatedAt: '2026-12-03T02:01:00.000Z',
+      revision: 'c'.repeat(64),
+      responseRevision: 'd'.repeat(64),
+      segmentKey: 'segment-after',
+    },
+    {
+      kind: 'riverchat_message',
+      sourceInstance: 'synthetic-source',
+      conversationId: 'conversation-before',
+      messageId: 'source-before',
+      responseMessageId: 'response-before',
+      sourceCreatedAt: '2026-12-01T02:00:00.000Z',
+      responseCreatedAt: '2026-12-01T02:01:00.000Z',
+      revision: 'a'.repeat(64),
+      responseRevision: 'b'.repeat(64),
+      segmentKey: 'segment-before',
+    },
+  ];
+  render(
+    <MemoryRouter>
+      <MatterWorkspace {...verifiedSourceProps(sources, locators)} />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  expect(screen.getByText('com_ui_matter_event_content_unavailable')).toBeVisible();
+  for (const [label, href, date] of [
+    ['Source before unavailable item', '/c/conversation-before', '2026-12-01T02:00:00.000Z'],
+    ['Source after unavailable item', '/c/conversation-after', '2026-12-03T02:00:00.000Z'],
+  ]) {
+    const text = screen.getByText(label, { selector: 'blockquote' });
+    const item = text.closest('.min-w-0.space-y-2');
+    expect(item?.querySelector('time')).toHaveAttribute('datetime', date);
+    expect(item?.querySelector('a')).toHaveAttribute('href', href);
+  }
+});
+
 it('renders verified user text as event content and opens only the encoded existing conversation route', () => {
+  const onOpenConversation = jest.fn();
   render(
     <MemoryRouter initialEntries={['/']}>
       <Routes>
         <Route
           path="/"
-          element={<MatterWorkspace {...verifiedSourceProps([availableUserSource])} />}
+          element={
+            <MatterWorkspace
+              {...verifiedSourceProps([availableUserSource])}
+              onOpenConversation={onOpenConversation}
+            />
+          }
         />
         <Route path="/c/:conversationId" element={<p>{'Existing conversation route reached'}</p>} />
       </Routes>
@@ -893,13 +1028,39 @@ it('renders verified user text as event content and opens only the encoded exist
   expect(link).not.toHaveAttribute('href', expect.stringContaining('messageId='));
   expect(screen.queryByText('com_ui_matter_source_open_unavailable')).not.toBeInTheDocument();
   fireEvent.click(link);
+  expect(onOpenConversation).toHaveBeenCalledWith('conversation/synthetic?value=1');
   expect(screen.getByText('Existing conversation route reached')).toBeVisible();
+});
+
+it('leaves modified source-link clicks to the browser without closing the host panel', () => {
+  const onOpenConversation = jest.fn();
+  render(
+    <MemoryRouter initialEntries={['/']}>
+      <Routes>
+        <Route
+          path="/"
+          element={
+            <MatterWorkspace
+              {...verifiedSourceProps([availableUserSource])}
+              onOpenConversation={onOpenConversation}
+            />
+          }
+        />
+        <Route path="/c/:conversationId" element={<p>{'Conversation route'}</p>} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  fireEvent.click(screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' }), {
+    ctrlKey: true,
+  });
+  expect(onOpenConversation).not.toHaveBeenCalled();
 });
 
 it('keeps unavailable source typed and shows one notice without fabricated text or links', () => {
   const props = verifiedSourceProps([{ status: 'unavailable' }, { status: 'unavailable' }]);
   render(<MatterWorkspace {...props} />);
-  expect(screen.getAllByText('com_ui_matter_event_content_unavailable')).toHaveLength(1);
+  expect(screen.getAllByText('com_ui_matter_event_content_unavailable')).toHaveLength(2);
   expect(screen.queryByRole('link')).not.toBeInTheDocument();
   expect(screen.queryByText('com_ui_matter_original_message')).not.toBeInTheDocument();
 });
