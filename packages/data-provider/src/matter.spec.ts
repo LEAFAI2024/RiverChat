@@ -1,4 +1,4 @@
-import { createMatter, getMatterDetail, getMatterList } from './matter';
+import { createMatter, getMatterDetail, getMatterList, matterSourceEvidenceSchema } from './matter';
 import request from './request';
 
 jest.mock('./request', () => ({
@@ -11,6 +11,41 @@ const post = request.post as jest.Mock;
 const selection = { mode: 'project' as const, expectedProject: '766' };
 
 beforeEach(() => jest.clearAllMocks());
+
+it('accepts optional verified user authors and rejects invented author kinds or malformed names', () => {
+  const evidence = {
+    status: 'available',
+    sourceText: 'verified text',
+    conversationTarget: {
+      kind: 'riverchat_conversation',
+      conversationId: 'conversation-1',
+      sourceMessageId: 'message-1',
+      responseMessageId: 'response-1',
+    },
+  };
+  expect(matterSourceEvidenceSchema.parse(evidence)).not.toHaveProperty('author');
+  expect(
+    matterSourceEvidenceSchema.parse({
+      ...evidence,
+      author: { kind: 'user', displayName: 'Actor name' },
+    }),
+  ).toMatchObject({ author: { kind: 'user', displayName: 'Actor name' } });
+  for (const author of [
+    { kind: 'assistant', displayName: 'Actor name' },
+    { kind: 'email', displayName: 'guessed sender' },
+    { kind: 'user', displayName: '' },
+    { kind: 'user', displayName: 'unsafe\nname' },
+    { kind: 'user', displayName: 'n'.repeat(257) },
+  ]) {
+    expect(matterSourceEvidenceSchema.safeParse({ ...evidence, author }).success).toBe(false);
+  }
+  expect(
+    matterSourceEvidenceSchema.safeParse({
+      status: 'unavailable',
+      author: { kind: 'user', displayName: 'Actor' },
+    }).success,
+  ).toBe(false);
+});
 
 it('uses the current project as a fence and rejects a different returned scope', async () => {
   get.mockResolvedValue({

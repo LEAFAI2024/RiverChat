@@ -59,11 +59,24 @@ const historyLocatorSchema = z
   .strict();
 export const matterSourceLocatorSchema = z.union([storedChatLocatorSchema, historyLocatorSchema]);
 export type MatterSourceLocator = z.infer<typeof matterSourceLocatorSchema>;
+export const matterSourceAuthorSchema = z
+  .object({
+    kind: z.literal('user'),
+    displayName: z
+      .string()
+      .trim()
+      .min(1)
+      .max(256)
+      // eslint-disable-next-line no-control-regex -- Display labels must not carry controls.
+      .regex(/^[^\x00-\x1f\x7f]+$/u),
+  })
+  .strict();
 export const matterSourceEvidenceSchema = z.discriminatedUnion('status', [
   z
     .object({
       status: z.literal('available'),
       sourceText: z.string(),
+      author: matterSourceAuthorSchema.optional(),
       conversationTarget: z
         .object({
           kind: z.literal('riverchat_conversation'),
