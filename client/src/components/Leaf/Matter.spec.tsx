@@ -13,8 +13,9 @@ jest.mock('@librechat/client', () => ({
   Button: ({
     children,
     variant: _variant,
+    size: _size,
     ...props
-  }: { children: ReactNode; variant?: string } & ComponentProps<'button'>) => (
+  }: { children: ReactNode; variant?: string; size?: string } & ComponentProps<'button'>) => (
     <button {...props}>{children}</button>
   ),
 }));
@@ -173,7 +174,7 @@ describe('Matter workspace', () => {
     expect(screen.getByText('Matter 1')).toBeInTheDocument();
     expect(screen.getByText('M-000001')).toBeInTheDocument();
     expect(screen.getAllByText('3/5')).toHaveLength(20);
-    expect(screen.getAllByText('com_ui_matter_status_open')).toHaveLength(20);
+    expect(screen.queryByText('com_ui_matter_status_open')).not.toBeInTheDocument();
     expect(
       screen.getByText(formatDisplayDateTime(new Date(sourceOccurredAt), { dateStyle: 'medium' })),
     ).toHaveAttribute('datetime', sourceOccurredAt);

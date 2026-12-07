@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@librechat/client';
-import { Mail, MessageSquare, ClipboardList, FileText } from 'lucide-react';
+import { Mail, ArrowLeft, MessageSquare, ClipboardList, FileText } from 'lucide-react';
 import type { MatterSourceLocator } from 'librechat-data-provider';
 import type { FormEvent, ReactNode } from 'react';
 import { formatDisplayDateTime } from '~/utils/date';
@@ -88,6 +88,7 @@ export interface MatterWorkspaceProps {
   selectedScopeId: string;
   /** When supplied, the host has already selected the active scope in the shell. */
   scopeDisplay?: string;
+  backInNavigation?: boolean;
   projectsCoverage?: 'available_only';
   selectScope: (id: string) => void;
   /** Counts must be supplied by the authorized host, never inferred from one page. */
@@ -212,6 +213,7 @@ export default function MatterWorkspace({
   scopes,
   selectedScopeId,
   scopeDisplay,
+  backInNavigation,
   statistics,
   projectsCoverage,
   selectScope,
@@ -472,14 +474,11 @@ export default function MatterWorkspace({
                           onClick={() => selectMatter(item.id)}
                           onMouseEnter={() => prefetchMatter?.(item.id)}
                           onFocus={() => prefetchMatter?.(item.id)}
-                          className="border-border-light hover:bg-surface-hover grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-3 py-4 text-left font-normal focus-visible:outline focus-visible:outline-2 md:grid-cols-[minmax(0,1fr)_9rem_9rem_6rem]"
+                          className="border-border-light hover:bg-surface-hover grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-3 py-2 text-left font-normal focus-visible:outline focus-visible:outline-2 md:grid-cols-[minmax(0,1fr)_9rem_9rem_6rem]"
                         >
                           <span className="flex min-w-0 flex-col items-start">
                             <span className="max-w-full truncate text-sm leading-6 font-medium">
                               {item.title}
-                            </span>
-                            <span className="text-text-secondary text-xs">
-                              {localize(matterStatusLabel(item.status))}
                             </span>
                             {item.displayNumber && (
                               <span className="text-text-secondary text-xs font-normal">
@@ -596,57 +595,63 @@ export default function MatterWorkspace({
       <section
         aria-label={localize('com_ui_matter_details')}
         hidden={!selectedId}
-        className="h-full w-full min-w-0 space-y-6 overflow-auto px-5 py-4 sm:px-8"
+        className="h-full w-full min-w-0 space-y-3 overflow-auto px-4 py-3"
       >
-        {selectedId && (
-          <Button type="button" variant="outline" onClick={() => selectMatter('')}>
-            {localize('com_ui_matter_back')}
-          </Button>
-        )}
         {detail?.status === 'ready' && detail.stale && (
           <div role="alert">
             <span>{localize('com_ui_matter_stale')}</span>
           </div>
         )}
         {!selectedId && <p>{localize('com_ui_matter_select')}</p>}
-        {selectedId && headingItem && (
-          <header className="border-border-light border-b pt-2 pb-6">
-            <div className="text-text-secondary mb-3 flex flex-wrap items-center gap-3 text-xs">
-              {headingItem.displayNumber && (
-                <span className="font-mono">{headingItem.displayNumber}</span>
+        {selectedId && (
+          <header className="border-border-light space-y-2 border-b pb-3">
+            <div className="text-text-secondary flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              {!backInNavigation && (
+                <Button type="button" variant="ghost" size="xs" onClick={() => selectMatter('')}>
+                  {localize('com_ui_matter_back')}
+                </Button>
               )}
-              <span className="bg-accent-primary/10 text-accent-primary rounded-full px-2.5 py-1 font-medium">
-                {localize(matterStatusLabel(headingItem.status))}
-              </span>
+              {headingItem && (
+                <>
+                  {headingItem.displayNumber && (
+                    <span className="font-mono">{headingItem.displayNumber}</span>
+                  )}
+                  <span className="bg-accent-primary/10 text-accent-primary rounded-full px-2 py-0.5 font-medium">
+                    {localize(matterStatusLabel(headingItem.status))}
+                  </span>
+                  <dl className="flex flex-wrap gap-x-3 gap-y-1">
+                    {headingItem.createdAt && (
+                      <div className="flex gap-1">
+                        <dt>{localize('com_ui_matter_created_date')}</dt>
+                        <dd>
+                          <MatterTime value={headingItem.createdAt} />
+                        </dd>
+                      </div>
+                    )}
+                    {headingItem.updatedAt && (
+                      <div className="flex gap-1">
+                        <dt>{localize('com_ui_matter_column_updated')}</dt>
+                        <dd>
+                          <MatterTime value={headingItem.updatedAt} />
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                </>
+              )}
             </div>
-            <h2
-              ref={detailHeadingRef}
-              tabIndex={-1}
-              className="text-text-primary text-2xl leading-snug font-semibold tracking-tight focus-visible:outline"
-            >
-              {headingItem.displayNumber && (
-                <span className="sr-only">{headingItem.displayNumber} </span>
-              )}
-              {headingItem.title}
-            </h2>
-            <dl className="text-text-secondary mt-4 flex flex-wrap gap-x-6 gap-y-2 text-xs">
-              {headingItem.createdAt && (
-                <div className="flex gap-2">
-                  <dt>{localize('com_ui_matter_created_date')}</dt>
-                  <dd>
-                    <MatterTime value={headingItem.createdAt} />
-                  </dd>
-                </div>
-              )}
-              {headingItem.updatedAt && (
-                <div className="flex gap-2">
-                  <dt>{localize('com_ui_matter_column_updated')}</dt>
-                  <dd>
-                    <MatterTime value={headingItem.updatedAt} />
-                  </dd>
-                </div>
-              )}
-            </dl>
+            {headingItem && (
+              <h2
+                ref={detailHeadingRef}
+                tabIndex={-1}
+                className="text-text-primary text-lg leading-snug font-semibold focus-visible:outline"
+              >
+                {headingItem.displayNumber && (
+                  <span className="sr-only">{headingItem.displayNumber} </span>
+                )}
+                {headingItem.title}
+              </h2>
+            )}
           </header>
         )}
         {selectedId && !authorizedDetail && detail?.status !== 'error' && (
@@ -678,13 +683,20 @@ export default function MatterWorkspace({
                 {localize('com_ui_matter_pending', { count: authorizedDetail.pendingEvents ?? 0 })}
               </p>
             )}
-            <section aria-labelledby="matter-timeline-heading" className="pt-3">
+            <section aria-labelledby="matter-timeline-heading" className="pt-1">
               <h3
                 id="matter-timeline-heading"
-                className="text-text-primary mb-6 text-sm font-semibold"
+                className="text-text-primary mb-3 text-sm font-semibold"
               >
                 {localize('com_ui_matter_timeline')}
               </h3>
+              {authorizedDetail.timeline?.some(
+                (event) => event.type === 'observation_recorded',
+              ) && (
+                <p className="text-text-secondary mb-3 text-xs">
+                  {localize('com_ui_matter_event_content_unavailable')}
+                </p>
+              )}
               {!authorizedDetail.timeline?.length ? (
                 <p className="text-text-secondary border-border-light border-l-2 py-4 pl-6 text-sm">
                   {localize(
@@ -698,98 +710,101 @@ export default function MatterWorkspace({
                   {authorizedDetail.timeline.map((event) => (
                     <li
                       key={event.id}
-                      className="border-border-light relative border-l pb-8 pl-7 last:pb-2"
+                      className="border-border-light relative border-l pb-4 pl-5 last:pb-1"
                     >
                       <span
                         aria-hidden="true"
                         className="border-accent-primary bg-surface-primary absolute top-1 -left-1.5 h-3 w-3 rounded-full border-2"
                       />
-                      <p className="text-text-secondary mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                        <span>
-                          {localize(
-                            event.sourceOccurredAt
-                              ? 'com_ui_matter_source_event_date'
-                              : recordedTimeLabel(event.type),
-                          )}
-                        </span>
-                        <MatterTime value={event.sourceOccurredAt ?? event.occurredAt} />
-                      </p>
-                      <h4 className="text-text-primary text-base font-medium">
-                        {localize(
-                          event.type === 'matter_created'
-                            ? 'com_ui_matter_created_event'
-                            : 'com_ui_matter_observation_event',
-                        )}
-                      </h4>
-                      <div className="text-text-secondary mt-3 flex flex-wrap gap-3 text-xs">
-                        {Array.from(
-                          new Set([
-                            ...(event.sourceKinds ?? []),
-                            ...(event.sourceLocators?.map((source) => source.kind) ?? []),
-                          ]),
-                        ).map((kind) => (
-                          <MatterSource key={kind} kind={kind} />
-                        ))}
-                      </div>
-                      {event.type === 'observation_recorded' && (
-                        <p className="text-text-secondary mt-3 text-sm">
-                          {localize('com_ui_matter_event_content_unavailable')}
+                      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                        <p className="text-text-secondary flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
+                          <span>
+                            {localize(
+                              event.sourceOccurredAt
+                                ? 'com_ui_matter_source_event_date'
+                                : recordedTimeLabel(event.type),
+                            )}
+                          </span>
+                          <MatterTime value={event.sourceOccurredAt ?? event.occurredAt} />
                         </p>
-                      )}
-                      {(!!event.sourceLocators?.length || !!event.evidence?.length) && (
-                        <details className="border-border-light mt-4 border-t pt-3 text-sm">
-                          <summary className="text-accent-primary w-fit cursor-pointer rounded py-1 font-medium focus-visible:outline focus-visible:outline-2">
-                            {localize('com_ui_matter_evidence')}
-                          </summary>
-                          <div className="text-text-secondary space-y-3 pt-3">
-                            {!!event.sourceLocators?.length && (
-                              <p>
-                                {localize('com_ui_matter_source_references_recorded', {
-                                  count: event.sourceLocators.length,
-                                })}
-                              </p>
-                            )}
-                            {event.sourceLocators?.map((source, index) => (
-                              <p key={index} className="flex flex-wrap items-center gap-2 text-xs">
-                                <MatterSource kind={source.kind} />
-                                <MatterTime
-                                  value={
-                                    'sourceCreatedAt' in source
-                                      ? source.sourceCreatedAt
-                                      : source.occurredAt
-                                  }
-                                />
-                              </p>
-                            ))}
-                            {event.evidence?.map((evidence) => (
-                              <div key={evidence.id} className="flex flex-wrap items-center gap-2">
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  disabled={evidence.state !== 'available' || !openEvidence}
-                                  onClick={() => openEvidence?.(evidence.id)}
+                        <h4 className="text-text-primary text-sm font-medium">
+                          {localize(
+                            event.type === 'matter_created'
+                              ? 'com_ui_matter_created_event'
+                              : 'com_ui_matter_observation_event',
+                          )}
+                        </h4>
+                        <div className="text-text-secondary flex flex-wrap gap-2 text-xs">
+                          {Array.from(
+                            new Set([
+                              ...(event.sourceKinds ?? []),
+                              ...(event.sourceLocators?.map((source) => source.kind) ?? []),
+                            ]),
+                          ).map((kind) => (
+                            <MatterSource key={kind} kind={kind} />
+                          ))}
+                        </div>
+                        {(!!event.sourceLocators?.length || !!event.evidence?.length) && (
+                          <details className="text-xs">
+                            <summary className="text-accent-primary w-fit cursor-pointer rounded py-1 font-medium focus-visible:outline focus-visible:outline-2">
+                              {localize('com_ui_matter_evidence')}
+                            </summary>
+                            <div className="text-text-secondary space-y-3 pt-3">
+                              {!!event.sourceLocators?.length && (
+                                <p>
+                                  {localize('com_ui_matter_source_references_recorded', {
+                                    count: event.sourceLocators.length,
+                                  })}
+                                </p>
+                              )}
+                              {event.sourceLocators?.map((source, index) => (
+                                <p
+                                  key={index}
+                                  className="flex flex-wrap items-center gap-2 text-xs"
                                 >
-                                  {evidence.label}
-                                </Button>
-                                {(evidence.state !== 'available' || !openEvidence) && (
-                                  <span className="text-xs">
-                                    {localize(
-                                      evidence.state === 'pending'
-                                        ? 'com_ui_matter_evidence_pending'
-                                        : 'com_ui_matter_evidence_unavailable',
-                                    )}
-                                  </span>
-                                )}
-                              </div>
-                            ))}
-                            {!!event.sourceLocators?.length && !event.evidence?.length && (
-                              <p className="text-xs">
-                                {localize('com_ui_matter_source_open_unavailable')}
-                              </p>
-                            )}
-                          </div>
-                        </details>
-                      )}
+                                  <MatterSource kind={source.kind} />
+                                  <MatterTime
+                                    value={
+                                      'sourceCreatedAt' in source
+                                        ? source.sourceCreatedAt
+                                        : source.occurredAt
+                                    }
+                                  />
+                                </p>
+                              ))}
+                              {event.evidence?.map((evidence) => (
+                                <div
+                                  key={evidence.id}
+                                  className="flex flex-wrap items-center gap-2"
+                                >
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    disabled={evidence.state !== 'available' || !openEvidence}
+                                    onClick={() => openEvidence?.(evidence.id)}
+                                  >
+                                    {evidence.label}
+                                  </Button>
+                                  {(evidence.state !== 'available' || !openEvidence) && (
+                                    <span className="text-xs">
+                                      {localize(
+                                        evidence.state === 'pending'
+                                          ? 'com_ui_matter_evidence_pending'
+                                          : 'com_ui_matter_evidence_unavailable',
+                                      )}
+                                    </span>
+                                  )}
+                                </div>
+                              ))}
+                              {!!event.sourceLocators?.length && !event.evidence?.length && (
+                                <p className="text-xs">
+                                  {localize('com_ui_matter_source_open_unavailable')}
+                                </p>
+                              )}
+                            </div>
+                          </details>
+                        )}
+                      </div>
                     </li>
                   ))}
                 </ol>

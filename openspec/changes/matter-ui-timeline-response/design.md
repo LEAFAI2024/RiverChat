@@ -23,3 +23,6 @@ Stale private metadata: clear on denied response and scope/session changes. Time
 
 # Loading-line Coordination
 Loading behavior follows the existing Matter loading/performance work, not a new independent performance architecture. BB2 is checking the exact prior proposal/candidate ref; its code-ready status is unverified. Existing selection-shell WIP is preserved but paused until K resolves that overlap. Visual work must not become a prerequisite for an independently ready loading fix. No claim that the Center page-size release implements Host title-first behavior.
+
+# Formal acceptance follow-up
+Lin rejected ae251 UI/data experience. The same change now records FAIL and open source hydration/date/latency gates in tasks4. Compact correction follows K's89c996ac annotated reference and latest Lin steering: single arrow before Matters, spacing before Work, remove the unneeded scope-capture paragraph, compact ID/status/real-date metadata plus adjacent title, and same-axis event rows using horizontal space with collapsed Evidence. No new feature/LLM or replacement dates. The measured live sidebar is905px wide; preview comparison uses that width and explicitly does not prove authenticated data. Backend paths remain read-only for this UI owner; K coordinates unique Host/Center writers.
