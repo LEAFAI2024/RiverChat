@@ -56,8 +56,9 @@ jest.mock('@librechat/client', () => ({
   Button: ({
     children,
     variant: _variant,
+    size: _size,
     ...props
-  }: { children: ReactNode; variant?: string } & ComponentProps<'button'>) => (
+  }: { children: ReactNode; variant?: string; size?: string } & ComponentProps<'button'>) => (
     <button {...props}>{children}</button>
   ),
 }));
@@ -342,7 +343,7 @@ it('does not query a capture from a prior session generation', async () => {
       <MatterPage />
     </QueryClientProvider>,
   );
-  await screen.findByText('com_ui_matter_capture_target');
+  await screen.findByRole('navigation', { name: 'com_ui_matter_scope' });
   expect(getMatterCaptureStatus).not.toHaveBeenCalled();
   expect(screen.queryByText('com_ui_matter_capture_pending')).not.toBeInTheDocument();
 });
@@ -381,6 +382,10 @@ it('opens a full detail and returns to the existing list', async () => {
   listRegion.scrollTop = 120;
   fireEvent.click(row);
   await screen.findByText('com_ui_matter_timeline_empty');
+  expect(screen.queryByText('com_ui_matter_capture_target')).not.toBeInTheDocument();
+  expect(screen.getByRole('navigation', { name: 'com_ui_matter_scope' })).toContainElement(
+    screen.getByRole('button', { name: 'com_ui_matter_back' }),
+  );
   expect(screen.queryByText('Follow up')).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'First matter' })).toHaveFocus();
   expect(screen.getByRole('button', { name: 'com_ui_matter_back' })).toBeInTheDocument();

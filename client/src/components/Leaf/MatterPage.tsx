@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import { Button } from '@librechat/client';
 import { useAtom, useAtomValue } from 'jotai';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -33,6 +34,11 @@ const captureStatusLabelKeys = {
 
 export default function MatterPage({ onClose }: { onClose?: () => void }): ReactElement {
   const [selection, setSelection] = useAtom(matterCaptureTargetAtom);
+  const [detailBack, setDetailBack] = useState<(() => void) | null>(null);
+  const setDetailNavigation = useCallback(
+    (back: (() => void) | null) => setDetailBack(() => back),
+    [],
+  );
   const { user } = useAuthContext();
   const { conversation } = useChatContext();
   const showPersonal = useAtomValue(showPersonalMatterAtom(user?.id ?? ''));
@@ -120,11 +126,22 @@ export default function MatterPage({ onClose }: { onClose?: () => void }): React
   const localize = useLocalize();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div
+      <nav
         className="flex flex-wrap items-center gap-2 px-4 pt-2"
         aria-label={localize('com_ui_matter_scope')}
       >
-        <h2 className="mr-2 text-lg font-semibold">{localize('com_ui_matter_title')}</h2>
+        {detailBack && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={localize('com_ui_matter_back')}
+            onClick={detailBack}
+          >
+            <ArrowLeft aria-hidden="true" className="h-4 w-4" />
+          </Button>
+        )}
+        <h2 className="mr-3 text-lg font-semibold">{localize('com_ui_matter_title')}</h2>
         <Button
           type="button"
           variant={mode === 'project' ? undefined : 'outline'}
@@ -148,10 +165,7 @@ export default function MatterPage({ onClose }: { onClose?: () => void }): React
             {localize('com_ui_close')}
           </Button>
         )}
-      </div>
-      <p className="text-text-secondary px-4 pt-1 text-sm">
-        {localize('com_ui_matter_capture_target')}
-      </p>
+      </nav>
       {captureStatus &&
         captureStatus.accountId === user?.id &&
         captureStatus.generation === session?.generation &&
@@ -167,13 +181,19 @@ export default function MatterPage({ onClose }: { onClose?: () => void }): React
           {localize('com_ui_matter_personal_hidden_target')}
         </p>
       ) : (
-        <MatterContextPage mode={mode} />
+        <MatterContextPage mode={mode} setDetailNavigation={setDetailNavigation} />
       )}
     </div>
   );
 }
 
-function MatterContextPage({ mode }: { mode: 'project' | 'personal' }) {
+function MatterContextPage({
+  mode,
+  setDetailNavigation,
+}: {
+  mode: 'project' | 'personal';
+  setDetailNavigation: (back: (() => void) | null) => void;
+}) {
   const localize = useLocalize();
   const lifecycle = useOptionalLeafLifecycle();
   const { user } = useAuthContext();
@@ -198,6 +218,7 @@ function MatterContextPage({ mode }: { mode: 'project' | 'personal' }) {
     <MatterPageScope
       key={`${user.id}:${captureLeafSession(user.id).generation}:${selection.mode}:${scopeId}`}
       accountId={user.id}
+      setDetailNavigation={setDetailNavigation}
       selection={selection}
       scopeId={scopeId}
       scopeDisplay={
@@ -209,16 +230,22 @@ function MatterContextPage({ mode }: { mode: 'project' | 'personal' }) {
 
 function MatterPageScope({
   accountId,
+  setDetailNavigation,
   selection,
   scopeId,
   scopeDisplay,
 }: {
   accountId: string;
+  setDetailNavigation: (back: (() => void) | null) => void;
   selection: MatterSelection;
   scopeId: string;
   scopeDisplay: string;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  useEffect(() => {
+    setDetailNavigation(selectedId ? () => setSelectedId(null) : null);
+    return () => setDetailNavigation(null);
+  }, [selectedId, setDetailNavigation]);
   const [listQuery, setListQuery] = useState<MatterListQuery>({
     searchBy: 'name',
     search: '',
@@ -344,6 +371,7 @@ function MatterPageScope({
   return (
     <MatterWorkspace
       scopes={[]}
+      backInNavigation
       selectedScopeId={scopeId}
       scopeDisplay={scopeDisplay}
       selectScope={() => {}}
