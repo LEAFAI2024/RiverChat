@@ -5,7 +5,9 @@ import {
   paginateMatterItems,
   projectMatterCandidates,
   projectMatterCandidatePages,
+  projectMatterCandidatesWithSources,
   projectMatterDetailSources,
+  verifyMatterCandidateSources,
 } from './candidates';
 const text = 'real source';
 const revision = createHash('sha256').update(text).digest('hex');
@@ -101,6 +103,72 @@ test('only authorized unmodified real sources enter totals and pagination', asyn
   expect(result.items[0].title).toBe('Title 1');
   expect(detailMatterCandidate(visible, candidate('2').id)).toBeNull();
 });
+test.each([
+  { kind: 'access revocation', change: 'acl' as const },
+  { kind: 'source revision change', change: 'revision' as const },
+  { kind: 'source privacy change', change: 'privacy' as const },
+])(
+  'rejects an earlier candidate when $kind occurs during a later projection',
+  async ({ change }) => {
+    let firstSourceRead = false;
+    let laterSourceProjected = false;
+    let releaseFirstSourceRead: () => void = () => {};
+    const firstSourceReadComplete = new Promise<void>((resolve) => {
+      releaseFirstSourceRead = resolve;
+    });
+    const options = {
+      ...opts,
+      authorizeSource: async (conversationId: string) => {
+        if (conversationId === 'conversation1')
+          return change === 'acl' && laterSourceProjected
+            ? ('denied' as const)
+            : ('allowed' as const);
+        await firstSourceReadComplete;
+        return 'allowed' as const;
+      },
+      getMatterSource: async (input: {
+        tenantId: string;
+        actorId: string;
+        conversationId: string;
+        messageId: string;
+      }) => {
+        if (input.messageId === 'message1') {
+          firstSourceRead = true;
+          releaseFirstSourceRead();
+        } else if (input.messageId === 'message2') {
+          laterSourceProjected = true;
+        }
+        const sourceChanged = laterSourceProjected;
+        return {
+          tenantId: input.tenantId,
+          user: input.actorId,
+          conversationId: input.conversationId,
+          messageId: input.messageId,
+          text:
+            change === 'revision' && sourceChanged && input.messageId === 'message1'
+              ? 'edited source'
+              : text,
+          ...(change === 'privacy' && sourceChanged && input.messageId === 'message1'
+            ? { privacyRevision: 'private' }
+            : {}),
+          isCreatedByUser: true,
+        };
+      },
+    };
+    const projection = await projectMatterCandidatesWithSources(
+      [candidate('1'), candidate('2')],
+      options,
+    );
+
+    expect(firstSourceRead).toBe(true);
+    expect(laterSourceProjected).toBe(true);
+    expect(projection.candidates).toHaveLength(2);
+    expect(JSON.stringify(projection.candidates)).not.toContain(text);
+    await expect(verifyMatterCandidateSources(projection.sourcePairs, options)).resolves.toBe(
+      false,
+    );
+  },
+);
 test('verifies every candidate source across bounded batches when there are more than 100', async () => {
   const sources = Array.from({ length: 101 }, (_, index) => ({
     sourceInstance: 'instance',

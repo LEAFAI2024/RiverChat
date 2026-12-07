@@ -3,7 +3,11 @@ import { Router } from 'express';
 import { performance } from 'node:perf_hooks';
 import { matterSourceEvidenceSchema, matterSourceLocatorSchema } from 'librechat-data-provider';
 import type { Request, RequestHandler } from 'express';
-import type { MatterDetailSourceInput } from './candidates';
+import type {
+  MatterCandidateProjection,
+  MatterCandidateSourcePair,
+  MatterDetailSourceInput,
+} from './candidates';
 import type { MatterClientCall } from './client';
 import type { MatterContext } from './context';
 import { LeafFeatureError, sendLeafFeatureError } from '../features/permissions';
@@ -122,6 +126,15 @@ export function createMatterReadRouter(options: {
     request: Request,
     context: MatterContext,
   ): Promise<Parameters<typeof paginateMatterItems>[1]>;
+  projectCandidateList?(
+    request: Request,
+    context: MatterContext,
+  ): Promise<MatterCandidateProjection>;
+  verifyCandidateSources?(
+    request: Request,
+    context: MatterContext,
+    sources: MatterCandidateSourcePair[],
+  ): Promise<boolean>;
   projectCandidateDetail?(
     request: Request,
     context: MatterContext,
@@ -226,8 +239,16 @@ export function createMatterReadRouter(options: {
               );
             })()));
       const needsCandidateListProjection =
-        options.projectCandidates && !req.params.matterId && response.status === 200;
-      if (options.projectCandidates && needsCandidateDetailFallback) {
+        options.projectCandidateList && !req.params.matterId && response.status === 200;
+      const needsLegacyCandidateListProjection =
+        !options.projectCandidateList &&
+        options.projectCandidates &&
+        !req.params.matterId &&
+        response.status === 200;
+      if (
+        options.projectCandidates &&
+        (needsCandidateDetailFallback || needsLegacyCandidateListProjection)
+      ) {
         const projectStartedAt = performance.now();
         const ai = await options.projectCandidates(req, context);
         addTiming('matter_candidates', projectStartedAt, ai.length);
@@ -235,6 +256,16 @@ export function createMatterReadRouter(options: {
         if (req.params.matterId && response.status === 404) {
           const found = detailMatterCandidate(ai, req.params.matterId);
           response = found ? { status: 200, body: found } : response;
+        } else if (!req.params.matterId && response.status === 200) {
+          list.parse(response.body);
+          response = {
+            status: 200,
+            body: paginateMatterItems([], ai, query.data.cursor, 50, {
+              searchBy: query.data.searchBy,
+              search: query.data.search,
+              sortBy: query.data.sortBy,
+            }),
+          };
         }
       }
       const current = await options.resolve(req, mode.data, expected);
@@ -254,14 +285,28 @@ export function createMatterReadRouter(options: {
         if (JSON.stringify(latest) !== JSON.stringify(projected))
           throw new FoundationError('MATTER_SOURCE_ACCESS_CHANGED');
       }
-      if (needsCandidateListProjection && options.projectCandidates) {
+      if (needsCandidateListProjection && options.projectCandidateList) {
         const projectStartedAt = performance.now();
-        const ai = await options.projectCandidates(req, current);
-        addTiming('matter_candidates', projectStartedAt, ai.length);
+        const projection = await options.projectCandidateList(req, current);
+        addTiming('matter_candidates', projectStartedAt, projection.candidates.length);
+        if (!options.verifyCandidateSources)
+          throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+        const fenceStartedAt = performance.now();
+        const sourcesCurrent = await options.verifyCandidateSources(
+          req,
+          current,
+          projection.sourcePairs,
+        );
+        addTiming('matter_source_fence', fenceStartedAt, projection.sourcePairs.length);
+        if (!sourcesCurrent) throw new FoundationError('MATTER_SOURCE_ACCESS_CHANGED');
+        const finalContext = await options.resolve(req, mode.data, expected);
+        await options.authorize(req);
+        if (!sameContext(current, finalContext))
+          throw new FoundationError('MATTER_PROJECT_CONTEXT_CHANGED');
         list.parse(response.body);
         response = {
           status: 200,
-          body: paginateMatterItems([], ai, query.data.cursor, 50, {
+          body: paginateMatterItems([], projection.candidates, query.data.cursor, 50, {
             searchBy: query.data.searchBy,
             search: query.data.search,
             sortBy: query.data.sortBy,

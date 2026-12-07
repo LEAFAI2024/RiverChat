@@ -385,18 +385,28 @@ it('does not expose an AI detail unless its source passed projection', async () 
   expect(JSON.stringify(response.body)).not.toContain('Private');
 });
 
-it('projects the Matter list once after the final context and authorization checks', async () => {
+it('projects the Matter list once after reauthorization and verifies source pairs afterward', async () => {
   const app = express();
   const calls: string[] = [];
+  const sourcePair = {
+    sourceInstance: 'source-instance',
+    conversationId: 'source-conversation',
+    messageId: 'source-message',
+    revision: 'a'.repeat(64),
+  };
   const item = {
     id: first,
     title: 'Authorized candidate',
     status: 'open' as const,
     version: 1,
   };
-  const projectCandidates = jest.fn(async () => {
-    calls.push('projectCandidates');
-    return [{ item, intentSummary: 'Authorized summary', metaScore: 4, importanceScore: 3 }];
+  let sourceFenceCalls = 0;
+  const projectCandidateList = jest.fn(async () => {
+    calls.push('projectCandidateList');
+    return {
+      candidates: [{ item, intentSummary: 'Authorized summary', metaScore: 4, importanceScore: 3 }],
+      sourcePairs: [sourcePair],
+    };
   });
   app.use(
     createMatterReadRouter({
@@ -412,22 +422,73 @@ it('projects the Matter list once after the final context and authorization chec
         calls.push('center');
         return { status: 200, body: { items: [], total: 0, open: 0, nextCursor: null } };
       },
-      projectCandidates,
+      projectCandidateList,
+      verifyCandidateSources: async (_req, _context, sources) => {
+        calls.push('verifyCandidateSources');
+        sourceFenceCalls += 1;
+        expect(sources).toEqual([sourcePair]);
+        return true;
+      },
     }),
   );
   const response = await request(app).get('/personal').expect(200);
   expect(response.body.items.map((candidate: { title: string }) => candidate.title)).toEqual([
     'Authorized candidate',
   ]);
-  expect(projectCandidates).toHaveBeenCalledTimes(1);
+  expect(projectCandidateList).toHaveBeenCalledTimes(1);
+  expect(sourceFenceCalls).toBe(1);
   expect(calls).toEqual([
     'authorize',
     'resolve',
     'center',
     'resolve',
     'authorize',
-    'projectCandidates',
+    'projectCandidateList',
+    'verifyCandidateSources',
+    'resolve',
+    'authorize',
   ]);
+});
+
+it('does not return list candidates when an end-of-projection source fence detects a change', async () => {
+  const app = express();
+  app.use(
+    createMatterReadRouter({
+      requireAuth: (_req, _res, next) => next(),
+      authorize: async () => {},
+      resolve: async () => ({ owner, scope }),
+      call: async () => ({ status: 200, body: { items: [], total: 0, open: 0, nextCursor: null } }),
+      projectCandidateList: async () => ({
+        candidates: [
+          {
+            item: {
+              id: first,
+              title: 'Stale source-derived title',
+              status: 'open' as const,
+              version: 1,
+            },
+            intentSummary: 'Stale source-derived summary',
+            metaScore: 4,
+            importanceScore: null,
+          },
+        ],
+        sourcePairs: [
+          {
+            sourceInstance: 'source-instance',
+            conversationId: 'source-conversation',
+            messageId: 'source-message',
+            revision: 'a'.repeat(64),
+          },
+        ],
+      }),
+      verifyCandidateSources: async () => false,
+    }),
+  );
+
+  const response = await request(app).get('/personal').expect(409);
+
+  expect(response.body).toEqual({ error_code: 'MATTER_SOURCE_ACCESS_CHANGED' });
+  expect(JSON.stringify(response.body)).not.toContain('Stale source-derived');
 });
 
 it('passes through a service-assigned number for manual list and detail', async () => {

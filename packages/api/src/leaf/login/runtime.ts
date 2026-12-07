@@ -64,6 +64,7 @@ import type { LeafFeatureDependencies } from '../features/permissions';
 import type { BrowserProjectScope } from '../../browser/projectAccess';
 import type { CapabilityRequestLocals } from '../capabilities/request';
 import type { PrivateEmailSenderDependencies } from '../email/sender';
+import type { MatterCandidateSourcePair } from '../matter/candidates';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
 import type { PrivateEmailInitialAssistant } from '../email/initial';
 import type { LeafPrivateEmailHostOptions } from '../email/runtime';
@@ -108,6 +109,12 @@ import {
   getLeafRequestSessionId,
   prepareLeafRequestSession,
 } from './session';
+import {
+  projectMatterCandidatePages,
+  projectMatterCandidatePagesWithSources,
+  projectMatterDetailSources,
+  verifyMatterCandidateSources,
+} from '../matter/candidates';
 import {
   createPrivateEmailAiProjectCheck,
   createPrivateEmailConversationGroupCheck,
@@ -174,7 +181,6 @@ import {
 } from '../capabilities/outbound';
 import { createAuthorizedWhatsAppConversationLinkResolver } from '../whatsapp/conversationLink';
 import { browserRoleAllowsUse, diagnoseBrowserAccess } from '../whatsapp-company-lines/access';
-import { projectMatterCandidatePages, projectMatterDetailSources } from '../matter/candidates';
 import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
 import { createFilexCapabilityTools, requireFilexConversationGroup } from '../filex/runtime';
 import { createPrivateEmailStatusRouter, privateEmailStatusNoStore } from '../email/status';
@@ -2380,6 +2386,58 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       }
     };
   };
+  const createMatterSourceFenceAuthorizer = (
+    request: Request,
+    context: import('../matter/context').MatterContext,
+  ) => {
+    const userId = options.getNativeUserId(request);
+    const sessionId = getLeafRequestSessionId(request);
+    if (
+      !options.isLeafUser(request) ||
+      !userId ||
+      !sessionId ||
+      context.owner.riverUserId !== userId ||
+      context.owner.sessionId !== sessionId
+    )
+      throw new FoundationError('SESSION_INVALID');
+    return async (conversationId: string) => {
+      try {
+        await ready;
+        const room = await conversations.get(context.owner, conversationId);
+        if (!room || room.state !== 'READY' || room.type !== 'single' || room.groupIds.length !== 1)
+          return 'denied' as const;
+        const projectId = room.groupIds[0];
+        if (context.scope.type === 'community' && context.scope.id !== projectId)
+          return 'denied' as const;
+        const binding = await rcConversations.findBinding(context.owner.tenantId, conversationId);
+        if (binding) {
+          const verified = await verifyRcConversation(request, conversationId);
+          if (!verified.ok) return 'denied' as const;
+        }
+        const allowed = await foundation.verifyUserGroupAccess(
+          {
+            tenantId: context.owner.tenantId,
+            userId: context.owner.riverUserId,
+            leafUserId: context.owner.leafUserId,
+          },
+          projectId,
+          { moduleCode: 'MODULE__PMS', capability: 'read' },
+        );
+        return allowed ? ('allowed' as const) : ('denied' as const);
+      } catch (error) {
+        if (
+          error instanceof FoundationError &&
+          [
+            'ACCESS_NO_GROUP_ACCESS',
+            'CONVERSATION_SCOPE_NOT_USABLE',
+            'MATTER_SOURCE_ACCESS_DENIED',
+          ].includes(error.code)
+        )
+          return 'denied' as const;
+        throw error;
+      }
+    };
+  };
   const projectVisibleMatterCandidates = async (
     request: Request,
     context: import('../matter/context').MatterContext,
@@ -2398,6 +2456,41 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         authorizeSource: createMatterSourceAuthorizer(request, context),
       },
     );
+  };
+  const projectVisibleMatterCandidateList = async (
+    request: Request,
+    context: import('../matter/context').MatterContext,
+    sourceInstance: string,
+  ) => {
+    if (!matterCaptureCall || !options.matterPending)
+      throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+    const captureCall = matterCaptureCall;
+    return projectMatterCandidatePagesWithSources(
+      (cursor) => captureCall({ method: 'CANDIDATES', context, cursor }),
+      {
+        tenantId: context.owner.tenantId,
+        actorId: context.owner.riverUserId,
+        sourceInstance,
+        getMatterSource: options.matterPending.getMatterSource,
+        authorizeSource: createMatterSourceFenceAuthorizer(request, context),
+      },
+    );
+  };
+  const verifyVisibleMatterCandidateSources = async (
+    request: Request,
+    context: import('../matter/context').MatterContext,
+    sourceInstance: string,
+    sourcePairs: MatterCandidateSourcePair[],
+  ) => {
+    if (!matterSourceAccess || !options.matterPending)
+      throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+    return verifyMatterCandidateSources(sourcePairs, {
+      tenantId: context.owner.tenantId,
+      actorId: context.owner.riverUserId,
+      sourceInstance,
+      getMatterSource: options.matterPending.getMatterSource,
+      authorizeSource: createMatterSourceFenceAuthorizer(request, context),
+    });
   };
   const projectVisibleMatterDetail = async (
     request: Request,
@@ -4151,6 +4244,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             ? {
                 projectCandidates: (request, context) =>
                   projectVisibleMatterCandidates(request, context, sourceInstance),
+                projectCandidateList: (request, context) =>
+                  projectVisibleMatterCandidateList(request, context, sourceInstance),
+                verifyCandidateSources: (request, context, sources) =>
+                  verifyVisibleMatterCandidateSources(request, context, sourceInstance, sources),
                 projectCandidateDetail: (request, context, detail) =>
                   projectVisibleMatterDetail(request, context, sourceInstance, detail),
               }

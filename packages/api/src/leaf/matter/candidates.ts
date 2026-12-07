@@ -19,32 +19,34 @@ const item = z
     importanceScore: z.number().int().min(1).max(5).nullable().optional(),
   })
   .strict();
+const candidateSource = z
+  .object({
+    sourceInstance: z.string().min(1).max(256),
+    conversationId: z.string().min(1).max(256),
+    messageId: z.string().min(1).max(256),
+    revision: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
 const candidate = item
   .extend({
     intentSummary: z.string().min(1).max(255),
     metaScore: z.number().int().min(1).max(5),
     importanceScore: z.number().int().min(1).max(5).nullable(),
-    sources: z
-      .array(
-        z
-          .object({
-            sourceInstance: z.string().min(1).max(256),
-            conversationId: z.string().min(1).max(256),
-            messageId: z.string().min(1).max(256),
-            revision: z.string().regex(/^[a-f0-9]{64}$/),
-          })
-          .strict(),
-      )
-      .min(1),
+    sources: z.array(candidateSource).min(1),
   })
   .strict();
 type Candidate = z.infer<typeof candidate>;
 type Item = z.infer<typeof item>;
-type ProjectedMatterCandidate = {
+export type MatterCandidateSourcePair = Candidate['sources'][number];
+export type ProjectedMatterCandidate = {
   item: Item;
   intentSummary: string;
   metaScore: number;
   importanceScore: number | null;
+};
+export type MatterCandidateProjection = {
+  candidates: ProjectedMatterCandidate[];
+  sourcePairs: MatterCandidateSourcePair[];
 };
 type MatterCandidatePage = {
   items: Item[];
@@ -391,11 +393,70 @@ export async function projectMatterDetailSources<T extends MatterDetailSourceInp
   };
 }
 
+function sourcePairKey(source: MatterCandidateSourcePair): string {
+  return JSON.stringify([
+    source.sourceInstance,
+    source.conversationId,
+    source.messageId,
+    source.revision,
+  ]);
+}
+
+function uniqueSourcePairs(sources: MatterCandidateSourcePair[]): MatterCandidateSourcePair[] {
+  const unique = new Map<string, MatterCandidateSourcePair>();
+  for (const source of sources) unique.set(sourcePairKey(source), source);
+  return [...unique.values()];
+}
+
+async function candidateSourceIsCurrent(
+  sourceLocator: MatterCandidateSourcePair,
+  options: MatterCandidateOptions,
+  authorization: Map<string, Promise<'allowed' | 'denied'>>,
+  sources: Map<string, Promise<MatterSourceRow | null>>,
+): Promise<boolean> {
+  if (sourceLocator.sourceInstance !== options.sourceInstance)
+    throw new Error('MATTER_CANDIDATE_INVALID');
+  let permission = authorization.get(sourceLocator.conversationId);
+  if (!permission) {
+    permission = options.authorizeSource(sourceLocator.conversationId);
+    authorization.set(sourceLocator.conversationId, permission);
+  }
+  const authorized = await permission;
+  if (authorized === 'denied') return false;
+  if (authorized !== 'allowed') throw new Error('MATTER_AUTHORIZATION_INVALID');
+  const sourceKey = JSON.stringify([sourceLocator.conversationId, sourceLocator.messageId]);
+  let source = sources.get(sourceKey);
+  if (!source) {
+    source = options.getMatterSource({
+      tenantId: options.tenantId,
+      actorId: options.actorId,
+      conversationId: sourceLocator.conversationId,
+      messageId: sourceLocator.messageId,
+    });
+    sources.set(sourceKey, source);
+  }
+  const row = await source;
+  return Boolean(
+    row &&
+      row.tenantId === options.tenantId &&
+      row.user === options.actorId &&
+      row.conversationId === sourceLocator.conversationId &&
+      row.messageId === sourceLocator.messageId &&
+      row.isCreatedByUser === true &&
+      row.isTemporary !== true &&
+      row.privacyRevision == null &&
+      row.unfinished !== true &&
+      row.error !== true &&
+      typeof row.text === 'string' &&
+      createHash('sha256').update(row.text, 'utf8').digest('hex') === sourceLocator.revision,
+  );
+}
+
 /** Each service page is validated and source-authorized before it enters the visible snapshot. */
-export async function projectMatterCandidatePages(
+export async function projectMatterCandidatePagesWithSources(
   fetchPage: (cursor?: string) => Promise<{ status: number; body: unknown }>,
   options: MatterCandidateOptions,
-): Promise<ProjectedMatterCandidate[]> {
+): Promise<MatterCandidateProjection> {
   const pageSchema = z
     .object({
       items: z.array(candidate).max(100),
@@ -405,6 +466,7 @@ export async function projectMatterCandidatePages(
   const seenCursors = new Set<string>();
   const seenIds = new Set<string>();
   const visible: ProjectedMatterCandidate[] = [];
+  const sourcePairs: MatterCandidateSourcePair[] = [];
   let cursor: string | undefined;
   for (;;) {
     const response = await fetchPage(cursor);
@@ -414,25 +476,37 @@ export async function projectMatterCandidatePages(
       if (seenIds.has(entry.id)) throw new Error('MATTER_CANDIDATE_INVALID');
       seenIds.add(entry.id);
     }
-    visible.push(...(await projectMatterCandidates(page.items, options)));
-    if (page.nextCursor === null) return visible;
+    const projected = await projectMatterCandidatesWithSources(page.items, options);
+    visible.push(...projected.candidates);
+    sourcePairs.push(...projected.sourcePairs);
+    if (page.nextCursor === null)
+      return { candidates: visible, sourcePairs: uniqueSourcePairs(sourcePairs) };
     if (seenCursors.has(page.nextCursor)) throw new Error('MATTER_CURSOR_INVALID');
     seenCursors.add(page.nextCursor);
     cursor = page.nextCursor;
   }
 }
+
+export async function projectMatterCandidatePages(
+  fetchPage: (cursor?: string) => Promise<{ status: number; body: unknown }>,
+  options: MatterCandidateOptions,
+): Promise<ProjectedMatterCandidate[]> {
+  return (await projectMatterCandidatePagesWithSources(fetchPage, options)).candidates;
+}
+
 /** Internal candidates must come from the credential-protected Matter service. The host
  * revalidates feature/session before and after this operation and supplies the complete
  * manual list, not a single page, so counts cannot include unverified AI sources. */
-export async function projectMatterCandidates(
+export async function projectMatterCandidatesWithSources(
   raw: unknown,
   options: MatterCandidateOptions,
-): Promise<ProjectedMatterCandidate[]> {
+): Promise<MatterCandidateProjection> {
   const candidates = z.array(candidate).max(500).parse(raw);
   const seen = new Set<string>();
   const authorization = new Map<string, Promise<'allowed' | 'denied'>>();
   const sources = new Map<string, Promise<MatterSourceRow | null>>();
   const visible: ProjectedMatterCandidate[] = [];
+  const sourcePairs: MatterCandidateSourcePair[] = [];
   for (const c of candidates) {
     if (
       seen.has(c.id) ||
@@ -441,71 +515,70 @@ export async function projectMatterCandidates(
       throw new Error('MATTER_CANDIDATE_INVALID');
     seen.add(c.id);
   }
-  const checkSource = async (sourceLocator: Candidate['sources'][number]) => {
-    let permission = authorization.get(sourceLocator.conversationId);
-    if (!permission) {
-      permission = options.authorizeSource(sourceLocator.conversationId);
-      authorization.set(sourceLocator.conversationId, permission);
-    }
-    const authorized = await permission;
-    if (authorized === 'denied') return null;
-    if (authorized !== 'allowed') throw new Error('MATTER_AUTHORIZATION_INVALID');
-    const sourceKey = JSON.stringify([sourceLocator.conversationId, sourceLocator.messageId]);
-    let source = sources.get(sourceKey);
-    if (!source) {
-      source = options.getMatterSource({
-        tenantId: options.tenantId,
-        actorId: options.actorId,
-        conversationId: sourceLocator.conversationId,
-        messageId: sourceLocator.messageId,
-      });
-      sources.set(sourceKey, source);
-    }
-    const row = await source;
-    if (
-      !row ||
-      row.tenantId !== options.tenantId ||
-      row.user !== options.actorId ||
-      row.conversationId !== sourceLocator.conversationId ||
-      row.messageId !== sourceLocator.messageId ||
-      row.isCreatedByUser !== true ||
-      row.isTemporary === true ||
-      row.privacyRevision != null ||
-      row.unfinished === true ||
-      row.error === true ||
-      typeof row.text !== 'string' ||
-      createHash('sha256').update(row.text, 'utf8').digest('hex') !== sourceLocator.revision
-    )
-      return null;
-    return true;
-  };
   const check = async (c: Candidate) => {
     for (let index = 0; index < c.sources.length; index += 8) {
-      const checks = await Promise.all(c.sources.slice(index, index + 8).map(checkSource));
-      if (checks.some((allowed) => allowed !== true)) return null;
+      const checks = await Promise.all(
+        c.sources
+          .slice(index, index + 8)
+          .map((source) => candidateSourceIsCurrent(source, options, authorization, sources)),
+      );
+      if (checks.some((allowed) => !allowed)) return null;
     }
     return {
-      item: {
-        id: c.id,
-        ...(c.displayNumber ? { displayNumber: c.displayNumber } : {}),
-        title: c.title,
-        status: c.status,
-        version: c.version,
-        ...(c.createdAt ? { createdAt: c.createdAt } : {}),
-        ...(c.updatedAt ? { updatedAt: c.updatedAt } : {}),
+      candidate: {
+        item: {
+          id: c.id,
+          ...(c.displayNumber ? { displayNumber: c.displayNumber } : {}),
+          title: c.title,
+          status: c.status,
+          version: c.version,
+          ...(c.createdAt ? { createdAt: c.createdAt } : {}),
+          ...(c.updatedAt ? { updatedAt: c.updatedAt } : {}),
+          importanceScore: c.importanceScore,
+        },
+        intentSummary: c.intentSummary,
+        metaScore: c.metaScore,
         importanceScore: c.importanceScore,
       },
-      intentSummary: c.intentSummary,
-      metaScore: c.metaScore,
-      importanceScore: c.importanceScore,
+      sourcePairs: c.sources,
     };
   };
   for (let index = 0; index < candidates.length; index += 8) {
     const batch = await Promise.all(candidates.slice(index, index + 8).map(check));
-    for (const entry of batch) if (entry) visible.push(entry);
+    for (const entry of batch) {
+      if (!entry) continue;
+      visible.push(entry.candidate);
+      sourcePairs.push(...entry.sourcePairs);
+    }
   }
 
-  return visible;
+  return { candidates: visible, sourcePairs: uniqueSourcePairs(sourcePairs) };
+}
+
+export async function projectMatterCandidates(
+  raw: unknown,
+  options: MatterCandidateOptions,
+): Promise<ProjectedMatterCandidate[]> {
+  return (await projectMatterCandidatesWithSources(raw, options)).candidates;
+}
+
+/** Rechecks every source pair after list projection without refetching or rebuilding candidates. */
+export async function verifyMatterCandidateSources(
+  raw: unknown,
+  options: MatterCandidateOptions,
+): Promise<boolean> {
+  const sourcePairs = uniqueSourcePairs(z.array(candidateSource).parse(raw));
+  const authorization = new Map<string, Promise<'allowed' | 'denied'>>();
+  const sources = new Map<string, Promise<MatterSourceRow | null>>();
+  for (let index = 0; index < sourcePairs.length; index += 8) {
+    const current = await Promise.all(
+      sourcePairs
+        .slice(index, index + 8)
+        .map((source) => candidateSourceIsCurrent(source, options, authorization, sources)),
+    );
+    if (current.some((valid) => !valid)) return false;
+  }
+  return true;
 }
 /** Pagination is applied only after all source checks. Input must be a complete snapshot. */
 export function paginateMatterItems(
