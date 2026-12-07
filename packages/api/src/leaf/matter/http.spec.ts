@@ -385,32 +385,49 @@ it('does not expose an AI detail unless its source passed projection', async () 
   expect(JSON.stringify(response.body)).not.toContain('Private');
 });
 
-it('returns a fixed conflict when source authorization changes during a read', async () => {
+it('projects the Matter list once after the final context and authorization checks', async () => {
   const app = express();
-  let reads = 0;
+  const calls: string[] = [];
   const item = {
     id: first,
-    title: 'Private',
+    title: 'Authorized candidate',
     status: 'open' as const,
     version: 1,
-    metaScore: 4,
-    importanceScore: null,
   };
+  const projectCandidates = jest.fn(async () => {
+    calls.push('projectCandidates');
+    return [{ item, intentSummary: 'Authorized summary', metaScore: 4, importanceScore: 3 }];
+  });
   app.use(
     createMatterReadRouter({
       requireAuth: (_req, _res, next) => next(),
-      authorize: async () => {},
-      resolve: async () => ({ owner, scope }),
-      call: async () => ({ status: 200, body: { items: [], total: 0, open: 0, nextCursor: null } }),
-      projectCandidates: async () =>
-        ++reads === 1
-          ? [{ item, intentSummary: 'Private', metaScore: 4, importanceScore: null }]
-          : [],
+      authorize: async () => {
+        calls.push('authorize');
+      },
+      resolve: async () => {
+        calls.push('resolve');
+        return { owner, scope };
+      },
+      call: async () => {
+        calls.push('center');
+        return { status: 200, body: { items: [], total: 0, open: 0, nextCursor: null } };
+      },
+      projectCandidates,
     }),
   );
-  const response = await request(app).get('/personal').expect(409);
-  expect(response.body).toEqual({ error_code: 'MATTER_SOURCE_ACCESS_CHANGED' });
-  expect(JSON.stringify(response.body)).not.toContain('Private');
+  const response = await request(app).get('/personal').expect(200);
+  expect(response.body.items.map((candidate: { title: string }) => candidate.title)).toEqual([
+    'Authorized candidate',
+  ]);
+  expect(projectCandidates).toHaveBeenCalledTimes(1);
+  expect(calls).toEqual([
+    'authorize',
+    'resolve',
+    'center',
+    'resolve',
+    'authorize',
+    'projectCandidates',
+  ]);
 });
 
 it('passes through a service-assigned number for manual list and detail', async () => {

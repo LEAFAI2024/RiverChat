@@ -225,10 +225,9 @@ export function createMatterReadRouter(options: {
                 (centerDetail.data.origin === 'ai' || centerDetail.data.origin === 'ai_inferred')
               );
             })()));
-      if (
-        options.projectCandidates &&
-        ((!req.params.matterId && response.status === 200) || needsCandidateDetailFallback)
-      ) {
+      const needsCandidateListProjection =
+        options.projectCandidates && !req.params.matterId && response.status === 200;
+      if (options.projectCandidates && needsCandidateDetailFallback) {
         const projectStartedAt = performance.now();
         const ai = await options.projectCandidates(req, context);
         addTiming('matter_candidates', projectStartedAt, ai.length);
@@ -236,16 +235,6 @@ export function createMatterReadRouter(options: {
         if (req.params.matterId && response.status === 404) {
           const found = detailMatterCandidate(ai, req.params.matterId);
           response = found ? { status: 200, body: found } : response;
-        } else if (!req.params.matterId && response.status === 200) {
-          list.parse(response.body);
-          response = {
-            status: 200,
-            body: paginateMatterItems([], ai, query.data.cursor, 50, {
-              searchBy: query.data.searchBy,
-              search: query.data.search,
-              sortBy: query.data.sortBy,
-            }),
-          };
         }
       }
       const current = await options.resolve(req, mode.data, expected);
@@ -264,6 +253,20 @@ export function createMatterReadRouter(options: {
         addTiming('matter_source_fence', fenceStartedAt, latest.length);
         if (JSON.stringify(latest) !== JSON.stringify(projected))
           throw new FoundationError('MATTER_SOURCE_ACCESS_CHANGED');
+      }
+      if (needsCandidateListProjection && options.projectCandidates) {
+        const projectStartedAt = performance.now();
+        const ai = await options.projectCandidates(req, current);
+        addTiming('matter_candidates', projectStartedAt, ai.length);
+        list.parse(response.body);
+        response = {
+          status: 200,
+          body: paginateMatterItems([], ai, query.data.cursor, 50, {
+            searchBy: query.data.searchBy,
+            search: query.data.search,
+            sortBy: query.data.sortBy,
+          }),
+        };
       }
       if (response.status === 404) {
         writeTimings();
