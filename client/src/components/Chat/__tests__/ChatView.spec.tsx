@@ -413,7 +413,12 @@ describe('ChatView Browser panel workspace', () => {
     );
     expect(screen.getByTestId('browser-panel')).toBeInTheDocument();
     expect(screen.getByTestId('end-browser')).toBeInTheDocument();
-    expect(store.get(browserViewerStateAtom)).toEqual({ conversationId: 'new' });
+    expect(store.get(browserViewerStateAtom)).toEqual({
+      conversationId: 'new',
+      startOnOpen: false,
+      openFailed: true,
+      indicatorStatus: 'error',
+    });
     beginBrowserRun.mockRestore();
   });
 
@@ -691,6 +696,166 @@ describe('ChatView Browser panel workspace', () => {
     });
     await waitFor(() => expect(close).toHaveBeenCalledWith('run-pending'));
     await waitFor(() => expect(store.get(browserWorkspaceOpenAtom)).toBe(false));
+    begin.mockRestore();
+    close.mockRestore();
+    lookup.mockRestore();
+  });
+
+  test('hiding during reconnect cancels the replacement without claiming the old run closed', async () => {
+    let finishClose!: () => void;
+    const close = jest.spyOn(dataService, 'closeBrowserRun').mockReturnValue(
+      new Promise<void>((resolve) => {
+        finishClose = resolve;
+      }),
+    );
+    const begin = jest.spyOn(dataService, 'beginBrowserRun').mockResolvedValue({
+      runId: 'explicit-reopened-run',
+      openedAt: '2026-12-08T00:00:00Z',
+      sessionLifetime: 'until_closed',
+      policyRevision: 'rev-1',
+    });
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'owned-run' });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('reconnect-browser'));
+    await waitFor(() => expect(close).toHaveBeenCalledWith('owned-run'));
+    fireEvent.click(screen.getByTestId('close-browser'));
+    expect(screen.queryByTestId('browser-panel')).not.toBeInTheDocument();
+    expect(store.get(browserViewerStateAtom)).toMatchObject({
+      browserRunId: 'owned-run',
+      closingRunId: 'owned-run',
+    });
+    await act(async () => finishClose());
+    expect(begin).not.toHaveBeenCalled();
+    expect(store.get(browserWorkspaceOpenAtom)).toBe(false);
+    expect(store.get(browserViewerStateAtom)?.hidden).toBe(true);
+    expect(store.get(browserViewerStateAtom)?.closingRunId).toBeUndefined();
+    expect(store.get(browserViewerStateAtom)?.browserRunId).toBeUndefined();
+    act(() => store.set(browserViewerConversationAtom, 'new'));
+    const start = await screen.findByTestId('start-browser');
+    await act(async () => fireEvent.click(start));
+    expect(begin).toHaveBeenCalledTimes(1);
+  });
+
+  test('keeps a late open hidden and consumes its cancelled start intent', async () => {
+    let finishOpening!: (value: Awaited<ReturnType<typeof dataService.beginBrowserRun>>) => void;
+    const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
+      new Promise((resolve) => {
+        finishOpening = resolve;
+      }),
+    );
+    const close = jest.spyOn(dataService, 'closeBrowserRun');
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', startOnOpen: true });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('start-browser'));
+    fireEvent.click(screen.getByTestId('close-browser'));
+    await act(async () =>
+      finishOpening({
+        runId: 'late-owned-run',
+        openedAt: '2026-12-08T00:00:00Z',
+        sessionLifetime: 'until_closed',
+        policyRevision: 'rev-1',
+      }),
+    );
+    expect(store.get(browserViewerStateAtom)).toMatchObject({
+      browserRunId: 'late-owned-run',
+      hidden: true,
+      startOnOpen: false,
+    });
+    expect(store.get(browserWorkspaceOpenAtom)).toBe(false);
+    expect(screen.queryByTestId('browser-panel')).not.toBeInTheDocument();
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  test('marks a failed open without a run as an error and still permits hiding', async () => {
+    jest.spyOn(dataService, 'beginBrowserRun').mockRejectedValue({ response: { status: 503 } });
+    const close = jest.spyOn(dataService, 'closeBrowserRun');
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', startOnOpen: true });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('start-browser'));
+    await waitFor(() =>
+      expect(store.get(browserViewerStateAtom)).toMatchObject({
+        openFailed: true,
+        startOnOpen: false,
+        indicatorStatus: 'error',
+      }),
+    );
+    fireEvent.click(screen.getByTestId('close-browser'));
+    expect(screen.queryByTestId('browser-panel')).not.toBeInTheDocument();
+    expect(store.get(browserWorkspaceOpenAtom)).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+    expect(store.get(browserViewerStateAtom)?.indicatorStatus).not.toBe('ended');
+  });
+
+  test('uses the pending open run when lookup fails and keeps it for an uncertain close retry', async () => {
+    const lookup = jest
+      .spyOn(dataService, 'lookupBrowserRun')
+      .mockRejectedValue({ response: { status: 503 } });
+    let finishOpening!: (value: {
+      runId: string;
+      openedAt: string;
+      sessionLifetime: 'until_closed';
+      policyRevision: string;
+    }) => void;
+    const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
+      new Promise((resolve) => {
+        finishOpening = resolve;
+      }),
+    );
+    const close = jest
+      .spyOn(dataService, 'closeBrowserRun')
+      .mockRejectedValueOnce(new Error('cleanup unknown'))
+      .mockResolvedValueOnce(undefined);
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new' });
+    store.set(browserWorkspaceOpenAtom, true);
+    render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('start-browser'));
+    fireEvent.click(screen.getByTestId('end-browser'));
+    finishOpening({
+      runId: 'exact-pending-run',
+      openedAt: '2026-11-29T00:00:00Z',
+      sessionLifetime: 'until_closed',
+      policyRevision: 'rev-1',
+    });
+
+    await waitFor(() => {
+      expect(close).toHaveBeenCalledWith('exact-pending-run');
+      expect(store.get(browserViewerStateAtom)).toMatchObject({
+        browserRunId: 'exact-pending-run',
+        closingRunId: 'exact-pending-run',
+      });
+      expect(store.get(browserWorkspaceOpenAtom)).toBe(true);
+    });
+
+    fireEvent.click(screen.getByTestId('end-browser'));
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+    expect(close).toHaveBeenLastCalledWith('exact-pending-run');
+    await waitFor(() => expect(store.get(browserWorkspaceOpenAtom)).toBe(false));
+
     begin.mockRestore();
     close.mockRestore();
     lookup.mockRestore();

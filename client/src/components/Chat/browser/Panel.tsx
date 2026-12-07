@@ -1205,6 +1205,7 @@ export function BrowserViewerPanel({
       );
       if (closeRequested.current) return;
       if (!opened) {
+        setStatus('error');
         setFormError(localize('com_ui_browser_viewer_error'));
         return;
       }
@@ -1212,6 +1213,7 @@ export function BrowserViewerPanel({
       setUrl(target);
       if (!browserRunId && createdAt == null) setStatus('loading');
     } catch {
+      setStatus('error');
       setFormError(localize('com_ui_browser_viewer_error'));
     } finally {
       starting.current = false;
@@ -1448,7 +1450,8 @@ export function BrowserViewerPanel({
           {'⋯'}
         </button>
       </header>
-      {(formError || initialNavigationFailed) && (
+      {((formError && (status !== 'error' || formError !== statusDetail)) ||
+        initialNavigationFailed) && (
         <p className="text-status-error px-4 py-1 text-sm" role="alert">
           {formError || localize('com_ui_browser_viewer_initial_navigation_error')}
         </p>

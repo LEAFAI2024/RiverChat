@@ -51,6 +51,32 @@ function renderPanel(
 }
 
 describe('BrowserViewerPanel', () => {
+  it('reports a failed manual open as an error and leaves Hide available', async () => {
+    const onStatusChange = jest.fn();
+    const onClose = jest.fn();
+    renderPanel(
+      null,
+      jest.fn(() => false),
+      undefined,
+      undefined,
+      onClose,
+      undefined,
+      false,
+      undefined,
+      false,
+      false,
+      onStatusChange,
+    );
+    const address = screen.getByTestId('browser-viewer-start-url');
+    await waitFor(() => expect(address).toBeEnabled());
+    fireEvent.change(address, { target: { value: 'https://example.com' } });
+    fireEvent.submit(address.closest('form')!);
+    await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('error'));
+    expect(onStatusChange).not.toHaveBeenCalledWith('ended');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_hide' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   beforeEach(() => {
     localStorage.clear();
     jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({ viewerUrl });
