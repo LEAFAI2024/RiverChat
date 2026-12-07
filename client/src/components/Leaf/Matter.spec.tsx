@@ -1,3 +1,4 @@
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { MatterSourceEvidence, MatterSourceLocator } from 'librechat-data-provider';
@@ -1133,4 +1134,101 @@ it('removes prior verified text and source links when the typed source becomes u
   ).not.toBeInTheDocument();
   expect(screen.queryByRole('link')).not.toBeInTheDocument();
   expect(screen.getAllByText('com_ui_matter_event_content_unavailable')).toHaveLength(1);
+});
+
+it('shows only the verified author beside the inline Source link and source timestamp', () => {
+  const displayName = 'Synthetic verified author with a long name '.repeat(5).trim();
+  const source: MatterSourceEvidence = {
+    ...availableUserSource,
+    author: { kind: 'user', displayName },
+  };
+  render(
+    <MemoryRouter>
+      <MatterWorkspace {...verifiedSourceProps([source])} />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  const author = screen.getByText(displayName);
+  const header = author.parentElement;
+  const link = screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' });
+  expect(header).toContainElement(link);
+  expect(header?.querySelector('time')).toHaveAttribute('datetime', '2026-12-01T02:00:00.000Z');
+  expect(author).toHaveClass('min-w-0', 'max-w-full', 'break-words');
+  expect(link).toHaveTextContent('com_ui_matter_source_link');
+  expect(link.querySelector('[aria-hidden="true"]')).toHaveTextContent('▸');
+  expect(link.closest('summary')).toBeNull();
+  expect(screen.queryByText('com_ui_matter_open_conversation')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_matter_source_conversation')).not.toBeInTheDocument();
+  expect(screen.getByText(source.sourceText, { selector: 'blockquote' })).toBeVisible();
+});
+
+it('keeps the Conversation label when verified author metadata is absent without guessing from text', () => {
+  const source = {
+    ...availableUserSource,
+    sourceText: 'From Synthetic Sender <sender@example.test>',
+  };
+  render(
+    <MemoryRouter>
+      <MatterWorkspace {...verifiedSourceProps([source])} />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  const link = screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' });
+  expect(link.parentElement).toHaveTextContent('com_ui_matter_source_conversation');
+  expect(link.parentElement).not.toHaveTextContent('Synthetic Sender');
+  expect(link.parentElement).not.toHaveTextContent('sender@example.test');
+});
+
+it('removes the verified author and Source link when source access becomes unavailable', () => {
+  const source: MatterSourceEvidence = {
+    ...availableUserSource,
+    author: { kind: 'user', displayName: 'Synthetic revoked author' },
+  };
+  const view = render(
+    <MemoryRouter>
+      <MatterWorkspace {...verifiedSourceProps([source])} />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByText('com_ui_matter_evidence'));
+  expect(screen.getByText('Synthetic revoked author')).toBeVisible();
+  view.rerender(
+    <MemoryRouter>
+      <MatterWorkspace {...verifiedSourceProps([{ status: 'unavailable' }])} />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByText('Synthetic revoked author')).not.toBeInTheDocument();
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+});
+
+it('activates the inline Source link with Enter and closes the panel before navigation', async () => {
+  const user = userEvent.setup();
+  const order: string[] = [];
+  function Destination() {
+    order.push('navigated');
+    return <p>{'Source conversation reached'}</p>;
+  }
+  render(
+    <MemoryRouter initialEntries={['/']}>
+      <Routes>
+        <Route
+          path="/"
+          element={
+            <MatterWorkspace
+              {...verifiedSourceProps([availableUserSource])}
+              onOpenConversation={() => order.push('closed')}
+            />
+          }
+        />
+        <Route path="/c/:conversationId" element={<Destination />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  await user.click(screen.getByText('com_ui_matter_evidence'));
+  const link = screen.getByRole('link', { name: 'com_ui_matter_open_source_conversation' });
+  link.focus();
+  expect(link).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(screen.getByText('Source conversation reached')).toBeVisible();
+  expect(order[0]).toBe('closed');
+  expect(order[1]).toBe('navigated');
 });

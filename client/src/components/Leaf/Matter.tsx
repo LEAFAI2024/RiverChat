@@ -771,18 +771,22 @@ export default function MatterWorkspace({
                                           localize('com_ui_matter_source_no_text')}
                                       </span>
                                     </>
-                                  ) : sourceLocators[0] ? (
-                                    <>
-                                      <MatterSource kind={sourceLocators[0].kind} />
-                                      <span>
-                                        {localize('com_ui_matter_source_references_recorded', {
-                                          count: sourceLocators.length,
-                                        })}
-                                      </span>
-                                    </>
-                                  ) : (
-                                    <span>{localize('com_ui_matter_source_unavailable')}</span>
-                                  )}
+                                  ) : null}
+                                  {firstSource?.source.status !== 'available' &&
+                                    sourceLocators[0] && (
+                                      <>
+                                        <MatterSource kind={sourceLocators[0].kind} />
+                                        <span>
+                                          {localize('com_ui_matter_source_references_recorded', {
+                                            count: sourceLocators.length,
+                                          })}
+                                        </span>
+                                      </>
+                                    )}
+                                  {firstSource?.source.status !== 'available' &&
+                                    !sourceLocators[0] && (
+                                      <span>{localize('com_ui_matter_source_unavailable')}</span>
+                                    )}
                                 </span>
                               </summary>
                               <div className="text-text-secondary border-border-light mt-2 w-full min-w-0 space-y-3 border-t pt-3">
@@ -792,24 +796,17 @@ export default function MatterWorkspace({
                                     className="min-w-0 space-y-2"
                                   >
                                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                                      <MatterSource kind="riverchat_message" />
-                                      {locator && 'sourceCreatedAt' in locator ? (
-                                        <MatterTime value={locator.sourceCreatedAt} />
+                                      {source.status === 'available' &&
+                                      source.author?.displayName ? (
+                                        <span className="text-text-primary max-w-full min-w-0 font-medium break-words">
+                                          {source.author.displayName}
+                                        </span>
                                       ) : (
-                                        <span>{localize('com_ui_matter_date_unavailable')}</span>
+                                        <MatterSource kind="riverchat_message" />
                                       )}
-                                    </div>
-                                    {source.status === 'available' ? (
-                                      <>
-                                        <p className="text-text-secondary text-xs font-medium">
-                                          {localize('com_ui_matter_original_message')}
-                                        </p>
-                                        <blockquote className="border-border-light text-text-primary min-w-0 border-l-2 pl-3 text-sm break-words whitespace-pre-wrap">
-                                          {source.sourceText ||
-                                            localize('com_ui_matter_source_no_text')}
-                                        </blockquote>
+                                      {source.status === 'available' && (
                                         <Link
-                                          className="text-accent-primary inline-flex min-h-6 items-center rounded underline underline-offset-2 focus-visible:outline focus-visible:outline-2"
+                                          className="text-accent-primary inline-flex min-h-6 shrink-0 items-center gap-1 rounded underline underline-offset-2 focus-visible:outline focus-visible:outline-2"
                                           to={`/c/${encodeURIComponent(source.conversationTarget.conversationId)}`}
                                           aria-label={localize(
                                             'com_ui_matter_open_source_conversation',
@@ -832,8 +829,25 @@ export default function MatterWorkspace({
                                             );
                                           }}
                                         >
-                                          {localize('com_ui_matter_open_conversation')}
+                                          <span aria-hidden="true">{'▸'}</span>
+                                          {localize('com_ui_matter_source_link')}
                                         </Link>
+                                      )}
+                                      {locator && 'sourceCreatedAt' in locator ? (
+                                        <MatterTime value={locator.sourceCreatedAt} />
+                                      ) : (
+                                        <span>{localize('com_ui_matter_date_unavailable')}</span>
+                                      )}
+                                    </div>
+                                    {source.status === 'available' ? (
+                                      <>
+                                        <p className="text-text-secondary text-xs font-medium">
+                                          {localize('com_ui_matter_original_message')}
+                                        </p>
+                                        <blockquote className="border-border-light text-text-primary min-w-0 border-l-2 pl-3 text-sm break-words whitespace-pre-wrap">
+                                          {source.sourceText ||
+                                            localize('com_ui_matter_source_no_text')}
+                                        </blockquote>
                                       </>
                                     ) : (
                                       <p className="text-xs">
