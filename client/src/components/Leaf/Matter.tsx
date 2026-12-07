@@ -238,6 +238,7 @@ export default function MatterWorkspace({
   const previousSelection = useRef<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const detailHeadingRef = useRef<HTMLHeadingElement>(null);
+  const detailErrorRef = useRef<HTMLDivElement>(null);
   const authorizedDetail =
     detail?.status === 'ready' &&
     detail.scopeId === selectedScopeId &&
@@ -295,6 +296,11 @@ export default function MatterWorkspace({
     }
     previousSelection.current = selectedId;
   }, [selectedId, detailId]);
+  useEffect(() => {
+    if (selectedId && detail?.status === 'error') {
+      detailErrorRef.current?.focus({ preventScroll: true });
+    }
+  }, [selectedId, detail?.status]);
   return (
     <main className="h-full min-h-0 overflow-hidden">
       <section
@@ -605,7 +611,7 @@ export default function MatterWorkspace({
             <p role="status">{localize('com_ui_matter_loading')}</p>
           )}
         {selectedId && detail?.status === 'error' && (
-          <div role="alert" className="space-y-2">
+          <div ref={detailErrorRef} tabIndex={-1} role="alert" className="space-y-2">
             <p>{localize('com_ui_matter_detail_error')}</p>
             <Button type="button" variant="outline" onClick={detail.retry}>
               {localize('com_ui_matter_retry')}

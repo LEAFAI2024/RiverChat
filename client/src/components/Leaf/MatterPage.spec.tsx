@@ -717,33 +717,39 @@ it.each(['project', 'account', 'session'])(
   },
 );
 
-it('removes immediate shell on denied detail and offers honest retry', async () => {
-  mockActiveGroup = '766';
-  (getMatterList as jest.Mock).mockResolvedValue({
-    scope: { type: 'community', id: '766' },
-    items: [{ id: 'denied', title: 'Revoked shell', status: 'open', version: 1 }],
-    total: 1,
-    open: 1,
-    nextCursor: null,
-  });
-  let rejectDetail: ((value: object) => void) | undefined;
-  (getMatterDetail as jest.Mock).mockImplementation(
-    () =>
-      new Promise((_resolve, reject) => {
-        rejectDetail = reject;
-      }),
-  );
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
-    <QueryClientProvider client={client}>
-      <MatterPage />
-    </QueryClientProvider>,
-  );
-  fireEvent.click(await screen.findByRole('button', { name: /Revoked shell/ }));
-  expect(screen.getByRole('heading', { name: 'Revoked shell' })).toBeVisible();
-  await act(async () => rejectDetail?.({ response: { status: 403 } }));
-  await screen.findByText('com_ui_matter_detail_error');
-  expect(screen.queryByText('Revoked shell')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'com_ui_matter_retry' })).toBeVisible();
-  client.clear();
-});
+it.each([403, 503])(
+  'clears immediate shell and focuses the error after detail failure %i',
+  async (status) => {
+    mockActiveGroup = '766';
+    (getMatterList as jest.Mock).mockResolvedValue({
+      scope: { type: 'community', id: '766' },
+      items: [{ id: 'denied', title: 'Revoked shell', status: 'open', version: 1 }],
+      total: 1,
+      open: 1,
+      nextCursor: null,
+    });
+    let rejectDetail: ((value: object) => void) | undefined;
+    (getMatterDetail as jest.Mock).mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDetail = reject;
+        }),
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MatterPage />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Revoked shell/ }));
+    expect(screen.getByRole('heading', { name: 'Revoked shell' })).toBeVisible();
+    await act(async () => rejectDetail?.({ response: { status } }));
+    await screen.findByText('com_ui_matter_detail_error');
+    expect(screen.queryByRole('heading', { name: 'Revoked shell' })).not.toBeInTheDocument();
+    if (status === 403) expect(screen.queryByText('Revoked shell')).not.toBeInTheDocument();
+    else expect(screen.getByText('Revoked shell')).not.toBeVisible();
+    expect(screen.getByRole('alert')).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'com_ui_matter_retry' })).toBeVisible();
+    client.clear();
+  },
+);
