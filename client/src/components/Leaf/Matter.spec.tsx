@@ -1,16 +1,25 @@
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { MatterSourceEvidence, MatterSourceLocator } from 'librechat-data-provider';
 import type { ComponentProps, ReactNode } from 'react';
 import type { MatterWorkspaceProps } from './Matter';
 import { formatDisplayDateTime } from '~/utils/date';
 import MatterWorkspace from './Matter';
 
+let mockReadableLabels = false;
+
 jest.mock('~/hooks/useLocalize', () => ({
   __esModule: true,
-  default: () => (key: string, values?: { score?: number }) =>
-    values?.score ? `${key} ${values.score}/5` : key,
+  default: () => (key: string, values?: { score?: number; number?: number }) => {
+    if (mockReadableLabels) {
+      const labels = jest.requireActual<Record<string, string>>('~/locales/en/translation.json');
+      return values?.number
+        ? labels[key].replace('{{number}}', String(values.number))
+        : labels[key];
+    }
+    return values?.score ? `${key} ${values.score}/5` : key;
+  },
 }));
 jest.mock('@librechat/client', () => ({
   Button: ({
@@ -1231,4 +1240,64 @@ it('activates the inline Source link with Enter and closes the panel before navi
   expect(screen.getByText('Source conversation reached')).toBeVisible();
   expect(order[0]).toBe('closed');
   expect(order[1]).toBe('navigated');
+});
+
+describe('readable expanded source attribution', () => {
+  beforeEach(() => {
+    mockReadableLabels = true;
+  });
+  afterEach(() => {
+    mockReadableLabels = false;
+  });
+
+  it.each([
+    ['verified author', ['Synthetic Author']],
+    ['missing author', [null]],
+    ['multiple sources', ['Synthetic First Author', null, 'Synthetic Third Author']],
+  ] as const)(
+    'omits repeated labels for %s while retaining source attribution and original text',
+    (_case, authors) => {
+      const sources: MatterSourceEvidence[] = authors.map((author, index) => ({
+        ...availableUserSource,
+        sourceText: `Synthetic exact original text ${index + 1}`,
+        conversationTarget: {
+          ...availableUserSource.conversationTarget,
+          conversationId: `synthetic-conversation-${index + 1}`,
+          sourceMessageId: `synthetic-message-${index + 1}`,
+          responseMessageId: `synthetic-reply-${index + 1}`,
+        },
+        ...(author ? { author: { kind: 'user' as const, displayName: author } } : {}),
+      }));
+      render(
+        <MemoryRouter>
+          <MatterWorkspace {...verifiedSourceProps(sources)} />
+        </MemoryRouter>,
+      );
+      fireEvent.click(screen.getByText('Evidence'));
+      authors.forEach((author, index) => {
+        const text = screen.getByText(`Synthetic exact original text ${index + 1}`, {
+          selector: 'blockquote',
+        });
+        const sourceItem = text.parentElement!;
+        const header = sourceItem.firstElementChild!;
+        expect(sourceItem.children).toHaveLength(2);
+        expect(sourceItem.lastElementChild).toBe(text);
+        expect(header).toHaveTextContent(author ?? 'Conversation');
+        const link = within(sourceItem).getByRole('link', {
+          name: `Source: open conversation for original message ${index + 1}`,
+        });
+        expect(link).toHaveTextContent('▸Source');
+        expect(header).toContainElement(link);
+        expect(link).toHaveAttribute('href', `/c/synthetic-conversation-${index + 1}`);
+        expect(header.querySelector('time')).toHaveAttribute(
+          'datetime',
+          `2026-12-0${index + 1}T02:00:00.000Z`,
+        );
+        expect(within(sourceItem).queryByText('Original message')).not.toBeInTheDocument();
+        expect(within(sourceItem).queryByText('Open conversation')).not.toBeInTheDocument();
+        expect(sourceItem.querySelector(':scope > p')).toBeNull();
+        expect(text).toBeVisible();
+      });
+    },
+  );
 });

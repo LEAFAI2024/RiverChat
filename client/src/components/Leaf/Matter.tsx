@@ -840,15 +840,10 @@ export default function MatterWorkspace({
                                       )}
                                     </div>
                                     {source.status === 'available' ? (
-                                      <>
-                                        <p className="text-text-secondary text-xs font-medium">
-                                          {localize('com_ui_matter_original_message')}
-                                        </p>
-                                        <blockquote className="border-border-light text-text-primary min-w-0 border-l-2 pl-3 text-sm break-words whitespace-pre-wrap">
-                                          {source.sourceText ||
-                                            localize('com_ui_matter_source_no_text')}
-                                        </blockquote>
-                                      </>
+                                      <blockquote className="border-border-light text-text-primary min-w-0 border-l-2 pl-3 text-sm break-words whitespace-pre-wrap">
+                                        {source.sourceText ||
+                                          localize('com_ui_matter_source_no_text')}
+                                      </blockquote>
                                     ) : (
                                       <p className="text-xs">
                                         {localize('com_ui_matter_event_content_unavailable')}
