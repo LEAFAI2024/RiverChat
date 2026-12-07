@@ -686,9 +686,18 @@ it('renders a single semantic rail with explicit source time and event-local ref
   expect(timeline.querySelectorAll('ol')).toHaveLength(1);
   expect(timeline.querySelectorAll('li')).toHaveLength(1);
   expect(timeline.querySelector('li')).toHaveClass('border-l');
-  expect(screen.getByText('com_ui_matter_source_event_date')).toBeVisible();
+  expect(screen.queryByText('com_ui_matter_source_event_date')).not.toBeInTheDocument();
   expect(timeline.querySelector('time')).toHaveAttribute('datetime', '2026-12-06T02:00:00Z');
   expect(screen.getAllByText('com_ui_matter_source_email').at(-1)).toBeVisible();
+  const summary = timeline.querySelector('summary');
+  expect(summary?.querySelectorAll(':scope > span')).toHaveLength(2);
+  expect(summary?.querySelector('time')).toHaveAttribute('datetime', '2026-12-06T02:00:00Z');
+  expect(summary?.querySelector(':scope > span:first-child')).toHaveTextContent(
+    'com_ui_matter_evidence',
+  );
+  expect(summary?.querySelector(':scope > span:last-child')).toHaveTextContent(
+    'com_ui_matter_source_email',
+  );
   expect(screen.queryByText('com_ui_matter_recorded_date')).not.toBeInTheDocument();
   const disclosure = timeline.querySelector('details');
   expect(disclosure).not.toHaveAttribute('open');
@@ -1076,8 +1085,20 @@ it('preserves unavailable state alongside an available source and renders origin
     </MemoryRouter>,
   );
   expect(screen.getAllByText('com_ui_matter_event_content_unavailable')).toHaveLength(1);
+  expect(screen.getAllByText('com_ui_matter_source_chat')).toHaveLength(2);
+  const summary = document.querySelector('summary');
+  expect(summary?.querySelectorAll(':scope > span')).toHaveLength(2);
+  expect(summary?.querySelector(':scope > span:last-child')).toHaveTextContent(
+    'com_ui_matter_source_chat',
+  );
+  expect(summary?.querySelector(':scope > span:last-child')).toHaveTextContent(
+    'Synthetic <script>alert("no execution")</script> original text',
+  );
   fireEvent.click(screen.getByText('com_ui_matter_evidence'));
-  expect(screen.getAllByText(source.sourceText)).toHaveLength(2);
+  expect(screen.getAllByText(source.sourceText)).toHaveLength(3);
+  expect(document.querySelector('details[open]')?.textContent).toContain(
+    'com_ui_matter_source_conversation',
+  );
   expect(document.querySelector('script')).not.toBeInTheDocument();
   expect(screen.getAllByRole('link')).toHaveLength(1);
 });

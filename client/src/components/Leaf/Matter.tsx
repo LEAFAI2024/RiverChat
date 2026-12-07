@@ -748,19 +748,41 @@ export default function MatterWorkspace({
                           !!event.evidence?.length ||
                           !!sourceEvidence.length ? (
                             <details className="block w-full min-w-0 text-xs">
-                              <summary className="text-text-secondary flex w-full cursor-pointer flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded py-1 focus-visible:outline focus-visible:outline-2">
-                                <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                                  <span>
-                                    {localize(
-                                      event.sourceOccurredAt
-                                        ? 'com_ui_matter_source_event_date'
-                                        : recordedTimeLabel(event.type),
+                              <summary className="text-text-secondary block w-full cursor-pointer rounded py-1 focus-visible:outline focus-visible:outline-2">
+                                <span className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                                  <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                                    {!event.sourceOccurredAt && (
+                                      <span>{localize(recordedTimeLabel(event.type))}</span>
                                     )}
+                                    <MatterTime
+                                      value={event.sourceOccurredAt ?? event.occurredAt}
+                                    />
                                   </span>
-                                  <MatterTime value={event.sourceOccurredAt ?? event.occurredAt} />
+                                  <span className="text-accent-primary font-medium">
+                                    {localize('com_ui_matter_evidence')}
+                                  </span>
                                 </span>
-                                <span className="text-accent-primary font-medium">
-                                  {localize('com_ui_matter_evidence')}
+                                <span className="mt-1 flex min-w-0 items-center gap-2">
+                                  {firstSource?.source.status === 'available' ? (
+                                    <>
+                                      <MatterSource kind="riverchat_message" compact />
+                                      <span className="text-text-primary min-w-0 truncate">
+                                        {firstSource.source.sourceText ||
+                                          localize('com_ui_matter_source_no_text')}
+                                      </span>
+                                    </>
+                                  ) : sourceLocators[0] ? (
+                                    <>
+                                      <MatterSource kind={sourceLocators[0].kind} />
+                                      <span>
+                                        {localize('com_ui_matter_source_references_recorded', {
+                                          count: sourceLocators.length,
+                                        })}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <span>{localize('com_ui_matter_source_unavailable')}</span>
+                                  )}
                                 </span>
                               </summary>
                               <div className="text-text-secondary border-border-light mt-2 w-full min-w-0 space-y-3 border-t pt-3">
@@ -897,6 +919,7 @@ export default function MatterWorkspace({
                                   ? 'riverchat_message'
                                   : (event.sourceKinds?.[0] ?? 'unknown'))
                               }
+                              compact
                             />
                             <h4 className="text-text-primary min-w-0 font-medium">
                               {firstSource?.source.status === 'available' ? (
@@ -953,10 +976,13 @@ function MatterTime({ value }: { value: string }) {
   );
 }
 
-function MatterSource({ kind }: { kind: string }) {
+function MatterSource({ kind, compact = false }: { kind: string; compact?: boolean }) {
   const localize = useLocalize();
   const source = {
-    riverchat_message: { Icon: MessageSquare, label: 'com_ui_matter_source_conversation' },
+    riverchat_message: {
+      Icon: MessageSquare,
+      label: compact ? 'com_ui_matter_source_chat' : 'com_ui_matter_source_conversation',
+    },
     email_message: { Icon: Mail, label: 'com_ui_matter_source_email' },
     whatsapp_message: { Icon: MessageSquare, label: 'com_ui_matter_source_whatsapp' },
     diary_entry: { Icon: ClipboardList, label: 'com_ui_matter_source_diary' },
