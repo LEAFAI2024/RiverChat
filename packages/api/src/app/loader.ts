@@ -314,7 +314,12 @@ export function createCustomConfigLoader({
         process.exit(1);
       }
 
-      const customConfig = loadedConfig as TCustomConfig;
+      const customConfig = {
+        ...(loadedConfig as TCustomConfig),
+        // Materialize only this section's schema default; other config defaults retain their
+        // existing AppService behavior.
+        leafAgentMessaging: result.data.leafAgentMessaging,
+      } as TCustomConfig;
       const customEndpoints = (customConfig.endpoints?.custom ?? []) as TEndpoint[];
       for (const endpoint of customEndpoints) {
         addOpenRouterDefaults(endpoint);

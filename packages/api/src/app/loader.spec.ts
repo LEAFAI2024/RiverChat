@@ -1,7 +1,8 @@
 import path from 'path';
-import { logger } from '@librechat/data-schemas';
+import { AppService, logger } from '@librechat/data-schemas';
 import type { TCustomConfig } from 'librechat-data-provider';
 import { createCustomConfigLoader, ConfigReloadError } from './loader';
+import { createAppConfigService } from './service';
 import { loadYaml } from '~/utils/yaml';
 
 const fixture = (name: string) => path.join(__dirname, '__fixtures__', 'theme', `${name}.yaml`);
@@ -17,15 +18,18 @@ const createLoader = () =>
 
 const warnings = (spy: jest.SpyInstance): string =>
   spy.mock.calls.map(([message]) => String(message)).join('\n');
+const errors = (spy: jest.SpyInstance): string =>
+  spy.mock.calls.map(([message]) => String(message)).join('\n');
 
 describe('createCustomConfigLoader interface.theme', () => {
   const originalConfigPath = process.env.CONFIG_PATH;
   let warn: jest.SpyInstance;
+  let error: jest.SpyInstance;
   let exit: jest.SpyInstance;
 
   beforeEach(() => {
     warn = jest.spyOn(logger, 'warn');
-    jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
     jest.spyOn(logger, 'info').mockImplementation(() => logger);
     exit = jest.spyOn(process, 'exit').mockImplementation((code) => {
       throw new Error(`process.exit(${code})`);
@@ -45,6 +49,71 @@ describe('createCustomConfigLoader interface.theme', () => {
     process.env.CONFIG_PATH = fixture(name);
     return createLoader()(false, { mode });
   };
+
+  const loadConfig = async (config: Record<string, unknown>) => {
+    process.env.CONFIG_PATH = fixture('valid');
+    return createCustomConfigLoader({
+      loadLocal: () => ({ ...raw('valid'), ...config }),
+      defaultConfigPath: fixture('valid'),
+      redactConfig: (value: TCustomConfig) => value,
+    })();
+  };
+
+  it('materializes only leafAgentMessaging defaults for an omitted section', async () => {
+    const config = await loadConfig({});
+
+    expect(config?.leafAgentMessaging).toEqual({ reconcileIntervalMs: 30000 });
+    expect(config?.fileStrategy).toBeUndefined();
+  });
+
+  it('preserves an explicit valid leafAgentMessaging value', async () => {
+    const config = await loadConfig({ leafAgentMessaging: { reconcileIntervalMs: 45000 } });
+
+    expect(config?.leafAgentMessaging).toEqual({ reconcileIntervalMs: 45000 });
+  });
+
+  it.each([999, 300001, 1000.5])('rejects invalid reconcileIntervalMs %s', async (value) => {
+    const originalBypass = process.env.CONFIG_BYPASS_VALIDATION;
+    delete process.env.CONFIG_BYPASS_VALIDATION;
+    try {
+      await expect(
+        loadConfig({ leafAgentMessaging: { reconcileIntervalMs: value } }),
+      ).rejects.toThrow('process.exit(1)');
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(errors(error)).toContain('"leafAgentMessaging"');
+      expect(errors(error)).toContain('"reconcileIntervalMs"');
+    } finally {
+      if (originalBypass === undefined) {
+        delete process.env.CONFIG_BYPASS_VALIDATION;
+      } else {
+        process.env.CONFIG_BYPASS_VALIDATION = originalBypass;
+      }
+    }
+  });
+
+  it('keeps the materialized section through AppService and baseOnly reads', async () => {
+    const loaded = await loadConfig({});
+    const appServiceConfig = await AppService({ config: loaded as TCustomConfig });
+    const cache = new Map<string, unknown>();
+    const { getAppConfig } = createAppConfigService({
+      loadBaseConfig: async () => appServiceConfig,
+      setCachedTools: async () => undefined,
+      getCache: () => ({
+        get: async (key: string) => cache.get(key),
+        set: async (key: string, value: unknown) => {
+          cache.set(key, value);
+        },
+        delete: async (key: string) => cache.delete(key),
+      }),
+      cacheKeys: { APP_CONFIG: 'app_config' },
+      getApplicableConfigs: async () => [],
+      getUserPrincipals: async () => [],
+    });
+
+    const baseConfig = await getAppConfig({ baseOnly: true });
+
+    expect(baseConfig.config?.leafAgentMessaging).toEqual({ reconcileIntervalMs: 30000 });
+  });
 
   it('returns a valid theme exactly as written, without warnings', async () => {
     const config = await load('valid');
