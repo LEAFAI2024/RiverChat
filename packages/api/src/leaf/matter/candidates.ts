@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { matterSourceLocatorSchema } from 'librechat-data-provider';
+import { matterSourceAuthorSchema, matterSourceLocatorSchema } from 'librechat-data-provider';
 import type { MatterSourceEvidence, MatterSourceLocator } from 'librechat-data-provider';
 
 const id = z.string().uuid();
@@ -150,6 +150,8 @@ export interface MatterCandidateOptions extends MatterSourceAuthorizationOptions
 }
 
 export interface MatterDetailSourceOptions extends MatterSourceAuthorizationOptions {
+  /** Already-authenticated actor label; never applies to the assistant response. */
+  actorDisplayName?: string;
   getMatterCaptureMessages(input: {
     tenantId: string;
     actorId: string;
@@ -236,7 +238,7 @@ function sourceContentIsSafe(
 function pairEvidence(
   pair: MatterCapturePair,
   locator: StoredChatLocator,
-  options: MatterSourceAuthorizationOptions,
+  options: MatterDetailSourceOptions,
 ): MatterSourceEvidence {
   const unavailable: MatterSourceEvidence = { status: 'unavailable' };
   const { source, response } = pair;
@@ -259,9 +261,15 @@ function pairEvidence(
     createHash('sha256').update(responseText, 'utf8').digest('hex') !== locator.responseRevision
   )
     return unavailable;
+  const author = matterSourceAuthorSchema.safeParse(
+    options.actorDisplayName === undefined
+      ? undefined
+      : { kind: 'user', displayName: options.actorDisplayName },
+  );
   return {
     status: 'available',
     sourceText: source.text,
+    ...(author.success && author.data ? { author: author.data } : {}),
     conversationTarget: {
       kind: 'riverchat_conversation',
       conversationId: locator.conversationId,
@@ -440,20 +448,28 @@ async function checkCandidateSources(
   sourcePairs: MatterCandidateSourcePair[],
   options: MatterCandidateOptions,
   stopAfterInvalidBatch = false,
+  checks = createSourceChecks(),
 ): Promise<boolean[]> {
-  const authorization = new Map<string, Promise<'allowed' | 'denied'>>();
-  const sources = new Map<string, Promise<MatterSourceRow | null>>();
   const checked: boolean[] = [];
   for (let index = 0; index < sourcePairs.length; index += SOURCE_CHECK_BATCH_SIZE) {
     const batch = await Promise.all(
       sourcePairs
         .slice(index, index + SOURCE_CHECK_BATCH_SIZE)
-        .map((source) => candidateSourceIsCurrent(source, options, authorization, sources)),
+        .map((source) =>
+          candidateSourceIsCurrent(source, options, checks.authorization, checks.sources),
+        ),
     );
     checked.push(...batch);
     if (stopAfterInvalidBatch && batch.some((valid) => !valid)) return checked;
   }
   return checked;
+}
+
+function createSourceChecks() {
+  return {
+    authorization: new Map<string, Promise<'allowed' | 'denied'>>(),
+    sources: new Map<string, Promise<MatterSourceRow | null>>(),
+  };
 }
 
 async function candidateSourceIsCurrent(
@@ -519,6 +535,9 @@ export async function projectMatterCandidatePagesWithSources(
   const seenIds = new Set<string>();
   const visible: ProjectedMatterCandidate[] = [];
   const sourcePairs: MatterCandidateSourcePair[] = [];
+  // Only the initial snapshot shares reads across pages. The final source fence
+  // creates separate checks so revocation, expiry and edits are read again.
+  const checks = createSourceChecks();
   let cursor: string | undefined;
   for (;;) {
     const response = await fetchPage(cursor);
@@ -528,7 +547,7 @@ export async function projectMatterCandidatePagesWithSources(
       if (seenIds.has(entry.id)) throw new Error('MATTER_CANDIDATE_INVALID');
       seenIds.add(entry.id);
     }
-    const projected = await projectMatterCandidatesWithSources(page.items, options);
+    const projected = await projectCandidateSnapshot(page.items, options, checks);
     visible.push(...projected.candidates);
     sourcePairs.push(...projected.sourcePairs);
     if (page.nextCursor === null)
@@ -553,6 +572,14 @@ export async function projectMatterCandidatesWithSources(
   raw: unknown,
   options: MatterCandidateOptions,
 ): Promise<MatterCandidateProjection> {
+  return projectCandidateSnapshot(raw, options, createSourceChecks());
+}
+
+async function projectCandidateSnapshot(
+  raw: unknown,
+  options: MatterCandidateOptions,
+  checks: ReturnType<typeof createSourceChecks>,
+): Promise<MatterCandidateProjection> {
   const candidates = z.array(candidate).max(500).parse(raw);
   const seen = new Set<string>();
   const visible: ProjectedMatterCandidate[] = [];
@@ -566,7 +593,7 @@ export async function projectMatterCandidatesWithSources(
     seen.add(c.id);
   }
   const sourcePairs = uniqueSourcePairs(candidates.flatMap((c) => c.sources));
-  const checkedSources = await checkCandidateSources(sourcePairs, options);
+  const checkedSources = await checkCandidateSources(sourcePairs, options, false, checks);
   const sourceIsCurrent = new Map(
     sourcePairs.map((source, index) => [sourcePairKey(source), checkedSources[index]]),
   );

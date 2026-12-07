@@ -2521,12 +2521,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   ) => {
     if (!matterCaptureCall || !options.matterPending)
       throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+    const actor = (request as ServerRequest).user;
     return projectMatterDetailSources(detail, {
       tenantId: context.owner.tenantId,
       actorId: context.owner.riverUserId,
       sourceInstance,
       authorizeSource: createMatterSourceAuthorizer(request, context),
       getMatterCaptureMessages: options.matterPending.getMatterCaptureMessages,
+      actorDisplayName:
+        options.getNativeUserId(request) === context.owner.riverUserId
+          ? actor?.name || actor?.username
+          : undefined,
     });
   };
   const captureConversation = async (

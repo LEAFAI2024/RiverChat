@@ -5,6 +5,7 @@ import {
   paginateMatterItems,
   projectMatterCandidates,
   projectMatterCandidatePages,
+  projectMatterCandidatePagesWithSources,
   projectMatterCandidatesWithSources,
   projectMatterDetailSources,
   verifyMatterCandidateSources,
@@ -47,6 +48,79 @@ const opts = {
     isCreatedByUser: true,
   }),
 };
+
+test('reuses initial source reads across pages and independently rereads the final fence', async () => {
+  const first = candidate('1');
+  const second = { ...candidate('2'), sources: first.sources };
+  let revoked = false;
+  const authorizeSource = jest.fn(async () =>
+    revoked ? ('denied' as const) : ('allowed' as const),
+  );
+  const getMatterSource = jest.fn(opts.getMatterSource);
+  const recordStageTiming = jest.fn();
+  const options = { ...opts, authorizeSource, getMatterSource, recordStageTiming };
+  const projection = await projectMatterCandidatePagesWithSources(
+    async (cursor) => ({
+      status: 200,
+      body: { items: cursor ? [second] : [first], nextCursor: cursor ? null : 'page2' },
+    }),
+    options,
+  );
+  expect(projection.candidates).toHaveLength(2);
+  expect(projection.sourcePairs).toHaveLength(1);
+  expect(authorizeSource).toHaveBeenCalledTimes(1);
+  expect(getMatterSource).toHaveBeenCalledTimes(1);
+  expect(recordStageTiming.mock.calls.filter(([stage]) => stage === 'message_lookup')).toHaveLength(
+    1,
+  );
+
+  expect(await verifyMatterCandidateSources(projection.sourcePairs, options)).toBe(true);
+  expect(authorizeSource).toHaveBeenCalledTimes(2);
+  expect(getMatterSource).toHaveBeenCalledTimes(2);
+  revoked = true;
+  expect(await verifyMatterCandidateSources(projection.sourcePairs, options)).toBe(false);
+  expect(authorizeSource).toHaveBeenCalledTimes(3);
+  expect(getMatterSource).toHaveBeenCalledTimes(2);
+});
+
+test('does not reuse an initial page snapshot across requests or hide source edits from the fence', async () => {
+  let edited = false;
+  const getMatterSource = jest.fn(async (input: Parameters<typeof opts.getMatterSource>[0]) => ({
+    ...(await opts.getMatterSource(input)),
+    text: edited ? 'edited source' : text,
+  }));
+  const options = { ...opts, getMatterSource };
+  const fetchPage = async () => ({
+    status: 200,
+    body: { items: [candidate('1')], nextCursor: null },
+  });
+  const projection = await projectMatterCandidatePagesWithSources(fetchPage, options);
+  edited = true;
+  expect(await verifyMatterCandidateSources(projection.sourcePairs, options)).toBe(false);
+  const next = await projectMatterCandidatePagesWithSources(fetchPage, options);
+  expect(next.candidates).toEqual([]);
+  expect(getMatterSource).toHaveBeenCalledTimes(3);
+});
+
+test('shares conversation authorization across pages without mixing distinct message revisions', async () => {
+  const first = candidate('1');
+  const second = {
+    ...candidate('2'),
+    sources: [{ ...first.sources[0], messageId: 'message2', revision: 'f'.repeat(64) }],
+  };
+  const authorizeSource = jest.fn(opts.authorizeSource);
+  const getMatterSource = jest.fn(opts.getMatterSource);
+  const result = await projectMatterCandidatePagesWithSources(
+    async (cursor) => ({
+      status: 200,
+      body: { items: cursor ? [second] : [first], nextCursor: cursor ? null : 'page2' },
+    }),
+    { ...opts, authorizeSource, getMatterSource },
+  );
+  expect(result.candidates.map((entry) => entry.item.id)).toEqual([first.id]);
+  expect(authorizeSource).toHaveBeenCalledTimes(1);
+  expect(getMatterSource).toHaveBeenCalledTimes(2);
+});
 test('projects more than 500 paged candidates while excluding denied sources', async () => {
   const rows = Array.from({ length: 510 }, (_, i) => ({
     ...candidate('1'),
@@ -398,6 +472,31 @@ test('projects one persisted detail with source text only after fresh pair and r
   expect(projected?.sourcePairsChecked).toBe(1);
   expect(authorizeSource).toHaveBeenCalledTimes(1);
   expect(getMatterCaptureMessages).toHaveBeenCalledTimes(1);
+
+  const named = await projectMatterDetailSources(input, {
+    ...opts,
+    actorDisplayName: ' Verified Actor ',
+    getMatterCaptureMessages,
+  });
+  expect(named?.detail.timeline[0].sourceEvidence?.[0]).toMatchObject({
+    status: 'available',
+    author: { kind: 'user', displayName: 'Verified Actor' },
+  });
+  for (const actorDisplayName of ['', '  ', 'unsafe\nname', 'n'.repeat(257)]) {
+    const invalidLabel = await projectMatterDetailSources(input, {
+      ...opts,
+      actorDisplayName,
+      getMatterCaptureMessages,
+    });
+    expect(invalidLabel?.detail.timeline[0].sourceEvidence?.[0]).not.toHaveProperty('author');
+  }
+  const differentWriter = await projectMatterDetailSources(input, {
+    ...opts,
+    actorDisplayName: 'Verified Actor',
+    getMatterCaptureMessages: async () => ({ source: { ...source, user: 'other' }, response }),
+  });
+  expect(differentWriter?.detail.timeline[0].sourceEvidence).toEqual([{ status: 'unavailable' }]);
+  expect(JSON.stringify(differentWriter)).not.toContain('Verified Actor');
 });
 
 test('keeps the Matter detail and removes source evidence when fresh source access is revoked', async () => {
