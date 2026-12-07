@@ -201,16 +201,25 @@ test('verifies every candidate source across bounded batches when there are more
     },
   );
 
-  const projected = await projectMatterCandidates([{ ...candidate('1'), sources }], {
+  const options = {
     ...opts,
     authorizeSource,
     getMatterSource,
-  });
+  };
+  const projection = await projectMatterCandidatesWithSources(
+    [{ ...candidate('1'), sources }],
+    options,
+  );
 
-  expect(projected).toHaveLength(1);
+  expect(projection.candidates).toHaveLength(1);
+  expect(projection.sourcePairs).toHaveLength(101);
   expect(authorizeSource).toHaveBeenCalledTimes(101);
   expect(getMatterSource).toHaveBeenCalledTimes(101);
-  expect(peakReads).toBe(8);
+  expect(peakReads).toBe(16);
+  await expect(verifyMatterCandidateSources(projection.sourcePairs, options)).resolves.toBe(true);
+  expect(authorizeSource).toHaveBeenCalledTimes(202);
+  expect(getMatterSource).toHaveBeenCalledTimes(202);
+  expect(peakReads).toBe(16);
 });
 test('privacy or missing source is hidden while service failure aborts', async () => {
   expect(

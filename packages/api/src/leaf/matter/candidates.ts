@@ -37,6 +37,7 @@ const candidate = item
   .strict();
 type Candidate = z.infer<typeof candidate>;
 type Item = z.infer<typeof item>;
+const SOURCE_CHECK_BATCH_SIZE = 16;
 export type MatterCandidateSourcePair = Candidate['sources'][number];
 export type ProjectedMatterCandidate = {
   item: Item;
@@ -408,6 +409,26 @@ function uniqueSourcePairs(sources: MatterCandidateSourcePair[]): MatterCandidat
   return [...unique.values()];
 }
 
+async function checkCandidateSources(
+  sourcePairs: MatterCandidateSourcePair[],
+  options: MatterCandidateOptions,
+  stopAfterInvalidBatch = false,
+): Promise<boolean[]> {
+  const authorization = new Map<string, Promise<'allowed' | 'denied'>>();
+  const sources = new Map<string, Promise<MatterSourceRow | null>>();
+  const checked: boolean[] = [];
+  for (let index = 0; index < sourcePairs.length; index += SOURCE_CHECK_BATCH_SIZE) {
+    const batch = await Promise.all(
+      sourcePairs
+        .slice(index, index + SOURCE_CHECK_BATCH_SIZE)
+        .map((source) => candidateSourceIsCurrent(source, options, authorization, sources)),
+    );
+    checked.push(...batch);
+    if (stopAfterInvalidBatch && batch.some((valid) => !valid)) return checked;
+  }
+  return checked;
+}
+
 async function candidateSourceIsCurrent(
   sourceLocator: MatterCandidateSourcePair,
   options: MatterCandidateOptions,
@@ -503,10 +524,8 @@ export async function projectMatterCandidatesWithSources(
 ): Promise<MatterCandidateProjection> {
   const candidates = z.array(candidate).max(500).parse(raw);
   const seen = new Set<string>();
-  const authorization = new Map<string, Promise<'allowed' | 'denied'>>();
-  const sources = new Map<string, Promise<MatterSourceRow | null>>();
   const visible: ProjectedMatterCandidate[] = [];
-  const sourcePairs: MatterCandidateSourcePair[] = [];
+  const visibleSourcePairs: MatterCandidateSourcePair[] = [];
   for (const c of candidates) {
     if (
       seen.has(c.id) ||
@@ -515,44 +534,32 @@ export async function projectMatterCandidatesWithSources(
       throw new Error('MATTER_CANDIDATE_INVALID');
     seen.add(c.id);
   }
-  const check = async (c: Candidate) => {
-    for (let index = 0; index < c.sources.length; index += 8) {
-      const checks = await Promise.all(
-        c.sources
-          .slice(index, index + 8)
-          .map((source) => candidateSourceIsCurrent(source, options, authorization, sources)),
-      );
-      if (checks.some((allowed) => !allowed)) return null;
-    }
-    return {
-      candidate: {
-        item: {
-          id: c.id,
-          ...(c.displayNumber ? { displayNumber: c.displayNumber } : {}),
-          title: c.title,
-          status: c.status,
-          version: c.version,
-          ...(c.createdAt ? { createdAt: c.createdAt } : {}),
-          ...(c.updatedAt ? { updatedAt: c.updatedAt } : {}),
-          importanceScore: c.importanceScore,
-        },
-        intentSummary: c.intentSummary,
-        metaScore: c.metaScore,
+  const sourcePairs = uniqueSourcePairs(candidates.flatMap((c) => c.sources));
+  const checkedSources = await checkCandidateSources(sourcePairs, options);
+  const sourceIsCurrent = new Map(
+    sourcePairs.map((source, index) => [sourcePairKey(source), checkedSources[index]]),
+  );
+  for (const c of candidates) {
+    if (c.sources.some((source) => sourceIsCurrent.get(sourcePairKey(source)) !== true)) continue;
+    visible.push({
+      item: {
+        id: c.id,
+        ...(c.displayNumber ? { displayNumber: c.displayNumber } : {}),
+        title: c.title,
+        status: c.status,
+        version: c.version,
+        ...(c.createdAt ? { createdAt: c.createdAt } : {}),
+        ...(c.updatedAt ? { updatedAt: c.updatedAt } : {}),
         importanceScore: c.importanceScore,
       },
-      sourcePairs: c.sources,
-    };
-  };
-  for (let index = 0; index < candidates.length; index += 8) {
-    const batch = await Promise.all(candidates.slice(index, index + 8).map(check));
-    for (const entry of batch) {
-      if (!entry) continue;
-      visible.push(entry.candidate);
-      sourcePairs.push(...entry.sourcePairs);
-    }
+      intentSummary: c.intentSummary,
+      metaScore: c.metaScore,
+      importanceScore: c.importanceScore,
+    });
+    visibleSourcePairs.push(...c.sources);
   }
 
-  return { candidates: visible, sourcePairs: uniqueSourcePairs(sourcePairs) };
+  return { candidates: visible, sourcePairs: uniqueSourcePairs(visibleSourcePairs) };
 }
 
 export async function projectMatterCandidates(
@@ -568,17 +575,8 @@ export async function verifyMatterCandidateSources(
   options: MatterCandidateOptions,
 ): Promise<boolean> {
   const sourcePairs = uniqueSourcePairs(z.array(candidateSource).parse(raw));
-  const authorization = new Map<string, Promise<'allowed' | 'denied'>>();
-  const sources = new Map<string, Promise<MatterSourceRow | null>>();
-  for (let index = 0; index < sourcePairs.length; index += 8) {
-    const current = await Promise.all(
-      sourcePairs
-        .slice(index, index + 8)
-        .map((source) => candidateSourceIsCurrent(source, options, authorization, sources)),
-    );
-    if (current.some((valid) => !valid)) return false;
-  }
-  return true;
+  const current = await checkCandidateSources(sourcePairs, options, true);
+  return current.length === sourcePairs.length && current.every(Boolean);
 }
 /** Pagination is applied only after all source checks. Input must be a complete snapshot. */
 export function paginateMatterItems(
