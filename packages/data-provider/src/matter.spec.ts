@@ -157,6 +157,58 @@ it('preserves verified history and stored-chat locators from list and detail res
   expect(detail.item.timeline[0].sourceLocators).toEqual([historyLocator]);
 });
 
+it('parses the typed verified-source detail contract, including unavailable content', async () => {
+  const id = '00000000-0000-4000-8000-000000000001';
+  const locator = {
+    kind: 'riverchat_message',
+    sourceInstance: 'riverchat-1',
+    conversationId: 'conversation-1',
+    messageId: 'message-1',
+    responseMessageId: 'response-1',
+    sourceCreatedAt: '2026-11-25T00:00:00.000Z',
+    responseCreatedAt: '2026-11-25T00:01:00.000Z',
+    revision: 'b'.repeat(64),
+    responseRevision: 'c'.repeat(64),
+    segmentKey: 'segment-1',
+  };
+  const item = {
+    id,
+    displayNumber: 'M-000001',
+    title: 'Matter',
+    status: 'open',
+    version: 1,
+    origin: 'ai' as const,
+    summary: null,
+    intentSummary: 'Follow up',
+    sourceRef: null,
+    timeline: [
+      {
+        id,
+        type: 'observation_recorded' as const,
+        sequence: 1,
+        occurredAt: '2026-11-25T00:01:00.000Z',
+        sourceLocators: [locator],
+        sourceEvidence: [
+          {
+            status: 'available' as const,
+            sourceText: 'verified source text',
+            conversationTarget: {
+              kind: 'riverchat_conversation' as const,
+              conversationId: locator.conversationId,
+              sourceMessageId: locator.messageId,
+              responseMessageId: locator.responseMessageId,
+            },
+          },
+          { status: 'unavailable' as const },
+        ],
+      },
+    ],
+  };
+  get.mockResolvedValueOnce({ scope: { type: 'personal' }, item });
+  const result = await getMatterDetail({ mode: 'personal' }, id);
+  expect(result.item.timeline[0].sourceEvidence).toEqual(item.timeline[0].sourceEvidence);
+});
+
 it('rejects unverified or malformed Matter source locators', async () => {
   get.mockResolvedValue({
     scope: { type: 'personal' },
