@@ -140,6 +140,129 @@ it('returns an AI origin only for an authorized projected detail', async () => {
   expect(response.body.item).not.toHaveProperty('source');
 });
 
+it('reads an AI detail by stored matter id and rechecks only that detail source pair', async () => {
+  const locator = {
+    kind: 'riverchat_message',
+    sourceInstance: 'pms',
+    conversationId: 'conversation-1',
+    messageId: 'source-1',
+    responseMessageId: 'response-1',
+    sourceCreatedAt: '2026-11-25T00:00:00.000Z',
+    responseCreatedAt: '2026-11-25T00:01:00.000Z',
+    revision: 'a'.repeat(64),
+    responseRevision: 'b'.repeat(64),
+    segmentKey: 'segment-1',
+  };
+  const centerDetail = {
+    id: first,
+    displayNumber: 'M-000001',
+    title: 'Stored matter',
+    status: 'open' as const,
+    version: 1,
+    createdAt: '2026-11-25T00:00:00.000Z',
+    updatedAt: '2026-11-25T00:01:00.000Z',
+    origin: 'ai_inferred' as const,
+    summary: null,
+    intentSummary: 'Follow up',
+    sourceRef: null,
+    sourceLocators: [locator],
+    timeline: [
+      {
+        id: second,
+        type: 'observation_recorded' as const,
+        sequence: 1,
+        occurredAt: '2026-11-25T00:01:00.000Z',
+        intentSummary: 'Follow up',
+        metaScore: 4,
+        importanceScore: 3,
+        sourceKinds: ['riverchat_message'],
+        sourceOccurredAt: locator.sourceCreatedAt,
+        sourceLocators: [locator],
+      },
+    ],
+  };
+  const projectCandidates = jest.fn(async () => []);
+  const projectCandidateDetail = jest.fn(async (_req, _context, detail) => ({
+    detail: {
+      ...detail,
+      timeline: detail.timeline.map((event) => ({
+        ...event,
+        sourceEvidence: [
+          {
+            status: 'available' as const,
+            sourceText: 'authorized source text',
+            conversationTarget: {
+              kind: 'riverchat_conversation' as const,
+              conversationId: locator.conversationId,
+              sourceMessageId: locator.messageId,
+              responseMessageId: locator.responseMessageId,
+            },
+          },
+        ],
+      })),
+    },
+    sourcePairsChecked: 1,
+  }));
+  const app = express();
+  app.use(
+    createMatterReadRouter({
+      requireAuth: (_req, _res, next) => next(),
+      authorize: async () => {},
+      resolve: async () => ({ owner, scope }),
+      call: async (input) =>
+        input.method === 'GET' && input.matterId
+          ? { status: 200, body: centerDetail }
+          : { status: 200, body: { items: [], total: 0, open: 0, nextCursor: null } },
+      projectCandidates,
+      projectCandidateDetail,
+    }),
+  );
+  const response = await request(app).get(`/personal/${first}`).expect(200);
+  expect(response.body.item.origin).toBe('ai');
+  expect(response.body.item.createdAt).toBe(centerDetail.createdAt);
+  expect(response.body.item.updatedAt).toBe(centerDetail.updatedAt);
+  expect(response.body.item.timeline[0].sourceEvidence[0].sourceText).toBe(
+    'authorized source text',
+  );
+  expect(response.headers['server-timing']).toContain('matter_center;dur=');
+  expect(response.headers['server-timing']).toContain('matter_source;dur=');
+  expect(response.headers['server-timing']).toContain('matter_source_fence;dur=');
+  expect(projectCandidates).not.toHaveBeenCalled();
+  expect(projectCandidateDetail).toHaveBeenCalledTimes(2);
+});
+
+it('returns not found when the persisted detail source ACL is denied', async () => {
+  const projectCandidates = jest.fn(async () => []);
+  const app = express();
+  app.use(
+    createMatterReadRouter({
+      requireAuth: (_req, _res, next) => next(),
+      authorize: async () => {},
+      resolve: async () => ({ owner, scope }),
+      call: async () => ({
+        status: 200,
+        body: {
+          id: first,
+          title: 'Private matter',
+          status: 'open',
+          version: 1,
+          origin: 'ai_inferred',
+          summary: null,
+          intentSummary: 'Private',
+          sourceRef: null,
+          timeline: [],
+        },
+      }),
+      projectCandidates,
+      projectCandidateDetail: async () => null,
+    }),
+  );
+  const response = await request(app).get(`/personal/${first}`).expect(404);
+  expect(JSON.stringify(response.body)).not.toContain('Private matter');
+  expect(response.headers['server-timing']).toContain('matter_source;dur=');
+  expect(projectCandidates).not.toHaveBeenCalled();
+});
+
 it('reads a scored observation timeline from the Matter service detail', async () => {
   const observed = {
     id: first,

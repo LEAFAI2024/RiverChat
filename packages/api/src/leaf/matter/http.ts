@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { Router } from 'express';
-import { matterSourceLocatorSchema } from 'librechat-data-provider';
+import { performance } from 'node:perf_hooks';
+import { matterSourceEvidenceSchema, matterSourceLocatorSchema } from 'librechat-data-provider';
 import type { Request, RequestHandler } from 'express';
+import type { MatterDetailSourceInput } from './candidates';
 import type { MatterClientCall } from './client';
 import type { MatterContext } from './context';
 import { LeafFeatureError, sendLeafFeatureError } from '../features/permissions';
@@ -69,6 +71,7 @@ const detail = z
           sourceKinds: z.array(z.string()).optional(),
           sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
           sourceLocators: z.array(matterSourceLocatorSchema).max(100).optional(),
+          sourceEvidence: z.array(matterSourceEvidenceSchema).max(100).optional(),
         })
         .strict(),
     ),
@@ -119,11 +122,32 @@ export function createMatterReadRouter(options: {
     request: Request,
     context: MatterContext,
   ): Promise<Parameters<typeof paginateMatterItems>[1]>;
+  projectCandidateDetail?(
+    request: Request,
+    context: MatterContext,
+    detail: MatterDetailSourceInput,
+  ): Promise<{ detail: MatterDetailSourceInput; sourcePairsChecked: number } | null>;
 }): Router {
   const router = Router();
   router.use(options.requireAuth);
   const read: RequestHandler = async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    const timings: Array<{ name: string; duration: number; count?: number }> = [];
+    const addTiming = (name: string, startedAt: number, count?: number) => {
+      timings.push({ name, duration: Math.max(0, performance.now() - startedAt), count });
+    };
+    const writeTimings = () => {
+      if (timings.length === 0) return;
+      res.setHeader(
+        'Server-Timing',
+        timings
+          .map(
+            ({ name, duration, count }) =>
+              `${name};dur=${duration.toFixed(1)}${count === undefined ? '' : `;desc="count:${count}"`}`,
+          )
+          .join(', '),
+      );
+    };
     try {
       const mode = scopeMode.safeParse(req.params.mode);
       if (!mode.success || (req.params.matterId && !id.safeParse(req.params.matterId).success)) {
@@ -154,6 +178,11 @@ export function createMatterReadRouter(options: {
       const expected = expectedProject(req, mode.data);
       const context = await options.resolve(req, mode.data, expected);
       let projected: Parameters<typeof paginateMatterItems>[1] | undefined;
+      let centerDetail: MatterDetailSourceInput | undefined;
+      let projectedDetail:
+        | { detail: MatterDetailSourceInput; sourcePairsChecked: number }
+        | undefined;
+      const centerStartedAt = performance.now();
       let response = await options.call({
         method: 'GET',
         context,
@@ -168,11 +197,41 @@ export function createMatterReadRouter(options: {
             }
           : {}),
       });
+      addTiming('matter_center', centerStartedAt);
+      if (req.params.matterId && response.status === 200 && options.projectCandidateDetail) {
+        const parsed = detail.safeParse(response.body);
+        if (!parsed.success) throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+        if (parsed.data.origin === 'ai' || parsed.data.origin === 'ai_inferred') {
+          centerDetail = parsed.data;
+          const projectStartedAt = performance.now();
+          projectedDetail =
+            (await options.projectCandidateDetail(req, context, centerDetail)) ?? undefined;
+          addTiming('matter_source', projectStartedAt, projectedDetail?.sourcePairsChecked ?? 0);
+          response = projectedDetail
+            ? { status: 200, body: projectedDetail.detail }
+            : { status: 404, body: { error_code: 'MATTER_NOT_FOUND' } };
+        }
+      }
+      const needsCandidateDetailFallback =
+        req.params.matterId &&
+        !options.projectCandidateDetail &&
+        (response.status === 404 ||
+          (response.status === 200 &&
+            (() => {
+              const centerDetail = detail.safeParse(response.body);
+              return (
+                centerDetail.success &&
+                'origin' in centerDetail.data &&
+                (centerDetail.data.origin === 'ai' || centerDetail.data.origin === 'ai_inferred')
+              );
+            })()));
       if (
         options.projectCandidates &&
-        (response.status === 200 || (req.params.matterId && response.status === 404))
+        ((!req.params.matterId && response.status === 200) || needsCandidateDetailFallback)
       ) {
+        const projectStartedAt = performance.now();
         const ai = await options.projectCandidates(req, context);
+        addTiming('matter_candidates', projectStartedAt, ai.length);
         projected = ai;
         if (req.params.matterId && response.status === 404) {
           const found = detailMatterCandidate(ai, req.params.matterId);
@@ -193,13 +252,21 @@ export function createMatterReadRouter(options: {
       await options.authorize(req);
       if (!sameContext(context, current))
         throw new FoundationError('MATTER_PROJECT_CONTEXT_CHANGED');
-      if (
-        projected &&
-        options.projectCandidates &&
-        JSON.stringify(await options.projectCandidates(req, current)) !== JSON.stringify(projected)
-      )
-        throw new FoundationError('MATTER_SOURCE_ACCESS_CHANGED');
+      if (centerDetail && projectedDetail && options.projectCandidateDetail) {
+        const fenceStartedAt = performance.now();
+        const latest = await options.projectCandidateDetail(req, current, centerDetail);
+        addTiming('matter_source_fence', fenceStartedAt, latest?.sourcePairsChecked ?? 0);
+        if (!latest || JSON.stringify(latest.detail) !== JSON.stringify(projectedDetail.detail))
+          throw new FoundationError('MATTER_SOURCE_ACCESS_CHANGED');
+      } else if (projected && options.projectCandidates) {
+        const fenceStartedAt = performance.now();
+        const latest = await options.projectCandidates(req, current);
+        addTiming('matter_source_fence', fenceStartedAt, latest.length);
+        if (JSON.stringify(latest) !== JSON.stringify(projected))
+          throw new FoundationError('MATTER_SOURCE_ACCESS_CHANGED');
+      }
       if (response.status === 404) {
+        writeTimings();
         res.status(404).json({ error_code: 'MATTER_NOT_FOUND' });
         return;
       }
@@ -215,6 +282,7 @@ export function createMatterReadRouter(options: {
         (parsed.data.origin === 'ai' || parsed.data.origin === 'ai_inferred') &&
         !detailMatterCandidate(projected, req.params.matterId)
       ) {
+        writeTimings();
         res.status(404).json({ error_code: 'MATTER_NOT_FOUND' });
         return;
       }
@@ -222,6 +290,7 @@ export function createMatterReadRouter(options: {
         context.scope.type === 'personal'
           ? { type: 'personal' }
           : { type: 'community', id: context.scope.id };
+      writeTimings();
       res.json(
         req.params.matterId
           ? {
@@ -238,6 +307,7 @@ export function createMatterReadRouter(options: {
           : { scope, ...parsed.data },
       );
     } catch (error) {
+      writeTimings();
       if (error instanceof LeafFeatureError) {
         sendLeafFeatureError(res, error);
         return;

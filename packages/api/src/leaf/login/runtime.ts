@@ -67,6 +67,7 @@ import type { PrivateEmailSenderDependencies } from '../email/sender';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
 import type { PrivateEmailInitialAssistant } from '../email/initial';
 import type { LeafPrivateEmailHostOptions } from '../email/runtime';
+import type { MatterDetailSourceInput } from '../matter/candidates';
 import type { VoiceConversationIdentity } from '../../voice/http';
 import type { CapabilityResolver } from '../capabilities/catalog';
 import type { CommunityToolPort } from '../work/community-tools';
@@ -173,6 +174,7 @@ import {
 } from '../capabilities/outbound';
 import { createAuthorizedWhatsAppConversationLinkResolver } from '../whatsapp/conversationLink';
 import { browserRoleAllowsUse, diagnoseBrowserAccess } from '../whatsapp-company-lines/access';
+import { projectMatterCandidatePages, projectMatterDetailSources } from '../matter/candidates';
 import { createLeafScopedRoleReader, createVerifiedLeafRoleScopeResolver } from './roleScope';
 import { createFilexCapabilityTools, requireFilexConversationGroup } from '../filex/runtime';
 import { createPrivateEmailStatusRouter, privateEmailStatusNoStore } from '../email/status';
@@ -211,7 +213,6 @@ import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
 import { createAvailableProjectLister } from './available-projects';
 import { validateEffectiveFilexResources } from './filexResources';
-import { projectMatterCandidatePages } from '../matter/candidates';
 import { withWhatsAppDispatchFence } from '../whatsapp/sendAudit';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { LeafLoginBridge, leafSessionTtlFromEnv } from './bridge';
@@ -2349,12 +2350,35 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       reportFailureSafely(options.reportFailure, 'MATTER_CAPTURE_CONFIG_INVALID');
     }
   }
+  const createMatterSourceAuthorizer = (
+    request: Request,
+    context: import('../matter/context').MatterContext,
+  ) => {
+    const sourceAccess = matterSourceAccess;
+    if (!sourceAccess) throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+    return async (conversationId: string) => {
+      try {
+        const source = await sourceAccess(request, conversationId);
+        if (
+          source.owner.tenantId !== context.owner.tenantId ||
+          source.owner.riverUserId !== context.owner.riverUserId ||
+          (context.scope.type === 'community' && context.scope.id !== source.projectId)
+        )
+          return 'denied' as const;
+        return 'allowed' as const;
+      } catch (error) {
+        if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS')
+          return 'denied' as const;
+        throw error;
+      }
+    };
+  };
   const projectVisibleMatterCandidates = async (
     request: Request,
     context: import('../matter/context').MatterContext,
     sourceInstance: string,
   ) => {
-    if (!matterCaptureCall || !matterSourceAccess || !options.matterPending)
+    if (!matterCaptureCall || !options.matterPending)
       throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
     const captureCall = matterCaptureCall;
     return projectMatterCandidatePages(
@@ -2364,24 +2388,25 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         actorId: context.owner.riverUserId,
         sourceInstance,
         getMatterSource: options.matterPending.getMatterSource,
-        authorizeSource: async (conversationId) => {
-          try {
-            const source = await matterSourceAccess(request, conversationId);
-            if (
-              source.owner.tenantId !== context.owner.tenantId ||
-              source.owner.riverUserId !== context.owner.riverUserId ||
-              (context.scope.type === 'community' && context.scope.id !== source.projectId)
-            )
-              return 'denied';
-            return 'allowed';
-          } catch (error) {
-            if (error instanceof FoundationError && error.code === 'ACCESS_NO_GROUP_ACCESS')
-              return 'denied';
-            throw error;
-          }
-        },
+        authorizeSource: createMatterSourceAuthorizer(request, context),
       },
     );
+  };
+  const projectVisibleMatterDetail = async (
+    request: Request,
+    context: import('../matter/context').MatterContext,
+    sourceInstance: string,
+    detail: MatterDetailSourceInput,
+  ) => {
+    if (!matterCaptureCall || !options.matterPending)
+      throw new FoundationError('MATTER_SERVICE_UNAVAILABLE');
+    return projectMatterDetailSources(detail, {
+      tenantId: context.owner.tenantId,
+      actorId: context.owner.riverUserId,
+      sourceInstance,
+      authorizeSource: createMatterSourceAuthorizer(request, context),
+      getMatterCaptureMessages: options.matterPending.getMatterCaptureMessages,
+    });
   };
   const captureConversation = async (
     req: Request,
@@ -4119,6 +4144,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             ? {
                 projectCandidates: (request, context) =>
                   projectVisibleMatterCandidates(request, context, sourceInstance),
+                projectCandidateDetail: (request, context, detail) =>
+                  projectVisibleMatterDetail(request, context, sourceInstance, detail),
               }
             : {}),
           authorize: (request) =>

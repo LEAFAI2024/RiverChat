@@ -166,6 +166,8 @@ export interface MatterCaptureMessage {
   error?: boolean;
   socialDelivery?: unknown;
   content?: unknown[];
+  sender?: string;
+  socialSource?: { kind?: string; agentId?: string } | null;
   createdAt: Date;
 }
 export interface MatterCaptureMessages {

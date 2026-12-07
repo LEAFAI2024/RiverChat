@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import { detailMatterCandidate, paginateMatterItems, projectMatterCandidates, projectMatterCandidatePages } from './candidates';
+import {
+  detailMatterCandidate,
+  paginateMatterItems,
+  projectMatterCandidates,
+  projectMatterCandidatePages,
+  projectMatterDetailSources,
+} from './candidates';
 const text = 'real source';
 const revision = createHash('sha256').update(text).digest('hex');
 const candidate = (n: string) => ({
@@ -40,15 +46,30 @@ const opts = {
 };
 test('projects more than 500 paged candidates while excluding denied sources', async () => {
   const rows = Array.from({ length: 510 }, (_, i) => ({
-    ...candidate('1'), id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
-    title: `Title ${i}`, sources: [{ ...candidate('1').sources[0], conversationId: `conversation${i}`, messageId: `message${i}` }],
+    ...candidate('1'),
+    id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+    title: `Title ${i}`,
+    sources: [
+      {
+        ...candidate('1').sources[0],
+        conversationId: `conversation${i}`,
+        messageId: `message${i}`,
+      },
+    ],
   }));
   const fetchPage = jest.fn(async (cursor?: string) => {
     const offset = cursor ? Number(cursor) : 0;
-    return { status: 200, body: { items: rows.slice(offset, offset + 100), nextCursor: offset + 100 < rows.length ? String(offset + 100) : null } };
+    return {
+      status: 200,
+      body: {
+        items: rows.slice(offset, offset + 100),
+        nextCursor: offset + 100 < rows.length ? String(offset + 100) : null,
+      },
+    };
   });
   const visible = await projectMatterCandidatePages(fetchPage, {
-    ...opts, authorizeSource: async (c) => c === 'conversation3' ? 'denied' : 'allowed',
+    ...opts,
+    authorizeSource: async (c) => (c === 'conversation3' ? 'denied' : 'allowed'),
   });
   expect(fetchPage).toHaveBeenCalledTimes(6);
   expect(visible).toHaveLength(509);
@@ -56,7 +77,12 @@ test('projects more than 500 paged candidates while excluding denied sources', a
   expect(visible.some((entry) => entry.item.title === 'Title 3')).toBe(false);
 });
 test('rejects a repeated page cursor instead of looping', async () => {
-  await expect(projectMatterCandidatePages(async () => ({ status: 200, body: { items: [], nextCursor: 'repeat' } }), opts)).rejects.toThrow('MATTER_CURSOR_INVALID');
+  await expect(
+    projectMatterCandidatePages(
+      async () => ({ status: 200, body: { items: [], nextCursor: 'repeat' } }),
+      opts,
+    ),
+  ).rejects.toThrow('MATTER_CURSOR_INVALID');
 });
 test('only authorized unmodified real sources enter totals and pagination', async () => {
   const visible = await projectMatterCandidates([candidate('1'), candidate('2'), candidate('3')], {
@@ -173,6 +199,142 @@ test('preserves service-assigned numbers for an authorized AI item and its detai
   await expect(
     projectMatterCandidates([{ ...candidate('1'), displayNumber: 'M-1' }], opts),
   ).rejects.toThrow();
+});
+
+test('projects one persisted detail with source text only after fresh pair and revision checks', async () => {
+  const sourceCreatedAt = '2026-12-01T10:00:00.000Z';
+  const responseCreatedAt = '2026-12-01T10:01:00.000Z';
+  const responseText = 'assistant response must not be exposed';
+  const locator = {
+    kind: 'riverchat_message' as const,
+    sourceInstance: 'instance',
+    conversationId: 'conversation1',
+    messageId: 'message1',
+    responseMessageId: 'response1',
+    sourceCreatedAt,
+    responseCreatedAt,
+    revision,
+    responseRevision: createHash('sha256').update(responseText).digest('hex'),
+    segmentKey: 'segment1',
+  };
+  const source = {
+    tenantId: 'tenant',
+    user: 'actor',
+    conversationId: locator.conversationId,
+    messageId: locator.messageId,
+    text,
+    isCreatedByUser: true,
+    isUserSubmitted: true,
+    createdAt: new Date(sourceCreatedAt),
+  };
+  const response = {
+    tenantId: 'tenant',
+    user: 'actor',
+    conversationId: locator.conversationId,
+    messageId: locator.responseMessageId,
+    parentMessageId: locator.messageId,
+    isCreatedByUser: false,
+    isUserSubmitted: false,
+    createdAt: new Date(responseCreatedAt),
+    content: [{ type: 'text', text: responseText }],
+  };
+  const getMatterCaptureMessages = jest.fn(async () => ({ source, response }));
+  const authorizeSource = jest.fn(async () => 'allowed' as const);
+  const input = {
+    ...candidate('1'),
+    origin: 'ai_inferred' as const,
+    sourceLocators: [locator],
+    timeline: [{ sourceLocators: [locator] }],
+  };
+  const projected = await projectMatterDetailSources(input, {
+    ...opts,
+    authorizeSource,
+    getMatterCaptureMessages,
+  });
+  expect(projected?.detail.timeline[0].sourceEvidence).toEqual([
+    {
+      status: 'available',
+      sourceText: text,
+      conversationTarget: {
+        kind: 'riverchat_conversation',
+        conversationId: locator.conversationId,
+        sourceMessageId: locator.messageId,
+        responseMessageId: locator.responseMessageId,
+      },
+    },
+  ]);
+  expect(JSON.stringify(projected)).not.toContain(responseText);
+  expect(projected?.sourcePairsChecked).toBe(1);
+  expect(authorizeSource).toHaveBeenCalledTimes(1);
+  expect(getMatterCaptureMessages).toHaveBeenCalledTimes(1);
+});
+
+test('hides a detail when source access is revoked and returns typed unavailable for a stale response pair', async () => {
+  const sourceCreatedAt = '2026-12-01T10:00:00.000Z';
+  const responseCreatedAt = '2026-12-01T10:01:00.000Z';
+  const responseText = 'current response';
+  const locator = {
+    kind: 'riverchat_message' as const,
+    sourceInstance: 'instance',
+    conversationId: 'conversation1',
+    messageId: 'message1',
+    responseMessageId: 'response1',
+    sourceCreatedAt,
+    responseCreatedAt,
+    revision,
+    responseRevision: 'f'.repeat(64),
+    segmentKey: 'segment1',
+  };
+  const source = {
+    tenantId: 'tenant',
+    user: 'actor',
+    conversationId: locator.conversationId,
+    messageId: locator.messageId,
+    text,
+    isCreatedByUser: true,
+    isUserSubmitted: true,
+    createdAt: new Date(sourceCreatedAt),
+  };
+  const response = {
+    tenantId: 'tenant',
+    user: 'actor',
+    conversationId: locator.conversationId,
+    messageId: locator.responseMessageId,
+    parentMessageId: locator.messageId,
+    isCreatedByUser: false,
+    createdAt: new Date(responseCreatedAt),
+    content: [{ type: 'text', text: responseText }],
+  };
+  const input = {
+    ...candidate('1'),
+    origin: 'ai_inferred' as const,
+    sourceLocators: [locator],
+    timeline: [{ sourceLocators: [locator] }],
+  };
+  expect(
+    await projectMatterDetailSources(input, {
+      ...opts,
+      authorizeSource: async () => 'denied',
+      getMatterCaptureMessages: async () => ({ source, response }),
+    }),
+  ).toBeNull();
+
+  const getMatterSource = jest.fn(opts.getMatterSource);
+  expect(
+    await projectMatterDetailSources(input, {
+      ...opts,
+      getMatterSource,
+      getMatterCaptureMessages: async () => null,
+    }),
+  ).toBeNull();
+  expect(getMatterSource).not.toHaveBeenCalled();
+
+  const projected = await projectMatterDetailSources(input, {
+    ...opts,
+    getMatterCaptureMessages: async () => ({ source, response }),
+  });
+  expect(projected?.detail.timeline[0].sourceEvidence).toEqual([{ status: 'unavailable' }]);
+  expect(JSON.stringify(projected)).not.toContain(text);
 });
 
 test('orders the Matter list by importance, then descending display number', () => {

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import { matterSourceLocatorSchema } from 'librechat-data-provider';
+import type { MatterSourceEvidence, MatterSourceLocator } from 'librechat-data-provider';
 
 const id = z.string().uuid();
 const item = z
@@ -13,6 +15,7 @@ const item = z
     status: z.enum(['open', 'closed']),
     version: z.number().int().positive(),
     createdAt: z.string().datetime({ offset: true }).optional(),
+    updatedAt: z.string().datetime({ offset: true }).optional(),
     importanceScore: z.number().int().min(1).max(5).nullable().optional(),
   })
   .strict();
@@ -70,16 +73,43 @@ export interface MatterSourceRow {
   messageId: string;
   text?: string;
   isCreatedByUser: boolean;
+  isUserSubmitted?: boolean;
   isTemporary?: boolean;
   privacyRevision?: unknown;
   unfinished?: boolean;
   error?: boolean;
+  parentMessageId?: string | null;
+  createdAt?: Date | string;
+  sender?: string;
+  socialSource?: { kind?: string; agentId?: string } | null;
+  socialDelivery?: unknown;
+  content?: unknown[];
 }
-export interface MatterCandidateOptions {
+export interface MatterCapturePair {
+  source: MatterSourceRow;
+  response: MatterSourceRow;
+}
+export interface MatterDetailTimelineEvent {
+  sourceLocators?: MatterSourceLocator[];
+  sourceEvidence?: MatterSourceEvidence[];
+}
+export interface MatterDetailSourceInput {
+  id: string;
+  title: string;
+  status: 'open' | 'closed';
+  version: number;
+  origin?: 'manual' | 'ai' | 'ai_inferred';
+  sourceLocators?: MatterSourceLocator[];
+  timeline: MatterDetailTimelineEvent[];
+}
+export interface MatterSourceAuthorizationOptions {
   tenantId: string;
   actorId: string;
   sourceInstance: string;
   authorizeSource(conversationId: string): Promise<'allowed' | 'denied'>;
+}
+
+export interface MatterCandidateOptions extends MatterSourceAuthorizationOptions {
   getMatterSource(input: {
     tenantId: string;
     actorId: string;
@@ -88,15 +118,235 @@ export interface MatterCandidateOptions {
   }): Promise<MatterSourceRow | null>;
 }
 
+export interface MatterDetailSourceOptions extends MatterSourceAuthorizationOptions {
+  getMatterCaptureMessages(input: {
+    tenantId: string;
+    actorId: string;
+    conversationId: string;
+    sourceMessageId: string;
+    responseMessageId: string;
+  }): Promise<MatterCapturePair | null>;
+}
+
+type StoredChatLocator = Extract<MatterSourceLocator, { kind: 'riverchat_message' }> & {
+  conversationId: string;
+  messageId: string;
+  responseMessageId: string;
+  sourceCreatedAt: string;
+  responseCreatedAt: string;
+  revision: string;
+  responseRevision: string;
+};
+
+function isStoredChatLocator(locator: MatterSourceLocator): locator is StoredChatLocator {
+  return locator.kind === 'riverchat_message' && 'conversationId' in locator;
+}
+
+function timestamp(value: Date | string | undefined): string | null {
+  let date: Date;
+  if (value instanceof Date) date = value;
+  else if (typeof value === 'string') date = new Date(value);
+  else return null;
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function sourceMatchesLocator(
+  row: MatterSourceRow | null,
+  locator: StoredChatLocator,
+  options: MatterSourceAuthorizationOptions,
+): row is MatterSourceRow & { text: string } {
+  return Boolean(
+    row &&
+      row.tenantId === options.tenantId &&
+      row.user === options.actorId &&
+      row.conversationId === locator.conversationId &&
+      row.messageId === locator.messageId &&
+      row.isCreatedByUser === true &&
+      row.isTemporary !== true &&
+      (row.privacyRevision === undefined || row.privacyRevision === null) &&
+      row.unfinished !== true &&
+      row.error !== true &&
+      typeof row.text === 'string' &&
+      createHash('sha256').update(row.text, 'utf8').digest('hex') === locator.revision,
+  );
+}
+
+function textContent(content: unknown[] | undefined): string | null {
+  if (!Array.isArray(content)) return null;
+  return content
+    .filter(
+      (part): part is { type: string; text: string } =>
+        part !== null &&
+        typeof part === 'object' &&
+        'type' in part &&
+        part.type === 'text' &&
+        'text' in part &&
+        typeof part.text === 'string',
+    )
+    .map((part) => part.text)
+    .join('');
+}
+
+function sourceContentIsSafe(
+  source: MatterSourceRow & { text: string },
+  locator: StoredChatLocator,
+): boolean {
+  return (
+    source.isUserSubmitted !== false &&
+    !source.sender?.startsWith('agent:') &&
+    source.socialSource == null &&
+    source.socialDelivery === undefined &&
+    source.text.trim().length > 0 &&
+    timestamp(source.createdAt) === locator.sourceCreatedAt
+  );
+}
+
+function pairEvidence(
+  pair: MatterCapturePair,
+  locator: StoredChatLocator,
+  options: MatterSourceAuthorizationOptions,
+): MatterSourceEvidence {
+  const unavailable: MatterSourceEvidence = { status: 'unavailable' };
+  const { source, response } = pair;
+  const responseText = textContent(response.content);
+  if (
+    !sourceContentIsSafe(source, locator) ||
+    response.tenantId !== options.tenantId ||
+    response.user !== options.actorId ||
+    response.conversationId !== locator.conversationId ||
+    response.messageId !== locator.responseMessageId ||
+    response.isCreatedByUser !== false ||
+    response.isUserSubmitted === true ||
+    response.parentMessageId !== locator.messageId ||
+    response.isTemporary === true ||
+    response.unfinished === true ||
+    response.error === true ||
+    responseText === null ||
+    timestamp(response.createdAt) !== locator.responseCreatedAt ||
+    Date.parse(locator.responseCreatedAt) < Date.parse(locator.sourceCreatedAt) ||
+    createHash('sha256').update(responseText, 'utf8').digest('hex') !== locator.responseRevision
+  )
+    return unavailable;
+  return {
+    status: 'available',
+    sourceText: source.text,
+    conversationTarget: {
+      kind: 'riverchat_conversation',
+      conversationId: locator.conversationId,
+      sourceMessageId: locator.messageId,
+      responseMessageId: locator.responseMessageId,
+    },
+  };
+}
+
+/** Projects one persisted Center detail; every source is freshly authorized and revision-checked. */
+export async function projectMatterDetailSources<T extends MatterDetailSourceInput>(
+  detail: T,
+  options: MatterDetailSourceOptions,
+): Promise<{ detail: T; sourcePairsChecked: number } | null> {
+  if (detail.origin !== 'ai' && detail.origin !== 'ai_inferred')
+    return { detail, sourcePairsChecked: 0 };
+  const rawLocators = [
+    ...(detail.sourceLocators ?? []),
+    ...detail.timeline.flatMap((event) => event.sourceLocators ?? []),
+  ];
+  const locators: StoredChatLocator[] = [];
+  for (const locator of rawLocators) {
+    if (!isStoredChatLocator(locator)) throw new Error('MATTER_CANDIDATE_INVALID');
+    const parsed = matterSourceLocatorSchema.safeParse(locator);
+    if (!parsed.success || locator.sourceInstance !== options.sourceInstance)
+      throw new Error('MATTER_CANDIDATE_INVALID');
+    locators.push(locator);
+  }
+  const uniqueLocators = [
+    ...new Map(
+      locators.map((locator) => [
+        JSON.stringify([
+          locator.sourceInstance,
+          locator.conversationId,
+          locator.messageId,
+          locator.responseMessageId,
+          locator.revision,
+          locator.responseRevision,
+        ]),
+        locator,
+      ]),
+    ).values(),
+  ];
+  if (uniqueLocators.length === 0) return null;
+  if (uniqueLocators.length > 100) throw new Error('MATTER_CANDIDATE_INVALID');
+
+  const authorization = new Map<string, Promise<'allowed' | 'denied'>>();
+  const verified = new Map<string, MatterSourceEvidence>();
+  const keyOf = (locator: StoredChatLocator) =>
+    JSON.stringify([
+      locator.sourceInstance,
+      locator.conversationId,
+      locator.messageId,
+      locator.responseMessageId,
+      locator.revision,
+      locator.responseRevision,
+    ]);
+  for (let index = 0; index < uniqueLocators.length; index += 8) {
+    const entries = await Promise.all(
+      uniqueLocators.slice(index, index + 8).map(async (locator) => {
+        let permission = authorization.get(locator.conversationId);
+        if (!permission) {
+          permission = options.authorizeSource(locator.conversationId);
+          authorization.set(locator.conversationId, permission);
+        }
+        const allowed = await permission;
+        if (allowed === 'denied') return { locator, denied: true as const };
+        if (allowed !== 'allowed') throw new Error('MATTER_AUTHORIZATION_INVALID');
+        const pair = await options.getMatterCaptureMessages({
+          tenantId: options.tenantId,
+          actorId: options.actorId,
+          conversationId: locator.conversationId,
+          sourceMessageId: locator.messageId,
+          responseMessageId: locator.responseMessageId,
+        });
+        if (!pair || !sourceMatchesLocator(pair.source, locator, options))
+          return { locator, denied: true as const };
+        return { locator, evidence: pairEvidence(pair, locator, options) };
+      }),
+    );
+    for (const entry of entries) {
+      if (entry.denied) return null;
+      verified.set(keyOf(entry.locator), entry.evidence);
+    }
+  }
+
+  return {
+    detail: {
+      ...detail,
+      timeline: detail.timeline.map((event) => {
+        const eventLocators = (event.sourceLocators ?? []).filter(isStoredChatLocator);
+        if (eventLocators.length === 0) return event;
+        return {
+          ...event,
+          sourceEvidence: eventLocators.map((locator) => {
+            const evidence = verified.get(keyOf(locator));
+            if (!evidence) throw new Error('MATTER_SOURCE_EVIDENCE_MISSING');
+            return evidence;
+          }),
+        };
+      }),
+    },
+    sourcePairsChecked: uniqueLocators.length,
+  };
+}
+
 /** Each service page is validated and source-authorized before it enters the visible snapshot. */
 export async function projectMatterCandidatePages(
   fetchPage: (cursor?: string) => Promise<{ status: number; body: unknown }>,
   options: MatterCandidateOptions,
 ): Promise<ProjectedMatterCandidate[]> {
-  const pageSchema = z.object({
-    items: z.array(candidate).max(100),
-    nextCursor: z.string().min(1).max(2048).nullable(),
-  }).strict();
+  const pageSchema = z
+    .object({
+      items: z.array(candidate).max(100),
+      nextCursor: z.string().min(1).max(2048).nullable(),
+    })
+    .strict();
   const seenCursors = new Set<string>();
   const seenIds = new Set<string>();
   const visible: ProjectedMatterCandidate[] = [];
@@ -185,6 +435,7 @@ export async function projectMatterCandidates(
         status: c.status,
         version: c.version,
         ...(c.createdAt ? { createdAt: c.createdAt } : {}),
+        ...(c.updatedAt ? { updatedAt: c.updatedAt } : {}),
         importanceScore: c.importanceScore,
       },
       intentSummary: c.intentSummary,

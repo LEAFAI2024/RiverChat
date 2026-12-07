@@ -59,6 +59,24 @@ const historyLocatorSchema = z
   .strict();
 export const matterSourceLocatorSchema = z.union([storedChatLocatorSchema, historyLocatorSchema]);
 export type MatterSourceLocator = z.infer<typeof matterSourceLocatorSchema>;
+export const matterSourceEvidenceSchema = z.discriminatedUnion('status', [
+  z
+    .object({
+      status: z.literal('available'),
+      sourceText: z.string(),
+      conversationTarget: z
+        .object({
+          kind: z.literal('riverchat_conversation'),
+          conversationId: sourceInstanceSchema,
+          sourceMessageId: sourceInstanceSchema,
+          responseMessageId: sourceInstanceSchema,
+        })
+        .strict(),
+    })
+    .strict(),
+  z.object({ status: z.literal('unavailable') }).strict(),
+]);
+export type MatterSourceEvidence = z.infer<typeof matterSourceEvidenceSchema>;
 
 const scopeSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('personal') }),
@@ -105,6 +123,7 @@ const detailSchema = z.object({
         sourceKinds: z.array(z.string()).optional(),
         sourceOccurredAt: z.string().datetime({ offset: true }).nullable().optional(),
         sourceLocators: z.array(matterSourceLocatorSchema).max(100).optional(),
+        sourceEvidence: z.array(matterSourceEvidenceSchema).max(100).optional(),
       }),
     ),
   }),
