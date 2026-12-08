@@ -40,11 +40,16 @@ export default function RiverChatAssistants() {
           onChange={(event) => setSearch(event.target.value)}
         />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div
+        data-testid="assistant-layout"
+        className="grid min-h-0 min-w-0 flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] overflow-hidden lg:grid-cols-[minmax(16rem,0.4fr)_minmax(0,1fr)]"
+      >
         <section
           aria-label={localize('com_ui_contacts_riverchat_assistants')}
           aria-busy={query.isFetching}
-          className="border-border-light min-w-0 border-b p-2"
+          className={`border-border-light min-h-0 min-w-0 overflow-y-auto border-b p-2 lg:border-r lg:border-b-0 ${
+            selectedAgent ? 'hidden lg:block' : 'block'
+          }`}
         >
           {query.isLoading && (
             <p role="status" className="text-text-secondary p-4 text-sm">
@@ -116,7 +121,7 @@ export default function RiverChatAssistants() {
         {selectedAgent && (
           <section
             aria-labelledby="contacts-assistant-detail-title"
-            className="border-border-light min-w-0 space-y-5 border-t p-4 sm:p-6"
+            className="border-border-light min-h-0 min-w-0 space-y-5 overflow-y-auto border-t p-4 sm:p-6 lg:border-t-0 lg:border-l"
           >
             <Button
               variant="ghost"
@@ -140,12 +145,6 @@ export default function RiverChatAssistants() {
               >
                 {selectedAgent.name || localize('com_ui_contacts_name_unavailable')}
               </h2>
-              {typeof selectedAgent.description === 'string' &&
-                selectedAgent.description.length > 0 && (
-                  <p className="text-text-secondary break-words whitespace-pre-wrap">
-                    {selectedAgent.description}
-                  </p>
-                )}
               <p className="text-text-secondary text-sm">
                 {localize('com_ui_contacts_riverchat_assistant_source')}
               </p>
@@ -153,6 +152,12 @@ export default function RiverChatAssistants() {
             <Button onClick={() => openAssistant(selectedAgent.id)}>
               {localize('com_ui_contacts_assistant_open')}
             </Button>
+            {typeof selectedAgent.description === 'string' &&
+              selectedAgent.description.length > 0 && (
+                <p className="text-text-secondary break-words whitespace-pre-wrap">
+                  {selectedAgent.description}
+                </p>
+              )}
           </section>
         )}
       </div>
