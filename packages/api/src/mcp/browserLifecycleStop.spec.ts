@@ -65,13 +65,42 @@ it.each([401, 403, 404, 503])('keeps HTTP %s close failures safe and retryable',
     data: { status: 'closed', session_id: sessionId, run_id: 'run', cleanup: { verified: true } },
   });
   await expect(stop('fresh-grant', signal())).resolves.toEqual({
-    structuredContent: { cleanup: { verified: true } },
+    structuredContent: { cleanup: { verified: true }, runId: 'run', sessionId },
   });
 });
 
 beforeEach(() => {
   jest.clearAllMocks();
   jest.mocked(isMCPDomainAllowed).mockResolvedValue(true);
+});
+
+it('preserves the exact run and session identities on a closed run receipt', async () => {
+  const cleanup = {
+    verified: true,
+    contextClosed: true,
+    profileRemoved: true,
+    processExitVerified: true,
+    remainingPids: [],
+  };
+  jest.mocked(axios.post).mockResolvedValue({
+    status: 200,
+    data: { status: 'closed', run_id: 'run', session_id: sessionId, cleanup },
+  });
+
+  await expect(createBrowserRunLifecycleStop(input)('grant', signal())).resolves.toEqual({
+    structuredContent: { cleanup, runId: 'run', sessionId },
+  });
+});
+
+it('rejects a closed run receipt without an exact session UUID', async () => {
+  jest.mocked(axios.post).mockResolvedValue({
+    status: 200,
+    data: { status: 'closed', run_id: 'run', session_id: 'not-a-session', cleanup: {} },
+  });
+
+  await expect(createBrowserRunLifecycleStop(input)('grant', signal())).rejects.toThrow(
+    'BROWSER_CLEANUP_UNVERIFIED',
+  );
 });
 
 it('returns cleanup evidence only for the original closed session and run', async () => {
@@ -87,7 +116,7 @@ it('returns cleanup evidence only for the original closed session and run', asyn
     data: { status: 'closed', session_id: sessionId, run_id: 'run', cleanup },
   });
   await expect(createBrowserLifecycleStop(input)('grant', signal())).resolves.toEqual({
-    structuredContent: { cleanup },
+    structuredContent: { cleanup, runId: 'run', sessionId },
   });
   expect(axios.post).toHaveBeenCalledWith(
     'http://camoufox-mcp:8325/v1/sessions/' + sessionId + '/stop',
@@ -156,7 +185,9 @@ it('distinguishes a fenced unopened run from verified browser cleanup', async ()
     status: 200,
     data: { status: 'closed', run_id: 'run', session_id: sessionId, cleanup },
   });
-  await expect(cancel('grant', signal())).resolves.toEqual({ structuredContent: { cleanup } });
+  await expect(cancel('grant', signal())).resolves.toEqual({
+    structuredContent: { cleanup, runId: 'run', sessionId },
+  });
   jest.mocked(axios.post).mockResolvedValueOnce({
     status: 200,
     data: { status: 'cancelled_before_start', run_id: 'other' },

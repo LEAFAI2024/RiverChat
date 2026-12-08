@@ -104,7 +104,7 @@ beforeEach(() => jest.mocked(axios.post).mockReset());
 
 it('closes an older Engine session only after its owner-bound run response and a second grant', async () => {
   const issueSessionCleanup = jest.fn().mockResolvedValue({ grant: 'fresh-session-close-grant' });
-  const { recover, outcome, begin, authorize } = fixture(issueSessionCleanup);
+  const { recover, outcome, begin, authorize, source } = fixture(issueSessionCleanup);
   jest
     .mocked(axios.post)
     .mockResolvedValueOnce({
@@ -115,7 +115,17 @@ it('closes an older Engine session only after its owner-bound run response and a
       expect(outcome).not.toHaveBeenCalled();
       return response();
     });
-  await recover(owner());
+  const receipt = await recover(owner());
+  expect(receipt).toEqual({
+    status: 'closed',
+    runId,
+    tenantId: 'tenant-1',
+    actorId: 'owner-1',
+    sourceRef: source.sourceRef,
+    sourceRevision: 'source-1',
+    sessionId: response().data.session_id,
+    cleanup,
+  });
   expect(issueSessionCleanup).toHaveBeenCalledWith(
     expect.objectContaining({
       runId,
@@ -241,7 +251,14 @@ it('accepts only the Engine-confirmed exact-run cancellation fence', async () =>
   jest
     .mocked(axios.post)
     .mockResolvedValue({ status: 200, data: { status: 'cancelled_before_start', run_id: runId } });
-  await recover(owner());
+  const receipt = await recover(owner());
+  expect(receipt).toMatchObject({
+    status: 'cancelled_before_start',
+    runId,
+    tenantId: 'tenant-1',
+    actorId: 'owner-1',
+  });
+  expect(receipt).not.toHaveProperty('sessionId');
   expect(outcome).toHaveBeenLastCalledWith(
     expect.anything(),
     expect.objectContaining({
@@ -250,6 +267,14 @@ it('accepts only the Engine-confirmed exact-run cancellation fence', async () =>
     }),
     expect.anything(),
   );
+});
+
+it('does not mint a recovery receipt if the Hub cannot persist its successful cleanup outcome', async () => {
+  const { recover, provider } = fixture();
+  jest.mocked(axios.post).mockResolvedValue(response());
+  jest.spyOn(provider.port, 'recordOutcome').mockRejectedValueOnce(new Error('store unavailable'));
+
+  await expect(recover(owner())).rejects.toThrow('store unavailable');
 });
 
 it('rejects a receipt for another run', async () => {

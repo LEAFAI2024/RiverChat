@@ -245,7 +245,7 @@ function ChatView({
         ? { ...current, browserRunId: closingRunId, closingRunId }
         : current,
     );
-    await dataService.closeBrowserRun(runId);
+    await dataService.closeBrowserRun(runId, activeConversation);
     const current = browserStore.get(browserViewerStateAtom);
     if (
       current?.conversationId === activeConversation &&
@@ -395,74 +395,7 @@ function ChatView({
       setBrowserViewerState,
     ],
   );
-  const recoveryContext = useRef({ conversationId, active: true });
-  if (recoveryContext.current.conversationId !== conversationId) {
-    recoveryContext.current.active = false;
-    recoveryContext.current = { conversationId, active: true };
-  }
-  useEffect(() => {
-    recoveryContext.current.active = true;
-    return () => {
-      recoveryContext.current.active = false;
-    };
-  }, []);
-  const reconnectBrowserSession = useCallback(
-    async (url: string) => {
-      const cancellationRevision = browserCancellationRevision.current;
-      const context = recoveryContext.current;
-      const activeConversation = conversationId ?? Constants.NEW_CONVO;
-      const current = browserStore.get(browserViewerStateAtom);
-      const runId =
-        current?.conversationId === activeConversation ? current.browserRunId : undefined;
-      if (runId) {
-        setBrowserViewerState((current) =>
-          current?.conversationId === activeConversation && current.browserRunId === runId
-            ? { ...current, closingRunId: runId }
-            : current,
-        );
-        try {
-          // Do not create a replacement until Engine confirms the old session is closed.
-          await dataService.closeBrowserRun(runId);
-          if (browserCancellationRevision.current !== cancellationRevision) {
-            setBrowserViewerState((current) =>
-              current?.conversationId === activeConversation && current.browserRunId === runId
-                ? {
-                    ...current,
-                    browserRunId: undefined,
-                    closingRunId: undefined,
-                    startOnOpen: false,
-                    indicatorStatus: 'ended',
-                  }
-                : current,
-            );
-            return false;
-          }
-        } catch {
-          return false;
-        }
-      }
-      const latest = browserStore.get(browserViewerStateAtom);
-      if (
-        !context.active ||
-        browserCancellationRevision.current !== cancellationRevision ||
-        recoveryContext.current !== context ||
-        latest?.conversationId !== activeConversation ||
-        latest.browserRunId !== runId
-      )
-        return false;
-      if (runId) {
-        setBrowserViewerState((current) =>
-          current?.conversationId === activeConversation &&
-          current.browserRunId === runId &&
-          current.closingRunId === runId
-            ? { ...current, browserRunId: undefined, closingRunId: undefined }
-            : current,
-        );
-      }
-      return startBrowser(url, true);
-    },
-    [browserStore, conversationId, setBrowserViewerState, startBrowser],
-  );
+  const reconnectBrowserSession = useCallback((url: string) => startBrowser(url), [startBrowser]);
   const browserViewerOpen =
     index === 0 && openBrowserConversation === (conversationId ?? Constants.NEW_CONVO);
   const matterOpen = index === 0 && matterPanelOpen && hasMatterAccess && !browserViewerOpen;
@@ -512,6 +445,9 @@ function ChatView({
     if (isWideBrowserLayout && restoreSidebar && !sidebarExpanded) setSidebarOpen(true);
   }, [browserViewerOpen, isWideBrowserLayout, setSidebarOpen, sidebarExpanded]);
   useEffect(() => {
+    // Do not promote a draft Browser run while its current navigation is being cancelled by a chat switch.
+    if (browserNavigation.current) return;
+
     const activeConversation = conversationId ?? Constants.NEW_CONVO;
     const explicitlyOpenedForConversation = openBrowserConversation === activeConversation;
     const attachingDraftViewer =

@@ -22,6 +22,7 @@ import {
   CapabilityHubError,
 } from './capabilityHub';
 import { createBrowserRunLifecycleStop, createBrowserLifecycleStop } from './browserLifecycleStop';
+import { createBrowserRunCleanupRecoveryReceipt } from './browserRunRecoveryReceipt';
 
 const recoveryScope = z.object({
   runId: z.string().uuid(),
@@ -41,6 +42,9 @@ const activeSession = z.object({
   structuredContent: z.object({
     activeSession: z.object({ runId: z.string().uuid(), sessionId: z.string().uuid() }),
   }),
+});
+const closedSession = z.object({
+  structuredContent: z.object({ runId: z.string().uuid(), sessionId: z.string().uuid() }),
 });
 
 /** Close-only recovery after API state loss. Never reconstruct an active Browser runtime. */
@@ -177,7 +181,32 @@ export function createBrowserRunRecovery(input: {
     const cancelled = cancellation.safeParse(result);
     const verifiedCancellation =
       cancelled.success && cancelled.data.structuredContent.runCancellation.runId === owner.runId;
-    if (!isVerifiedCleanup(cleanup) && !verifiedCancellation) {
+    const closed = closedSession.safeParse(result);
+    const verifiedClose =
+      isVerifiedCleanup(cleanup) &&
+      closed.success &&
+      closed.data.structuredContent.runId === owner.runId;
+    if (verifiedCancellation) {
+      await composition.port.recordOutcome(
+        context,
+        {
+          ...baseOutcome,
+          outcome: 'success',
+          safeCode: undefined,
+          runCancellation: { runId: owner.runId, status: 'cancelled_before_start' },
+        },
+        control,
+      );
+      return createBrowserRunCleanupRecoveryReceipt({
+        status: 'cancelled_before_start',
+        runId: owner.runId,
+        tenantId: owner.tenantId,
+        actorId: owner.actorId,
+        sourceRef: binding.sourceRef,
+        sourceRevision: binding.sourceRevision,
+      });
+    }
+    if (!verifiedClose || !cleanup || !closed.success) {
       await composition.port.recordOutcome(context, baseOutcome, control);
       throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
     }
@@ -187,11 +216,19 @@ export function createBrowserRunRecovery(input: {
         ...baseOutcome,
         outcome: 'success',
         safeCode: undefined,
-        ...(verifiedCancellation
-          ? { runCancellation: { runId: owner.runId, status: 'cancelled_before_start' } }
-          : { cleanup }),
+        cleanup,
       },
       control,
     );
+    return createBrowserRunCleanupRecoveryReceipt({
+      status: 'closed',
+      runId: owner.runId,
+      tenantId: owner.tenantId,
+      actorId: owner.actorId,
+      sourceRef: binding.sourceRef,
+      sourceRevision: binding.sourceRevision,
+      sessionId: closed.data.structuredContent.sessionId,
+      cleanup,
+    });
   };
 }

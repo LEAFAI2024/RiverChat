@@ -50,7 +50,6 @@ type DisplayBookmark = SavedBookmark & {
   credential?: BrowserPasswordCredentialSummary;
   credentialOnly: boolean;
 };
-const STREAM_RECOVERY_GRACE_MS = 10_000;
 const statusCopyKeys: Record<PanelStatus, TranslationKeys> = {
   idle: 'com_ui_browser_viewer_idle',
   loading: 'com_ui_browser_viewer_loading',
@@ -287,7 +286,6 @@ export function BrowserViewerPanel({
   }>();
   const denialReason = accessDenial?.scopeKey === viewerScopeKey ? accessDenial.reason : undefined;
   const viewerAccessDenied = denialReason != null;
-  const [streamRecoveryExpired, setStreamRecoveryExpired] = useState(false);
   const [viewportCaptureError, setViewportCaptureError] = useState(false);
   const viewportCaptureErrorSessionId = useRef<string>();
   const viewportStateAt = useRef<{ sessionId: string; at: number }>();
@@ -338,7 +336,6 @@ export function BrowserViewerPanel({
       setPageUrl('');
       setStreamDisconnected(false);
       setStreamPaused(false);
-      setStreamRecoveryExpired(false);
       setViewportCaptureError(false);
     } catch {
       if (context.active) {
@@ -525,16 +522,13 @@ export function BrowserViewerPanel({
     let exchanging = false;
     let retryTimer: number | undefined;
     let connectionTimeout: number | undefined;
-    let streamRecoveryTimer: number | undefined;
     setStatus('loading');
-    setStreamRecoveryExpired(false);
 
     const fail = (nextStatus: 'error' | 'ended' = 'error') => {
       if (finished) return;
       finished = true;
       controller.abort();
       window.clearTimeout(connectionTimeout);
-      window.clearTimeout(streamRecoveryTimer);
       access.current = undefined;
       pendingControl.current = undefined;
       window.clearTimeout(controlTimeout.current);
@@ -678,7 +672,6 @@ export function BrowserViewerPanel({
         replaceEndedRunOnRetry.current = false;
         replaceEndedRunAfterInitialOpen.current = false;
         setStreamDisconnected(false);
-        setStreamRecoveryExpired(false);
         setStreamPaused(false);
         setStatus('connected');
       } else if (
@@ -686,8 +679,6 @@ export function BrowserViewerPanel({
         access.current &&
         event.data.sessionId === access.current.sessionId
       ) {
-        window.clearTimeout(streamRecoveryTimer);
-        setStreamRecoveryExpired(false);
         setStreamPaused(true);
         setStreamDisconnected(true);
         setStatus('connected');
@@ -742,16 +733,10 @@ export function BrowserViewerPanel({
       ) {
         const disconnected = event.data.type === 'leaf-browser-viewer:stream-disconnected';
         setStreamPaused(false);
-        window.clearTimeout(streamRecoveryTimer);
         setStreamDisconnected(disconnected);
         if (disconnected) {
-          streamRecoveryTimer = window.setTimeout(() => {
-            if (finished) return;
-            setStreamRecoveryExpired(true);
-            setStatus('error');
-          }, STREAM_RECOVERY_GRACE_MS);
+          setStatus('connecting');
         } else {
-          setStreamRecoveryExpired(false);
           setStatus('connected');
         }
       } else if (
@@ -862,7 +847,6 @@ export function BrowserViewerPanel({
       controller.abort();
       window.clearTimeout(connectionTimeout);
       window.clearTimeout(retryTimer);
-      window.clearTimeout(streamRecoveryTimer);
       window.clearTimeout(controlTimeout.current);
       window.clearTimeout(bookmarkTimeout.current);
       bookmarkRequest.current = undefined;
@@ -889,13 +873,7 @@ export function BrowserViewerPanel({
   let indicatorStatus: BrowserViewerIndicatorStatus = status;
   if (status === 'connected' && streamDisconnected) indicatorStatus = 'connecting';
   if (status === 'connected' && streamPaused) indicatorStatus = 'session-open';
-  if (streamRecoveryExpired) indicatorStatus = 'error';
-  if (
-    status === 'connected' &&
-    controlStatus === 'working' &&
-    !streamDisconnected &&
-    !streamRecoveryExpired
-  )
+  if (status === 'connected' && controlStatus === 'working' && !streamDisconnected)
     indicatorStatus = 'working';
   const serverLifecycle = serverRunStatus.data?.status;
   useEffect(() => {
@@ -907,7 +885,11 @@ export function BrowserViewerPanel({
     closeInFlight.current ||
     serverLifecycle === 'ending' ||
     serverLifecycle === 'error';
-  const frameBlocked = sessionActionsBlocked() || serverLifecycle === 'ended' || status === 'ended';
+  const frameBlocked =
+    sessionActionsBlocked() ||
+    streamDisconnected ||
+    serverLifecycle === 'ended' ||
+    status === 'ended';
   useLayoutEffect(() => {
     if (frame.current) frame.current.inert = frameBlocked;
   }, [frameBlocked, viewer?.href, viewerScopeKey]);
@@ -921,8 +903,7 @@ export function BrowserViewerPanel({
   if (
     serverLifecycle === 'session-open' &&
     ['idle', 'loading', 'connecting', 'session-open'].includes(indicatorStatus) &&
-    !streamDisconnected &&
-    !streamRecoveryExpired
+    !streamDisconnected
   ) {
     indicatorStatus = 'session-open';
   } else if (serverLifecycle === 'ending') {
@@ -944,9 +925,13 @@ export function BrowserViewerPanel({
   } else if (indicatorStatus === 'session-open') {
     indicatorCopy = localize('com_ui_browser_viewer_session_open');
   } else if (indicatorStatus === 'error') {
-    indicatorCopy = localize('com_ui_browser_viewer_error');
+    indicatorCopy = localize(
+      streamDisconnected ? 'com_ui_browser_viewer_connection_error' : 'com_ui_browser_viewer_error',
+    );
   } else if (indicatorStatus === 'ended') {
     indicatorCopy = localize('com_ui_browser_viewer_session_ended');
+  } else if (status === 'connecting' && streamDisconnected) {
+    indicatorCopy = localize('com_ui_browser_viewer_reconnecting');
   } else {
     indicatorCopy = localize(statusCopyKeys[indicatorStatus]);
   }
@@ -968,6 +953,8 @@ export function BrowserViewerPanel({
   } else if (viewportCaptureError) statusDetail = localize('com_ui_browser_viewer_capture_error');
   else if (streamPaused && status === 'connected')
     statusDetail = localize('com_ui_browser_viewer_stream_paused');
+  else if (status === 'connecting' && streamDisconnected)
+    statusDetail = localize('com_ui_browser_viewer_reconnecting');
   else if (streamDisconnected && status === 'error')
     statusDetail = localize('com_ui_browser_viewer_connection_error');
 
@@ -1417,6 +1404,21 @@ export function BrowserViewerPanel({
             className="border-border-medium bg-surface-primary text-text-primary focus:border-border-heavy focus:ring-ring-primary h-7 min-w-0 flex-1 rounded-md border px-2 text-xs focus:ring-1"
             data-testid="browser-viewer-start-url"
           />
+          <Button
+            type="submit"
+            variant="outline"
+            size="sm"
+            disabled={
+              viewerAccessDenied ||
+              startInFlight ||
+              ending ||
+              closeInFlight.current ||
+              (sessionActionsBlocked() && serverLifecycle !== 'ended')
+            }
+            data-testid="browser-viewer-open-button"
+          >
+            {localize('com_ui_browser_viewer_start')}
+          </Button>
         </form>
         <button
           type="button"

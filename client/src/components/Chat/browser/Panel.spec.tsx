@@ -978,7 +978,7 @@ describe('BrowserViewerPanel', () => {
     expect(onReconnectBrowserSession).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the Browser in an error state when the old session cannot be closed', async () => {
+  it('keeps the Browser in an error state when the current run cannot be reconnected', async () => {
     const onReconnectBrowserSession = jest.fn().mockResolvedValue(false);
     jest.mocked(dataService.exchangeBrowserViewer).mockRejectedValueOnce(new Error('offline'));
     renderPanel(
@@ -1851,7 +1851,7 @@ describe('BrowserViewerPanel', () => {
     jest.useRealTimers();
   });
 
-  it('marks a stream that does not recover as an error and returns to connected when it recovers', async () => {
+  it('keeps a disconnected stream in reconnecting until it recovers', async () => {
     const onStatusChange = jest.fn();
     renderPanel(
       null,
@@ -1907,9 +1907,8 @@ describe('BrowserViewerPanel', () => {
       );
     });
     expect(onStatusChange).toHaveBeenLastCalledWith('connecting');
-
-    act(() => jest.advanceTimersByTime(10_000));
-    expect(onStatusChange).toHaveBeenLastCalledWith('error');
+    expect(screen.getByText('com_ui_browser_viewer_reconnecting')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
 
     act(() => {
       window.dispatchEvent(
@@ -1920,6 +1919,7 @@ describe('BrowserViewerPanel', () => {
         }),
       );
     });
+    expect(screen.queryByText('com_ui_browser_viewer_reconnecting')).not.toBeInTheDocument();
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
@@ -1978,7 +1978,19 @@ describe('BrowserViewerPanel', () => {
         screen.getByRole('status', { name: 'com_ui_browser_viewer_idle' }),
       ).toBeInTheDocument(),
     );
+    expect(screen.getByTestId('browser-viewer-open-button')).toBeEnabled();
     expect(onStartBrowser).not.toHaveBeenCalled();
+  });
+
+  it('opens a Browser directly from the panel without sending a chat message', async () => {
+    const onStartBrowser = jest.fn(() => true);
+    renderPanel(null, onStartBrowser);
+    await waitFor(() => expect(screen.getByTestId('browser-viewer-open-button')).toBeEnabled());
+    fireEvent.change(screen.getByTestId('browser-viewer-start-url'), {
+      target: { value: 'https://example.com' },
+    });
+    fireEvent.click(screen.getByTestId('browser-viewer-open-button'));
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/'));
   });
 
   it('opens DuckDuckGo only for an explicit Browser open intent', async () => {

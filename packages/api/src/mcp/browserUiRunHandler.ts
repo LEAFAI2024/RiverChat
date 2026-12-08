@@ -17,6 +17,7 @@ import {
   getBrowserUiConversationStatusForActor,
   getBoundBrowserUiRunStatus,
   getBrowserUiRunOwnerForActor,
+  recoverFailedBrowserUiCleanup,
   setBrowserUiRunCloseStatus,
   resolveBrowserUiRun,
   waitForBrowserUiCleanup,
@@ -48,6 +49,9 @@ const beginSchema = z
   })
   .strict();
 const closeSchema = z.object({ runId: z.string().min(1).max(256) }).strict();
+const closeBodySchema = z
+  .object({ conversationId: z.string().min(1).max(256).optional() })
+  .strict();
 const statusParamsSchema = z.object({ conversationId: z.string().min(1).max(256) }).strict();
 const lookupParamsSchema = z.object({ lookup: z.string().min(1).max(32) });
 
@@ -90,6 +94,7 @@ export function createBrowserUiRunHandler(
       conversationId?: string,
     ): Promise<{
       tenantId: string;
+      projectId?: string;
       groupId?: string;
       browserEnabled?: boolean;
       authorizeBrowserProject?: (operation: string) => Promise<boolean>;
@@ -140,16 +145,22 @@ export function createBrowserUiRunHandler(
     try {
       if (req.method === 'DELETE') {
         const parsedParams = closeSchema.safeParse(req.params);
-        if (!parsedParams.success) {
+        const parsedBody = closeBodySchema.safeParse(req.body ?? {});
+        if (!parsedParams.success || !parsedBody.success) {
           res.status(400).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+          return;
+        }
+        const scope = await getProjectScope(parsedBody.data.conversationId);
+        if (!scope) {
+          if (!res.headersSent) res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
           return;
         }
         const runId = parsedParams.data.runId;
         const runOwner = getBrowserUiRunOwnerForActor({ runId, actorId: req.user.id });
-        if (!runOwner && req.user.tenantId && composition.recoverBrowserRunCleanup) {
+        if (!runOwner && composition.recoverBrowserRunCleanup) {
           await composition.recoverBrowserRunCleanup({
             runId,
-            tenantId: req.user.tenantId,
+            tenantId: scope.tenantId,
             actorId: req.user.id,
             requestId: randomUUID(),
             signal: controller.signal,
@@ -157,11 +168,32 @@ export function createBrowserUiRunHandler(
           if (!controller.signal.aborted) res.status(204).end();
           return;
         }
-        if (!runOwner || (req.user.tenantId && runOwner.tenantId !== req.user.tenantId)) {
+        if (
+          !runOwner ||
+          runOwner.tenantId !== scope.tenantId ||
+          (runOwner.conversationId != null &&
+            parsedBody.data.conversationId != null &&
+            runOwner.conversationId !== parsedBody.data.conversationId) ||
+          (runOwner.projectId != null &&
+            scope.projectId != null &&
+            runOwner.projectId !== scope.projectId)
+        ) {
           res.status(404).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
           return;
         }
         const owner = { runId, ...runOwner };
+        const recoverFailedCleanup = async () => {
+          if (!composition.recoverBrowserRunCleanup) throw new Error('BROWSER_RUN_UNAVAILABLE');
+          const recovery = recoverFailedBrowserUiCleanup({
+            runId,
+            tenantId: owner.tenantId,
+            actorId: owner.actorId,
+            signal: controller.signal,
+            recover: composition.recoverBrowserRunCleanup,
+          });
+          if (!recovery) throw new Error('BROWSER_RUN_UNAVAILABLE');
+          await recovery;
+        };
         const runtime = resolveBrowserUiRun({ ...owner, allowClosing: true });
         if (!runtime) {
           const cleanup = waitForBrowserUiCleanup(owner);
@@ -169,8 +201,12 @@ export function createBrowserUiRunHandler(
             try {
               await cleanup;
             } catch {
-              res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
-              return;
+              try {
+                await recoverFailedCleanup();
+              } catch {
+                res.status(503).json({ code: 'BROWSER_RUN_UNAVAILABLE' });
+                return;
+              }
             }
           }
           // Viewer refresh may already have retired a successfully closed run.
@@ -189,7 +225,15 @@ export function createBrowserUiRunHandler(
               // A concurrent explicit close may already have retired this run.
               const cleanup = waitForBrowserUiCleanup(owner);
               if (cleanup) {
-                await cleanup;
+                try {
+                  await cleanup;
+                } catch (error) {
+                  try {
+                    await recoverFailedCleanup();
+                  } catch {
+                    throw error;
+                  }
+                }
                 const closed = closeBrowserUiRun(owner);
                 if (!closed) setBrowserUiRunCloseStatus({ ...owner, status: 'error' });
                 return closed;

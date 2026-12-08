@@ -9,10 +9,12 @@ import {
   getBrowserUiConversationStatusForActor,
   getBoundBrowserUiRunStatus,
   getBrowserUiRunOwnerForActor,
+  recoverFailedBrowserUiCleanup,
   resolveBrowserUiRun,
   setBrowserUiRunCloseStatus,
   waitForBrowserUiCleanup,
 } from './browserUiRunRegistry';
+import { createBrowserRunCleanupRecoveryReceipt } from './browserRunRecoveryReceipt';
 
 jest.mock('./capabilityHubRuntime', () => ({
   createCapabilityHubMCPRuntime: ({ runId }: { runId: string }) => {
@@ -30,6 +32,7 @@ jest.mock('./capabilityHubRuntime', () => ({
       endRun: jest.fn().mockResolvedValue(undefined),
       cancelUnconfirmedBrowserOpen: jest.fn().mockResolvedValue(undefined),
       retryBrowserTerminalCleanup: jest.fn(),
+      adoptRecoveredBrowserClose: jest.fn(),
       bindBrowserConversation: jest.fn().mockResolvedValue(true),
     };
     runtime.endRun.mockImplementation(async () => {
@@ -818,15 +821,13 @@ it('keeps unverified close ownership available after two hours and recovers only
   const runId = 'unknown-close-run';
   const composition = {
     port: {
-      beginRun: jest
-        .fn()
-        .mockResolvedValue({
-          decision: 'allow',
-          source: 'browser_ui',
-          runId,
-          policyRevision: 'policy',
-          sessionLifetime: 'until_closed',
-        }),
+      beginRun: jest.fn().mockResolvedValue({
+        decision: 'allow',
+        source: 'browser_ui',
+        runId,
+        policyRevision: 'policy',
+        sessionLifetime: 'until_closed',
+      }),
     },
     createCleanupSignal: () => new AbortController().signal,
   } as unknown as CapabilityHubMCPComposition;
@@ -851,6 +852,7 @@ it('keeps unverified close ownership available after two hours and recovers only
     expect(getBrowserUiRunOwnerForActor({ runId, actorId: owner.actorId })).toEqual({
       tenantId: owner.tenantId,
       actorId: owner.actorId,
+      conversationId: owner.conversationId,
     });
     expect(getBrowserUiRunOwnerForActor({ runId, actorId: 'other' })).toBeUndefined();
     jest.mocked(runtime.retryBrowserTerminalCleanup).mockImplementation(async () => {
@@ -863,6 +865,88 @@ it('keeps unverified close ownership available after two hours and recovers only
   }
 });
 
+it('single-flights verified recovery and keeps the fence until transport disposal succeeds', async () => {
+  const owner = {
+    tenantId: 'recovery-tenant',
+    actorId: 'recovery-user',
+    conversationId: 'recovery-chat',
+  };
+  const runId = 'recovery-run';
+  const composition = {
+    port: {
+      beginRun: jest.fn().mockResolvedValue({
+        decision: 'allow',
+        source: 'browser_ui',
+        runId,
+        policyRevision: 'policy',
+        sessionLifetime: 'until_closed',
+      }),
+    },
+    createCleanupSignal: () => new AbortController().signal,
+  } as unknown as CapabilityHubMCPComposition;
+  await beginBrowserUiRun({
+    ...owner,
+    composition,
+    requestId: 'recovery-open',
+    signal: new AbortController().signal,
+    bindToConversation: true,
+  });
+  const runtime = resolveBrowserUiRun({ ...owner, runId })!;
+  jest.mocked(runtime.endRun).mockRejectedValue(new Error('stale Engine session'));
+  expect(closeBrowserUiRun({ ...owner, runId })).toBe(true);
+  await expect(waitForBrowserUiCleanup({ ...owner, runId })).rejects.toThrow(
+    'stale Engine session',
+  );
+
+  const receipt = createBrowserRunCleanupRecoveryReceipt({
+    status: 'closed',
+    runId,
+    tenantId: owner.tenantId,
+    actorId: owner.actorId,
+    sourceRef: 'source',
+    sourceRevision: 'revision',
+    sessionId: 'session',
+    cleanup: {
+      verified: true,
+      contextClosed: true,
+      profileRemoved: true,
+      processExitVerified: true,
+      remainingPids: [],
+    },
+  });
+  jest.mocked(runtime.adoptRecoveredBrowserClose).mockImplementation(async () => {
+    jest.mocked(runtime.hasClosedBrowserSession).mockReturnValue(true);
+  });
+  jest
+    .mocked(runtime.retryBrowserTerminalCleanup)
+    .mockRejectedValueOnce(new Error('transport disposal failed'))
+    .mockResolvedValueOnce(undefined);
+  const recover = jest.fn().mockResolvedValue(receipt);
+  const input = {
+    runId,
+    tenantId: owner.tenantId,
+    actorId: owner.actorId,
+    signal: new AbortController().signal,
+    recover,
+  };
+  const first = recoverFailedBrowserUiCleanup(input);
+  const second = recoverFailedBrowserUiCleanup(input);
+  expect(first).toBe(second);
+  await expect(first).rejects.toThrow('transport disposal failed');
+
+  expect(recover).toHaveBeenCalledTimes(1);
+  expect(runtime.adoptRecoveredBrowserClose).toHaveBeenCalledWith({
+    receipt,
+    signal: expect.any(AbortSignal),
+  });
+  expect(runtime.retryBrowserTerminalCleanup).toHaveBeenCalledTimes(1);
+  expect(closeBrowserUiRun({ ...owner, runId })).toBe(false);
+  await waitForBrowserUiCleanup({ ...owner, runId });
+  expect(runtime.retryBrowserTerminalCleanup).toHaveBeenCalledTimes(2);
+  expect(getBrowserUiConversationStatus(owner)).toBe('ended');
+  expect(closeBrowserUiRun({ ...owner, runId })).toBe(true);
+});
+
 it('records failed initialization as failed while still cancelling and verifying its cleanup', async () => {
   const owner = {
     tenantId: 'initial-failure-tenant',
@@ -872,15 +956,13 @@ it('records failed initialization as failed while still cancelling and verifying
   const runId = 'initial-failure-run';
   const composition = {
     port: {
-      beginRun: jest
-        .fn()
-        .mockResolvedValue({
-          decision: 'allow',
-          source: 'browser_ui',
-          runId,
-          policyRevision: 'policy',
-          sessionLifetime: 'until_closed',
-        }),
+      beginRun: jest.fn().mockResolvedValue({
+        decision: 'allow',
+        source: 'browser_ui',
+        runId,
+        policyRevision: 'policy',
+        sessionLifetime: 'until_closed',
+      }),
     },
     createCleanupSignal: () => new AbortController().signal,
   } as unknown as CapabilityHubMCPComposition;

@@ -5,7 +5,6 @@ import axios, { AxiosHeaders } from 'axios';
 import { readTwoFactorSetupToken, clearTwoFactorSetupToken } from './twoFactor';
 import { getTokenHeader, setTokenHeader } from './headers-helpers';
 import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE } from './config';
-import * as endpoints from './api-endpoints';
 import request from './request';
 
 interface AuthRecoveryWindow extends Window {
@@ -105,62 +104,202 @@ describe('two-factor enrollment responses outside the interceptors', () => {
     },
   );
 
-  it.each([
-    ['/api/agents/chat/browser/run', 401],
-    ['/api/agents/chat/browser/run/run-1/navigate', 503],
-    ['/api/agents/chat/browser/passwords/credential-1', 403],
-    ['/api/agents/chat/browser-viewer?conversationId=conversation-1', 401],
-  ])('keeps Browser failure local for %s status %i', async (url, status) => {
-    const payload = window.btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 }));
-    const bearer = `header.${payload}.signature`;
-    setTokenHeader(bearer);
+  it('refreshes app authentication on Browser 401 and retries the original request once', async () => {
+    setTokenHeader('expired-app-token');
     const calls: string[] = [];
-    const authorizations: unknown[] = [];
+    let browserAttempts = 0;
     axios.defaults.adapter = jest.fn((config) => {
       calls.push(config.url ?? '');
-      authorizations.push(config.headers?.get('Authorization'));
+      if (config.url?.includes('/api/auth/refresh')) {
+        return Promise.resolve({
+          data: { token: 'renewed-app-token' },
+          status: 200,
+          statusText: 'OK',
+          headers: new AxiosHeaders(),
+          config,
+        });
+      }
+      browserAttempts += 1;
+      if (browserAttempts === 1) {
+        return Promise.reject({
+          response: { status: 401, data: { message: 'Unauthorized' } },
+          config,
+        });
+      }
+      return Promise.resolve({
+        data: { runId: 'browser-run-1' },
+        status: 201,
+        statusText: 'Created',
+        headers: new AxiosHeaders(),
+        config,
+      });
+    }) as typeof axios.defaults.adapter;
+
+    await expect(
+      axios.post('/api/agents/chat/browser/run', { conversationId: 'chat-1' }),
+    ).resolves.toMatchObject({
+      data: { runId: 'browser-run-1' },
+    });
+
+    expect(calls).toEqual([
+      '/api/agents/chat/browser/run',
+      '/api/auth/refresh',
+      '/api/agents/chat/browser/run',
+    ]);
+    expect(browserAttempts).toBe(2);
+    expect(getTokenHeader()).toBe('Bearer renewed-app-token');
+    expect(redirectEvents).toHaveLength(0);
+  });
+
+  it('shares one refresh across concurrent Browser 401 responses', async () => {
+    setTokenHeader('expired-app-token');
+    let refreshCount = 0;
+    let browserCount = 0;
+    axios.defaults.adapter = jest.fn((config) => {
+      if (config.url?.includes('/api/auth/refresh')) {
+        refreshCount += 1;
+        return new Promise((resolve) => {
+          setTimeout(
+            () =>
+              resolve({
+                data: { token: 'renewed-app-token' },
+                status: 200,
+                statusText: 'OK',
+                headers: new AxiosHeaders(),
+                config,
+              }),
+            5,
+          );
+        });
+      }
+      browserCount += 1;
+      if (config.headers?.get('Authorization') !== 'Bearer renewed-app-token') {
+        return Promise.reject({
+          response: { status: 401, data: { message: 'Unauthorized' } },
+          config,
+        });
+      }
+      return Promise.resolve({
+        data: { ok: true },
+        status: 200,
+        statusText: 'OK',
+        headers: new AxiosHeaders(),
+        config,
+      });
+    }) as typeof axios.defaults.adapter;
+
+    await expect(
+      Promise.all([
+        axios.post('/api/agents/chat/browser/run', { conversationId: 'chat-1' }),
+        axios.post('/api/agents/chat/browser/run', { conversationId: 'chat-2' }),
+      ]),
+    ).resolves.toHaveLength(2);
+
+    expect(refreshCount).toBe(1);
+    expect(browserCount).toBe(4);
+    expect(redirectEvents).toHaveLength(0);
+  });
+
+  it('uses the shared proactive refresh for an expiring Browser request token', async () => {
+    const token = `header.${window.btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 }))}.signature`;
+    setTokenHeader(token);
+    const calls: string[] = [];
+    axios.defaults.adapter = jest.fn((config) => {
+      calls.push(config.url ?? '');
+      if (config.url?.includes('/api/auth/refresh')) {
+        return Promise.resolve({
+          data: { token: 'renewed-app-token' },
+          status: 200,
+          statusText: 'OK',
+          headers: new AxiosHeaders(),
+          config,
+        });
+      }
+      return Promise.resolve({
+        data: { runId: 'browser-run-1' },
+        status: 201,
+        statusText: 'Created',
+        headers: new AxiosHeaders(),
+        config,
+      });
+    }) as typeof axios.defaults.adapter;
+
+    await expect(axios.post('/api/agents/chat/browser/run')).resolves.toMatchObject({
+      data: { runId: 'browser-run-1' },
+    });
+
+    expect(calls).toEqual(['/api/auth/refresh', '/api/agents/chat/browser/run']);
+    expect(getTokenHeader()).toBe('Bearer renewed-app-token');
+  });
+
+  it.each([
+    ['/api/agents/chat/browser/run/run-1/navigate', 403],
+    ['/api/agents/chat/browser/run/run-1/navigate', 404],
+    ['/api/agents/chat/browser/run/run-1/navigate', 409],
+    ['/api/agents/chat/browser/run/run-1/navigate', 410],
+    ['/api/agents/chat/browser/run/run-1/navigate', 503],
+    ['/api/agents/chat/browser/passwords/credential-1', 403],
+    ['/api/agents/chat/browser-viewer?conversationId=conversation-1', 503],
+  ])('keeps Browser operation failure local for %s status %i', async (url, status) => {
+    setTokenHeader('valid-app-token');
+    const calls: string[] = [];
+    axios.defaults.adapter = jest.fn((config) => {
+      calls.push(config.url ?? '');
       return Promise.reject({
-        response: { status, data: status === 403 ? enrollmentBody : {} },
+        response: { status, data: { code: 'BROWSER_OPERATION_FAILED' } },
         config,
       });
     }) as typeof axios.defaults.adapter;
 
     await expect(axios.get(url)).rejects.toMatchObject({ response: { status } });
     expect(calls).toEqual([url]);
-    expect(authorizations).toEqual([`Bearer ${bearer}`]);
     expect(redirectEvents).toHaveLength(0);
-    expect(getTokenHeader()).toBe(`Bearer ${bearer}`);
+    expect(getTokenHeader()).toBe('Bearer valid-app-token');
     expect(readTwoFactorSetupToken()).toBe('');
   });
 
-  it('isolates an absolute same-origin Browser URL with a query', async () => {
-    setTokenHeader('existing-app-token');
-    const url = `${window.location.origin}/api/agents/chat/browser/run/run-1?view=1`;
-    const adapter = jest.fn((config) =>
-      Promise.reject({ response: { status: 401, data: {} }, config }),
-    );
-    axios.defaults.adapter = adapter as typeof axios.defaults.adapter;
-    await expect(axios.delete(url)).rejects.toMatchObject({ response: { status: 401 } });
-    expect(adapter).toHaveBeenCalledTimes(1);
+  it('keeps a Browser request local when app-token refresh fails without an invalid-session code', async () => {
+    setTokenHeader('expired-app-token');
+    const refreshFailure = {
+      response: { status: 503, data: { code: 'AUTH_REFRESH_UNAVAILABLE' } },
+      config: { url: '/api/auth/refresh', method: 'post' },
+    };
+    const calls: string[] = [];
+    axios.defaults.adapter = jest.fn((config) => {
+      calls.push(config.url ?? '');
+      if (config.url?.includes('/api/auth/refresh')) return Promise.reject(refreshFailure);
+      return Promise.reject({
+        response: { status: 401, data: { message: 'Unauthorized' } },
+        config,
+      });
+    }) as typeof axios.defaults.adapter;
+
+    await expect(axios.post('/api/agents/chat/browser/run')).rejects.toBe(refreshFailure);
+    expect(calls).toEqual(['/api/agents/chat/browser/run', '/api/auth/refresh']);
     expect(redirectEvents).toHaveLength(0);
-    expect(getTokenHeader()).toBe('Bearer existing-app-token');
+    expect(getTokenHeader()).toBe('Bearer expired-app-token');
   });
 
-  it('isolates a Browser request under the configured app base path', async () => {
-    jest.spyOn(endpoints, 'apiBaseUrl').mockReturnValue('/riverchat');
-    setTokenHeader('existing-app-token');
-    const url = '/riverchat/api/agents/chat/browser/run/run-1';
-    const adapter = jest.fn((config) =>
-      Promise.reject({ response: { status: 401, data: {} }, config }),
-    );
-    axios.defaults.adapter = adapter as typeof axios.defaults.adapter;
-    await expect(axios.delete(url)).rejects.toMatchObject({ response: { status: 401 } });
-    expect(adapter).toHaveBeenCalledTimes(1);
-    expect(redirectEvents).toHaveLength(0);
-    expect(getTokenHeader()).toBe('Bearer existing-app-token');
+  it('uses the normal login flow for a Browser 401 when the refresh credential is invalid', async () => {
+    setTokenHeader('expired-app-token');
+    const refreshFailure = {
+      response: { status: 401, data: { code: 'OPENID_SESSION_MISSING' } },
+      config: { url: '/api/auth/refresh', method: 'post' },
+    };
+    axios.defaults.adapter = jest.fn((config) => {
+      if (config.url?.includes('/api/auth/refresh')) return Promise.reject(refreshFailure);
+      return Promise.reject({
+        response: { status: 401, data: { message: 'Unauthorized' } },
+        config,
+      });
+    }) as typeof axios.defaults.adapter;
+
+    await expect(axios.post('/api/agents/chat/browser-viewer')).rejects.toBe(refreshFailure);
+    expect(redirectEvents).toHaveLength(1);
+    expect(redirectEvents[0].detail.href).toContain('/login');
   });
 
-  it('does not classify a different origin as the app Browser endpoint', async () => {
+  it('preserves ordinary login recovery for a request to another origin', async () => {
     setTokenHeader('still-valid-access-token');
     const refreshFailure = {
       response: { status: 401, data: { code: 'OPENID_SESSION_MISSING' } },
@@ -176,21 +315,35 @@ describe('two-factor enrollment responses outside the interceptors', () => {
     expect(redirectEvents).toHaveLength(1);
   });
 
-  it('returns a Browser fetch 401 without refreshing or redirecting the app', async () => {
-    const payload = window.btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 }));
-    const bearer = `header.${payload}.signature`;
-    setTokenHeader(bearer);
-    const response = { status: 401 } as Response;
+  it('refreshes app authentication and retries a Browser fetch once after 401', async () => {
+    setTokenHeader('expired-app-token');
+    const unauthorized = { status: 401 } as Response;
+    const success = { status: 200 } as Response;
     const previousFetch = globalThis.fetch;
-    const fetchMock = jest.fn().mockResolvedValue(response);
+    const fetchMock = jest.fn().mockResolvedValueOnce(unauthorized).mockResolvedValueOnce(success);
+    const refreshCalls: string[] = [];
+    axios.defaults.adapter = jest.fn((config) => {
+      refreshCalls.push(config.url ?? '');
+      return Promise.resolve({
+        data: { token: 'renewed-app-token' },
+        status: 200,
+        statusText: 'OK',
+        headers: new AxiosHeaders(),
+        config,
+      });
+    }) as typeof axios.defaults.adapter;
     globalThis.fetch = fetchMock as typeof fetch;
     try {
       await expect(request.authenticatedFetch('/api/agents/chat/browser/run')).resolves.toBe(
-        response,
+        success,
       );
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(refreshCalls).toEqual(['/api/auth/refresh']);
+      expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('Authorization')).toBe(
+        'Bearer renewed-app-token',
+      );
       expect(redirectEvents).toHaveLength(0);
-      expect(getTokenHeader()).toBe(`Bearer ${bearer}`);
+      expect(getTokenHeader()).toBe('Bearer renewed-app-token');
     } finally {
       globalThis.fetch = previousFetch;
     }

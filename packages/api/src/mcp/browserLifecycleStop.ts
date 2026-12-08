@@ -105,7 +105,9 @@ export function createBrowserLifecycleStop(input: {
       ) {
         throw new BrowserLifecycleStopError('BROWSER_CLEANUP_UNVERIFIED');
       }
-      return { structuredContent: { cleanup: data.cleanup } };
+      return {
+        structuredContent: { cleanup: data.cleanup, runId, sessionId },
+      };
     } catch (error) {
       attempt.record(
         'lifecycle_stop_failed',
@@ -184,9 +186,15 @@ export function createBrowserRunLifecycleStop(input: {
           structuredContent: { activeSession: { runId: input.runId, sessionId: data.session_id } },
         };
       }
-      if (data.status !== 'closed' || typeof data.session_id !== 'string')
+      if (data.status !== 'closed' || !z.string().uuid().safeParse(data.session_id).success)
         throw new BrowserLifecycleStopError('BROWSER_CLEANUP_UNVERIFIED');
-      return { structuredContent: { cleanup: data.cleanup } };
+      return {
+        structuredContent: {
+          cleanup: data.cleanup,
+          runId: input.runId,
+          sessionId: data.session_id,
+        },
+      };
     } catch (error) {
       attempt.record(
         'lifecycle_stop_failed',

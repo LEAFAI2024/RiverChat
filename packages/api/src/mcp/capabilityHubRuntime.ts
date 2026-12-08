@@ -14,6 +14,7 @@ import type {
   CapabilitySourceIdentity,
 } from './capabilityHub';
 import type { BrowserTransportSchedulerOptions } from './browserTransportScheduler';
+import type { BrowserRunCleanupRecoveryReceipt } from './browserRunRecoveryReceipt';
 import type { MCPRequestHeaderResolver, ParsedServerConfig } from '~/mcp/types';
 import type { MCPRequestContext } from './request';
 import {
@@ -30,6 +31,7 @@ import {
   resolveBrowserViewerRuntime,
 } from './viewerRegistry';
 import { isCapabilityHubJobSealed, registerCapabilityHubJobCleanup } from './lifecycle';
+import { isBrowserRunCleanupRecoveryReceipt } from './browserRunRecoveryReceipt';
 import { createMCPRequestContext, quiesceMCPRequestContext } from './request';
 import { hasRuntimeContextPlaceholders } from './utils';
 import { awaitOboOperation } from './oauth/obo';
@@ -259,7 +261,7 @@ export type BrowserRunCleanupRecovery = (input: {
   actorId: string;
   requestId: string;
   signal: AbortSignal;
-}) => Promise<void>;
+}) => Promise<BrowserRunCleanupRecoveryReceipt>;
 
 export type CapabilityHubMCPCompositionRequest = {
   app?: { locals?: Record<string, unknown> };
@@ -1441,6 +1443,78 @@ export class CapabilityHubMCPRuntime {
     this.sessions.delete(binding.sourceRef);
     this.closedSources.add(binding.sourceRef);
     if (sessionId) this.rememberVerifiedBrowserSessionClose(binding.sourceRef, sessionId);
+  }
+
+  /** Adopt only a recovery receipt minted after the Hub persisted its verified cleanup outcome. */
+  public async adoptRecoveredBrowserClose(input: {
+    receipt: BrowserRunCleanupRecoveryReceipt;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const { receipt, signal } = input;
+    if (
+      !isBrowserRunCleanupRecoveryReceipt(receipt) ||
+      this.context.source !== 'browser_ui' ||
+      this.context.sessionLifetime !== 'until_closed' ||
+      this.context.runId !== receipt.runId ||
+      this.context.tenantId !== receipt.tenantId ||
+      this.context.actor.kind !== 'user' ||
+      this.context.actor.id !== receipt.actorId
+    ) {
+      throw new CapabilityHubError('CAPABILITY_CONTEXT_REQUIRED');
+    }
+    const source = this.closeSessions.get(receipt.sourceRef);
+    if (!source || source.binding.sourceRef !== receipt.sourceRef) {
+      throw new CapabilityHubError('CAPABILITY_NOT_REGISTERED');
+    }
+    this.assertBrowserBinding(source.serverName, source.serverConfig, source.binding);
+    if (
+      source.binding.sourceRevision !== receipt.sourceRevision ||
+      this.getBrowserSourceRevision(source.serverName, source.serverConfig) !==
+        receipt.sourceRevision
+    ) {
+      throw new CapabilityHubError('CAPABILITY_REVISION_MISMATCH');
+    }
+    if (this.terminalReason == null || !this.coordinatedEnd) {
+      throw new CapabilityHubError('CAPABILITY_RUN_REVOKED');
+    }
+    signal.throwIfAborted();
+    await this.waitForPendingTerminalWork(signal);
+    signal.throwIfAborted();
+    if (this.openingSources.size > 0) {
+      throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+    }
+
+    if (receipt.status === 'closed') {
+      if (
+        !isVerifiedCleanup(receipt.cleanup) ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          receipt.sessionId,
+        )
+      ) {
+        throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+      }
+      const localSessionId = this.sessions.get(receipt.sourceRef);
+      const previouslyClosed = this.verifiedClosedSessions.get(receipt.sourceRef);
+      if (
+        (localSessionId != null && localSessionId !== receipt.sessionId) ||
+        (previouslyClosed != null &&
+          (previouslyClosed.runId !== receipt.runId ||
+            previouslyClosed.tenantId !== receipt.tenantId ||
+            previouslyClosed.actorId !== receipt.actorId ||
+            previouslyClosed.sessionId !== receipt.sessionId))
+      ) {
+        throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+      }
+      this.sessions.delete(receipt.sourceRef);
+      this.closedSources.add(receipt.sourceRef);
+      this.rememberVerifiedBrowserSessionClose(receipt.sourceRef, receipt.sessionId);
+      return;
+    }
+
+    if (this.sessions.size > 0 || this.openingSources.size > 0) {
+      throw new CapabilityHubError('CAPABILITY_CLEANUP_FAILED');
+    }
+    this.closedSources.add(receipt.sourceRef);
   }
 
   /** True only after this run's exact Browser session passed the full cleanup receipt checks. */

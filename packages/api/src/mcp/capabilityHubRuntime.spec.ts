@@ -8,6 +8,7 @@ import {
   CapabilityHubMCPRuntime,
   getOrCreateCapabilityHubMCPRuntime,
 } from './capabilityHubRuntime';
+import { createBrowserRunCleanupRecoveryReceipt } from './browserRunRecoveryReceipt';
 import { createCapabilitySourceIdentity } from './capabilityHub';
 import { finishCapabilityHubJob } from './lifecycle';
 
@@ -400,6 +401,196 @@ describe('terminal cleanup deadline', () => {
 });
 
 describe('terminal cleanup retry', () => {
+  it('adopts only a persisted exact receipt and resumes the existing transport coordinator', async () => {
+    const hub = createCapabilityHubLocalTestProvider({
+      enabled: true,
+      maxOutcomeRecords: 30,
+      runtimeMode: 'test',
+    });
+    const config = {
+      type: 'streamable-http' as const,
+      url: 'https://browser.example.test/mcp',
+      source: 'yaml' as const,
+    };
+    const sourceRevision = 'recovery-revision';
+    const { sourceRevision: _revision, ...sourceIdentity } = createCapabilitySourceIdentity({
+      serverName: 'browser',
+      config,
+      sourceRevision,
+    });
+    const sourceRef = createCapabilityHubSourceRef();
+    const bindings = createCapabilityHubBrowserBindings({
+      sourceRef,
+      sourceRevision,
+      sourceIdentity,
+    });
+    hub.registerSource({
+      tenantId: 'tenant',
+      sourceRef,
+      sourceRevision,
+      sourceIdentity,
+      enabled: true,
+      bindings,
+    });
+    const owner = { tenantId: 'tenant', actor: { kind: 'user' as const, id: 'user' } };
+    const signal = new AbortController().signal;
+    const run = await hub.port.beginRun({ ...owner, requestId: 'recovery-begin' }, { signal });
+    if (run.decision !== 'allow') throw new Error('Expected Browser UI run');
+    const context = {
+      ...owner,
+      requestId: 'recovery-open',
+      runId: run.runId,
+      source: 'browser_ui' as const,
+      sessionLifetime: 'until_closed' as const,
+    };
+    const runtime = new CapabilityHubMCPRuntime({
+      port: hub.port,
+      context,
+      control: { signal },
+      resolveSourceRevision: () => ({ sourceRevision }),
+    });
+    const openBinding = bindings.find((binding) => binding.operation === 'browser_open')!;
+    const closeBinding = bindings.find((binding) => binding.operation === 'browser_close')!;
+    const sessionId = 'b4f8d179-8ed2-4b14-9af9-dc5dd3cff321';
+    runtime.reserveOpenSession(openBinding);
+    const authorized = await runtime.authorize({
+      serverName: 'browser',
+      config,
+      binding: openBinding,
+      operation: 'browser_open',
+      runId: run.runId,
+    });
+    await runtime.recordOutcome({
+      sourceRef,
+      authorizationId: authorized.authorizationId,
+      capabilityId: openBinding.id,
+      action: 'open',
+      decision: 'allow',
+      outcome: 'success',
+    });
+    runtime.bindOpenedSession(openBinding, { session_id: sessionId });
+    const lifecycle = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('Engine unavailable'))
+      .mockResolvedValue({
+        structuredContent: {
+          cleanup: {
+            verified: true,
+            contextClosed: true,
+            profileRemoved: true,
+            processExitVerified: true,
+            remainingPids: [],
+          },
+        },
+      });
+    runtime.registerCloseSession(sourceRef, {
+      serverName: 'browser',
+      serverConfig: config,
+      binding: closeBinding,
+      close: jest.fn(),
+      lifecycleFactory: () => lifecycle,
+    });
+    const terminalRecovery = jest.fn().mockResolvedValue(undefined);
+    runtime.registerBrowserTerminal(async (reason, cleanupSignal) => {
+      const terminal = runtime.beginCoordinatedEnd(reason, cleanupSignal);
+      await terminal.dispose(cleanupSignal);
+    }, terminalRecovery);
+    await expect(runtime.endRun('completed', AbortSignal.timeout(5000))).rejects.toThrow(
+      'CAPABILITY_CLEANUP_FAILED',
+    );
+
+    const receiptInput = {
+      status: 'closed' as const,
+      runId: run.runId,
+      tenantId: 'tenant',
+      actorId: 'user',
+      sourceRef,
+      sourceRevision,
+      sessionId,
+      cleanup: {
+        verified: true,
+        contextClosed: true,
+        profileRemoved: true,
+        processExitVerified: true,
+        remainingPids: [],
+      },
+    };
+    const receipt = createBrowserRunCleanupRecoveryReceipt(receiptInput);
+    await expect(
+      runtime.adoptRecoveredBrowserClose({
+        receipt: { ...receipt } as typeof receipt,
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_CONTEXT_REQUIRED' });
+    await expect(
+      runtime.adoptRecoveredBrowserClose({
+        receipt: createBrowserRunCleanupRecoveryReceipt({ ...receiptInput, actorId: 'other-user' }),
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_CONTEXT_REQUIRED' });
+    await expect(
+      runtime.adoptRecoveredBrowserClose({
+        receipt: createBrowserRunCleanupRecoveryReceipt({
+          ...receiptInput,
+          tenantId: 'other-tenant',
+        }),
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_CONTEXT_REQUIRED' });
+    await expect(
+      runtime.adoptRecoveredBrowserClose({
+        receipt: createBrowserRunCleanupRecoveryReceipt({ ...receiptInput, runId: 'other-run' }),
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_CONTEXT_REQUIRED' });
+    await expect(
+      runtime.adoptRecoveredBrowserClose({
+        receipt: createBrowserRunCleanupRecoveryReceipt({
+          ...receiptInput,
+          sourceRef: 'other-source',
+        }),
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_NOT_REGISTERED' });
+    await expect(
+      runtime.adoptRecoveredBrowserClose({
+        receipt: createBrowserRunCleanupRecoveryReceipt({
+          ...receiptInput,
+          sourceRevision: 'other-revision',
+        }),
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_REVISION_MISMATCH' });
+    await expect(
+      runtime.adoptRecoveredBrowserClose({
+        receipt: createBrowserRunCleanupRecoveryReceipt({
+          ...receiptInput,
+          sessionId: '32345678-1234-4123-8123-123456789abc',
+        }),
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).rejects.toMatchObject({ code: 'CAPABILITY_CLEANUP_FAILED' });
+    expect(runtime.hasClosedBrowserSession()).toBe(false);
+
+    await Promise.all([
+      runtime.adoptRecoveredBrowserClose({ receipt, signal: AbortSignal.timeout(5000) }),
+      runtime.adoptRecoveredBrowserClose({ receipt, signal: AbortSignal.timeout(5000) }),
+    ]);
+    await runtime.retryBrowserTerminalCleanup(AbortSignal.timeout(5000));
+    await runtime.adoptRecoveredBrowserClose({ receipt, signal: AbortSignal.timeout(5000) });
+    expect(runtime.hasClosedBrowserSession()).toBe(true);
+    expect(
+      runtime.hasVerifiedBrowserSessionClose({
+        runId: run.runId,
+        tenantId: 'tenant',
+        actorId: 'user',
+        sourceRef,
+      }),
+    ).toBe(true);
+    expect(lifecycle).toHaveBeenCalledTimes(1);
+    expect(terminalRecovery).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['cancelled_before_start', 'closed'] as const)(
     'closes an unconfirmed UI opening only after Engine returns %s evidence',
     async (status) => {

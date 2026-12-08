@@ -10,6 +10,7 @@ import {
   getBrowserUiConversationStatusForActor,
   getBoundBrowserUiRunStatus,
   getBrowserUiRunOwnerForActor,
+  recoverFailedBrowserUiCleanup,
   setBrowserUiRunCloseStatus,
   resolveBrowserUiRun,
   waitForBrowserUiCleanup,
@@ -25,6 +26,7 @@ jest.mock('./browserUiRunRegistry', () => ({
   getBrowserUiConversationStatusForActor: jest.fn(),
   getBoundBrowserUiRunStatus: jest.fn(),
   getBrowserUiRunOwnerForActor: jest.fn(),
+  recoverFailedBrowserUiCleanup: jest.fn(),
   setBrowserUiRunCloseStatus: jest.fn(),
   resolveBrowserUiRun: jest.fn(),
   waitForBrowserUiCleanup: jest.fn(),
@@ -58,7 +60,7 @@ describe('createBrowserUiRunHandler permission gate', () => {
   it('uses only the authenticated DELETE owner for lost-map terminal recovery', async () => {
     jest.mocked(getBrowserUiRunOwnerForActor).mockReturnValueOnce(undefined);
     const recoverBrowserRunCleanup = jest.fn().mockResolvedValue(undefined);
-    const req = makeRequest({ actorId: 'foreign-user', tenantId: 'foreign-tenant' });
+    const req = makeRequest();
     req.method = 'DELETE';
     req.params = { runId: '7c269c41-8170-43d3-af1b-f1dd9a0e8623' };
     req.app.locals.capabilityHubMCPComposition = { recoverBrowserRunCleanup };
@@ -119,10 +121,33 @@ describe('createBrowserUiRunHandler permission gate', () => {
     const res = makeResponse();
     await createBrowserUiRunHandler({ getRoleByName: jest.fn() })(req, res);
     expect(recoverBrowserRunCleanup).not.toHaveBeenCalled();
-    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
+
+  it('derives tenantless Leaf recovery scope from an authorized conversation', async () => {
+    jest.mocked(getBrowserUiRunOwnerForActor).mockReturnValueOnce(undefined);
+    const recoverBrowserRunCleanup = jest.fn().mockResolvedValue(undefined);
+    const req = makeRequest({ conversationId: 'owned-chat' });
+    req.method = 'DELETE';
+    if (!req.user) throw new Error('Expected authenticated test owner');
+    req.user.provider = 'leaf';
+    req.user.tenantId = undefined;
+    req.params = { runId: '7c269c41-8170-43d3-af1b-f1dd9a0e8623' };
+    req.app.locals.capabilityHubMCPComposition = { recoverBrowserRunCleanup };
+    const res = makeResponse();
+    const authorizeProject = jest.fn().mockResolvedValue({ tenantId: 'verified-tenant' });
+
+    await createBrowserUiRunHandler({ getRoleByName: jest.fn(), authorizeProject })(req, res);
+
+    expect(authorizeProject).toHaveBeenCalledWith(req, res, 'owned-chat');
+    expect(recoverBrowserRunCleanup).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: 'verified-tenant', actorId: 'user-1' }),
+    );
+    expect(res.status).toHaveBeenCalledWith(204);
   });
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(getBrowserUiRunOwnerForActor).mockReset();
     jest.mocked(getBrowserUiRunOwnerForActor).mockImplementation(({ actorId }) => ({
       tenantId: 'tenant-1',
       actorId,
@@ -466,6 +491,34 @@ describe('createBrowserUiRunHandler permission gate', () => {
     const second = makeResponse();
     await handler(request, second);
     expect(second.status).toHaveBeenCalledWith(204);
+  });
+
+  it('recovers a failed local terminal cleanup through the owner-bound receipt path', async () => {
+    const recoverBrowserRunCleanup = jest.fn();
+    const req = makeRequest();
+    req.method = 'DELETE';
+    req.params = { runId: 'failed-run' };
+    req.app.locals.capabilityHubMCPComposition = { recoverBrowserRunCleanup };
+    jest.mocked(resolveBrowserUiRun).mockReturnValue({
+      hasClosedBrowserSession: () => false,
+      getActiveViewerSession: () => ({ sourceRef: 'browser', sessionId: 'session-1' }),
+    } as ReturnType<typeof resolveBrowserUiRun>);
+    jest.mocked(closeBrowserUiRun).mockReturnValue(true);
+    jest.mocked(waitForBrowserUiCleanup).mockRejectedValueOnce(new Error('stale session'));
+    jest.mocked(recoverFailedBrowserUiCleanup).mockResolvedValueOnce(undefined);
+    const response = makeResponse();
+
+    await createBrowserUiRunHandler({ getRoleByName: jest.fn() })(req, response);
+
+    expect(recoverFailedBrowserUiCleanup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: 'failed-run',
+        tenantId: 'tenant-1',
+        actorId: 'user-1',
+        recover: recoverBrowserRunCleanup,
+      }),
+    );
+    expect(response.status).toHaveBeenCalledWith(204);
   });
 
   it('waits for verified owner cleanup when expiry races the Close request', async () => {

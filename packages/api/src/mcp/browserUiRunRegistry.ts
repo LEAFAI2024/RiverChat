@@ -1,5 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import type { CapabilityHubMCPComposition } from './capabilityHubRuntime';
+import type {
+  BrowserRunCleanupRecovery,
+  CapabilityHubMCPComposition,
+} from './capabilityHubRuntime';
 import type { CapabilityHubMCPRuntime } from './capabilityHubRuntime';
 import type { VerifiedBrowserProjectScope } from './capabilityHub';
 import { browserCleanupDiagnosticCodes } from './browserCleanupDiagnostics';
@@ -117,6 +121,7 @@ const failedCleanups = new Map<
     runtime: CapabilityHubMCPRuntime;
     reason: 'completed' | 'failed';
     createCleanupSignal: CapabilityHubMCPComposition['createCleanupSignal'];
+    recovery?: Promise<void>;
   }
 >();
 const pendingCleanups = new Map<string, BrowserUiRunScope & { result: Promise<void> }>();
@@ -364,6 +369,85 @@ export function waitForBrowserUiCleanup(input: {
     return result;
   }
   return undefined;
+}
+
+/** Recover a failed local terminal attempt from an exact persisted Engine cleanup receipt. */
+export function recoverFailedBrowserUiCleanup(input: {
+  runId: string;
+  tenantId: string;
+  actorId: string;
+  signal: AbortSignal;
+  recover: BrowserRunCleanupRecovery;
+}): Promise<void> | undefined {
+  const failed = failedCleanups.get(input.runId);
+  if (!failed || failed.tenantId !== input.tenantId || failed.actorId !== input.actorId) {
+    return undefined;
+  }
+  if (failed.recovery) return failed.recovery;
+
+  const startedAt = performance.now();
+  const result = (async () => {
+    const receipt = await input.recover({
+      runId: input.runId,
+      tenantId: input.tenantId,
+      actorId: input.actorId,
+      requestId: randomUUID(),
+      signal: input.signal,
+    });
+    const cleanupSignal = failed.createCleanupSignal(failed.reason);
+    await failed.runtime.adoptRecoveredBrowserClose({ receipt, signal: cleanupSignal });
+    await failed.runtime.retryBrowserTerminalCleanup(failed.createCleanupSignal(failed.reason));
+    if (!failed.runtime.hasClosedBrowserSession()) throw new Error('BROWSER_CLEANUP_UNVERIFIED');
+    if (failedCleanups.get(input.runId) === failed) failedCleanups.delete(input.runId);
+    pruneClosedReceipts();
+    if (closedReceipts.size >= 10_000) closedReceipts.delete(closedReceipts.keys().next().value!);
+    closedReceipts.set(input.runId, {
+      tenantId: input.tenantId,
+      actorId: input.actorId,
+      conversationId: failed.conversationId,
+      projectId: failed.projectId,
+      expiresAt: Date.now() + CLOSED_RECEIPT_MS,
+    });
+    logBrowserLifecycle({
+      correlationId: failed.runtime.diagnosticId,
+      requestRef: failed.runtime.requestId,
+      stage: 'cleanup_verified',
+      cause: 'owner_close_requested',
+      durationMs: performance.now() - startedAt,
+    });
+  })().catch((error: unknown) => {
+    logBrowserLifecycle({
+      correlationId: failed.runtime.diagnosticId,
+      requestRef: failed.runtime.requestId,
+      stage: 'cleanup_failed',
+      cause: 'owner_close_requested',
+      code: 'BROWSER_CLEANUP_FAILED',
+      durationMs: performance.now() - startedAt,
+    });
+    console.error(
+      `[MCP Capability Hub] Browser run cleanup failed: ${browserCleanupDiagnosticCodes(error).join(',')}`,
+    );
+    throw error;
+  });
+  failed.recovery = result;
+  pendingCleanups.set(input.runId, {
+    tenantId: input.tenantId,
+    actorId: input.actorId,
+    conversationId: failed.conversationId,
+    projectId: failed.projectId,
+    result,
+  });
+  void result.then(
+    () => {
+      if (pendingCleanups.get(input.runId)?.result === result) pendingCleanups.delete(input.runId);
+      if (failed.recovery === result) failed.recovery = undefined;
+    },
+    () => {
+      if (pendingCleanups.get(input.runId)?.result === result) pendingCleanups.delete(input.runId);
+      if (failed.recovery === result) failed.recovery = undefined;
+    },
+  );
+  return result;
 }
 
 type BeginInput = {
@@ -659,22 +743,47 @@ export function getBrowserUiRunProjectScopeForActor(input: { runId: string; acto
 }
 
 /** Find a run tenant for owner cleanup without trusting a caller-supplied tenant. */
-export function getBrowserUiRunOwnerForActor(input: {
-  runId: string;
-  actorId: string;
-}): { tenantId: string; actorId: string } | undefined {
+export function getBrowserUiRunOwnerForActor(input: { runId: string; actorId: string }):
+  | {
+      tenantId: string;
+      actorId: string;
+      conversationId?: string;
+      projectId?: string;
+    }
+  | undefined {
   pruneClosedReceipts();
   const run = runs.get(input.runId);
-  if (run?.actorId === input.actorId) return { tenantId: run.tenantId, actorId: run.actorId };
+  if (run?.actorId === input.actorId)
+    return {
+      tenantId: run.tenantId,
+      actorId: run.actorId,
+      ...(run.conversationId != null && { conversationId: run.conversationId }),
+      ...(run.projectId != null && { projectId: run.projectId }),
+    };
   const pending = pendingCleanups.get(input.runId);
   if (pending?.actorId === input.actorId)
-    return { tenantId: pending.tenantId, actorId: pending.actorId };
+    return {
+      tenantId: pending.tenantId,
+      actorId: pending.actorId,
+      ...(pending.conversationId != null && { conversationId: pending.conversationId }),
+      ...(pending.projectId != null && { projectId: pending.projectId }),
+    };
   const failed = failedCleanups.get(input.runId);
   if (failed?.actorId === input.actorId)
-    return { tenantId: failed.tenantId, actorId: failed.actorId };
+    return {
+      tenantId: failed.tenantId,
+      actorId: failed.actorId,
+      ...(failed.conversationId != null && { conversationId: failed.conversationId }),
+      ...(failed.projectId != null && { projectId: failed.projectId }),
+    };
   const receipt = closedReceipts.get(input.runId);
   if (receipt?.actorId === input.actorId)
-    return { tenantId: receipt.tenantId, actorId: receipt.actorId };
+    return {
+      tenantId: receipt.tenantId,
+      actorId: receipt.actorId,
+      ...(receipt.conversationId != null && { conversationId: receipt.conversationId }),
+      ...(receipt.projectId != null && { projectId: receipt.projectId }),
+    };
   return undefined;
 }
 
