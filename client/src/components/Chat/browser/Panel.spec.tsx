@@ -23,6 +23,13 @@ function renderPanel(
   openFailed = false,
   onStatusChange = jest.fn(),
   onReconnectBrowserSession?: (url: string) => boolean | Promise<boolean>,
+  onStartNewBrowser = onStartBrowser,
+  onStartNewBrowserForUnconfirmedRun?: (
+    url: string,
+    previousRunId: string,
+  ) => boolean | Promise<boolean>,
+  authSessionScope = 1,
+  previousUnconfirmedRunId?: string,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -32,12 +39,16 @@ function renderPanel(
       <BrowserViewerPanel
         conversationId="conversation-1"
         browserRunId={browserRunId}
+        previousUnconfirmedRunId={previousUnconfirmedRunId}
+        authSessionScope={authSessionScope}
         userId="test-user"
         createdAt={createdAt}
         onClose={onClose}
         onEndSession={onEndSession}
         onReconnectBrowserSession={onReconnectBrowserSession}
         onStartBrowser={onStartBrowser}
+        onStartNewBrowser={onStartNewBrowser}
+        onStartNewBrowserForUnconfirmedRun={onStartNewBrowserForUnconfirmedRun}
         startOnOpen={startOnOpen}
         onStartIntentConsumed={onStartIntentConsumed}
         onStatusChange={onStatusChange}
@@ -346,7 +357,7 @@ describe('BrowserViewerPanel', () => {
       expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
       expect(
         view.queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
-      ).toEqual({ status: 'error' });
+      ).toEqual({ status: 'session-open' });
       await act(async () => jest.advanceTimersByTime(61 * 60_000));
       expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1);
       expect(onStartBrowser).not.toHaveBeenCalled();
@@ -483,7 +494,7 @@ describe('BrowserViewerPanel', () => {
     const address = screen.getByTestId('browser-viewer-start-url');
     fireEvent.change(address, { target: { value: 'https://example.com' } });
     fireEvent.submit(address.closest('form')!);
-    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/', true));
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/'));
   });
 
   it('opens a new run after the previous run ended in the same conversation', async () => {
@@ -508,9 +519,7 @@ describe('BrowserViewerPanel', () => {
     const view = render(panel('old-run'));
     await screen.findByText('com_ui_browser_ended_title');
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_open' }));
-    await waitFor(() =>
-      expect(onStartBrowser).toHaveBeenCalledWith('https://duckduckgo.com/', true),
-    );
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://duckduckgo.com/'));
     view.rerender(panel('new-run'));
     fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
     await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalled());
@@ -628,7 +637,7 @@ describe('BrowserViewerPanel', () => {
       await act(async () => finishNavigation(true));
       expect(
         queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
-      ).toEqual({ status: source === 'revocation' ? 'error' : 'ended' });
+      ).toEqual({ status: source === 'revocation' ? 'session-open' : 'ended' });
     },
   );
 
@@ -919,6 +928,381 @@ describe('BrowserViewerPanel', () => {
     expect(await screen.findByText('com_ui_browser_reconnect_error')).toBeInTheDocument();
   });
 
+  it.each([
+    { status: 403, code: 'BROWSER_VIEWER_FORBIDDEN' },
+    { status: 503, code: 'BROWSER_VIEWER_UNAVAILABLE' },
+  ])(
+    'offers a fresh run only after conversation status confirms idle when Viewer returns $status',
+    async ({ status, code }) => {
+      jest.mocked(dataService.exchangeBrowserViewer).mockRejectedValueOnce({
+        response: { status, data: { code } },
+      });
+      jest.mocked(dataService.getBrowserRunStatus).mockResolvedValue({ status: 'idle' });
+      const startCurrent = jest.fn(() => true);
+      const startNew = jest.fn(() => true);
+      const startAfterUnknown = jest.fn(() => true);
+      const close = jest.spyOn(dataService, 'closeBrowserRun');
+      const navigate = jest.spyOn(dataService, 'navigateBrowserRun');
+      renderPanel(
+        null,
+        startCurrent,
+        undefined,
+        'stale-run',
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        false,
+        undefined,
+        undefined,
+        startNew,
+        startAfterUnknown,
+      );
+
+      fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
+      await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
+      expect(await screen.findByTestId('browser-viewer-open-new-button')).toBeEnabled();
+      expect(startAfterUnknown).not.toHaveBeenCalled();
+
+      fireEvent.change(screen.getByTestId('browser-viewer-start-url'), {
+        target: { value: 'https://example.com' },
+      });
+      fireEvent.click(screen.getByTestId('browser-viewer-open-new-button'));
+
+      await waitFor(() =>
+        expect(startAfterUnknown).toHaveBeenCalledWith('https://example.com/', 'stale-run'),
+      );
+      expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(2);
+      expect(startCurrent).not.toHaveBeenCalled();
+      expect(startNew).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the confirmed ended flow when the independent status query says idle', async () => {
+    jest.mocked(dataService.exchangeBrowserViewer).mockRejectedValueOnce({
+      response: { status: 410, data: { code: 'BROWSER_SESSION_ENDED' } },
+    });
+    jest.mocked(dataService.getBrowserRunStatus).mockResolvedValue({ status: 'idle' });
+    const startNew = jest.fn(() => true);
+    const startAfterUnknown = jest.fn(() => true);
+    renderPanel(
+      null,
+      jest.fn(() => true),
+      undefined,
+      'confirmed-ended-run',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      false,
+      false,
+      undefined,
+      undefined,
+      startNew,
+      startAfterUnknown,
+    );
+
+    fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
+    expect(await screen.findByText('com_ui_browser_ended_title')).toBeInTheDocument();
+    expect(screen.queryByTestId('browser-viewer-open-new-button')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_open' }));
+
+    await waitFor(() => expect(startNew).toHaveBeenCalledWith('https://duckduckgo.com/'));
+    expect(startAfterUnknown).not.toHaveBeenCalled();
+  });
+
+  it('waits for current auth-session status instead of reusing a cached idle result', async () => {
+    jest.mocked(dataService.exchangeBrowserViewer).mockRejectedValueOnce({
+      response: { status: 403, data: { code: 'BROWSER_VIEWER_FORBIDDEN' } },
+    });
+    let finishStatus!: (
+      status: Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>,
+    ) => void;
+    jest.mocked(dataService.getBrowserRunStatus).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishStatus = resolve;
+      }),
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1'], {
+      status: 'idle',
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <BrowserViewerPanel
+          conversationId="conversation-1"
+          browserRunId="stale-run"
+          authSessionScope={3}
+          userId="test-user"
+          createdAt={null}
+          onClose={jest.fn()}
+          onStartBrowser={jest.fn(() => true)}
+          onStartNewBrowser={jest.fn(() => true)}
+          onStartNewBrowserForUnconfirmedRun={jest.fn(() => true)}
+          onReplyToAssistant={jest.fn(() => true)}
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
+    await waitFor(() => expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('browser-viewer-open-new-button')).not.toBeInTheDocument();
+
+    await act(async () => finishStatus({ status: 'idle' }));
+    expect(await screen.findByTestId('browser-viewer-open-new-button')).toBeEnabled();
+  });
+
+  it.each([
+    { status: 403, code: 'BROWSER_VIEWER_FORBIDDEN' },
+    { status: 503, code: 'BROWSER_VIEWER_UNAVAILABLE' },
+  ])(
+    'starts a fresh run after Viewer $status without losing the mounted form or controls',
+    async ({ status, code }) => {
+      jest.mocked(dataService.exchangeBrowserViewer).mockRejectedValueOnce({
+        response: { status, data: { code } },
+      });
+      jest.mocked(dataService.getBrowserRunStatus).mockResolvedValue({ status: 'idle' });
+      const begin = jest.spyOn(dataService, 'beginBrowserRun').mockResolvedValue({
+        runId: 'fresh-run',
+        openedAt: '2026-12-08T00:00:00Z',
+        sessionLifetime: 'until_closed',
+        policyRevision: 'rev-1',
+      });
+      const navigate = jest.spyOn(dataService, 'navigateBrowserRun');
+      const close = jest.spyOn(dataService, 'closeBrowserRun');
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const startCurrent = jest.fn(() => true);
+      const Harness = () => {
+        const [browserRunId, setBrowserRunId] = useState('stale-run');
+        const [previousUnconfirmedRunId, setPreviousUnconfirmedRunId] = useState<string>();
+        const startFreshRun = async (url: string, previousRunId: string) => {
+          const run = await dataService.beginBrowserRun({ conversationId: 'conversation-1', url });
+          setBrowserRunId(run.runId);
+          setPreviousUnconfirmedRunId(previousRunId);
+          return true;
+        };
+
+        return (
+          <QueryClientProvider client={queryClient}>
+            <BrowserViewerPanel
+              conversationId="conversation-1"
+              browserRunId={browserRunId}
+              previousUnconfirmedRunId={previousUnconfirmedRunId}
+              authSessionScope={2}
+              userId="test-user"
+              createdAt={null}
+              onClose={jest.fn()}
+              onStartBrowser={startCurrent}
+              onStartNewBrowser={jest.fn(() => true)}
+              onStartNewBrowserForUnconfirmedRun={startFreshRun}
+              onReplyToAssistant={jest.fn(() => true)}
+            />
+          </QueryClientProvider>
+        );
+      };
+
+      render(<Harness />);
+      const input = await screen.findByTestId('browser-viewer-start-url');
+      const panel = screen.getByTestId('browser-viewer-panel');
+      panel.scrollTop = 144;
+      fireEvent.change(input, { target: { value: 'https://example.com' } });
+      fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
+      await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
+
+      fireEvent.click(await screen.findByTestId('browser-viewer-open-new-button'));
+
+      await waitFor(() =>
+        expect(begin).toHaveBeenCalledWith({
+          conversationId: 'conversation-1',
+          url: 'https://example.com/',
+        }),
+      );
+      expect(
+        await screen.findByText('com_ui_browser_viewer_previous_unconfirmed'),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId('browser-viewer-start-url')).toBe(input);
+      expect(screen.getByTestId('browser-viewer-start-url')).toHaveValue('https://example.com');
+      expect(screen.getByTestId('browser-viewer-panel')).toBe(panel);
+      expect(screen.getByTestId('browser-viewer-panel').scrollTop).toBe(144);
+      expect(startCurrent).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      fireEvent.change(screen.getByTestId('browser-viewer-start-url'), {
+        target: { value: 'https://example.org' },
+      });
+      fireEvent.submit(screen.getByTestId('browser-viewer-start-url').closest('form')!);
+      await waitFor(() => expect(startCurrent).toHaveBeenCalledWith('https://example.org/'));
+    },
+  );
+
+  it.each([403, 503])(
+    'does not open a fresh run when the explicit status refetch returns %s',
+    async (status) => {
+      jest
+        .mocked(dataService.getBrowserRunStatus)
+        .mockResolvedValueOnce({ status: 'idle' })
+        .mockRejectedValueOnce({
+          response: { status, data: { code: 'BROWSER_STATUS_UNAVAILABLE' } },
+        });
+      const startAfterUnknown = jest.fn(() => true);
+      renderPanel(
+        null,
+        jest.fn(() => true),
+        undefined,
+        'stale-run',
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        false,
+        undefined,
+        undefined,
+        jest.fn(() => true),
+        startAfterUnknown,
+      );
+      const openNew = await screen.findByTestId('browser-viewer-open-new-button');
+      fireEvent.click(openNew);
+
+      await waitFor(() => expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(2));
+      expect(startAfterUnknown).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('browser-viewer-open-new-button')).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(['ending', 'error'] as const)(
+    'does not offer fresh start while server status is %s',
+    async (status) => {
+      jest.mocked(dataService.getBrowserRunStatus).mockResolvedValue({ status });
+      const startAfterUnknown = jest.fn(() => true);
+      renderPanel(
+        null,
+        jest.fn(() => true),
+        undefined,
+        'stale-run',
+        undefined,
+        undefined,
+        false,
+        undefined,
+        false,
+        false,
+        undefined,
+        undefined,
+        jest.fn(() => true),
+        startAfterUnknown,
+      );
+
+      await waitFor(() =>
+        expect(dataService.getBrowserRunStatus).toHaveBeenCalledWith(
+          'conversation-1',
+          expect.anything(),
+        ),
+      );
+      expect(screen.queryByTestId('browser-viewer-open-new-button')).not.toBeInTheDocument();
+      expect(startAfterUnknown).not.toHaveBeenCalled();
+    },
+  );
+
+  it('singleflights repeated explicit fresh-start clicks', async () => {
+    jest.mocked(dataService.getBrowserRunStatus).mockResolvedValue({ status: 'idle' });
+    const startAfterUnknown = jest.fn(() => true);
+    renderPanel(
+      null,
+      jest.fn(() => true),
+      undefined,
+      'stale-run',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      false,
+      false,
+      undefined,
+      undefined,
+      jest.fn(() => true),
+      startAfterUnknown,
+    );
+    const openNew = await screen.findByTestId('browser-viewer-open-new-button');
+    fireEvent.click(openNew);
+    fireEvent.click(openNew);
+
+    await waitFor(() => expect(startAfterUnknown).toHaveBeenCalledTimes(1));
+    expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a fresh-start status response after the conversation scope changes', async () => {
+    let finishStatusRefetch!: (value: { status: 'idle' }) => void;
+    let firstConversationCalls = 0;
+    jest.mocked(dataService.getBrowserRunStatus).mockImplementation((conversationId) => {
+      if (conversationId === 'conversation-1' && firstConversationCalls++ > 0) {
+        return new Promise((resolve) => {
+          finishStatusRefetch = resolve;
+        });
+      }
+      return Promise.resolve({ status: 'idle' });
+    });
+    const startAfterUnknown = jest.fn(() => true);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const Harness = () => {
+      const [conversationId, setConversationId] = useState('conversation-1');
+      return (
+        <QueryClientProvider client={queryClient}>
+          <button
+            data-testid="change-browser-conversation"
+            onClick={() => setConversationId('conversation-2')}
+          />
+          <BrowserViewerPanel
+            conversationId={conversationId}
+            browserRunId="stale-run"
+            userId="test-user"
+            authSessionScope={7}
+            createdAt={null}
+            onClose={jest.fn()}
+            onStartBrowser={jest.fn(() => true)}
+            onStartNewBrowser={jest.fn(() => true)}
+            onStartNewBrowserForUnconfirmedRun={startAfterUnknown}
+            onReplyToAssistant={jest.fn()}
+          />
+        </QueryClientProvider>
+      );
+    };
+    render(<Harness />);
+    fireEvent.click(await screen.findByTestId('browser-viewer-open-new-button'));
+    await waitFor(() => expect(firstConversationCalls).toBe(2));
+    fireEvent.click(screen.getByTestId('change-browser-conversation'));
+    await act(async () => finishStatusRefetch({ status: 'idle' }));
+
+    expect(startAfterUnknown).not.toHaveBeenCalled();
+  });
+
+  it('keeps the previous unknown run notice visible for the scoped Browser panel', async () => {
+    renderPanel(
+      null,
+      undefined,
+      undefined,
+      'current-run',
+      undefined,
+      undefined,
+      false,
+      undefined,
+      false,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      7,
+      'previous-run',
+    );
+
+    expect(
+      await screen.findByText('com_ui_browser_viewer_previous_unconfirmed'),
+    ).toBeInTheDocument();
+  });
+
   it('offers a confirmed session reconnect and preserves the current URL', async () => {
     const onReconnectBrowserSession = jest.fn().mockResolvedValue(true);
     renderPanel(
@@ -1174,7 +1558,7 @@ describe('BrowserViewerPanel', () => {
     expect(address).toBeEnabled();
     fireEvent.change(address, { target: { value: 'https://example.com/' } });
     fireEvent.submit(address.closest('form')!);
-    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/', true));
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://example.com/'));
     expect(onStartBrowser).toHaveBeenCalledTimes(1);
     expect(onEnd).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
@@ -1357,7 +1741,7 @@ describe('BrowserViewerPanel', () => {
         status: 'ended',
       }),
     );
-    await waitFor(() => expect(start).toHaveBeenCalledWith('https://duckduckgo.com/', true));
+    await waitFor(() => expect(start).toHaveBeenCalledWith('https://duckduckgo.com/'));
     expect(start).toHaveBeenCalledTimes(1);
   });
 
@@ -1491,7 +1875,7 @@ describe('BrowserViewerPanel', () => {
     fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
 
     await waitFor(() =>
-      expect(onStartBrowser).toHaveBeenNthCalledWith(1, 'https://duckduckgo.com/', true),
+      expect(onStartBrowser).toHaveBeenNthCalledWith(1, 'https://duckduckgo.com/'),
     );
     expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
     const address = screen.getByTestId('browser-viewer-start-url');
@@ -1499,7 +1883,7 @@ describe('BrowserViewerPanel', () => {
     fireEvent.submit(address.closest('form')!);
 
     await waitFor(() =>
-      expect(onStartBrowser).toHaveBeenNthCalledWith(2, 'https://duckduckgo.com/', true),
+      expect(onStartBrowser).toHaveBeenNthCalledWith(2, 'https://duckduckgo.com/'),
     );
     expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1);
   });
@@ -1512,7 +1896,8 @@ describe('BrowserViewerPanel', () => {
     const initialStart = new Promise<boolean>((resolve) => {
       resolveInitialStart = resolve;
     });
-    const onStartBrowser = jest.fn().mockReturnValueOnce(initialStart).mockResolvedValueOnce(true);
+    const onStartBrowser = jest.fn().mockReturnValueOnce(initialStart);
+    const onStartNewBrowser = jest.fn().mockResolvedValue(true);
     const onClose = jest.fn();
     const onReplyToAssistant = jest.fn(() => true);
     const queryClient = new QueryClient({
@@ -1521,9 +1906,14 @@ describe('BrowserViewerPanel', () => {
     const Harness = () => {
       const [browserRunId, setBrowserRunId] = useState<string>();
       const [startOnOpen, setStartOnOpen] = useState(true);
-      const startBrowser = (url: string, replaceEndedRun?: boolean) => {
-        const started = onStartBrowser(url, replaceEndedRun);
-        setBrowserRunId(replaceEndedRun ? 'browser-run-replacement' : 'browser-run-stale');
+      const startBrowser = (url: string) => {
+        const started = onStartBrowser(url);
+        setBrowserRunId('browser-run-stale');
+        return started;
+      };
+      const startNewBrowser = (url: string) => {
+        const started = onStartNewBrowser(url);
+        setBrowserRunId('browser-run-replacement');
         return started;
       };
       return (
@@ -1535,6 +1925,7 @@ describe('BrowserViewerPanel', () => {
             createdAt={null}
             onClose={onClose}
             onStartBrowser={startBrowser}
+            onStartNewBrowser={startNewBrowser}
             startOnOpen={startOnOpen}
             onStartIntentConsumed={() => setStartOnOpen(false)}
             onReplyToAssistant={onReplyToAssistant}
@@ -1545,7 +1936,7 @@ describe('BrowserViewerPanel', () => {
 
     render(<Harness />);
     await waitFor(() =>
-      expect(onStartBrowser).toHaveBeenNthCalledWith(1, 'https://duckduckgo.com/', undefined),
+      expect(onStartBrowser).toHaveBeenNthCalledWith(1, 'https://duckduckgo.com/'),
     );
     const staleFrame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
     fireEvent.load(staleFrame);
@@ -1553,9 +1944,7 @@ describe('BrowserViewerPanel', () => {
     expect(onStartBrowser).toHaveBeenCalledTimes(1);
     await act(async () => resolveInitialStart(true));
 
-    await waitFor(() =>
-      expect(onStartBrowser).toHaveBeenNthCalledWith(2, 'https://duckduckgo.com/', true),
-    );
+    await waitFor(() => expect(onStartNewBrowser).toHaveBeenCalledWith('https://duckduckgo.com/'));
     let replacementFrame!: HTMLElement;
     await waitFor(() => {
       replacementFrame = screen.getByTestId('browser-viewer-frame');
@@ -1599,7 +1988,8 @@ describe('BrowserViewerPanel', () => {
       ),
     );
     expect(await screen.findByText('com_ui_browser_ended_title')).toBeInTheDocument();
-    expect(onStartBrowser).toHaveBeenCalledTimes(2);
+    expect(onStartBrowser).toHaveBeenCalledTimes(1);
+    expect(onStartNewBrowser).toHaveBeenCalledTimes(1);
   });
 
   it('saves the actual page reported by the viewer for the signed-in user', async () => {
@@ -2008,9 +2398,7 @@ describe('BrowserViewerPanel', () => {
     );
 
     expect(await screen.findByTestId('browser-viewer-panel')).toBeInTheDocument();
-    await waitFor(() =>
-      expect(onStartBrowser).toHaveBeenCalledWith('https://duckduckgo.com/', undefined),
-    );
+    await waitFor(() => expect(onStartBrowser).toHaveBeenCalledWith('https://duckduckgo.com/'));
     expect(onStartIntentConsumed).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('browser-viewer-start-url')).toBeInTheDocument();
     expect(screen.queryByTestId('browser-viewer-frame')).not.toBeInTheDocument();
@@ -2080,7 +2468,7 @@ describe('BrowserViewerPanel', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(onStartBrowser).toHaveBeenCalledWith('https://duckduckgo.com/', true);
+    expect(onStartBrowser).toHaveBeenCalledWith('https://duckduckgo.com/');
   });
 
   it('retries an initial Browser start after the explicit open intent is consumed', async () => {
@@ -2106,8 +2494,8 @@ describe('BrowserViewerPanel', () => {
     });
 
     expect(onStartBrowser).toHaveBeenCalledTimes(2);
-    expect(onStartBrowser).toHaveBeenNthCalledWith(1, 'https://duckduckgo.com/', undefined);
-    expect(onStartBrowser).toHaveBeenNthCalledWith(2, 'https://duckduckgo.com/', undefined);
+    expect(onStartBrowser).toHaveBeenNthCalledWith(1, 'https://duckduckgo.com/');
+    expect(onStartBrowser).toHaveBeenNthCalledWith(2, 'https://duckduckgo.com/');
     expect(onStartIntentConsumed).toHaveBeenCalledTimes(1);
   });
 

@@ -139,11 +139,15 @@ export function BrowserViewerPanel({
   onClose,
   onEndSession,
   onStartBrowser,
+  onStartNewBrowser = onStartBrowser,
+  onStartNewBrowserForUnconfirmedRun,
   onReconnectBrowserSession,
   startOnOpen = false,
   onStartIntentConsumed,
   onStatusChange,
   openFailed = false,
+  authSessionScope = 0,
+  previousUnconfirmedRunId,
   onReplyToAssistant,
 }: {
   conversationId: string;
@@ -153,12 +157,19 @@ export function BrowserViewerPanel({
   createdAt: number | null;
   onClose: () => void;
   onEndSession?: () => Promise<void>;
-  onStartBrowser: (url: string, replaceEndedRun?: boolean) => boolean | Promise<boolean>;
+  onStartBrowser: (url: string) => boolean | Promise<boolean>;
+  onStartNewBrowser?: (url: string) => boolean | Promise<boolean>;
+  onStartNewBrowserForUnconfirmedRun?: (
+    url: string,
+    previousRunId: string,
+  ) => boolean | Promise<boolean>;
   onReconnectBrowserSession?: (url: string) => boolean | Promise<boolean>;
   startOnOpen?: boolean;
   onStartIntentConsumed?: () => void;
   onStatusChange?: (status: BrowserViewerIndicatorStatus) => void;
   openFailed?: boolean;
+  authSessionScope?: number;
+  previousUnconfirmedRunId?: string;
   onReplyToAssistant: (message: string) => boolean;
 }) {
   const localize = useLocalize();
@@ -170,8 +181,8 @@ export function BrowserViewerPanel({
   // A UI-owned browser outlives individual chat generations.
   const viewerCreatedAt = browserRunId ? null : createdAt;
   const viewerScopeKey = useMemo(
-    () => JSON.stringify([userId, conversationId, browserRunId, viewerCreatedAt]),
-    [userId, conversationId, browserRunId, viewerCreatedAt],
+    () => JSON.stringify([userId, authSessionScope, conversationId, browserRunId, viewerCreatedAt]),
+    [userId, authSessionScope, conversationId, browserRunId, viewerCreatedAt],
   );
   const currentViewerScope = useRef(viewerScopeKey);
   useLayoutEffect(() => {
@@ -205,19 +216,30 @@ export function BrowserViewerPanel({
   const closeInFlight = useRef(false);
   const closeContext = useRef<{ active: boolean }>();
   const previousBrowserRunId = useRef(browserRunId);
-  const replaceEndedRunOnRetry = useRef(false);
-  const replaceEndedRunAfterInitialOpen = useRef(false);
+  const startNewRunOnRetry = useRef(false);
+  const startNewRunAfterInitialOpen = useRef(false);
   const startOnOpenRef = useRef(startOnOpen);
   startOnOpenRef.current = startOnOpen;
   const startRef = useRef(onStartBrowser);
   startRef.current = onStartBrowser;
+  const startNewRef = useRef(onStartNewBrowser);
+  startNewRef.current = onStartNewBrowser;
   const requestStart = useCallback(
-    async (operation: () => boolean | Promise<boolean>, replacingSession = false) => {
+    async (
+      operation: () => boolean | Promise<boolean>,
+      options: { allowViewerAccessDenied?: boolean; requireIdleStatus?: boolean } = {},
+    ) => {
+      const allowViewerAccessDenied = options.allowViewerAccessDenied === true;
+      const requireIdleStatus = options.requireIdleStatus === true;
       const revision = lifecycleRevision.current;
       await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
       if (
         closeRequested.current ||
-        (!replacingSession && viewerAccessDeniedRef.current === viewerScopeKey)
+        (!allowViewerAccessDenied && viewerAccessDeniedRef.current === viewerScopeKey) ||
+        (requireIdleStatus &&
+          queryClient.getQueryData<Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>>(
+            runStatusQueryKey,
+          )?.status !== 'idle')
       )
         return false;
       const initiallyEnded =
@@ -228,7 +250,11 @@ export function BrowserViewerPanel({
       if (
         !opened ||
         closeRequested.current ||
-        (!replacingSession && viewerAccessDeniedRef.current === viewerScopeKey) ||
+        (!allowViewerAccessDenied && viewerAccessDeniedRef.current === viewerScopeKey) ||
+        (requireIdleStatus &&
+          queryClient.getQueryData<Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>>(
+            runStatusQueryKey,
+          )?.status !== 'idle') ||
         lifecycleRevision.current !== revision
       )
         return false;
@@ -245,14 +271,18 @@ export function BrowserViewerPanel({
     [queryClient, runStatusQueryKey, viewerScopeKey],
   );
   const startRequestedBrowser = useCallback(
-    (options: { replaceFailedRun?: boolean; reconnectAfterStart?: boolean } = {}) => {
+    (options: { mode?: 'new' | 'current'; reconnectAfterStart?: boolean } = {}) => {
       if (starting.current || closeInFlight.current) return;
       starting.current = true;
       setStartInFlight(true);
       setStatus('loading');
       void Promise.resolve()
         .then(() =>
-          requestStart(() => startRef.current('https://duckduckgo.com/', options.replaceFailedRun)),
+          requestStart(() =>
+            options.mode === 'new'
+              ? startNewRef.current('https://duckduckgo.com/')
+              : startRef.current('https://duckduckgo.com/'),
+          ),
         )
         .then((ok) => {
           if (closeRequested.current) return;
@@ -324,7 +354,9 @@ export function BrowserViewerPanel({
     setFormError('');
     setEndError(false);
     try {
-      const reconnected = await requestStart(() => onReconnectBrowserSession(target), true);
+      const reconnected = await requestStart(() => onReconnectBrowserSession(target), {
+        allowViewerAccessDenied: true,
+      });
       if (!context.active) return;
       if (!reconnected) {
         closeRequested.current = true;
@@ -391,6 +423,19 @@ export function BrowserViewerPanel({
     retry: false,
     staleTime: 0,
   });
+  const runStatusScopeKey = JSON.stringify([userId, authSessionScope, conversationId]);
+  const runStatusUpdateCount = queryClient.getQueryState(runStatusQueryKey)?.dataUpdateCount ?? 0;
+  const runStatusScopeBaseline = useRef({
+    key: runStatusScopeKey,
+    updateCount: runStatusUpdateCount,
+  });
+  if (runStatusScopeBaseline.current.key !== runStatusScopeKey) {
+    runStatusScopeBaseline.current = { key: runStatusScopeKey, updateCount: runStatusUpdateCount };
+  }
+  const hasCurrentScopeStatus =
+    serverRunStatus.isSuccess &&
+    !serverRunStatus.isFetching &&
+    runStatusUpdateCount > runStatusScopeBaseline.current.updateCount;
   const browserPasswordsQuery = useQuery({
     queryKey: [QueryKeys.browserPasswords, userId, conversationId],
     queryFn: ({ signal }) => dataService.getBrowserPasswords(conversationId, signal),
@@ -546,7 +591,7 @@ export function BrowserViewerPanel({
         nextStatus === 'ended' &&
         !closeRequested.current &&
         !startOnOpenRef.current &&
-        !replaceEndedRunAfterInitialOpen.current
+        !startNewRunAfterInitialOpen.current
       )
         setEndedNoticeOpen(true);
     };
@@ -557,8 +602,6 @@ export function BrowserViewerPanel({
       lifecycleRevision.current += 1;
       setAccessDenial({ scopeKey: viewerScopeKey, reason });
       setMenuPage(null);
-      void queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
-      queryClient.setQueryData(runStatusQueryKey, { status: 'error' });
       fail();
     };
     const ensureConnectionTimeout = () => {
@@ -669,8 +712,8 @@ export function BrowserViewerPanel({
       ) {
         window.clearTimeout(connectionTimeout);
         connectionTimeout = undefined;
-        replaceEndedRunOnRetry.current = false;
-        replaceEndedRunAfterInitialOpen.current = false;
+        startNewRunOnRetry.current = false;
+        startNewRunAfterInitialOpen.current = false;
         setStreamDisconnected(false);
         setStreamPaused(false);
         setStatus('connected');
@@ -885,6 +928,20 @@ export function BrowserViewerPanel({
     closeInFlight.current ||
     serverLifecycle === 'ending' ||
     serverLifecycle === 'error';
+  const canOpenNewBrowser =
+    !!browserRunId &&
+    !!userId &&
+    status !== 'ended' &&
+    hasCurrentScopeStatus &&
+    serverLifecycle === 'idle' &&
+    !sessionActionsBlocked() &&
+    !startInFlight &&
+    !!onStartNewBrowserForUnconfirmedRun;
+  const browserNavigationBlocked =
+    !!browserRunId &&
+    serverLifecycle !== 'session-open' &&
+    serverLifecycle !== 'ended' &&
+    !canOpenNewBrowser;
   const frameBlocked =
     sessionActionsBlocked() ||
     streamDisconnected ||
@@ -978,11 +1035,7 @@ export function BrowserViewerPanel({
     setControlStatus('waiting');
     setStreamDisconnected(true);
     setStatus('ended');
-    if (
-      !closeRequested.current &&
-      !startOnOpenRef.current &&
-      !replaceEndedRunAfterInitialOpen.current
-    )
+    if (!closeRequested.current && !startOnOpenRef.current && !startNewRunAfterInitialOpen.current)
       setEndedNoticeOpen(true);
   }, [serverLifecycle, status, startInFlight, ending]);
 
@@ -1009,13 +1062,13 @@ export function BrowserViewerPanel({
       if (!startOnOpen || serverLifecycle !== 'ended') return;
       closeRequested.current = false;
     }
-    if (status === 'ended' && replaceEndedRunAfterInitialOpen.current) {
+    if (status === 'ended' && startNewRunAfterInitialOpen.current) {
       if (startInFlight) return;
-      replaceEndedRunAfterInitialOpen.current = false;
-      replaceEndedRunOnRetry.current = true;
+      startNewRunAfterInitialOpen.current = false;
+      startNewRunOnRetry.current = true;
       setEndedNoticeOpen(false);
       setEndError(false);
-      startRequestedBrowser({ replaceFailedRun: true });
+      startRequestedBrowser({ mode: 'new' });
       return;
     }
 
@@ -1031,18 +1084,18 @@ export function BrowserViewerPanel({
       } else if (createdAt == null && status === 'idle') {
         autoStarted.current = true;
         onStartIntentConsumed?.();
-        replaceEndedRunAfterInitialOpen.current = true;
+        startNewRunAfterInitialOpen.current = true;
         startRequestedBrowser();
       } else if (status === 'ended') {
         autoStarted.current = true;
         onStartIntentConsumed?.();
         setEndedNoticeOpen(false);
-        replaceEndedRunOnRetry.current = true;
-        startRequestedBrowser({ replaceFailedRun: true });
+        startNewRunOnRetry.current = true;
+        startRequestedBrowser({ mode: 'new' });
       } else if (createdAt == null && status === 'error') {
         autoStarted.current = true;
         onStartIntentConsumed?.();
-        startRequestedBrowser({ replaceFailedRun: true });
+        startRequestedBrowser({ mode: 'new' });
       }
       return;
     }
@@ -1052,8 +1105,8 @@ export function BrowserViewerPanel({
       onStartIntentConsumed?.();
       setEndedNoticeOpen(false);
       setEndError(false);
-      replaceEndedRunOnRetry.current = true;
-      startRequestedBrowser({ replaceFailedRun: true });
+      startNewRunOnRetry.current = true;
+      startRequestedBrowser({ mode: 'new' });
       return;
     }
 
@@ -1061,7 +1114,7 @@ export function BrowserViewerPanel({
       if (openFailed) {
         autoStarted.current = true;
         onStartIntentConsumed?.();
-        startRequestedBrowser({ replaceFailedRun: true });
+        startRequestedBrowser({ mode: 'new' });
       } else if (initialNavigationFailed) {
         autoStarted.current = true;
         onStartIntentConsumed?.();
@@ -1076,7 +1129,7 @@ export function BrowserViewerPanel({
     if (status === 'error') {
       autoStarted.current = true;
       onStartIntentConsumed?.();
-      if (openFailed) startRequestedBrowser({ replaceFailedRun: true });
+      if (openFailed) startRequestedBrowser({ mode: 'new' });
       else if (initialNavigationFailed) startRequestedBrowser({ reconnectAfterStart: true });
       else setRetry((value) => value + 1);
     }
@@ -1135,8 +1188,57 @@ export function BrowserViewerPanel({
     serverRunStatus.data?.status,
   ]);
 
+  const handleOpenNewBrowser = async () => {
+    const startNewForUnconfirmedRun = onStartNewBrowserForUnconfirmedRun;
+    if (!canOpenNewBrowser || !browserRunId || !startNewForUnconfirmedRun || starting.current)
+      return;
+    setFormError('');
+    let target: string;
+    try {
+      target = browserNavigation(url);
+    } catch {
+      setFormError(localize('com_ui_browser_viewer_invalid_url'));
+      return;
+    }
+    starting.current = true;
+    setStartInFlight(true);
+    const scope = viewerScopeKey;
+    const context = retryContext.current;
+    try {
+      const refreshed = await serverRunStatus.refetch();
+      if (!context.active || currentViewerScope.current !== scope) return;
+      if (refreshed.isError || !refreshed.isSuccess || refreshed.data?.status !== 'idle') {
+        setFormError(localize('com_ui_browser_viewer_error'));
+        return;
+      }
+      const opened = await requestStart(() => startNewForUnconfirmedRun(target, browserRunId), {
+        allowViewerAccessDenied: true,
+        requireIdleStatus: true,
+      });
+      if (!opened && context.active && currentViewerScope.current === scope) {
+        setStatus('error');
+        setFormError(localize('com_ui_browser_viewer_error'));
+      } else if (opened && context.active && currentViewerScope.current === scope) {
+        setEndError(false);
+        setFormError('');
+      }
+    } catch {
+      if (context.active && currentViewerScope.current === scope) {
+        setStatus('error');
+        setFormError(localize('com_ui_browser_viewer_error'));
+      }
+    } finally {
+      starting.current = false;
+      setStartInFlight(false);
+    }
+  };
+
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (canOpenNewBrowser) {
+      await handleOpenNewBrowser();
+      return;
+    }
     if (viewerAccessDenied) return;
     if (
       ending ||
@@ -1185,11 +1287,11 @@ export function BrowserViewerPanel({
     starting.current = true;
     setStartInFlight(true);
     try {
-      const opened = await requestStart(() =>
-        status === 'ended' || serverLifecycle === 'ended' || replaceEndedRunOnRetry.current
-          ? onStartBrowser(target, true)
-          : onStartBrowser(target),
-      );
+      const start =
+        status === 'ended' || serverLifecycle === 'ended' || startNewRunOnRetry.current
+          ? onStartNewBrowser
+          : onStartBrowser;
+      const opened = await requestStart(() => start(target));
       if (closeRequested.current) return;
       if (!opened) {
         setStatus('error');
@@ -1390,7 +1492,8 @@ export function BrowserViewerPanel({
             required
             value={url}
             disabled={
-              viewerAccessDenied ||
+              (viewerAccessDenied && !canOpenNewBrowser) ||
+              browserNavigationBlocked ||
               startInFlight ||
               ending ||
               closeInFlight.current ||
@@ -1405,19 +1508,25 @@ export function BrowserViewerPanel({
             data-testid="browser-viewer-start-url"
           />
           <Button
-            type="submit"
+            type={canOpenNewBrowser ? 'button' : 'submit'}
             variant="outline"
             size="sm"
             disabled={
-              viewerAccessDenied ||
+              (viewerAccessDenied && !canOpenNewBrowser) ||
+              browserNavigationBlocked ||
               startInFlight ||
               ending ||
               closeInFlight.current ||
               (sessionActionsBlocked() && serverLifecycle !== 'ended')
             }
-            data-testid="browser-viewer-open-button"
+            data-testid={
+              canOpenNewBrowser ? 'browser-viewer-open-new-button' : 'browser-viewer-open-button'
+            }
+            onClick={canOpenNewBrowser ? () => void handleOpenNewBrowser() : undefined}
           >
-            {localize('com_ui_browser_viewer_start')}
+            {localize(
+              canOpenNewBrowser ? 'com_ui_browser_viewer_open_new' : 'com_ui_browser_viewer_start',
+            )}
           </Button>
         </form>
         <button
@@ -1452,6 +1561,16 @@ export function BrowserViewerPanel({
           {'⋯'}
         </button>
       </header>
+      {previousUnconfirmedRunId && (
+        <p className="text-text-secondary px-4 py-1 text-sm" role="status">
+          {localize('com_ui_browser_viewer_previous_unconfirmed')}
+        </p>
+      )}
+      {canOpenNewBrowser && (
+        <p className="text-text-secondary px-4 py-1 text-sm" role="status">
+          {localize('com_ui_browser_viewer_unconfirmed_available')}
+        </p>
+      )}
       {((formError && (status !== 'error' || formError !== statusDetail)) ||
         initialNavigationFailed) && (
         <p className="text-status-error px-4 py-1 text-sm" role="alert">
@@ -1664,8 +1783,8 @@ export function BrowserViewerPanel({
                             const refreshed = await config.refetch();
                             if (refreshed.isError || !context.active) return;
                           }
-                          if (replaceEndedRunOnRetry.current) {
-                            startRequestedBrowser({ replaceFailedRun: true });
+                          if (startNewRunOnRetry.current) {
+                            startRequestedBrowser({ mode: 'new' });
                             return;
                           }
                           if (!browserRunId && createdAt == null) {
@@ -1673,7 +1792,7 @@ export function BrowserViewerPanel({
                             return;
                           }
                           if (browserRunId && openFailed) {
-                            startRequestedBrowser({ replaceFailedRun: true });
+                            startRequestedBrowser({ mode: 'new' });
                             return;
                           }
                           if (browserRunId && initialNavigationFailed) {
@@ -1774,8 +1893,8 @@ export function BrowserViewerPanel({
                     setEndedNoticeOpen(false);
                     closeRequested.current = false;
                     setEndError(false);
-                    replaceEndedRunOnRetry.current = true;
-                    startRequestedBrowser({ replaceFailedRun: true });
+                    startNewRunOnRetry.current = true;
+                    startRequestedBrowser({ mode: 'new' });
                   }}
                 >
                   {localize('com_ui_browser_viewer_open')}

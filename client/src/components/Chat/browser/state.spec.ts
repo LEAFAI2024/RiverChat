@@ -8,6 +8,12 @@ describe('browserViewerConversationAtom', () => {
       conversationId: 'conversation-1',
       browserRunId: 'run-1',
       openFailed: true,
+      previousUnconfirmedRun: {
+        runId: 'previous-run',
+        userId: 'user-1',
+        authSessionScope: 1,
+        conversationId: 'conversation-1',
+      },
     });
     store.set(browserViewerConversationAtom, null);
     expect(store.get(browserViewerConversationAtom)).toBeNull();
@@ -15,6 +21,12 @@ describe('browserViewerConversationAtom', () => {
       conversationId: 'conversation-1',
       browserRunId: 'run-1',
       openFailed: true,
+      previousUnconfirmedRun: {
+        runId: 'previous-run',
+        userId: 'user-1',
+        authSessionScope: 1,
+        conversationId: 'conversation-1',
+      },
       hidden: true,
     });
     store.set(browserViewerConversationAtom, 'conversation-1');
@@ -23,6 +35,12 @@ describe('browserViewerConversationAtom', () => {
       browserRunId: 'run-1',
       startOnOpen: true,
       openFailed: true,
+      previousUnconfirmedRun: {
+        runId: 'previous-run',
+        userId: 'user-1',
+        authSessionScope: 1,
+        conversationId: 'conversation-1',
+      },
       hidden: false,
     });
   });
@@ -62,7 +80,16 @@ describe('browserViewerConversationAtom', () => {
 
   it('clears a run when switching between existing conversations', () => {
     const store = createStore();
-    store.set(browserViewerStateAtom, { conversationId: 'conversation-1', browserRunId: 'run-1' });
+    store.set(browserViewerStateAtom, {
+      conversationId: 'conversation-1',
+      browserRunId: 'run-1',
+      previousUnconfirmedRun: {
+        runId: 'previous-run',
+        userId: 'user-1',
+        authSessionScope: 1,
+        conversationId: 'conversation-1',
+      },
+    });
 
     store.set(browserViewerConversationAtom, 'conversation-2');
 

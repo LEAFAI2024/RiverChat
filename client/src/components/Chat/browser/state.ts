@@ -19,6 +19,13 @@ export type BrowserViewerState = {
   browserRunId?: string;
   /** A close request owns this exact run until it is removed or replaced. */
   closingRunId?: string;
+  /** UI history only; this run was not confirmed closed before a new one was opened. */
+  previousUnconfirmedRun?: {
+    runId: string;
+    userId: string;
+    authSessionScope: number;
+    conversationId: string;
+  };
   hidden?: boolean;
   /** The assistant generation whose Browser tool activity opened this panel. */
   autoOpenedGenerationAt?: number;
@@ -56,6 +63,9 @@ export const browserViewerConversationAtom = atom(
     const shouldPreserveRun =
       current?.browserRunId &&
       (current.conversationId === conversationId || current.conversationId === Constants.NEW_CONVO);
+    const shouldPreserveUnconfirmedRun =
+      current?.previousUnconfirmedRun &&
+      (current.conversationId === conversationId || current.conversationId === Constants.NEW_CONVO);
     set(browserViewerStateAtom, {
       conversationId,
       startOnOpen: true,
@@ -66,6 +76,9 @@ export const browserViewerConversationAtom = atom(
         }),
         initialNavigationFailed: current.initialNavigationFailed,
         openFailed: current.openFailed,
+      }),
+      ...(shouldPreserveUnconfirmedRun && {
+        previousUnconfirmedRun: current.previousUnconfirmedRun,
       }),
       hidden: false,
     });

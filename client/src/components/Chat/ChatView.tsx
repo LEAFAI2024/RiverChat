@@ -73,6 +73,19 @@ import Landing from './Landing';
 import Header from './Header';
 import store from '~/store';
 
+function browserSessionScope(token?: string) {
+  if (!token) return 0;
+  let first = 0x811c9dc5;
+  let second = 0x9e3779b9;
+  for (let index = 0; index < token.length; index += 1) {
+    const char = token.charCodeAt(index);
+    first = Math.imul(first ^ char, 0x01000193);
+    second = Math.imul(second ^ char, 0x85ebca6b);
+  }
+  // Keep a stable UI scope without retaining the bearer token in Browser state.
+  return ((first >>> 0) & 0x1fffff) * 0x100000000 + (second >>> 0);
+}
+
 function LoadingSpinner() {
   return (
     <div className="relative flex-1 overflow-hidden overflow-y-auto">
@@ -137,7 +150,20 @@ function ChatView({
 }) {
   const [isComposerFocused, setIsComposerFocused] = useState(false);
   const { conversationId } = useParams();
-  const { user } = useAuthContext();
+  const { user, token } = useAuthContext();
+  const browserAuthSessionScope = useMemo(() => browserSessionScope(token), [token]);
+  const activeBrowserConversationId = conversationId ?? Constants.NEW_CONVO;
+  const browserRequestScope = useMemo(
+    () => JSON.stringify([user?.id, browserAuthSessionScope, activeBrowserConversationId]),
+    [user?.id, browserAuthSessionScope, activeBrowserConversationId],
+  );
+  const currentBrowserRequestScope = useRef(browserRequestScope);
+  currentBrowserRequestScope.current = browserRequestScope;
+  const browserPendingKey = useCallback(
+    (scopeConversationId: string) =>
+      JSON.stringify([user?.id, browserAuthSessionScope, scopeConversationId]),
+    [user?.id, browserAuthSessionScope],
+  );
   const lifecycle = useOptionalLeafLifecycle();
   const masterRoom = lifecycle?.context.data?.room;
   const masterScope =
@@ -216,7 +242,7 @@ function ChatView({
       current?.conversationId === activeConversation ? { ...current, startOnOpen: false } : current,
     );
     const closeOpenRevision = browserStore.get(browserViewerOpenRevisionAtom);
-    const opening = pendingBrowserOpens.current.get(activeConversation);
+    const opening = pendingBrowserOpens.current.get(browserPendingKey(activeConversation));
     const scope =
       activeConversation === Constants.NEW_CONVO ? {} : { conversationId: activeConversation };
     let runId =
@@ -267,15 +293,26 @@ function ChatView({
         setBrowserWorkspaceOpen(true);
         return;
       }
-      setBrowserViewerState(null);
+      if (current.previousUnconfirmedRun) {
+        setBrowserViewerState({
+          conversationId: activeConversation,
+          previousUnconfirmedRun: current.previousUnconfirmedRun,
+          hidden: true,
+        });
+      } else {
+        setBrowserViewerState(null);
+      }
       setBrowserWorkspaceOpen(false);
     }
   }, [
     browserViewerState?.browserRunId,
     browserViewerState?.conversationId,
     browserStore,
+    browserAuthSessionScope,
+    browserPendingKey,
     conversationId,
     setBrowserViewerState,
+    user?.id,
     setBrowserWorkspaceOpen,
   ]);
   const browserMessageSender = useRef<((text: string, browserRunId?: string) => boolean) | null>(
@@ -292,13 +329,15 @@ function ChatView({
       browserMessageSender.current?.(text, browserRunId) ?? false,
     [],
   );
-  const startBrowser = useCallback(
-    async (url: string, replaceEndedRun = false) => {
+  const startNewBrowserRun = useCallback(
+    async (url: string, previousUnconfirmedRunId?: string) => {
       const cancellationRevision = browserCancellationRevision.current;
       const activeConversation = conversationId ?? Constants.NEW_CONVO;
+      const requestScope = browserRequestScope;
       const conversation =
         activeConversation === Constants.NEW_CONVO ? {} : { conversationId: activeConversation };
       const current = browserStore.get(browserViewerStateAtom);
+      if (currentBrowserRequestScope.current !== requestScope) return false;
       if (current?.conversationId === activeConversation && current.hidden) return false;
       if (
         current?.conversationId === activeConversation &&
@@ -306,36 +345,9 @@ function ChatView({
         current.closingRunId === current.browserRunId
       )
         return false;
-      if (
-        !replaceEndedRun &&
-        browserViewerState?.browserRunId &&
-        browserViewerState.conversationId === activeConversation
-      ) {
-        if (browserNavigation.current) return false;
-        const controller = new AbortController();
-        browserNavigation.current = controller;
-        try {
-          await dataService.navigateBrowserRun(
-            browserViewerState.browserRunId,
-            { ...conversation, url },
-            controller.signal,
-          );
-          setBrowserViewerState((current) =>
-            browserCancellationRevision.current === cancellationRevision &&
-            current &&
-            current.browserRunId === browserViewerState.browserRunId
-              ? { ...current, initialNavigationFailed: undefined, openFailed: undefined }
-              : current,
-          );
-          return !controller.signal.aborted;
-        } catch {
-          return false;
-        } finally {
-          browserNavigation.current = undefined;
-        }
-      }
       const pending = pendingBrowserOpens.current;
-      let opening = pending.get(activeConversation);
+      const pendingKey = browserPendingKey(activeConversation);
+      let opening = pending.get(pendingKey);
       if (!opening) {
         opening = dataService.beginBrowserRun({ ...conversation, url }).catch((error: unknown) => {
           const response = (
@@ -353,30 +365,52 @@ function ChatView({
             throw error;
           return { runId, initialNavigationFailed: true as const, openFailed: true as const };
         });
-        pending.set(activeConversation, opening);
+        pending.set(pendingKey, opening);
       }
       try {
         const run = await opening;
-        setBrowserViewerState((current) =>
-          current?.conversationId === activeConversation
-            ? {
-                ...current,
-                browserRunId: run.runId,
-                closingRunId: current.closingRunId === run.runId ? current.closingRunId : undefined,
-                initialNavigationFailed: run.initialNavigationFailed,
-                openFailed: 'openFailed' in run ? run.openFailed : undefined,
-                ...(browserCancellationRevision.current !== cancellationRevision && {
-                  startOnOpen: false,
-                }),
-              }
-            : current,
-        );
+        const scopeIsCurrent = currentBrowserRequestScope.current === requestScope;
+        if (scopeIsCurrent) {
+          setBrowserViewerState((current) => {
+            if (current?.conversationId !== activeConversation) return current;
+            const existingPrevious = current.previousUnconfirmedRun;
+            const preservePrevious =
+              !!existingPrevious &&
+              existingPrevious?.userId === user?.id &&
+              existingPrevious.authSessionScope === browserAuthSessionScope &&
+              existingPrevious.conversationId === activeConversation;
+            return {
+              ...current,
+              browserRunId: run.runId,
+              closingRunId: current.closingRunId === run.runId ? current.closingRunId : undefined,
+              initialNavigationFailed: run.initialNavigationFailed,
+              openFailed: 'openFailed' in run ? run.openFailed : undefined,
+              ...(browserCancellationRevision.current !== cancellationRevision && {
+                startOnOpen: false,
+              }),
+              ...(previousUnconfirmedRunId && user?.id
+                ? {
+                    previousUnconfirmedRun: {
+                      runId: previousUnconfirmedRunId,
+                      userId: user.id,
+                      authSessionScope: browserAuthSessionScope,
+                      conversationId: activeConversation,
+                    },
+                  }
+                : preservePrevious
+                  ? { previousUnconfirmedRun: existingPrevious }
+                  : { previousUnconfirmedRun: undefined }),
+            };
+          });
+        }
         return (
+          scopeIsCurrent &&
           browserCancellationRevision.current === cancellationRevision &&
           !('openFailed' in run && run.openFailed)
         );
       } catch {
         setBrowserViewerState((current) =>
+          currentBrowserRequestScope.current === requestScope &&
           current?.conversationId === activeConversation &&
           browserCancellationRevision.current === cancellationRevision
             ? { ...current, startOnOpen: false, openFailed: true, indicatorStatus: 'error' }
@@ -384,16 +418,81 @@ function ChatView({
         );
         return false;
       } finally {
-        if (pending.get(activeConversation) === opening) pending.delete(activeConversation);
+        if (pending.get(pendingKey) === opening) pending.delete(pendingKey);
       }
     },
     [
-      browserViewerState?.browserRunId,
-      browserViewerState?.conversationId,
       browserStore,
+      browserAuthSessionScope,
+      browserPendingKey,
+      browserRequestScope,
       conversationId,
       setBrowserViewerState,
+      user?.id,
     ],
+  );
+  const startBrowser = useCallback(
+    async (url: string) => {
+      const cancellationRevision = browserCancellationRevision.current;
+      const activeConversation = conversationId ?? Constants.NEW_CONVO;
+      const requestScope = browserRequestScope;
+      const conversation =
+        activeConversation === Constants.NEW_CONVO ? {} : { conversationId: activeConversation };
+      const current = browserStore.get(browserViewerStateAtom);
+      if (currentBrowserRequestScope.current !== requestScope) return false;
+      if (current?.conversationId === activeConversation && current.hidden) return false;
+      if (
+        current?.conversationId === activeConversation &&
+        current.browserRunId &&
+        current.closingRunId === current.browserRunId
+      )
+        return false;
+      if (current?.conversationId === activeConversation && current.browserRunId) {
+        if (browserNavigation.current) return false;
+        const controller = new AbortController();
+        browserNavigation.current = controller;
+        try {
+          await dataService.navigateBrowserRun(
+            current.browserRunId,
+            { ...conversation, url },
+            controller.signal,
+          );
+          setBrowserViewerState((latest) =>
+            currentBrowserRequestScope.current === requestScope &&
+            browserCancellationRevision.current === cancellationRevision &&
+            latest?.conversationId === activeConversation &&
+            latest.browserRunId === current.browserRunId
+              ? { ...latest, initialNavigationFailed: undefined, openFailed: undefined }
+              : latest,
+          );
+          return !controller.signal.aborted && currentBrowserRequestScope.current === requestScope;
+        } catch {
+          return false;
+        } finally {
+          browserNavigation.current = undefined;
+        }
+      }
+      return startNewBrowserRun(url);
+    },
+    [browserStore, browserRequestScope, conversationId, setBrowserViewerState, startNewBrowserRun],
+  );
+  const startNewBrowser = useCallback(
+    (url: string) => startNewBrowserRun(url),
+    [startNewBrowserRun],
+  );
+  const startNewBrowserForUnconfirmedRun = useCallback(
+    (url: string, previousRunId: string) => {
+      const activeConversation = conversationId ?? Constants.NEW_CONVO;
+      const current = browserStore.get(browserViewerStateAtom);
+      if (
+        current?.conversationId !== activeConversation ||
+        current.browserRunId !== previousRunId ||
+        current.closingRunId === previousRunId
+      )
+        return false;
+      return startNewBrowserRun(url, previousRunId);
+    },
+    [browserStore, conversationId, startNewBrowserRun],
   );
   const reconnectBrowserSession = useCallback((url: string) => startBrowser(url), [startBrowser]);
   const browserViewerOpen =
@@ -466,7 +565,7 @@ function ChatView({
     ) {
       return;
     }
-    const draftOpen = pendingBrowserOpens.current.get(Constants.NEW_CONVO);
+    const draftOpen = pendingBrowserOpens.current.get(browserPendingKey(Constants.NEW_CONVO));
     const draftRun =
       browserViewerState?.conversationId === Constants.NEW_CONVO
         ? browserViewerState.browserRunId
@@ -484,7 +583,8 @@ function ChatView({
         await dataService.attachBrowserRun(run.runId, conversationId);
         return run;
       });
-      pendingBrowserOpens.current.set(conversationId, attaching);
+      const attachedKey = browserPendingKey(conversationId);
+      pendingBrowserOpens.current.set(attachedKey, attaching);
       const pending = pendingBrowserOpens.current;
       void attaching
         .then(
@@ -501,7 +601,7 @@ function ChatView({
           () => undefined,
         )
         .finally(() => {
-          if (pending.get(conversationId) === attaching) pending.delete(conversationId);
+          if (pending.get(attachedKey) === attaching) pending.delete(attachedKey);
         });
     }
     setBrowserViewerState((current) => {
@@ -524,6 +624,7 @@ function ChatView({
     browserViewerState?.initialNavigationFailed,
     browserViewerState?.openFailed,
     browserStore,
+    browserPendingKey,
     conversationId,
     index,
     openBrowserConversation,
@@ -705,7 +806,6 @@ function ChatView({
    * Human continuation is a separate future fork/promotion flow, never an
    * in-place mutation of this canonical child transcript. */
   const isSubagentThreadReadOnly = activeSubagentThread != null;
-  const activeBrowserConversationId = conversationId ?? Constants.NEW_CONVO;
   let browserPanelCreatedAt = browserCreatedAt ?? null;
   if (
     browserViewerState?.conversationId === activeBrowserConversationId &&
@@ -713,8 +813,18 @@ function ChatView({
   ) {
     browserPanelCreatedAt = browserViewerState.autoOpenedGenerationAt;
   }
-  if (pendingBrowserOpens.current.has(activeBrowserConversationId)) {
+  if (pendingBrowserOpens.current.has(browserPendingKey(activeBrowserConversationId))) {
     browserPanelCreatedAt = null;
+  }
+  const previousUnconfirmedRun = browserViewerState?.previousUnconfirmedRun;
+  let previousUnconfirmedRunId: string | undefined;
+  if (
+    previousUnconfirmedRun &&
+    user?.id === previousUnconfirmedRun.userId &&
+    previousUnconfirmedRun.authSessionScope === browserAuthSessionScope &&
+    previousUnconfirmedRun.conversationId === activeBrowserConversationId
+  ) {
+    previousUnconfirmedRunId = previousUnconfirmedRun.runId;
   }
 
   const browserPanel = browserViewerOpen ? (
@@ -725,11 +835,15 @@ function ChatView({
       onClose={closeBrowserViewer}
       onEndSession={endBrowserSession}
       onStartBrowser={startBrowser}
+      onStartNewBrowser={startNewBrowser}
+      onStartNewBrowserForUnconfirmedRun={startNewBrowserForUnconfirmedRun}
       onReconnectBrowserSession={reconnectBrowserSession}
       startOnOpen={browserViewerState?.startOnOpen === true}
       onStartIntentConsumed={consumeBrowserStartIntent}
       onStatusChange={reportBrowserStatus}
       browserRunId={browserViewerState?.browserRunId}
+      authSessionScope={browserAuthSessionScope}
+      previousUnconfirmedRunId={previousUnconfirmedRunId}
       initialNavigationFailed={browserViewerState?.initialNavigationFailed}
       openFailed={browserViewerState?.openFailed}
       userId={user?.id}
