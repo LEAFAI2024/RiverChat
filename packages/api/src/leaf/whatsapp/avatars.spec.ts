@@ -36,7 +36,7 @@ describe('WhatsApp avatar reads', () => {
     };
     mockedExecFile.mockReset();
     mockedExecFile.mockImplementation((...args: unknown[]) => {
-      const callback = args.at(-1) as (error: Error | null, stdout: string) => void;
+      const callback = args[args.length - 1] as (error: Error | null, stdout: string) => void;
       const commandArgs = args[1] as string[];
       callback(
         null,
@@ -76,7 +76,7 @@ describe('WhatsApp avatar reads', () => {
 
   test('rejects a non-WhatsApp image host before making a network request', async () => {
     mockedExecFile.mockImplementation((...args: unknown[]) => {
-      const callback = args.at(-1) as (error: Error | null, stdout: string) => void;
+      const callback = args[args.length - 1] as (error: Error | null, stdout: string) => void;
       callback(
         null,
         (args[1] as string[])[0] === '--version'
@@ -96,7 +96,7 @@ describe('WhatsApp avatar reads', () => {
   test('isolates a chat without a profile picture and caches it as no-avatar', async () => {
     const missingChatId = '120363160289872356@g.us';
     mockedExecFile.mockImplementation((...args: unknown[]) => {
-      const callback = args.at(-1) as (error: Error | null, stdout: string) => void;
+      const callback = args[args.length - 1] as (error: Error | null, stdout: string) => void;
       const commandArgs = args[1] as string[];
       if (commandArgs[0] === '--version') {
         callback(null, 'wacli v0.20.0\n');
@@ -152,7 +152,7 @@ describe('WhatsApp avatar reads', () => {
   test('isolates a chat whose profile picture is hidden by privacy settings', async () => {
     const hiddenChatId = '60123456780@s.whatsapp.net';
     mockedExecFile.mockImplementation((...args: unknown[]) => {
-      const callback = args.at(-1) as (error: Error | null, stdout: string) => void;
+      const callback = args[args.length - 1] as (error: Error | null, stdout: string) => void;
       const commandArgs = args[1] as string[];
       if (commandArgs[0] === '--version') {
         callback(null, 'wacli v0.20.0\n');
@@ -199,7 +199,7 @@ describe('WhatsApp avatar reads', () => {
   test('accepts a successful provider batch with no-picture entries', async () => {
     const noPictureChatId = '120363160289872356@g.us';
     mockedExecFile.mockImplementation((...args: unknown[]) => {
-      const callback = args.at(-1) as (error: Error | null, stdout: string) => void;
+      const callback = args[args.length - 1] as (error: Error | null, stdout: string) => void;
       const commandArgs = args[1] as string[];
       if (commandArgs[0] === '--version') {
         callback(null, 'wacli v0.20.0\n');
@@ -257,9 +257,57 @@ describe('WhatsApp avatar reads', () => {
     expect(mockedExecFile).toHaveBeenCalledTimes(2);
   });
 
+  test('isolates captured broadcast and newsletter chats from supported profile lookups', async () => {
+    const unsupported = ['status@broadcast', '123456@broadcast', '987654@newsletter'];
+    await expect(readWhatsAppAvatars(config, binding, [chatId, ...unsupported])).resolves.toEqual([
+      { chatId, dataUrl: `data:image/png;base64,${png.toString('base64')}` },
+      ...unsupported.map((id) => ({ chatId: id, errorCode: 'WHATSAPP_AVATAR_JID_UNSUPPORTED' })),
+    ]);
+    const args = mockedExecFile.mock.calls.find(
+      (call: unknown[]) => (call[1] as string[])[0] === '--store',
+    )?.[1] as string[];
+    for (const id of unsupported) expect(args).not.toContain(id);
+  });
+
+  test('returns explicit unsupported results without invoking the provider for non-profile chats', async () => {
+    const ids = ['status@broadcast', '123456@newsletter'];
+    await expect(readWhatsAppAvatars(config, binding, ids)).resolves.toEqual(
+      ids.map((id) => ({ chatId: id, errorCode: 'WHATSAPP_AVATAR_JID_UNSUPPORTED' })),
+    );
+    expect(mockedExecFile).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['leading whitespace', ' status@broadcast'],
+    ['trailing newline', 'status@broadcast\n'],
+    ['NUL character', 'status@broadcast\0'],
+    ['arbitrary domain', 'arbitrary@example.com'],
+    ['overlong ID', `${'1'.repeat(257)}@newsletter`],
+  ])('rejects %s before provider access', async (_label, id) => {
+    await expect(readWhatsAppAvatars(config, binding, [id])).rejects.toMatchObject({
+      code: 'WHATSAPP_AVATAR_INPUT_INVALID',
+    });
+    expect(mockedExecFile).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test('retains duplicate and count bounds for non-profile chat batches', async () => {
+    for (const ids of [
+      [],
+      ['status@broadcast', 'status@broadcast'],
+      Array.from({ length: 51 }, (_, i) => `${i}@newsletter`),
+    ]) {
+      await expect(readWhatsAppAvatars(config, binding, ids)).rejects.toMatchObject({
+        code: 'WHATSAPP_AVATAR_INPUT_INVALID',
+      });
+    }
+    expect(mockedExecFile).not.toHaveBeenCalled();
+  });
+
   test('does not convert provider failure into an avatar result', async () => {
     mockedExecFile.mockImplementation((...args: unknown[]) => {
-      const callback = args.at(-1) as (error: Error | null, stdout: string) => void;
+      const callback = args[args.length - 1] as (error: Error | null, stdout: string) => void;
       const commandArgs = args[1] as string[];
       callback(
         commandArgs[0] === '--version' ? null : new Error('provider failure'),

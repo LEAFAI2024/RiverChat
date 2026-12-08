@@ -22,6 +22,7 @@ const targetId = z
   .max(256)
   .regex(/^\d+(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|lid)$/);
 const maxTargets = 50;
+const nonProfileChatId = /^(?:(?:status|[0-9]+(?:-[0-9]+)?)@broadcast|[0-9]+@newsletter)$/;
 const maxImageBytes = 1024 * 1024;
 const refreshMs = 3 * 24 * 60 * 60 * 1000;
 const metadataSchema = z
@@ -405,7 +406,13 @@ export async function readWhatsAppAvatars(
   if (
     requestedIds.length < 1 ||
     requestedIds.length > 50 ||
-    requestedIds.some((id) => !whatsappChatJidRegex.test(id)) ||
+    requestedIds.some(
+      (id) =>
+        id.length > 256 ||
+        id !== id.trim() ||
+        id.includes('\0') ||
+        (!whatsappChatJidRegex.test(id) && !nonProfileChatId.test(id)),
+    ) ||
     new Set(requestedIds).size !== requestedIds.length
   )
     throw new FoundationError('WHATSAPP_AVATAR_INPUT_INVALID');

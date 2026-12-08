@@ -18,6 +18,7 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_whatsapp_migration_read_only:
         'This WhatsApp archive is read-only after migration review.',
       com_ui_whatsapp_retry: 'Retry',
+      com_ui_whatsapp_avatar_load_error: 'Chat photos could not be loaded.',
       com_ui_whatsapp_schema_error: 'The linked WhatsApp store uses an unsupported schema.',
       com_ui_whatsapp_revision_error: 'Reload server settings before saving again.',
     })[key] ?? key,
@@ -59,4 +60,29 @@ test('shows sign-in guidance without Retry or private details for an invalid ses
   );
   expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   expect(screen.queryByText('Request failed')).not.toBeInTheDocument();
+});
+
+test('identifies an avatar failure without claiming the WhatsApp service is unavailable', () => {
+  const retry = jest.fn();
+  render(
+    <Status
+      purpose="avatars"
+      error={requestError('WHATSAPP_AVATAR_PROVIDER_FAILED')}
+      retry={retry}
+    />,
+  );
+  expect(screen.getByRole('alert')).toHaveTextContent('Chat photos could not be loaded.');
+  expect(
+    screen.queryByText("WhatsApp couldn't complete that request. Try again."),
+  ).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(retry).toHaveBeenCalledTimes(1);
+});
+
+test('keeps invalid-session guidance for avatar requests', () => {
+  render(<Status purpose="avatars" error={requestError('SESSION_INVALID')} retry={jest.fn()} />);
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Please sign in again to continue using WhatsApp.',
+  );
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
 });

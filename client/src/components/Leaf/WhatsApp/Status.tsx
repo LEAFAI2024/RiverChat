@@ -20,7 +20,7 @@ export default function Status({
   loading?: boolean;
   error?: unknown;
   retry?: () => void;
-  purpose?: 'request' | 'sync' | 'history-refresh';
+  purpose?: 'request' | 'sync' | 'history-refresh' | 'avatars';
 }) {
   const localize = useLocalize();
   if (error) {
@@ -35,6 +35,7 @@ export default function Status({
     if (sessionInvalid) messageKey = 'com_ui_whatsapp_session_required';
     else if (migrationReadOnly) messageKey = 'com_ui_whatsapp_migration_read_only';
     else if (syncStatus || purpose === 'history-refresh') messageKey = 'com_ui_whatsapp_sync_error';
+    else if (purpose === 'avatars') messageKey = 'com_ui_whatsapp_avatar_load_error';
     else messageKey = 'com_ui_whatsapp_error';
     return (
       <div

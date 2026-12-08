@@ -5802,6 +5802,7 @@
   "com_ui_whatsapp_sync_retry": "Retry sync",
   "com_ui_whatsapp_session_required": "Please sign in again to continue using WhatsApp.",
   "com_ui_whatsapp_error": "WhatsApp is temporarily unavailable.",
+  "com_ui_whatsapp_avatar_load_error": "Chat photos could not be loaded.",
   "com_ui_whatsapp_migration_read_only": "This WhatsApp archive is read-only after migration review. Syncing is disabled; an administrator must resolve the review before it can continue.",
   "com_ui_whatsapp_retry": "Retry",
   "com_ui_whatsapp_schema_error": "The linked WhatsApp store uses an unsupported schema. Ask the operator to upgrade the source store before syncing. Messages were not synced.",

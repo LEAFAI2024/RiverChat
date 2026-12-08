@@ -22,8 +22,8 @@ import {
   useWhatsAppPreferences,
   useWhatsAppPreferredChats,
 } from '~/data-provider/Leaf/whatsappPreferences';
-import { useWhatsAppAvatars } from '~/data-provider/Leaf/whatsappAvatars';
 import { WHATSAPP_SEARCH_MAX_LENGTH } from '~/data-provider/Leaf/whatsappSearch';
+import { useWhatsAppAvatars } from '~/data-provider/Leaf/whatsappAvatars';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
 import Status from './Status';
@@ -46,6 +46,7 @@ function ChatRow({
   const localize = useLocalize();
   const preferences = useWhatsAppPreferences(userId, accountId, chat.id);
   const state = chat.preferences;
+  const AvatarIcon = chat.id.endsWith('@g.us') ? UsersRound : UserRound;
   return (
     <li>
       <div className="flex items-center gap-1">
@@ -59,10 +60,8 @@ function ChatRow({
           <span className="bg-surface-secondary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-full">
             {avatarUrl ? (
               <img alt="" src={avatarUrl} className="size-8 rounded-full object-cover" />
-            ) : chat.id.endsWith('@g.us') ? (
-              <UsersRound aria-hidden="true" className="size-4" />
             ) : (
-              <UserRound aria-hidden="true" className="size-4" />
+              <AvatarIcon aria-hidden="true" className="size-4" />
             )}
           </span>
           <span className="min-w-0 flex-1 text-left">
@@ -289,7 +288,12 @@ export default function Chats({
           retry={() => void chats.refetch()}
         />
         {avatarEnabled && (
-          <Status loading={avatars.isLoading} error={avatars.error} retry={() => void avatars.refetch()} />
+          <Status
+            purpose="avatars"
+            loading={avatars.isLoading}
+            error={avatars.error}
+            retry={() => void avatars.refetch()}
+          />
         )}
         {items?.length === 0 && !loading && !chats.isError && (
           <p role="status" className="text-text-secondary p-4 text-sm">

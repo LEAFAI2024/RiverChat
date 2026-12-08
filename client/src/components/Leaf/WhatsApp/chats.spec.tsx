@@ -59,7 +59,7 @@ afterEach(() => {
   clients.clear();
   jest.restoreAllMocks();
 });
-function setup(accountId = 'account/a', select = jest.fn()) {
+function setup(accountId = 'account/a', select = jest.fn(), avatarEnabled = false) {
   const client = new QueryClient({
     logger: { log: console.log, warn: console.warn, error: () => undefined },
   });
@@ -67,7 +67,13 @@ function setup(accountId = 'account/a', select = jest.fn()) {
   const content = (id: string) => (
     <QueryClientProvider client={client}>
       <I18nextProvider i18n={i18n}>
-        <Chats userId="user-A" accountId={id} selectedId="first" select={select} />
+        <Chats
+          userId="user-A"
+          accountId={id}
+          selectedId="first"
+          select={select}
+          avatarEnabled={avatarEnabled}
+        />
       </I18nextProvider>
     </QueryClientProvider>
   );
@@ -247,6 +253,29 @@ test('list failure retires prior rows, shows error/retry and recovers with actua
   await screen.findByText('Source recovered-source');
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(get).toHaveBeenCalledTimes(2);
+});
+
+test('an avatar request failure keeps chat selection available and retries only photos', async () => {
+  const first = entry('60111111111@s.whatsapp.net');
+  const get = jest
+    .spyOn(axios, 'get')
+    .mockResolvedValue({ data: { items: [first], nextCursor: null } });
+  const post = jest
+    .spyOn(axios, 'post')
+    .mockRejectedValueOnce(new Error('SYNTHETIC_AVATAR_FAILED'))
+    .mockResolvedValue({ data: { items: [{ chatId: first.id }] } });
+  const { select } = setup('account/a', jest.fn(), true);
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    translation.com_ui_whatsapp_avatar_load_error,
+  );
+  expect(screen.queryByText(translation.com_ui_whatsapp_error)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: /Source 60111111111/ }));
+  expect(select).toHaveBeenCalledWith(first);
+  await userEvent.click(screen.getByRole('button', { name: translation.com_ui_whatsapp_retry }));
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText('SYNTHETIC_AVATAR_FAILED')).not.toBeInTheDocument();
 });
 
 test('loading account switch and logout never expose late old private UI', async () => {
