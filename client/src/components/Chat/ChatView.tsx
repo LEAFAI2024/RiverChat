@@ -827,7 +827,7 @@ function ChatView({
                     <ApprovalProvider pendingAction={pendingAction}>
                       <Presentation routePending={routePending}>
                         <TraceSurface conversationId={conversationId}>
-                          <div className="relative flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
+                          <div className="relative flex h-full min-h-0 w-full min-w-0 flex-col overflow-clip">
                             <h1 className="sr-only">{pageHeading}</h1>
                             {/* Marks the header's controls as this pane's, so a pane-scoped
                         shortcut pressed from them acts here, not on the first pane. */}

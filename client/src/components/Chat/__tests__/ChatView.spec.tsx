@@ -1297,7 +1297,7 @@ describe('ChatView composer column', () => {
     expect(screen.getByRole('heading', { level: 1 }).parentElement).toHaveClass(
       'min-h-0',
       'min-w-0',
-      'overflow-hidden',
+      'overflow-clip',
     );
   });
 
@@ -1418,6 +1418,11 @@ describe('ChatView scroll ownership', () => {
     );
 
     const chatPane = container.querySelector('[data-chat-pane="0"]');
+    const chatLayout = screen.getByRole('heading', { level: 1 }).parentElement;
+    expect(chatLayout).toHaveClass('overflow-clip');
+    expect(chatLayout).not.toHaveClass('overflow-hidden');
+    expect(chatLayout?.querySelector('[data-chat-pane="0"]')).toBe(chatPane);
+    expect(chatPane?.querySelector('[data-chat-composer-band="0"]')).toBeInTheDocument();
     expect(chatPane).toHaveClass('overflow-hidden');
     expect(chatPane).not.toHaveClass('overflow-y-auto');
     expect(chatPane?.querySelectorAll('.overflow-y-auto')).toHaveLength(1);
