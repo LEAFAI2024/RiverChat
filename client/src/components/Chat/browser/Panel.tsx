@@ -32,6 +32,7 @@ import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { PasswordDraftRequest } from './Passwords';
 import { getResponseErrorCode, getResponseStatus } from '~/utils/errors';
 import { getBrowserIndicatorDotClass } from './indicator';
+import { createBrowserRunStatusQueryKey } from './scope';
 import { PasswordsPanel } from './Passwords';
 import { useLocalize } from '~/hooks';
 import cn from '~/utils/cn';
@@ -175,7 +176,7 @@ export function BrowserViewerPanel({
   const localize = useLocalize();
   const queryClient = useQueryClient();
   const runStatusQueryKey = useMemo(
-    () => [QueryKeys.browserRunStatus, userId, authSessionScope, conversationId] as const,
+    () => createBrowserRunStatusQueryKey(userId, authSessionScope, conversationId),
     [authSessionScope, conversationId, userId],
   );
   // A UI-owned browser outlives individual chat generations.

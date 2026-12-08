@@ -2,9 +2,9 @@ import { createElement, useEffect, useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useQuery } from '@tanstack/react-query';
 import { useToastContext } from '@librechat/client';
+import { dataService } from 'librechat-data-provider';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { dataService, QueryKeys } from 'librechat-data-provider';
 import { useUserKeyQuery } from 'librechat-data-provider/react-query';
 import {
   getConfigDefaults,
@@ -37,6 +37,11 @@ import {
   browserViewerStateAtom,
 } from '~/components/Chat/browser/state';
 import {
+  createBrowserRunStatusQueryKey,
+  hasTrustedBrowserIdentity,
+  useBrowserIdentityScope,
+} from '~/components/Chat/browser/scope';
+import {
   useGetEndpointsQuery,
   useGetStartupConfig,
   useGetUserQuery,
@@ -64,6 +69,8 @@ function BrowserStatusIcon(props: LucideProps) {
   const browserState = useAtomValue(browserViewerStateAtom);
   const location = useLocation();
   const { user } = useAuthContext();
+  const identityScope = useBrowserIdentityScope(user?.id, user?.provider);
+  const identityIsTrusted = hasTrustedBrowserIdentity(identityScope);
   const routeConversation = location.pathname.match(/^\/c\/([^/]+)/)?.[1];
   let conversationId = routeConversation;
   if (conversationId) {
@@ -78,9 +85,13 @@ function BrowserStatusIcon(props: LucideProps) {
   const localStateIsVisible =
     !!conversationId &&
     browserState?.conversationId === conversationId &&
-    browserState.hidden !== true;
+    browserState.identityScopeKey === identityScope.key &&
+    identityIsTrusted;
   const serverStatus = useQuery({
-    queryKey: [QueryKeys.browserRunStatus, user?.id, conversationId],
+    queryKey: useMemo(
+      () => createBrowserRunStatusQueryKey(user?.id, identityScope.key, conversationId),
+      [conversationId, identityScope.key, user?.id],
+    ),
     queryFn: ({ signal }) => dataService.getBrowserRunStatus(conversationId!, signal),
     enabled: !!conversationId && conversationId !== 'new',
     refetchOnWindowFocus: false,
@@ -88,42 +99,47 @@ function BrowserStatusIcon(props: LucideProps) {
     retry: false,
     staleTime: 0,
   });
-  const localStatus =
-    browserState?.conversationId === conversationId
-      ? (browserState?.indicatorStatus ?? (browserState?.startOnOpen ? 'loading' : 'idle'))
-      : undefined;
+  const localStatus = localStateIsVisible
+    ? (browserState?.indicatorStatus ?? (browserState?.startOnOpen ? 'loading' : 'idle'))
+    : undefined;
   let status: BrowserViewerIndicatorStatus = 'idle';
   if (conversationId === 'new' || !conversationId) {
     status = localStatus ?? 'idle';
+  } else if (serverStatus.isError) {
+    status = localStatus && localStatus !== 'idle' ? localStatus : 'error';
   } else if (serverStatus.data) {
-    const serverStatusToIndicator: Record<
-      (typeof serverStatus.data)['status'],
-      BrowserViewerIndicatorStatus
-    > = {
-      idle: 'idle',
-      connecting: 'connecting',
-      'session-open': 'session-open',
-      ending: 'ending',
-      error: 'error',
-      ended: 'ended',
-    };
-    status = serverStatusToIndicator[serverStatus.data.status];
-    const serverIsTerminal = status === 'ending' || status === 'error' || status === 'ended';
-    if (localStateIsVisible && localStatus && localStatus !== 'idle' && !serverIsTerminal) {
-      const serverConfirmsOpen = status === 'session-open';
-      const localConfirmsOpen = localStatus === 'connected' || localStatus === 'working';
-      const localReportsTerminalState =
-        localStatus === 'ending' || localStatus === 'error' || localStatus === 'ended';
-      if (!serverConfirmsOpen || localConfirmsOpen || localReportsTerminalState) {
-        // Viewer setup can lag behind an already-open Engine session. Keep the
-        // confirmed session state, but surface local errors and close progress.
-        status = localStatus;
+    if (!identityIsTrusted) {
+      status = 'error';
+    } else {
+      const serverStatusToIndicator: Record<
+        (typeof serverStatus.data)['status'],
+        BrowserViewerIndicatorStatus
+      > = {
+        idle: 'idle',
+        connecting: 'connecting',
+        'session-open': 'session-open',
+        ending: 'ending',
+        error: 'error',
+        ended: 'ended',
+      };
+      status = serverStatusToIndicator[serverStatus.data.status];
+      const serverIsTerminal = status === 'ending' || status === 'error' || status === 'ended';
+      if (localStateIsVisible && localStatus && localStatus !== 'idle' && !serverIsTerminal) {
+        const serverConfirmsOpen = status === 'session-open';
+        const localConfirmsOpen = localStatus === 'connected' || localStatus === 'working';
+        const localReportsTerminalState =
+          localStatus === 'ending' || localStatus === 'error' || localStatus === 'ended';
+        if (!serverConfirmsOpen || localConfirmsOpen || localReportsTerminalState) {
+          // Viewer setup can lag behind an already-open Engine session. Keep the
+          // confirmed session state, but surface local errors and close progress.
+          status = localStatus;
+        }
       }
     }
-  } else if (serverStatus.isError) {
-    status = localStateIsVisible && localStatus ? localStatus : 'error';
   } else if (serverStatus.isLoading && conversationId && conversationId !== 'new') {
     status = localStatus ?? 'connecting';
+  } else {
+    status = localStatus ?? 'error';
   }
   const dotClass = getBrowserIndicatorDotClass(status);
 

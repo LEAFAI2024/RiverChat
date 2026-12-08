@@ -14,8 +14,10 @@ import {
   browserViewerConversationAtom,
   browserViewerStateAtom,
   browserWorkspaceOpenAtom,
+  type BrowserViewerIndicatorStatus,
 } from '../browser/state';
 import {
+  beginAuthAttempt as beginLeafAuthAttempt,
   beginLeafSession,
   captureActiveLeafSession,
   lockActiveLeafSession,
@@ -23,6 +25,7 @@ import {
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { act, fireEvent, render, screen, waitFor } from 'test/layout-test-utils';
 import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
+import { createBrowserIdentityScope } from '../browser/scope';
 import { useResumeOnLoad } from '~/hooks';
 import ChatView from '../ChatView';
 import appStore from '~/store';
@@ -37,6 +40,7 @@ let mockLeafLifecycle: unknown;
 let mockUser: { id: string; provider?: string } | null = null;
 let mockToken = 'browser-test-session';
 let mockMatterAccess = false;
+const mockBrowserStatusCallbacks: Array<(status: BrowserViewerIndicatorStatus) => void> = [];
 const mockPanelLabels = {
   closeMatter: 'Close Matter',
   openSidebar: 'Open sidebar manually',
@@ -155,6 +159,7 @@ jest.mock('../browser/Panel', () => ({
     onReconnectBrowserSession,
     startOnOpen,
     onStartIntentConsumed,
+    onStatusChange,
     openFailed,
   }: {
     conversationId: string;
@@ -171,43 +176,47 @@ jest.mock('../browser/Panel', () => ({
     onReconnectBrowserSession?: (url: string) => boolean | Promise<boolean>;
     startOnOpen?: boolean;
     onStartIntentConsumed?: () => void;
+    onStatusChange?: (status: BrowserViewerIndicatorStatus) => void;
     openFailed?: boolean;
-  }) => (
-    <div
-      data-testid="browser-panel"
-      data-conversation-id={conversationId}
-      data-browser-run-id={browserRunId}
-      data-has-unconfirmed-runs={String(hasUnconfirmedRuns === true)}
-      data-start-on-open={String(startOnOpen === true)}
-      data-open-failed={String(openFailed === true)}
-    >
-      <button
-        data-testid="start-browser"
-        onClick={() => void onStartBrowser('https://example.com')}
-      />
-      <button
-        data-testid="retry-browser-start"
-        onClick={() => void onStartNewBrowser('https://duckduckgo.com/')}
-      />
-      <button
-        data-testid="open-new-after-unknown"
-        onClick={() =>
-          void onStartNewBrowserForUnconfirmedRun('https://example.com', browserRunId ?? '')
-        }
-      />
-      <button data-testid="close-browser" onClick={onClose} />
-      <button data-testid="consume-browser-start-intent" onClick={onStartIntentConsumed} />
-      {onEndSession && (
-        <button data-testid="end-browser" onClick={() => void onEndSession().catch(() => {})} />
-      )}
-      {onReconnectBrowserSession && (
+  }) => {
+    if (onStatusChange) mockBrowserStatusCallbacks.push(onStatusChange);
+    return (
+      <div
+        data-testid="browser-panel"
+        data-conversation-id={conversationId}
+        data-browser-run-id={browserRunId}
+        data-has-unconfirmed-runs={String(hasUnconfirmedRuns === true)}
+        data-start-on-open={String(startOnOpen === true)}
+        data-open-failed={String(openFailed === true)}
+      >
         <button
-          data-testid="reconnect-browser"
-          onClick={() => void onReconnectBrowserSession('https://example.com')}
+          data-testid="start-browser"
+          onClick={() => void onStartBrowser('https://example.com')}
         />
-      )}
-    </div>
-  ),
+        <button
+          data-testid="retry-browser-start"
+          onClick={() => void onStartNewBrowser('https://duckduckgo.com/')}
+        />
+        <button
+          data-testid="open-new-after-unknown"
+          onClick={() =>
+            void onStartNewBrowserForUnconfirmedRun('https://example.com', browserRunId ?? '')
+          }
+        />
+        <button data-testid="close-browser" onClick={onClose} />
+        <button data-testid="consume-browser-start-intent" onClick={onStartIntentConsumed} />
+        {onEndSession && (
+          <button data-testid="end-browser" onClick={() => void onEndSession().catch(() => {})} />
+        )}
+        {onReconnectBrowserSession && (
+          <button
+            data-testid="reconnect-browser"
+            onClick={() => void onReconnectBrowserSession('https://example.com')}
+          />
+        )}
+      </div>
+    );
+  },
 }));
 jest.mock('~/components/Leaf', () => ({
   GroupSwitch: ({ headerAction }: { headerAction?: React.ReactNode }) => (
@@ -263,6 +272,7 @@ function SidebarExpandedStatus() {
 
 describe('ChatView Browser panel workspace', () => {
   beforeEach(() => {
+    mockBrowserStatusCallbacks.length = 0;
     mockToken = 'browser-test-session';
     mockParams.mockReturnValue({ conversationId: 'new' });
     mockConversation.mockReturnValue(null);
@@ -720,6 +730,54 @@ describe('ChatView Browser panel workspace', () => {
     expect(store.get(browserViewerStateAtom)).toBeNull();
     view.unmount();
     begin.mockRestore();
+  });
+
+  test('ignores an old Browser frame status callback after the account lifetime changes', async () => {
+    mockUser = { id: 'owner-A' };
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'old-run' });
+    store.set(browserWorkspaceOpenAtom, true);
+    const view = render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    await screen.findByTestId('browser-panel');
+    const oldFrameStatus = mockBrowserStatusCallbacks[0];
+    expect(oldFrameStatus).toBeDefined();
+
+    const logout = beginLeafAuthAttempt('logout');
+    finishAuthAttempt(logout);
+    const login = beginLeafAuthAttempt('login');
+    finishAuthAttempt(login);
+    await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
+
+    const identityScopeKey = createBrowserIdentityScope({
+      userId: 'owner-A',
+      provider: undefined,
+      authAttempt: captureAuthAttempt(),
+      leafSessionSnapshot: '',
+    }).key;
+    act(() =>
+      store.set(browserViewerStateAtom, {
+        conversationId: 'new',
+        identityScopeKey,
+        browserRunId: 'new-run',
+        indicatorStatus: 'connected',
+      }),
+    );
+    await screen.findByTestId('browser-panel');
+
+    act(() => oldFrameStatus?.('error'));
+
+    expect(store.get(browserViewerStateAtom)).toMatchObject({
+      conversationId: 'new',
+      identityScopeKey,
+      browserRunId: 'new-run',
+      indicatorStatus: 'connected',
+    });
+    view.unmount();
   });
 
   test('does not write a draft attach after logout and login for the same account', async () => {

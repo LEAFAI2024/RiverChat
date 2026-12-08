@@ -1,21 +1,43 @@
-import { createElement, useLayoutEffect } from 'react';
+import { createElement, useLayoutEffect, useRef, useState } from 'react';
 import { getDefaultStore } from 'jotai';
 import { Folder, NotebookPen } from 'lucide-react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import {
+  captureAuthAttempt,
+  dataService,
+  PermissionTypes,
+  Permissions,
+  QueryKeys,
+} from 'librechat-data-provider';
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook as renderTestHook,
+  screen,
   waitFor,
 } from '@testing-library/react';
 import type { ComponentType } from 'react';
+import type { BrowserIdentityScope } from '~/components/Chat/browser/scope';
 import type { NavLink } from '~/common';
+import {
+  createBrowserRunStatusQueryKey,
+  createBrowserIdentityScope,
+  isBrowserIdentityCurrent,
+  useBrowserIdentityScope,
+} from '~/components/Chat/browser/scope';
+import {
+  beginAuthAttempt,
+  beginLeafSession,
+  finishAuthAttempt,
+  lockActiveLeafSession,
+} from '~/data-provider/Leaf/session';
 import {
   browserViewerConversationAtom,
   browserViewerStateAtom,
 } from '~/components/Chat/browser/state';
+import { BrowserViewerPanel } from '~/components/Chat/browser/Panel';
 import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
 import useUnifiedSidebarLinks from '../useUnifiedSidebarLinks';
 import { AuthContext } from '~/hooks/AuthContext';
@@ -34,11 +56,24 @@ let mockHash = '';
 
 jest.mock('@librechat/client', () => {
   const React = jest.requireActual<typeof import('react')>('react');
+  const wrapper = ({ children }: { children: React.ReactNode }) =>
+    React.createElement('div', null, children);
+  const action = ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
+    React.createElement('button', { type: 'button', ...props }, children);
   return {
     Alert: ({ children }: { children: React.ReactNode }) =>
       React.createElement('div', null, children),
     Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
       React.createElement('button', props, children),
+    AlertDialog: ({ children, open }: { children: React.ReactNode; open?: boolean }) =>
+      open ? React.createElement('div', null, children) : null,
+    AlertDialogContent: wrapper,
+    AlertDialogFooter: wrapper,
+    AlertDialogHeader: wrapper,
+    AlertDialogTitle: wrapper,
+    AlertDialogDescription: wrapper,
+    AlertDialogCancel: action,
+    AlertDialogAction: action,
     useToastContext: () => ({ showToast: mockShowToast }),
   };
 });
@@ -76,7 +111,10 @@ jest.mock('../useSideNavLinks', () => ({
   __esModule: true,
   default: (...args: unknown[]) => mockUseSideNavLinks(...args),
 }));
-jest.mock('~/hooks', () => ({ useAuthContext: () => mockAuthContext() }));
+jest.mock('~/hooks', () => ({
+  useAuthContext: () => mockAuthContext(),
+  useLocalize: () => (key: string) => key,
+}));
 jest.mock('~/hooks/AuthContext', () => ({
   AuthContext: jest.requireActual('react').createContext(undefined),
   useAuthContext: () => mockAuthContext(),
@@ -114,12 +152,99 @@ const featureTypes = [
   PermissionTypes.LEAF_CONTACTS,
 ];
 
-function grantBrowser() {
+function grantBrowser(provider = 'leaf') {
   const permissions = Object.fromEntries(
     featureTypes.map((type) => [type, { USE: true, READ: true }]),
   );
   permissions[PermissionTypes.BROWSER] = { USE: true, READ: true };
-  mockAuthContext.mockReturnValue(authFor('USER', 'leaf', permissions));
+  mockAuthContext.mockReturnValue(authFor('USER', provider, permissions));
+}
+
+const browserViewerUrl = 'http://127.0.0.1:8325/viewer';
+
+function currentBrowserIdentityScopeKey(): string {
+  const user = mockAuthContext().user;
+  return createBrowserIdentityScope({
+    userId: user?.id,
+    provider: user?.provider,
+    authAttempt: captureAuthAttempt(),
+    leafSessionSnapshot: '',
+  }).key;
+}
+
+function BrowserPanelSidebarHarness({
+  onEndSession,
+  onStartNewBrowser,
+  initialStatus,
+}: {
+  onEndSession: () => Promise<void>;
+  onStartNewBrowser: (url: string) => boolean | Promise<boolean>;
+  initialStatus: 'session-open' | 'ended';
+}) {
+  const queryClient = useQueryClient();
+  const auth = mockAuthContext();
+  const identityScope = useBrowserIdentityScope(auth.user?.id, auth.user?.provider);
+  const links = useUnifiedSidebarLinks();
+  const BrowserIcon = links.find((link) => link.id === 'browser-viewer')?.icon;
+  const [startOnOpen, setStartOnOpen] = useState(false);
+  const key = createBrowserRunStatusQueryKey(auth.user?.id, identityScope.key, 'conversation-1');
+  const initialized = useRef(false);
+  useLayoutEffect(() => {
+    if (initialized.current) return;
+    initialized.current = true;
+    queryClient.setQueryData(key, { status: initialStatus });
+  }, [initialStatus, key, queryClient]);
+  return (
+    <>
+      <div data-testid="browser-sidebar-status">
+        {BrowserIcon ? createElement(BrowserIcon) : null}
+      </div>
+      <button data-testid="explicit-fresh-open" onClick={() => setStartOnOpen(true)} />
+      <BrowserViewerPanel
+        conversationId="conversation-1"
+        browserRunId="run-1"
+        userId={auth.user?.id}
+        authSessionScope={identityScope.key}
+        createdAt={null}
+        onClose={() => undefined}
+        onEndSession={onEndSession}
+        onStartBrowser={onStartNewBrowser}
+        onStartNewBrowser={onStartNewBrowser}
+        startOnOpen={startOnOpen}
+        onStartIntentConsumed={() => setStartOnOpen(false)}
+        onReplyToAssistant={() => true}
+      />
+    </>
+  );
+}
+
+function BrowserSidebarStateHarness({
+  localStatus,
+  onScope,
+}: {
+  localStatus: 'idle' | 'session-open' | 'ended';
+  onScope?: (scope: BrowserIdentityScope) => void;
+}) {
+  const auth = mockAuthContext();
+  const identityScope = useBrowserIdentityScope(auth.user?.id, auth.user?.provider);
+  const links = useUnifiedSidebarLinks();
+  const BrowserIcon = links.find((link) => link.id === 'browser-viewer')?.icon;
+  const seeded = useRef(false);
+  onScope?.(identityScope);
+  useLayoutEffect(() => {
+    if (seeded.current) return;
+    seeded.current = true;
+    getDefaultStore().set(browserViewerStateAtom, {
+      conversationId: 'conversation-1',
+      identityScopeKey: identityScope.key,
+      indicatorStatus: localStatus,
+    });
+  }, [identityScope.key, localStatus]);
+  return (
+    <div data-testid="browser-sidebar-status">
+      {BrowserIcon ? createElement(BrowserIcon) : null}
+    </div>
+  );
 }
 
 function authFor(
@@ -390,7 +515,7 @@ it('reads the Browser rail status once without polling or focus-triggered reques
 });
 
 it('uses the server session state to show a green Browser dot while its panel is hidden', async () => {
-  grantBrowser();
+  grantBrowser('local');
   mockPathname = '/c/conversation-1';
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
     viewerUrl: 'http://browser.test/viewer',
@@ -417,6 +542,314 @@ it('uses the server session state to show a green Browser dot while its panel is
     'conversation-1',
     expect.any(AbortSignal),
   );
+});
+
+it('shares one scoped status cache between the mounted sidebar and Browser panel', async () => {
+  grantBrowser('local');
+  mockPathname = '/c/conversation-1';
+  getDefaultStore().set(browserViewerStateAtom, null);
+  jest
+    .spyOn(dataService, 'getBrowserViewerConfig')
+    .mockResolvedValue({ viewerUrl: browserViewerUrl });
+  jest.spyOn(dataService, 'getBrowserPasswords').mockResolvedValue({ entries: [] });
+  const statusRead = jest
+    .spyOn(dataService, 'getBrowserRunStatus')
+    .mockImplementation(() => new Promise(() => undefined));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const onEndSession = jest.fn().mockResolvedValue(undefined);
+  const onStartNewBrowser = jest.fn().mockResolvedValue(true);
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <AuthContext.Provider value={mockAuthContext()}>
+        <BrowserPanelSidebarHarness
+          onEndSession={onEndSession}
+          onStartNewBrowser={onStartNewBrowser}
+          initialStatus="session-open"
+        />
+      </AuthContext.Provider>
+    </QueryClientProvider>,
+  );
+
+  try {
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryCache().findAll({ queryKey: [QueryKeys.browserRunStatus] }),
+      ).toHaveLength(1);
+      expect(screen.getByTestId('browser-sidebar-status').querySelector('span > span')).toHaveClass(
+        'bg-status-success-strong',
+      );
+    });
+    expect(statusRead).toHaveBeenCalledTimes(1);
+    const [statusQuery] = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: [QueryKeys.browserRunStatus] });
+    const statusKey = statusQuery.queryKey;
+    expect(statusKey).toHaveLength(4);
+    expect(statusKey[1]).toBe('test-user');
+    expect(statusKey[3]).toBe('conversation-1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
+    await waitFor(() => expect(queryClient.getQueryData(statusKey)).toEqual({ status: 'ended' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-sidebar-status').querySelector('span > span')).toHaveClass(
+        'bg-text-primary',
+      );
+    });
+    expect(onEndSession).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('explicit-fresh-open'));
+    await waitFor(() => expect(onStartNewBrowser).toHaveBeenCalledWith('https://duckduckgo.com/'));
+    await waitFor(() =>
+      expect(queryClient.getQueryData(statusKey)).toEqual({ status: 'session-open' }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-sidebar-status').querySelector('span > span')).toHaveClass(
+        'bg-status-success-strong',
+      );
+    });
+    // Ending cancels the pending status request; the same mounted query may revalidate once.
+    expect(statusRead).toHaveBeenCalledTimes(2);
+    expect(
+      queryClient.getQueryCache().findAll({ queryKey: [QueryKeys.browserRunStatus] }),
+    ).toHaveLength(1);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    getDefaultStore().set(browserViewerStateAtom, null);
+  }
+});
+
+it('retires the old shared status cache when the Leaf lifetime ends', async () => {
+  grantBrowser();
+  const attempt = beginAuthAttempt('login');
+  beginLeafSession('test-user', attempt);
+  finishAuthAttempt(attempt);
+  mockPathname = '/c/conversation-1';
+  getDefaultStore().set(browserViewerStateAtom, null);
+  jest
+    .spyOn(dataService, 'getBrowserViewerConfig')
+    .mockResolvedValue({ viewerUrl: browserViewerUrl });
+  jest.spyOn(dataService, 'getBrowserPasswords').mockResolvedValue({ entries: [] });
+  const statusRead = jest
+    .spyOn(dataService, 'getBrowserRunStatus')
+    .mockResolvedValue({ status: 'session-open' });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <AuthContext.Provider value={mockAuthContext()}>
+        <BrowserPanelSidebarHarness
+          onEndSession={jest.fn().mockResolvedValue(undefined)}
+          onStartNewBrowser={jest.fn().mockResolvedValue(true)}
+          initialStatus="session-open"
+        />
+      </AuthContext.Provider>
+    </QueryClientProvider>,
+  );
+
+  try {
+    await waitFor(() => {
+      expect(
+        queryClient.getQueryCache().findAll({ queryKey: [QueryKeys.browserRunStatus] }),
+      ).toHaveLength(1);
+      expect(screen.getByTestId('browser-sidebar-status').querySelector('span > span')).toHaveClass(
+        'bg-status-success-strong',
+      );
+    });
+    const [oldQuery] = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: [QueryKeys.browserRunStatus] });
+    if (!oldQuery) throw new Error('Initial Browser status query was not created');
+    const oldKey = oldQuery.queryKey;
+
+    act(() => lockActiveLeafSession());
+
+    let currentKey: typeof oldKey | undefined;
+    await waitFor(() => {
+      const queries = queryClient
+        .getQueryCache()
+        .findAll({ queryKey: [QueryKeys.browserRunStatus] });
+      expect(queries).toHaveLength(2);
+      const currentQuery = queries.find(
+        (query) => JSON.stringify(query.queryKey) !== JSON.stringify(oldKey),
+      );
+      if (!currentQuery) throw new Error('New Leaf lifetime status query was not created');
+      currentKey = currentQuery.queryKey;
+      expect(queryClient.getQueryData(currentQuery.queryKey)).toEqual({ status: 'session-open' });
+      expect(screen.getByTestId('browser-sidebar-status').querySelector('span > span')).toHaveClass(
+        'bg-status-warning-strong',
+      );
+    });
+    expect(queryClient.getQueryData(oldKey)).toEqual({ status: 'session-open' });
+    expect(currentKey?.[2]).not.toBe(oldKey[2]);
+    expect(statusRead).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    getDefaultStore().set(browserViewerStateAtom, null);
+    lockActiveLeafSession();
+  }
+});
+
+it.each([403, 503])(
+  'keeps an idle local state out of the dot when the status read returns HTTP %s',
+  async (httpStatus) => {
+    grantBrowser('local');
+    mockPathname = '/c/conversation-1';
+    getDefaultStore().set(browserViewerStateAtom, null);
+    const statusRead = jest
+      .spyOn(dataService, 'getBrowserRunStatus')
+      .mockRejectedValue({ response: { status: httpStatus } });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <AuthContext.Provider value={mockAuthContext()}>
+          <BrowserSidebarStateHarness localStatus="idle" />
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(statusRead).toHaveBeenCalledWith('conversation-1', expect.any(AbortSignal));
+        expect(
+          screen.getByTestId('browser-sidebar-status').querySelector('span > span'),
+        ).toHaveClass('bg-status-warning-strong');
+      });
+      expect(
+        screen.getByTestId('browser-sidebar-status').querySelector('span > span'),
+      ).not.toHaveClass('bg-text-secondary');
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      getDefaultStore().set(browserViewerStateAtom, null);
+    }
+  },
+);
+
+it.each(['session-open', 'ended'] as const)(
+  'does not adopt %s from a missing Leaf lifetime',
+  async (serverStatus) => {
+    grantBrowser();
+    mockPathname = '/c/conversation-1';
+    lockActiveLeafSession();
+    getDefaultStore().set(browserViewerStateAtom, null);
+    const statusRead = jest
+      .spyOn(dataService, 'getBrowserRunStatus')
+      .mockResolvedValue({ status: serverStatus });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <AuthContext.Provider value={mockAuthContext()}>
+          <BrowserSidebarStateHarness localStatus={serverStatus} />
+        </AuthContext.Provider>
+      </QueryClientProvider>,
+    );
+
+    try {
+      await waitFor(() => {
+        expect(statusRead).toHaveBeenCalledWith('conversation-1', expect.any(AbortSignal));
+        expect(
+          screen.getByTestId('browser-sidebar-status').querySelector('span > span'),
+        ).toHaveClass('bg-status-warning-strong');
+      });
+      expect(
+        screen.getByTestId('browser-sidebar-status').querySelector('span > span'),
+      ).not.toHaveClass(serverStatus === 'ended' ? 'bg-text-primary' : 'bg-status-success-strong');
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      getDefaultStore().set(browserViewerStateAtom, null);
+    }
+  },
+);
+
+it.each(['session-open', 'ended'] as const)(
+  'does not adopt %s without a user id',
+  async (serverStatus) => {
+    grantBrowser('local');
+    const auth = {
+      ...mockAuthContext(),
+      user: { role: 'USER', provider: 'local' },
+    };
+    mockAuthContext.mockReturnValue(auth);
+    mockPathname = '/c/conversation-1';
+    const statusRead = jest
+      .spyOn(dataService, 'getBrowserRunStatus')
+      .mockResolvedValue({ status: serverStatus });
+    const { result } = renderHook(() => useUnifiedSidebarLinks());
+    await waitFor(() =>
+      expect(result.current.some(({ id }) => id === 'browser-viewer')).toBe(true),
+    );
+
+    const BrowserIcon = result.current.find(({ id }) => id === 'browser-viewer')?.icon;
+    if (!BrowserIcon) throw new Error('Browser sidebar link is unavailable');
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(createElement(BrowserIcon), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => {
+      expect(statusRead).toHaveBeenCalledWith('conversation-1', expect.any(AbortSignal));
+      expect(container.querySelector('.rounded-full')).toHaveClass('bg-status-warning-strong');
+    });
+  },
+);
+
+it('retires a captured sidebar callback and local state while auth intent is pending', async () => {
+  grantBrowser('local');
+  mockPathname = '/c/conversation-1';
+  getDefaultStore().set(browserViewerStateAtom, null);
+  const statusRead = jest
+    .spyOn(dataService, 'getBrowserRunStatus')
+    .mockResolvedValue({ status: 'session-open' });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let currentScope: BrowserIdentityScope | undefined;
+  const onScope = (scope: BrowserIdentityScope) => {
+    currentScope = scope;
+  };
+  let attempt: number | undefined;
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <AuthContext.Provider value={mockAuthContext()}>
+        <BrowserSidebarStateHarness localStatus="session-open" onScope={onScope} />
+      </AuthContext.Provider>
+    </QueryClientProvider>,
+  );
+
+  try {
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-sidebar-status').querySelector('span > span')).toHaveClass(
+        'bg-status-success-strong',
+      );
+    });
+    const previousScope = currentScope;
+    if (!previousScope) throw new Error('Browser identity scope was not captured');
+    act(() => {
+      attempt = beginAuthAttempt('logout');
+    });
+
+    expect(isBrowserIdentityCurrent(previousScope)).toBe(false);
+    expect(currentScope?.key).not.toBe(previousScope.key);
+    expect(currentScope && isBrowserIdentityCurrent(currentScope)).toBe(false);
+    await waitFor(() => {
+      expect(statusRead).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('browser-sidebar-status').querySelector('span > span')).toHaveClass(
+        'bg-status-warning-strong',
+      );
+    });
+    expect(getDefaultStore().get(browserViewerStateAtom)?.identityScopeKey).toBe(previousScope.key);
+    expect(
+      queryClient.getQueryCache().findAll({ queryKey: [QueryKeys.browserRunStatus] }),
+    ).toHaveLength(2);
+  } finally {
+    if (attempt !== undefined) finishAuthAttempt(attempt);
+    view.unmount();
+    queryClient.clear();
+    getDefaultStore().set(browserViewerStateAtom, null);
+  }
 });
 
 it('keeps the same run hidden when leaving chat and returning', () => {
@@ -630,7 +1063,7 @@ it.each([
   { status: 'ended' as const, dotClass: 'bg-text-primary' },
   { status: 'error' as const, dotClass: 'bg-status-warning-strong' },
 ])('shows the hidden Browser $status state in the sidebar icon', async ({ status, dotClass }) => {
-  grantBrowser();
+  grantBrowser('local');
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
     viewerUrl: 'http://127.0.0.1:8325/viewer',
   });
@@ -638,6 +1071,7 @@ it.each([
   const browserStore = getDefaultStore();
   browserStore.set(browserViewerStateAtom, {
     conversationId: 'conversation-1',
+    identityScopeKey: currentBrowserIdentityScopeKey(),
     hidden: true,
     indicatorStatus: status,
   });
@@ -664,7 +1098,7 @@ it.each([
 ])(
   'uses the visible Browser panel $status state when the server is still connecting',
   async ({ status, dotClass }) => {
-    grantBrowser();
+    grantBrowser('local');
     jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
       viewerUrl: 'http://127.0.0.1:8325/viewer',
     });
@@ -673,6 +1107,7 @@ it.each([
     const browserStore = getDefaultStore();
     browserStore.set(browserViewerStateAtom, {
       conversationId: 'conversation-1',
+      identityScopeKey: currentBrowserIdentityScopeKey(),
       indicatorStatus: status,
     });
 
@@ -698,7 +1133,7 @@ it.each([
 );
 
 it('keeps the Browser dot green when the session is open but the visible viewer is still connecting', async () => {
-  grantBrowser();
+  grantBrowser('local');
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
     viewerUrl: 'http://127.0.0.1:8325/viewer',
   });
@@ -707,6 +1142,7 @@ it('keeps the Browser dot green when the session is open but the visible viewer 
   const browserStore = getDefaultStore();
   browserStore.set(browserViewerStateAtom, {
     conversationId: 'conversation-1',
+    identityScopeKey: currentBrowserIdentityScopeKey(),
     indicatorStatus: 'connecting',
   });
 
@@ -729,7 +1165,7 @@ it('keeps the Browser dot green when the session is open but the visible viewer 
 });
 
 it('keeps a visible confirmed Browser state during a failed status poll', async () => {
-  grantBrowser();
+  grantBrowser('local');
   jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
     viewerUrl: 'http://127.0.0.1:8325/viewer',
   });
@@ -738,6 +1174,7 @@ it('keeps a visible confirmed Browser state during a failed status poll', async 
   const browserStore = getDefaultStore();
   browserStore.set(browserViewerStateAtom, {
     conversationId: 'conversation-1',
+    identityScopeKey: currentBrowserIdentityScopeKey(),
     indicatorStatus: 'connected',
   });
 

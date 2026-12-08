@@ -1,36 +1,20 @@
-import {
-  memo,
-  useMemo,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useCallback,
-  useSyncExternalStore,
-} from 'react';
+import { memo, useMemo, useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useForm } from 'react-hook-form';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { Button, Spinner, useMediaQuery } from '@librechat/client';
+import { Constants, PermissionTypes, buildTree, dataService } from 'librechat-data-provider';
 import {
   activeGenerationCreatedAtByConvoId,
   useIsSubmitting,
   submissionByIndex,
 } from '@librechat/chat/react';
-import {
-  Constants,
-  PermissionTypes,
-  buildTree,
-  captureAuthAttempt,
-  dataService,
-  isAuthAttemptCurrent,
-} from 'librechat-data-provider';
 import type { TChatProject, TMessage } from 'librechat-data-provider';
 import type { QueryObserverResult } from '@tanstack/react-query';
 import type { WhatsAppChatReference, WorkReference } from './Selection/work';
-import type { LeafSessionLifetime } from '~/data-provider/Leaf/session';
+import type { BrowserIdentityScope } from './browser/scope';
 import type { ChatFormValues } from '~/common';
 import {
   browserViewerOpenRevisionAtom,
@@ -57,11 +41,7 @@ import {
   useFileMapContext,
   ComposerRestoreProvider,
 } from '~/Providers';
-import {
-  captureActiveLeafSession,
-  isLeafSessionCurrent,
-  subscribeLeafSession,
-} from '~/data-provider/Leaf/session';
+import { isBrowserIdentityCurrent, useBrowserIdentityScope } from './browser/scope';
 import { WorkSelectionProvider, useWorkSelection } from './Selection/context';
 import { masterConversationKey } from '~/data-provider/Leaf/masterBootstrap';
 import Footer, { useLandingFooter, useConfiguredFooter } from './Footer';
@@ -96,14 +76,6 @@ import Landing from './Landing';
 import Header from './Header';
 import store from '~/store';
 
-type BrowserIdentityScope = {
-  key: string;
-  userId?: string;
-  authAttempt: number;
-  requiresLeafSession: boolean;
-  leafSession?: LeafSessionLifetime;
-};
-
 type BrowserRequestScope = BrowserIdentityScope & { conversationId: string; requestKey: string };
 
 type BrowserRunResult =
@@ -118,18 +90,6 @@ type PendingBrowserOperation = {
   owner: object;
   promise: Promise<BrowserRunResult>;
 };
-
-function getLeafSessionSnapshot(): string {
-  const session = captureActiveLeafSession();
-  return session ? JSON.stringify([session.accountId, session.generation]) : '';
-}
-
-function isBrowserIdentityCurrent(scope: BrowserIdentityScope): boolean {
-  return (
-    isAuthAttemptCurrent(scope.authAttempt) &&
-    (!scope.requiresLeafSession || (!!scope.leafSession && isLeafSessionCurrent(scope.leafSession)))
-  );
-}
 
 function isBrowserStateForIdentity(
   state: BrowserViewerState | null,
@@ -214,35 +174,7 @@ function ChatView({
   const [isComposerFocused, setIsComposerFocused] = useState(false);
   const { conversationId } = useParams();
   const { user } = useAuthContext();
-  const authAttempt = captureAuthAttempt();
-  const leafSessionSnapshot = useSyncExternalStore(
-    subscribeLeafSession,
-    getLeafSessionSnapshot,
-    getLeafSessionSnapshot,
-  );
-  const leafSession = useMemo(() => {
-    if (user?.provider !== 'leaf') return undefined;
-    const session = captureActiveLeafSession();
-    return session?.accountId === user.id &&
-      JSON.stringify([session.accountId, session.generation]) === leafSessionSnapshot
-      ? session
-      : undefined;
-  }, [leafSessionSnapshot, user?.id, user?.provider]);
-  const browserIdentityScope = useMemo<BrowserIdentityScope>(() => {
-    const requiresLeafSession = user?.provider === 'leaf';
-    return {
-      key: JSON.stringify([
-        user?.id ?? null,
-        user?.provider ?? null,
-        authAttempt,
-        requiresLeafSession ? leafSessionSnapshot : null,
-      ]),
-      userId: user?.id,
-      authAttempt,
-      requiresLeafSession,
-      leafSession,
-    };
-  }, [authAttempt, leafSession, leafSessionSnapshot, user?.id, user?.provider]);
+  const browserIdentityScope = useBrowserIdentityScope(user?.id, user?.provider);
   const browserAuthSessionScope = browserIdentityScope.key;
   const activeBrowserConversationId = conversationId ?? Constants.NEW_CONVO;
   const browserRequestScope = useMemo(
