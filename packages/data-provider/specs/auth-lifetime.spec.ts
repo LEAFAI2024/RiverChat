@@ -6,8 +6,17 @@ import {
   captureAuthAttempt,
   finishAuthAttempt,
   isAuthAttemptCurrent,
+  capturePublishedAuthIdentity,
+  isPublishedAuthIdentityCurrent,
+  publishAuthIdentity,
   publishAuthToken,
+  retirePublishedAuthIdentity,
 } from '../src/auth-lifetime';
+
+beforeEach(() => {
+  const attempt = beginAuthAttempt('logout');
+  finishAuthAttempt(attempt);
+});
 
 describe('shared browser-app auth attempt ownership', () => {
   test.each([408, 429, 500, 502, 503, 504, 401, 403])(
@@ -46,6 +55,105 @@ describe('shared browser-app auth attempt ownership', () => {
     const publish = jest.fn();
     expect(publishAuthToken('synthetic-current-token', attempt, publish)).toBe(true);
     expect(publish).toHaveBeenCalledWith('synthetic-current-token', attempt);
+  });
+  test('finish marks intent idle without minting a published identity', () => {
+    const attempt = beginAuthAttempt('login');
+    finishAuthAttempt(attempt);
+
+    expect(capturePublishedAuthIdentity()).toBeNull();
+    const identity = publishAuthIdentity(attempt, 'synthetic-user', 'local');
+    expect(identity).toMatchObject({ attempt, userId: 'synthetic-user', provider: 'local' });
+    expect(identity?.revision).toEqual(expect.any(Number));
+    expect(identity).toBe(capturePublishedAuthIdentity());
+    expect(Object.isFrozen(identity)).toBe(true);
+    expect(isPublishedAuthIdentityCurrent(identity)).toBe(true);
+  });
+  test('a stale clear cannot retire the identity published by a newer same-account login', () => {
+    const oldAttempt = beginAuthAttempt('login');
+    finishAuthAttempt(oldAttempt);
+    publishAuthIdentity(oldAttempt, 'synthetic-user', 'local');
+
+    const currentAttempt = beginAuthAttempt('login');
+    finishAuthAttempt(currentAttempt);
+    const currentIdentity = publishAuthIdentity(currentAttempt, 'synthetic-user', 'local');
+
+    expect(retirePublishedAuthIdentity(oldAttempt)).toBe(false);
+    expect(capturePublishedAuthIdentity()).toBe(currentIdentity);
+    expect(isPublishedAuthIdentityCurrent(currentIdentity)).toBe(true);
+  });
+  test('a normal refresh keeps the same published identity for the current attempt', () => {
+    const attempt = beginAuthAttempt('login');
+    finishAuthAttempt(attempt);
+    const identity = publishAuthIdentity(attempt, 'synthetic-user', 'local');
+
+    expect(publishAuthIdentity(attempt, 'synthetic-user', 'local')).toBe(identity);
+    expect(isPublishedAuthIdentityCurrent(identity)).toBe(true);
+  });
+  test('republishing after retirement does not revive an older same-attempt identity snapshot', () => {
+    const attempt = beginAuthAttempt('login');
+    finishAuthAttempt(attempt);
+    const retiredIdentity = publishAuthIdentity(attempt, 'synthetic-user', 'local');
+
+    expect(retirePublishedAuthIdentity(attempt)).toBe(true);
+    expect(isPublishedAuthIdentityCurrent(retiredIdentity)).toBe(false);
+
+    const republishedIdentity = publishAuthIdentity(attempt, 'synthetic-user', 'local');
+    expect(republishedIdentity).not.toBe(retiredIdentity);
+    expect(republishedIdentity).not.toBeNull();
+    expect(retiredIdentity).not.toBeNull();
+    expect(republishedIdentity!.revision).toBeGreaterThan(retiredIdentity!.revision);
+    expect(isPublishedAuthIdentityCurrent(retiredIdentity)).toBe(false);
+    expect(isPublishedAuthIdentityCurrent(republishedIdentity)).toBe(true);
+  });
+  test('a different identity in the same attempt receives a new revision', () => {
+    const attempt = beginAuthAttempt('login');
+    finishAuthAttempt(attempt);
+    const first = publishAuthIdentity(attempt, 'synthetic-user', 'local');
+    const second = publishAuthIdentity(attempt, 'other-user', 'local');
+
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(second!.revision).toBeGreaterThan(first!.revision);
+    expect(isPublishedAuthIdentityCurrent(first)).toBe(false);
+    expect(isPublishedAuthIdentityCurrent(second)).toBe(true);
+  });
+  test('does not trust a published identity from an older lifetime shape without a revision counter', () => {
+    const owner = globalThis as typeof globalThis & {
+      __librechatAuthLifetime?: {
+        generation: number;
+        intent: 'idle' | 'login' | 'logout';
+        publishedIdentity?: { attempt: number; userId: string; provider: string };
+        publicationRevision?: number;
+      };
+    };
+    const previous = owner.__librechatAuthLifetime;
+    try {
+      owner.__librechatAuthLifetime = {
+        generation: 7,
+        intent: 'idle',
+        publishedIdentity: { attempt: 7, userId: 'synthetic-user', provider: 'local' },
+      };
+
+      expect(capturePublishedAuthIdentity()).toBeNull();
+      const attempt = beginAuthAttempt('login');
+      finishAuthAttempt(attempt);
+      const identity = publishAuthIdentity(attempt, 'synthetic-user', 'local');
+      expect(identity?.revision).toBe(1);
+      expect(isPublishedAuthIdentityCurrent(identity)).toBe(true);
+    } finally {
+      owner.__librechatAuthLifetime = previous;
+    }
+  });
+  test('rejects blank or pending publications and retires only the current attempt', () => {
+    const attempt = beginAuthAttempt('login');
+    expect(publishAuthIdentity(attempt, 'synthetic-user', 'local')).toBeNull();
+    finishAuthAttempt(attempt);
+    expect(publishAuthIdentity(attempt, ' ', 'local')).toBeNull();
+    expect(publishAuthIdentity(attempt, 'synthetic-user', ' ')).toBeNull();
+    const identity = publishAuthIdentity(attempt, 'synthetic-user', 'local');
+    expect(retirePublishedAuthIdentity(attempt)).toBe(true);
+    expect(capturePublishedAuthIdentity()).toBeNull();
+    expect(isPublishedAuthIdentityCurrent(identity)).toBe(false);
   });
   test('does not publish a retired attempt or publish while logout is pending', () => {
     const old = captureAuthAttempt();

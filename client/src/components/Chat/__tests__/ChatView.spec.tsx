@@ -5,8 +5,10 @@ import { Provider as JotaiProvider, createStore, useSetAtom } from 'jotai';
 import {
   beginAuthAttempt,
   captureAuthAttempt,
+  capturePublishedAuthIdentity,
   dataService,
   finishAuthAttempt,
+  publishAuthIdentity,
 } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import {
@@ -46,6 +48,23 @@ const mockPanelLabels = {
   openSidebar: 'Open sidebar manually',
   closeSidebar: 'Close sidebar manually',
 };
+
+function setTestAuthUser(user: { id: string; provider?: string } | null) {
+  const attempt = beginAuthAttempt(user ? 'login' : 'logout');
+  finishAuthAttempt(attempt);
+  if (!user) {
+    mockUser = null;
+    return;
+  }
+  const provider = user.provider ?? 'local';
+  mockUser = { ...user, provider };
+  publishAuthIdentity(attempt, user.id, provider);
+}
+
+beforeEach(() => {
+  setTestAuthUser(null);
+});
+
 jest.mock('~/components/Leaf/FeatureAccess', () => ({ useFeatureAccess: () => mockMatterAccess }));
 jest.mock('~/components/Leaf/MatterPage', () => ({
   __esModule: true,
@@ -276,7 +295,7 @@ describe('ChatView Browser panel workspace', () => {
     mockToken = 'browser-test-session';
     mockParams.mockReturnValue({ conversationId: 'new' });
     mockConversation.mockReturnValue(null);
-    mockUser = null;
+    setTestAuthUser({ id: 'owner-A', provider: 'local' });
     localStorage.removeItem('unifiedSidebarExpanded');
   });
 
@@ -504,7 +523,7 @@ describe('ChatView Browser panel workspace', () => {
   });
 
   test('opens a fresh Browser run without treating the previous unknown run as closed', async () => {
-    mockUser = { id: 'owner-A' };
+    setTestAuthUser({ id: 'owner-A', provider: 'local' });
     const begin = jest
       .spyOn(dataService, 'beginBrowserRun')
       .mockResolvedValueOnce({
@@ -597,7 +616,7 @@ describe('ChatView Browser panel workspace', () => {
   });
 
   test('keeps the aggregate unknown marker when a later fresh Browser begin fails', async () => {
-    mockUser = { id: 'owner-A' };
+    setTestAuthUser({ id: 'owner-A', provider: 'local' });
     const begin = jest
       .spyOn(dataService, 'beginBrowserRun')
       .mockResolvedValueOnce({
@@ -633,7 +652,7 @@ describe('ChatView Browser panel workspace', () => {
   });
 
   test('keeps a dispatched fresh begin and its unknown marker across a normal token refresh', async () => {
-    mockUser = { id: 'owner-A' };
+    setTestAuthUser({ id: 'owner-A', provider: 'local' });
     let finishBegin!: (value: Awaited<ReturnType<typeof dataService.beginBrowserRun>>) => void;
     const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
       new Promise((resolve) => {
@@ -686,7 +705,7 @@ describe('ChatView Browser panel workspace', () => {
   });
 
   test('retires a pending begin across logout and login for the same account', async () => {
-    mockUser = { id: 'owner-A' };
+    setTestAuthUser({ id: 'owner-A', provider: 'local' });
     let finishBegin!: (value: Awaited<ReturnType<typeof dataService.beginBrowserRun>>) => void;
     const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
       new Promise((resolve) => {
@@ -709,6 +728,7 @@ describe('ChatView Browser panel workspace', () => {
     finishAuthAttempt(logout);
     const login = beginAuthAttempt('login');
     finishAuthAttempt(login);
+    publishAuthIdentity(login, 'owner-A', 'local');
     view.rerender(
       <JotaiProvider store={store}>
         <ChatViewHarness messagesQuery={{ ...emptyMessagesQuery }} />
@@ -733,7 +753,7 @@ describe('ChatView Browser panel workspace', () => {
   });
 
   test('ignores an old Browser frame status callback after the account lifetime changes', async () => {
-    mockUser = { id: 'owner-A' };
+    setTestAuthUser({ id: 'owner-A', provider: 'local' });
     const store = createStore();
     store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'old-run' });
     store.set(browserWorkspaceOpenAtom, true);
@@ -751,12 +771,14 @@ describe('ChatView Browser panel workspace', () => {
     finishAuthAttempt(logout);
     const login = beginLeafAuthAttempt('login');
     finishAuthAttempt(login);
+    publishAuthIdentity(login, 'owner-A', 'local');
     await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
 
     const identityScopeKey = createBrowserIdentityScope({
       userId: 'owner-A',
-      provider: undefined,
+      provider: 'local',
       authAttempt: captureAuthAttempt(),
+      publishedAuthIdentity: capturePublishedAuthIdentity(),
       leafSessionSnapshot: '',
     }).key;
     act(() =>
@@ -781,7 +803,7 @@ describe('ChatView Browser panel workspace', () => {
   });
 
   test('does not write a draft attach after logout and login for the same account', async () => {
-    mockUser = { id: 'owner-A' };
+    setTestAuthUser({ id: 'owner-A', provider: 'local' });
     let finishAttach!: () => void;
     const attach = jest.spyOn(dataService, 'attachBrowserRun').mockReturnValue(
       new Promise((resolve) => {
@@ -810,6 +832,7 @@ describe('ChatView Browser panel workspace', () => {
     finishAuthAttempt(logout);
     const login = beginAuthAttempt('login');
     finishAuthAttempt(login);
+    publishAuthIdentity(login, 'owner-A', 'local');
     view.rerender(
       <JotaiProvider store={store}>
         <ChatViewHarness messagesQuery={{ data: [], isLoading: false, isFetching: false }} />
@@ -824,7 +847,7 @@ describe('ChatView Browser panel workspace', () => {
   });
 
   test('an old close cannot clear a new run for the same account and conversation', async () => {
-    mockUser = { id: 'owner-A' };
+    setTestAuthUser({ id: 'owner-A', provider: 'local' });
     let finishClose!: () => void;
     const close = jest.spyOn(dataService, 'closeBrowserRun').mockReturnValue(
       new Promise((resolve) => {
@@ -846,13 +869,22 @@ describe('ChatView Browser panel workspace', () => {
     finishAuthAttempt(logout);
     const login = beginAuthAttempt('login');
     finishAuthAttempt(login);
+    publishAuthIdentity(login, 'owner-A', 'local');
     view.rerender(
       <JotaiProvider store={store}>
         <ChatViewHarness messagesQuery={{ ...emptyMessagesQuery }} />
       </JotaiProvider>,
     );
     await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
-    const identityScopeKey = JSON.stringify([mockUser.id, null, captureAuthAttempt(), null]);
+    const authenticatedMockUser = mockUser;
+    if (!authenticatedMockUser) throw new Error('Expected an authenticated Browser owner');
+    const identityScopeKey = createBrowserIdentityScope({
+      userId: authenticatedMockUser.id,
+      provider: authenticatedMockUser.provider,
+      authAttempt: captureAuthAttempt(),
+      publishedAuthIdentity: capturePublishedAuthIdentity(),
+      leafSessionSnapshot: '',
+    }).key;
     act(() =>
       store.set(browserViewerStateAtom, {
         conversationId: 'new',
@@ -873,7 +905,7 @@ describe('ChatView Browser panel workspace', () => {
   });
 
   test('a Leaf generation change fences an old close for the same Leaf account', async () => {
-    mockUser = { id: 'leaf-A', provider: 'leaf' };
+    setTestAuthUser({ id: 'leaf-A', provider: 'leaf' });
     beginLeafSession('leaf-A');
     const originalSession = captureActiveLeafSession();
     expect(originalSession).toBeDefined();
@@ -904,12 +936,15 @@ describe('ChatView Browser panel workspace', () => {
       </JotaiProvider>,
     );
     await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
-    const identityScopeKey = JSON.stringify([
-      mockUser.id,
-      'leaf',
-      captureAuthAttempt(),
-      JSON.stringify([currentSession?.accountId, currentSession?.generation]),
-    ]);
+    const authenticatedMockUser = mockUser;
+    if (!authenticatedMockUser) throw new Error('Expected an authenticated LEAF Browser owner');
+    const identityScopeKey = createBrowserIdentityScope({
+      userId: authenticatedMockUser.id,
+      provider: 'leaf',
+      authAttempt: captureAuthAttempt(),
+      publishedAuthIdentity: capturePublishedAuthIdentity(),
+      leafSessionSnapshot: JSON.stringify([currentSession?.accountId, currentSession?.generation]),
+    }).key;
     act(() =>
       store.set(browserViewerStateAtom, {
         conversationId: 'new',
@@ -931,7 +966,7 @@ describe('ChatView Browser panel workspace', () => {
   });
 
   test('ignores a new Browser begin that resolves after its conversation scope changes', async () => {
-    mockUser = { id: 'owner-A' };
+    setTestAuthUser({ id: 'owner-A', provider: 'local' });
     let finishBegin!: (value: Awaited<ReturnType<typeof dataService.beginBrowserRun>>) => void;
     const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
       new Promise((resolve) => {
@@ -1433,7 +1468,7 @@ describe('ChatView Browser panel workspace', () => {
   test('hiding and showing Browser keeps the same session without opening or closing it', async () => {
     const begin = jest.spyOn(dataService, 'beginBrowserRun');
     const close = jest.spyOn(dataService, 'closeBrowserRun');
-    mockUser = { id: 'owner-A' };
+    setTestAuthUser({ id: 'owner-A', provider: 'local' });
     window.history.pushState({}, '', '/c/new');
     const store = createStore();
     store.set(browserViewerStateAtom, {
@@ -1492,7 +1527,7 @@ describe('ChatView page heading', () => {
   });
 
   test('identifies the fixed Master instead of calling it a new chat', async () => {
-    mockUser = { id: 'user-1' };
+    setTestAuthUser({ id: 'user-1', provider: 'local' });
     mockLeafLifecycle = {
       accountId: 'user-1',
       context: {
@@ -2017,7 +2052,7 @@ describe('Matter sidebar handoff', () => {
 test('does not restore the previous account sidebar state after an account switch', async () => {
   localStorage.setItem('unifiedSidebarExpanded', 'true');
   mockMatterAccess = true;
-  mockUser = { id: 'account-a' };
+  setTestAuthUser({ id: 'account-a', provider: 'local' });
   mockParams.mockReturnValue({ conversationId: 'convo-1' });
   mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'Conversation' });
   const store = createStore();
@@ -2032,7 +2067,7 @@ test('does not restore the previous account sidebar state after an account switc
       </RecoilRoot>,
     );
     await waitFor(() => expect(screen.getByTestId('sidebar-state')).toHaveTextContent('false'));
-    mockUser = { id: 'account-b' };
+    setTestAuthUser({ id: 'account-b', provider: 'local' });
     view.rerender(
       <RecoilRoot initializeState={({ set }) => set(appStore.sidebarExpanded, true)}>
         <JotaiProvider store={store}>

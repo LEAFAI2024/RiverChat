@@ -3,10 +3,18 @@ import axios, { AxiosError } from 'axios';
 import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import type * as t from './types';
 import {
+  canRefreshAuthContext,
+  captureAuthAttempt,
+  capturePublishedAuthIdentity,
+  isPublishedAuthIdentityCurrent,
+  isAuthAttemptCurrent,
+  publishAuthToken,
+  retirePublishedAuthIdentity,
+} from './auth-lifetime';
+import {
   AUTH_REFRESH_CREDENTIAL_INVALID_CODE,
   TWO_FACTOR_ENROLLMENT_REQUIRED_CODE,
 } from './config';
-import { canRefreshAuthContext, captureAuthAttempt, isAuthAttemptCurrent } from './auth-lifetime';
 import { persistTwoFactorSetupToken } from './twoFactor';
 import { setTokenHeader } from './headers-helpers';
 import * as endpoints from './api-endpoints';
@@ -181,10 +189,19 @@ const isShareForkRequest = (url?: string, method?: string) =>
   SHARE_FORK_PATH_REGEX.test(stripBasePath(getRequestPathname(url)));
 
 const dispatchTokenUpdatedEvent = (token: string, attempt = captureAuthAttempt()) => {
-  if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return false;
-  setTokenHeader(token);
+  const identity = capturePublishedAuthIdentity();
+  if (
+    !identity ||
+    identity.attempt !== attempt ||
+    !isAuthAttemptCurrent(attempt) ||
+    !canRefreshAuthContext() ||
+    !isPublishedAuthIdentityCurrent(identity)
+  )
+    return false;
+  if (!publishAuthToken(token, attempt, (refreshedToken) => setTokenHeader(refreshedToken)))
+    return false;
   clearAuthRedirectStartedAt();
-  window.dispatchEvent(new CustomEvent('tokenUpdated', { detail: token }));
+  window.dispatchEvent(new CustomEvent('tokenUpdated', { detail: { token, attempt, identity } }));
   return true;
 };
 
@@ -281,7 +298,9 @@ const isTabRedirectInProgress = () => {
   return startedAt > 0 && Date.now() - startedAt < AUTH_REDIRECT_DEDUPE_MS;
 };
 
-const redirectToTwoFactorSetupOnce = (tempToken: string) => {
+const redirectToTwoFactorSetupOnce = (tempToken: string, attempt = captureAuthAttempt()) => {
+  if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return;
+  retirePublishedAuthIdentity(attempt);
   const isDurable = persistTwoFactorSetupToken(tempToken);
   setTokenHeader(undefined);
   if (isTabRedirectInProgress()) {
@@ -299,7 +318,9 @@ const redirectToTwoFactorSetupOnce = (tempToken: string) => {
   const href = `${endpoints.apiBaseUrl()}/login/2fa/setup${query ? `?${query}` : ''}`;
   setAuthRedirectStartedAt();
   window.dispatchEvent(
-    new CustomEvent(AUTH_REDIRECT_EVENT, { detail: { href, inDocument: !isDurable } }),
+    new CustomEvent(AUTH_REDIRECT_EVENT, {
+      detail: { href, attempt, inDocument: !isDurable },
+    }),
   );
   if (isDurable) {
     window.location.href = href;
@@ -388,7 +409,7 @@ const startAuthRecovery = (retryRefresh?: boolean) => {
       if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return null;
       const setupToken = getTwoFactorSetupToken(response);
       if (setupToken) {
-        redirectToTwoFactorSetupOnce(setupToken);
+        redirectToTwoFactorSetupOnce(setupToken, attempt);
         return null;
       }
       const token = response?.token ?? '';
@@ -409,7 +430,9 @@ const startAuthRecovery = (retryRefresh?: boolean) => {
   return promise;
 };
 
-const redirectToLoginOnce = () => {
+const redirectToLoginOnce = (attempt = captureAuthAttempt()) => {
+  if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return;
+  retirePublishedAuthIdentity(attempt);
   if (isAuthRedirectInProgress()) {
     return;
   }
@@ -417,7 +440,7 @@ const redirectToLoginOnce = () => {
   const href = endpoints.apiBaseUrl() + endpoints.buildLoginRedirectUrl();
   setAuthRedirectStartedAt();
   window.dispatchEvent(
-    new CustomEvent(AUTH_REDIRECT_EVENT, { detail: { href, inDocument: false } }),
+    new CustomEvent(AUTH_REDIRECT_EVENT, { detail: { href, attempt, inDocument: false } }),
   );
   window.location.href = href;
 };
@@ -509,17 +532,24 @@ const withAuthorization = (options: RequestInit | undefined, token: string | nul
  * in front of it. They hand the event body here so an enrollment 403 opens setup instead of being
  * reported as a generic transport failure and retried against a condition that cannot clear.
  */
-const redirectIfTwoFactorSetupPayload = (payload: unknown): boolean => {
+const redirectIfTwoFactorSetupPayload = (
+  payload: unknown,
+  attempt = captureAuthAttempt(),
+): boolean => {
   const setupToken = getTwoFactorSetupToken(parseSetupPayload(payload));
   if (!setupToken) {
     return false;
   }
 
-  redirectToTwoFactorSetupOnce(setupToken);
+  if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return false;
+  redirectToTwoFactorSetupOnce(setupToken, attempt);
   return true;
 };
 
-const redirectIfTwoFactorSetupRequired = async (response: Response): Promise<boolean> => {
+const redirectIfTwoFactorSetupRequired = async (
+  response: Response,
+  attempt = captureAuthAttempt(),
+): Promise<boolean> => {
   if (response.status !== 403) {
     return false;
   }
@@ -529,6 +559,7 @@ const redirectIfTwoFactorSetupRequired = async (response: Response): Promise<boo
       .clone()
       .json()
       .catch(() => null),
+    attempt,
   );
 };
 
@@ -541,7 +572,7 @@ async function _authenticatedFetch(url: string, options?: RequestInit): Promise<
   const token = (await refreshBeforeRequest(url)) ?? getBearerToken();
   if (!isAuthAttemptCurrent(attempt)) throw new Error('AUTH_LIFETIME_RETIRED');
   const response = await fetch(url, withAuthorization(options, token));
-  if (await redirectIfTwoFactorSetupRequired(response)) {
+  if (await redirectIfTwoFactorSetupRequired(response, attempt)) {
     return response;
   }
   if (
@@ -565,20 +596,20 @@ async function _authenticatedFetch(url: string, options?: RequestInit): Promise<
       isAuthAttemptCurrent(attempt) &&
       canRefreshAuthContext()
     )
-      redirectToLoginOnce();
+      redirectToLoginOnce(attempt);
     throw error;
   }
 
   if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return response;
   if (!refreshedToken) {
-    redirectToLoginOnce();
+    redirectToLoginOnce(attempt);
     return response;
   }
 
   await response.body?.cancel().catch(() => undefined);
   if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return response;
   const retriedResponse = await fetch(url, withAuthorization(options, refreshedToken));
-  await redirectIfTwoFactorSetupRequired(retriedResponse);
+  await redirectIfTwoFactorSetupRequired(retriedResponse, attempt);
   return retriedResponse;
 }
 
@@ -616,7 +647,7 @@ if (typeof window !== 'undefined') {
       if (error.response.status === 403) {
         const setupToken = getTwoFactorSetupToken(error.response.data);
         if (setupToken) {
-          redirectToTwoFactorSetupOnce(setupToken);
+          redirectToTwoFactorSetupOnce(setupToken, attempt);
           return Promise.reject(error);
         }
       }
@@ -661,7 +692,7 @@ if (typeof window !== 'undefined') {
             return await axios(originalRequest);
           }
 
-          redirectToLoginOnce();
+          redirectToLoginOnce(attempt);
           return Promise.reject(error);
         } catch (refreshError) {
           /** A rejected refresh (stale/invalid session → 401/403) must route to
@@ -672,7 +703,7 @@ if (typeof window !== 'undefined') {
             isAuthAttemptCurrent(attempt) &&
             canRefreshAuthContext()
           )
-            redirectToLoginOnce();
+            redirectToLoginOnce(attempt);
           return Promise.reject(
             isAuthAttemptCurrent(attempt) && canRefreshAuthContext() ? refreshError : error,
           );

@@ -2,9 +2,12 @@ import { useMemo, useSyncExternalStore } from 'react';
 import {
   canRefreshAuthContext,
   captureAuthAttempt,
+  capturePublishedAuthIdentity,
   isAuthAttemptCurrent,
+  isPublishedAuthIdentityCurrent,
   QueryKeys,
 } from 'librechat-data-provider';
+import type { PublishedAuthIdentity } from 'librechat-data-provider';
 import type { LeafSessionLifetime } from '~/data-provider/Leaf/session';
 import {
   captureActiveLeafSession,
@@ -17,6 +20,7 @@ export type BrowserIdentityScope = {
   userId?: string;
   provider?: string;
   authAttempt: number;
+  publishedAuthIdentity: PublishedAuthIdentity | null;
   requiresLeafSession: boolean;
   leafSession?: LeafSessionLifetime;
 };
@@ -25,6 +29,7 @@ type BrowserIdentityScopeInput = {
   userId?: string;
   provider?: string;
   authAttempt: number;
+  publishedAuthIdentity: PublishedAuthIdentity | null;
   leafSessionSnapshot: string;
   leafSession?: LeafSessionLifetime;
 };
@@ -42,6 +47,7 @@ export function createBrowserIdentityScope({
   userId,
   provider,
   authAttempt,
+  publishedAuthIdentity,
   leafSessionSnapshot,
   leafSession,
 }: BrowserIdentityScopeInput): BrowserIdentityScope {
@@ -51,11 +57,20 @@ export function createBrowserIdentityScope({
       userId ?? null,
       provider ?? null,
       authAttempt,
+      publishedAuthIdentity
+        ? [
+            publishedAuthIdentity.attempt,
+            publishedAuthIdentity.userId,
+            publishedAuthIdentity.provider,
+            publishedAuthIdentity.revision,
+          ]
+        : null,
       requiresLeafSession ? leafSessionSnapshot : null,
     ]),
     userId,
     provider,
     authAttempt,
+    publishedAuthIdentity,
     requiresLeafSession,
     leafSession,
   };
@@ -65,6 +80,13 @@ export function isBrowserIdentityCurrent(scope: BrowserIdentityScope): boolean {
   return (
     isAuthAttemptCurrent(scope.authAttempt) &&
     canRefreshAuthContext() &&
+    !!scope.userId &&
+    !!scope.provider &&
+    !!scope.publishedAuthIdentity &&
+    scope.publishedAuthIdentity.attempt === scope.authAttempt &&
+    scope.publishedAuthIdentity.userId === scope.userId &&
+    scope.publishedAuthIdentity.provider === scope.provider &&
+    isPublishedAuthIdentityCurrent(scope.publishedAuthIdentity) &&
     (!scope.requiresLeafSession ||
       (!!scope.leafSession &&
         scope.leafSession.accountId === scope.userId &&
@@ -83,6 +105,7 @@ export function useBrowserIdentityScope(userId?: string, provider?: string): Bro
     getBrowserIdentitySnapshot,
   );
   const authAttempt = captureAuthAttempt();
+  const publishedAuthIdentity = capturePublishedAuthIdentity();
   const leafSessionSnapshot = getLeafSessionSnapshot();
   const leafSession = useMemo(() => {
     if (provider !== 'leaf') return undefined;
@@ -101,10 +124,11 @@ export function useBrowserIdentityScope(userId?: string, provider?: string): Bro
         userId,
         provider,
         authAttempt,
+        publishedAuthIdentity,
         leafSessionSnapshot,
         leafSession,
       }),
-    [authAttempt, leafSession, leafSessionSnapshot, provider, userId],
+    [authAttempt, leafSession, leafSessionSnapshot, publishedAuthIdentity, provider, userId],
   );
 }
 

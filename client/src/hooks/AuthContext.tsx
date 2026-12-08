@@ -29,11 +29,15 @@ import {
 } from 'librechat-data-provider';
 import type * as t from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import type { LeafSessionLifetime } from '~/data-provider/Leaf/session';
+import type { LeafSessionLifetime, PublishedAuthIdentity } from '~/data-provider/Leaf/session';
 import {
   canRefreshAuthContext,
   captureAuthAttempt,
+  capturePublishedAuthIdentity,
   isAuthAttemptCurrent,
+  isPublishedAuthIdentityCurrent,
+  publishAuthIdentity,
+  retirePublishedAuthIdentity,
   captureLeafSession,
   isLeafSessionCurrent,
   subscribeLeafSession,
@@ -70,19 +74,29 @@ import { resetChatFilterSessionAtom } from '~/components/Conversations/chatFilte
 import { TAuthConfig, TUserContext, TAuthContext, TResError } from '~/common';
 import { resetFacetsAtom } from '~/components/Conversations/facets';
 import { restoreLeafStartup } from '~/data-provider/Leaf/startup';
+import { accessReadRequestId } from './accessReadDiagnostic';
 import { leafContextKey } from '~/data-provider/Leaf/hooks';
 import { favoritesAtom } from '~/store/favorites';
-import { accessReadRequestId } from './accessReadDiagnostic';
 import useLocalize from './useLocalize';
 import useTimeout from './useTimeout';
 import store from '~/store';
 
 type AuthContextValue = TAuthContext & {
+  authIdentityRevision?: number;
   recoveryFailed: boolean;
   retryRecovery: () => void;
   roleLoadFailed: boolean;
   roleLoadRequestId?: string;
   retryRoles: () => void;
+};
+type AuthUserQueryRequest = {
+  attempt: number;
+  token: string;
+  identity: PublishedAuthIdentity | null;
+  status: 'pending' | 'success' | 'error';
+  completedAt?: number;
+  data?: t.TUser;
+  error?: unknown;
 };
 
 const AuthContext = (import.meta.hot?.data?.__AuthContext ??
@@ -151,9 +165,28 @@ const AuthContextProvider = ({
   const [token, setToken] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [authIdentityRevision, setAuthIdentityRevision] = useState(0);
+  const authContextHasIdentityRef = useRef(false);
+  const userQueryRequestRef = useRef<AuthUserQueryRequest>();
   const [roleRefreshAttempt, setRoleRefreshAttempt] = useState<number | null>(null);
   const [isAuthReady, setIsAuthReady] = useState<boolean>(authConfig?.test === true);
   const setQueriesEnabled = useSetRecoilState<boolean>(store.queriesEnabled);
+
+  const publishAuthContextIdentity = useCallback(
+    (attempt: number, userId: string, provider: string) => {
+      const previous = capturePublishedAuthIdentity();
+      const published = publishAuthIdentity(attempt, userId, provider);
+      if (published && published !== previous) {
+        setAuthIdentityRevision((revision) => revision + 1);
+      }
+      return published;
+    },
+    [],
+  );
+  const retireAuthContextIdentity = useCallback(
+    (attempt: number) => retirePublishedAuthIdentity(attempt),
+    [],
+  );
 
   const userRoleName = user?.role ?? '';
   const hasUserRole = typeof user?.role === 'string' && user.role.trim().length > 0;
@@ -238,7 +271,20 @@ const AuthContextProvider = ({
           setTokenHeader(token);
           setIsAuthenticated(isAuthenticated);
           setIsAuthReady(true);
+          const hasPublishedIdentity =
+            isAuthenticated &&
+            token &&
+            user?.id &&
+            user.provider &&
+            (user.provider !== 'leaf' || (session != null && isLeafSessionCurrent(session)));
+          authContextHasIdentityRef.current = !!hasPublishedIdentity;
+          if (hasPublishedIdentity) {
+            publishAuthContextIdentity(attempt, user.id, user.provider);
+          } else {
+            retireAuthContextIdentity(attempt);
+          }
           if (isAuthenticated) {
+            recoveryPaused.current = false;
             setQueriesEnabled(true);
             /** A different account signing in without a logout must not inherit cached audio. */
             setTTSCacheOwner(user?.id);
@@ -275,7 +321,14 @@ const AuthContextProvider = ({
         },
         50,
       ),
-    [navigate, queryClient, setUser, setQueriesEnabled],
+    [
+      navigate,
+      publishAuthContextIdentity,
+      queryClient,
+      retireAuthContextIdentity,
+      setUser,
+      setQueriesEnabled,
+    ],
   );
   const setUserContext = useCallback(
     (
@@ -321,13 +374,64 @@ const AuthContextProvider = ({
   });
   const scheduleErrorRef = useRef(scheduleError);
   scheduleErrorRef.current = scheduleError;
-  const doSetError = useCallback((error?: string) => {
-    errorAttempt.current = captureAuthAttempt();
+  const doSetError = useCallback((error: string | undefined, attempt = captureAuthAttempt()) => {
+    errorAttempt.current = attempt;
     scheduleErrorRef.current(error);
   }, []);
 
+  const startAuthContextMutation = useCallback(
+    (attempt: number) => {
+      if (!isAuthAttemptCurrent(attempt)) return;
+      recoveryPaused.current = true;
+      authContextHasIdentityRef.current = false;
+      setAuthIdentityRevision((revision) => revision + 1);
+      retireAuthContextIdentity(attempt);
+      publishUserContext.cancel();
+      handledUserErrorRef.current = undefined;
+      void queryClient.cancelQueries([QueryKeys.user], { exact: true });
+      endSessionClientState();
+      setTokenHeader(undefined);
+      setUser(undefined);
+      setToken(undefined);
+      setIsAuthenticated(false);
+      setQueriesEnabled(false);
+      setRoleRefreshAttempt(null);
+      sessionOwnerRef.current = undefined;
+    },
+    [publishUserContext, queryClient, retireAuthContextIdentity, setQueriesEnabled, setUser],
+  );
+
+  const clearAuthContextForAttempt = useCallback(
+    (attempt: number, error?: string) => {
+      if (!isAuthAttemptCurrent(attempt)) return false;
+      authContextHasIdentityRef.current = false;
+      setAuthIdentityRevision((revision) => revision + 1);
+      retireAuthContextIdentity(attempt);
+      publishUserContext.cancel();
+      handledUserErrorRef.current = undefined;
+      recoveryPaused.current = true;
+      endSessionClientState();
+      setTokenHeader(undefined);
+      setUser(undefined);
+      setToken(undefined);
+      setIsAuthenticated(false);
+      setQueriesEnabled(false);
+      setIsAuthReady(true);
+      setRoleRefreshAttempt(null);
+      sessionOwnerRef.current = undefined;
+      void queryClient.cancelQueries([QueryKeys.user], { exact: true });
+      queryClient.removeQueries();
+      if (error !== undefined) setError(error);
+      finishAuthAttempt(attempt);
+      return true;
+    },
+    [publishUserContext, queryClient, retireAuthContextIdentity, setQueriesEnabled, setUser],
+  );
+
   const { mutate: loginMutate, isLoading: loginIsLoading } = useLoginUserMutation({
-    onSuccess: (data: t.TLoginResponse) => {
+    onMutate: (_variables, attempt) => startAuthContextMutation(attempt),
+    onSuccess: (data: t.TLoginResponse, _variables, _context, attempt = captureAuthAttempt()) => {
+      if (!isAuthAttemptCurrent(attempt)) return;
       const { user, token, twoFAPending, twoFASetupRequired, tempToken } = data;
       /**
        * A sign-in supersedes whatever enrollment the tab was holding. An abandoned setup token
@@ -337,7 +441,7 @@ const AuthContextProvider = ({
       clearTwoFactorSetupToken();
       if (twoFASetupRequired) {
         if (!tempToken) {
-          doSetError('com_auth_error_login_unknown');
+          doSetError('com_auth_error_login_unknown', attempt);
           return;
         }
         const redirectTo = new URLSearchParams(window.location.search).get('redirect_to');
@@ -350,29 +454,35 @@ const AuthContextProvider = ({
       }
       if (twoFAPending) {
         if (!tempToken) {
-          doSetError('com_auth_error_login_unknown');
+          doSetError('com_auth_error_login_unknown', attempt);
           return;
         }
         navigate(`/login/2fa?tempToken=${tempToken}`, { replace: true });
         return;
       }
       if (!user || !token) {
-        doSetError('com_auth_error_login_unknown');
+        doSetError('com_auth_error_login_unknown', attempt);
         return;
       }
       setError(undefined);
-      recoveryPaused.current = false;
       setRecoveryFailed(false);
       const redirect =
         getPostLoginRedirect(new URLSearchParams(window.location.search)) ??
         getDefaultChatDestination(user.provider);
-      setUserContext({ token, isAuthenticated: true, user, redirect });
+      setUserContext({ token, isAuthenticated: true, user, redirect }, attempt);
     },
-    onError: (error: TResError | unknown) => {
+    onError: (
+      error: TResError | unknown,
+      _variables,
+      _context,
+      _snapshot,
+      attempt = captureAuthAttempt(),
+    ) => {
+      if (!isAuthAttemptCurrent(attempt)) return;
       clearTwoFactorSetupToken();
       const resError = error as TResError;
       const errorCode = resError.response?.data?.error_code;
-      doSetError(typeof errorCode === 'string' ? errorCode : getLoginErrorText(resError));
+      doSetError(typeof errorCode === 'string' ? errorCode : getLoginErrorText(resError), attempt);
       // Preserve a valid redirect_to across login failures so the deep link survives retries.
       // Cannot use buildLoginRedirectUrl() here: it reads the current pathname (already /login)
       // and would return plain /login, dropping the redirect_to destination.
@@ -385,7 +495,9 @@ const AuthContextProvider = ({
     },
   });
   const { mutate: logoutMutate } = useLogoutUserMutation({
-    onSuccess: (data) => {
+    onMutate: (_variables, attempt) => startAuthContextMutation(attempt),
+    onSuccess: (data, _variables, _context, attempt = captureAuthAttempt()) => {
+      if (!isAuthAttemptCurrent(attempt)) return;
       if (data.redirect) {
         /** data.redirect is the IdP's end_session_endpoint URL: an absolute URL generated
          * server-side from trusted IdP metadata (not user input), so isSafeRedirect is bypassed.
@@ -394,26 +506,40 @@ const AuthContextProvider = ({
         isExternalRedirectRef.current = true;
         setTokenHeader(undefined);
         endSessionClientState();
+        setUser(undefined);
+        setToken(undefined);
+        setIsAuthenticated(false);
+        setQueriesEnabled(false);
+        finishAuthAttempt(attempt);
         window.location.replace(data.redirect);
         return;
       }
       endSessionClientState();
-      setUserContext({
-        token: undefined,
-        isAuthenticated: false,
-        user: undefined,
-        redirect: '/login',
-      });
+      finishAuthAttempt(attempt);
+      setUserContext(
+        {
+          token: undefined,
+          isAuthenticated: false,
+          user: undefined,
+          redirect: '/login',
+        },
+        attempt,
+      );
     },
-    onError: (error) => {
+    onError: (error, _variables, _context, _snapshot, attempt = captureAuthAttempt()) => {
+      if (!isAuthAttemptCurrent(attempt)) return;
       endSessionClientState();
-      doSetError((error as Error).message);
-      setUserContext({
-        token: undefined,
-        isAuthenticated: false,
-        user: undefined,
-        redirect: '/login',
-      });
+      doSetError((error as Error).message, attempt);
+      finishAuthAttempt(attempt);
+      setUserContext(
+        {
+          token: undefined,
+          isAuthenticated: false,
+          user: undefined,
+          redirect: '/login',
+        },
+        attempt,
+      );
     },
   });
   const refreshToken = useRefreshTokenMutation({
@@ -457,6 +583,11 @@ const AuthContextProvider = ({
       setUser(authenticatedUser);
       setToken(authenticatedToken);
       setTokenHeader(authenticatedToken);
+      setIsAuthenticated(true);
+      setIsAuthReady(true);
+      recoveryPaused.current = false;
+      authContextHasIdentityRef.current = true;
+      publishAuthContextIdentity(attempt, authenticatedUser.id, authenticatedUser.provider);
       setRoleRefreshAttempt(attempt);
       const finishRoleRefresh = () => {
         if (isAuthAttemptCurrent(attempt)) setRoleRefreshAttempt(null);
@@ -477,15 +608,20 @@ const AuthContextProvider = ({
           );
         })
         .then(finishRoleRefresh, finishRoleRefresh);
-      setIsAuthenticated(true);
-      setIsAuthReady(true);
       setQueriesEnabled(true);
       openFileDeletionRetention();
       setTTSCacheOwner(authenticatedUser.id);
       setPullRequestSessionOwner(authenticatedUser.id);
       navigate(redirect, { replace: true });
     },
-    [navigate, publishUserContext, queryClient, setQueriesEnabled, setUser],
+    [
+      navigate,
+      publishAuthContextIdentity,
+      publishUserContext,
+      queryClient,
+      setQueriesEnabled,
+      setUser,
+    ],
   );
 
   /**
@@ -496,26 +632,49 @@ const AuthContextProvider = ({
    * server is demanding they complete. Land on the state a replaced document would have left, and
    * leave the setup token alone, since the in-memory mirror is then its only copy.
    */
-  const clearAuthenticationForRedirect = useCallback(() => {
-    endSessionClientState();
-    setUser(undefined);
-    setToken(undefined);
-    setIsAuthenticated(false);
-  }, [setUser]);
+  const clearAuthenticationForRedirect = useCallback(
+    (attempt: number) => {
+      if (!isAuthAttemptCurrent(attempt)) return;
+      const redirectAttempt = beginAuthAttempt('logout');
+      clearAuthContextForAttempt(redirectAttempt);
+    },
+    [clearAuthContextForAttempt],
+  );
 
   const userQuery = useGetUserQuery({
     enabled: !!(token ?? ''),
+    queryFn: async () => {
+      const request: AuthUserQueryRequest = {
+        attempt: captureAuthAttempt(),
+        token: token ?? '',
+        identity: capturePublishedAuthIdentity(),
+        status: 'pending',
+      };
+      userQueryRequestRef.current = request;
+      try {
+        const data = await dataService.getUser();
+        request.data = data;
+        request.status = 'success';
+        request.completedAt = Date.now();
+        return data;
+      } catch (error) {
+        request.error = error;
+        request.status = 'error';
+        throw error;
+      }
+    },
     refetchOnWindowFocus: 'always',
     refetchOnReconnect: 'always',
   });
 
   const login = useCallback((data: t.TLoginUser) => loginMutate(data), [loginMutate]);
 
-  const silentRefresh = useCallback((recoverRole = false) => {
+  const silentRefresh = useCallback((recoverRole = false, force = false) => {
     if (recoveryPaused.current) return;
     if (authConfig?.test === true) {
       return;
     }
+    if (!recoverRole && !force && authContextHasIdentityRef.current) return;
     if (isExternalRedirectRef.current || !canRefreshAuthContext()) {
       return;
     }
@@ -544,6 +703,8 @@ const AuthContextProvider = ({
         const { user, token = '', twoFASetupRequired, tempToken } = data ?? {};
         if (twoFASetupRequired && tempToken) {
           persistTwoFactorSetupToken(tempToken);
+          const setupAttempt = beginAuthAttempt('logout');
+          if (!clearAuthContextForAttempt(setupAttempt)) return;
           /**
            * Already on the setup route, reached by an enforcement redirect that parked the
            * destination in the query. Replacing the route again would drop that query, and the
@@ -587,6 +748,13 @@ const AuthContextProvider = ({
               const snapshot = await restoreLeafStartup(user.id, token, initialization, attempt);
               if (!isAuthAttemptCurrent(attempt)) return;
               queryClient.setQueryData(leafContextKey(user.id), { ...snapshot, source: 'server' });
+              if (isLeafSessionCurrent(captureLeafSession(user.id))) {
+                setUserContext(
+                  { user, token, isAuthenticated: true, redirect },
+                  attempt,
+                  window.location.href,
+                );
+              }
             } catch {
               if (isAuthAttemptCurrent(attempt)) {
                 recoveryPaused.current = true;
@@ -598,8 +766,8 @@ const AuthContextProvider = ({
           return;
         }
         console.log('Token is not present. User is not authenticated.');
-        endSessionClientState();
-        setIsAuthReady(true);
+        const logoutAttempt = beginAuthAttempt('logout');
+        if (!clearAuthContextForAttempt(logoutAttempt)) return;
         if (authConfig?.test === true) {
           return;
         }
@@ -629,17 +797,8 @@ const AuthContextProvider = ({
           setRecoveryFailed(true);
           return;
         }
-        beginAuthAttempt('logout');
-        recoveryPaused.current = true;
-        publishUserContext.cancel();
-        endSessionClientState();
-        setTokenHeader(undefined);
-        setToken(undefined);
-        setIsAuthenticated(false);
-        setUser(undefined);
-        setQueriesEnabled(false);
-        queryClient.removeQueries();
-        setIsAuthReady(true);
+        const logoutAttempt = beginAuthAttempt('logout');
+        if (!clearAuthContextForAttempt(logoutAttempt)) return;
         if (isRequiredTwoFactorSetupRoute()) {
           return;
         }
@@ -663,49 +822,58 @@ const AuthContextProvider = ({
 
   const retryRecovery = useCallback(() => {
     recoveryPaused.current = false;
-    silentRefresh();
+    silentRefresh(false, true);
   }, [silentRefresh]);
 
   useEffect(() => {
     if (isExternalRedirectRef.current) {
       return;
     }
-    if (userQuery.isError && token && !isTransientAuthError(userQuery.error)) {
-      if (handledUserErrorRef.current === userQuery.error) {
-        return;
-      }
-      handledUserErrorRef.current = userQuery.error;
-      const destination = buildLoginRedirectUrl();
-      beginAuthAttempt('logout');
-      recoveryPaused.current = true;
-      publishUserContext.cancel();
-      endSessionClientState();
-      setTokenHeader(undefined);
-      setToken(undefined);
-      setIsAuthenticated(false);
-      setUser(undefined);
-      setQueriesEnabled(false);
-      setError((userQuery.error as Error).message);
-      queryClient.removeQueries();
-      navigate(destination, { replace: true });
-      return;
-    }
-    if (userQuery.data && token && !userQuery.isError) {
-      handledUserErrorRef.current = undefined;
-      setUser(userQuery.data);
-    } else if (userQuery.isError && token && isTransientAuthError(userQuery.error)) {
-      doSetError((userQuery.error as Error).message);
-    } else if (userQuery.isError) {
-      if (handledUserErrorRef.current === userQuery.error) {
-        return;
-      }
-      handledUserErrorRef.current = userQuery.error;
-      endSessionClientState();
-      doSetError((userQuery.error as Error).message);
-      setIsAuthReady(true);
+    const request = userQueryRequestRef.current;
+    const hasUserQueryError = userQuery.isError || userQuery.isRefetchError;
+    const requestIsCurrent =
+      request != null &&
+      request.attempt === captureAuthAttempt() &&
+      request.token === token &&
+      request.identity != null &&
+      isPublishedAuthIdentityCurrent(request.identity) &&
+      request.identity.userId === user?.id &&
+      request.identity.provider === user?.provider;
+    const currentRequest = requestIsCurrent ? request : undefined;
+    if (
+      currentRequest?.status === 'error' &&
+      hasUserQueryError &&
+      currentRequest.error === userQuery.error &&
+      token &&
+      !isTransientAuthError(userQuery.error)
+    ) {
+      const logoutAttempt = beginAuthAttempt('logout');
+      if (!clearAuthContextForAttempt(logoutAttempt, (userQuery.error as Error).message)) return;
       if (authConfig?.optional !== true) {
         navigate(buildLoginRedirectUrl(), { replace: true });
       }
+      return;
+    }
+    if (
+      currentRequest?.status === 'success' &&
+      userQuery.data &&
+      currentRequest.completedAt != null &&
+      userQuery.dataUpdatedAt >= currentRequest.completedAt &&
+      userQuery.data.id === currentRequest.identity?.userId &&
+      userQuery.data.provider === currentRequest.identity?.provider &&
+      !hasUserQueryError &&
+      token
+    ) {
+      handledUserErrorRef.current = undefined;
+      setUser(userQuery.data);
+    } else if (
+      currentRequest?.status === 'error' &&
+      hasUserQueryError &&
+      currentRequest.error === userQuery.error &&
+      token &&
+      isTransientAuthError(userQuery.error)
+    ) {
+      doSetError((userQuery.error as Error).message, currentRequest.attempt);
     }
     if (error != null && error && isAuthenticated) {
       doSetError(undefined);
@@ -723,6 +891,7 @@ const AuthContextProvider = ({
     userQuery.isError,
     userQuery.error,
     error,
+    authIdentityRevision,
     setUser,
     navigate,
     silentRefresh,
@@ -731,19 +900,36 @@ const AuthContextProvider = ({
     publishUserContext,
     queryClient,
     setQueriesEnabled,
+    clearAuthContextForAttempt,
   ]);
 
   useEffect(() => {
-    const handleTokenUpdate = (event: CustomEvent<string>) => {
-      if (!canRefreshAuthContext()) return;
-      if (!user || (user.provider === 'leaf' && !isLeafSessionCurrent(captureLeafSession(user.id))))
+    const handleTokenUpdate = (
+      event: CustomEvent<{ token: string; attempt: number; identity: PublishedAuthIdentity }>,
+    ) => {
+      const { token: updatedToken, attempt, identity } = event.detail ?? {};
+      if (
+        typeof updatedToken !== 'string' ||
+        typeof attempt !== 'number' ||
+        !identity ||
+        !isAuthAttemptCurrent(attempt) ||
+        !canRefreshAuthContext() ||
+        !isPublishedAuthIdentityCurrent(identity) ||
+        identity.attempt !== attempt ||
+        !user ||
+        identity.userId !== user.id ||
+        identity.provider !== user.provider ||
+        (user.provider === 'leaf' && !isLeafSessionCurrent(captureLeafSession(user.id)))
+      )
         return;
-      console.log('tokenUpdated event received event');
-      setUserContext({
-        token: event.detail,
-        isAuthenticated: true,
-        user: user,
-      });
+      setUserContext(
+        {
+          token: updatedToken,
+          isAuthenticated: true,
+          user: user,
+        },
+        attempt,
+      );
     };
 
     window.addEventListener('tokenUpdated', handleTokenUpdate as EventListener);
@@ -754,11 +940,12 @@ const AuthContextProvider = ({
   }, [setUserContext, user]);
 
   useEffect(() => {
-    const handleAuthRedirect = (event: CustomEvent<{ inDocument?: boolean }>) => {
-      if (event.detail?.inDocument !== true) {
+    const handleAuthRedirect = (event: CustomEvent<{ attempt?: number; inDocument?: boolean }>) => {
+      const { attempt, inDocument } = event.detail ?? {};
+      if (inDocument !== true || typeof attempt !== 'number') {
         return;
       }
-      clearAuthenticationForRedirect();
+      clearAuthenticationForRedirect(attempt);
     };
 
     window.addEventListener('authRedirectStarted', handleAuthRedirect as EventListener);
@@ -781,6 +968,7 @@ const AuthContextProvider = ({
   const memoedValue = useMemo(
     () => ({
       user,
+      authIdentityRevision,
       token,
       error,
       isLoginPending: loginIsLoading,
@@ -804,6 +992,7 @@ const AuthContextProvider = ({
 
     [
       user,
+      authIdentityRevision,
       error,
       isAuthenticated,
       isAuthReady,

@@ -2,6 +2,13 @@
  * @jest-environment jsdom
  */
 import axios, { AxiosHeaders } from 'axios';
+import {
+  beginAuthAttempt,
+  captureAuthAttempt,
+  capturePublishedAuthIdentity,
+  finishAuthAttempt,
+  publishAuthIdentity,
+} from './auth-lifetime';
 import { readTwoFactorSetupToken, clearTwoFactorSetupToken } from './twoFactor';
 import { getTokenHeader, setTokenHeader } from './headers-helpers';
 import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE } from './config';
@@ -26,13 +33,17 @@ const blockStorage = () =>
 describe('two-factor enrollment responses outside the interceptors', () => {
   let pushState: jest.SpyInstance;
   let originalAdapter: typeof axios.defaults.adapter;
-  let redirectEvents: CustomEvent<{ href: string; inDocument: boolean }>[];
+  let redirectEvents: CustomEvent<{ href: string; attempt: number; inDocument: boolean }>[];
 
   const captureRedirectEvent = (event: Event) => {
-    redirectEvents.push(event as CustomEvent<{ href: string; inDocument: boolean }>);
+    redirectEvents.push(
+      event as CustomEvent<{ href: string; attempt: number; inDocument: boolean }>,
+    );
   };
 
   beforeEach(() => {
+    const attempt = beginAuthAttempt('login');
+    finishAuthAttempt(attempt);
     originalAdapter = axios.defaults.adapter;
     window.localStorage.clear();
     window.sessionStorage.clear();
@@ -70,6 +81,9 @@ describe('two-factor enrollment responses outside the interceptors', () => {
   };
 
   it('redirects to login only for the refresh endpoint stable stale-session code', async () => {
+    const attempt = captureAuthAttempt();
+    expect(publishAuthIdentity(attempt, 'user-1', 'local')).not.toBeNull();
+
     const refreshFailure = {
       response: {
         status: 401,
@@ -83,6 +97,8 @@ describe('two-factor enrollment responses outside the interceptors', () => {
     expect(error).toBe(refreshFailure);
     expect(redirectEvents).toHaveLength(1);
     expect(redirectEvents[0].detail.href).toContain('/login');
+    expect(redirectEvents[0].detail.attempt).toBe(attempt);
+    expect(capturePublishedAuthIdentity()).toBeNull();
   });
 
   it.each([401, 403])(
@@ -105,6 +121,7 @@ describe('two-factor enrollment responses outside the interceptors', () => {
   );
 
   it('refreshes app authentication on Browser 401 and retries the original request once', async () => {
+    expect(publishAuthIdentity(captureAuthAttempt(), 'synthetic-user', 'local')).not.toBeNull();
     setTokenHeader('expired-app-token');
     const calls: string[] = [];
     let browserAttempts = 0;
@@ -152,6 +169,7 @@ describe('two-factor enrollment responses outside the interceptors', () => {
   });
 
   it('shares one refresh across concurrent Browser 401 responses', async () => {
+    expect(publishAuthIdentity(captureAuthAttempt(), 'synthetic-user', 'local')).not.toBeNull();
     setTokenHeader('expired-app-token');
     let refreshCount = 0;
     let browserCount = 0;
@@ -201,6 +219,7 @@ describe('two-factor enrollment responses outside the interceptors', () => {
   });
 
   it('uses the shared proactive refresh for an expiring Browser request token', async () => {
+    expect(publishAuthIdentity(captureAuthAttempt(), 'synthetic-user', 'local')).not.toBeNull();
     const token = `header.${window.btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 }))}.signature`;
     setTokenHeader(token);
     const calls: string[] = [];
@@ -316,6 +335,7 @@ describe('two-factor enrollment responses outside the interceptors', () => {
   });
 
   it('refreshes app authentication and retries a Browser fetch once after 401', async () => {
+    expect(publishAuthIdentity(captureAuthAttempt(), 'synthetic-user', 'local')).not.toBeNull();
     setTokenHeader('expired-app-token');
     const unauthorized = { status: 401 } as Response;
     const success = { status: 200 } as Response;

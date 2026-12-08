@@ -30,9 +30,14 @@ import type { BrowserPasswordCredentialSummary } from 'librechat-data-provider';
 import type { BrowserViewerIndicatorStatus } from './state';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { PasswordDraftRequest } from './Passwords';
+import type { BrowserIdentityScope } from './scope';
+import {
+  createBrowserRunStatusQueryKey,
+  hasTrustedBrowserIdentity,
+  isBrowserIdentityCurrent,
+} from './scope';
 import { getResponseErrorCode, getResponseStatus } from '~/utils/errors';
 import { getBrowserIndicatorDotClass } from './indicator';
-import { createBrowserRunStatusQueryKey } from './scope';
 import { PasswordsPanel } from './Passwords';
 import { useLocalize } from '~/hooks';
 import cn from '~/utils/cn';
@@ -148,6 +153,7 @@ export function BrowserViewerPanel({
   onStatusChange,
   openFailed = false,
   authSessionScope = '',
+  identityScope,
   hasUnconfirmedRuns = false,
   onReplyToAssistant,
 }: {
@@ -170,11 +176,17 @@ export function BrowserViewerPanel({
   onStatusChange?: (status: BrowserViewerIndicatorStatus) => void;
   openFailed?: boolean;
   authSessionScope?: string;
+  identityScope: BrowserIdentityScope;
   hasUnconfirmedRuns?: boolean;
   onReplyToAssistant: (message: string) => boolean;
 }) {
   const localize = useLocalize();
   const queryClient = useQueryClient();
+  const identityIsTrusted = hasTrustedBrowserIdentity(identityScope);
+  const isIdentityCurrent = useCallback(
+    () => isBrowserIdentityCurrent(identityScope),
+    [identityScope],
+  );
   const runStatusQueryKey = useMemo(
     () => createBrowserRunStatusQueryKey(userId, authSessionScope, conversationId),
     [authSessionScope, conversationId, userId],
@@ -230,11 +242,13 @@ export function BrowserViewerPanel({
       operation: () => boolean | Promise<boolean>,
       options: { allowViewerAccessDenied?: boolean; requireIdleStatus?: boolean } = {},
     ) => {
+      if (!isIdentityCurrent()) return false;
       const allowViewerAccessDenied = options.allowViewerAccessDenied === true;
       const requireIdleStatus = options.requireIdleStatus === true;
       const revision = lifecycleRevision.current;
       await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
       if (
+        !isIdentityCurrent() ||
         closeRequested.current ||
         (!allowViewerAccessDenied && viewerAccessDeniedRef.current === viewerScopeKey) ||
         (requireIdleStatus &&
@@ -249,6 +263,7 @@ export function BrowserViewerPanel({
         )?.status === 'ended';
       const opened = await operation();
       if (
+        !isIdentityCurrent() ||
         !opened ||
         closeRequested.current ||
         (!allowViewerAccessDenied && viewerAccessDeniedRef.current === viewerScopeKey) ||
@@ -269,11 +284,11 @@ export function BrowserViewerPanel({
       queryClient.setQueryData(runStatusQueryKey, { status: 'session-open' });
       return true;
     },
-    [queryClient, runStatusQueryKey, viewerScopeKey],
+    [isIdentityCurrent, queryClient, runStatusQueryKey, viewerScopeKey],
   );
   const startRequestedBrowser = useCallback(
     (options: { mode?: 'new' | 'current'; reconnectAfterStart?: boolean } = {}) => {
-      if (starting.current || closeInFlight.current) return;
+      if (!isIdentityCurrent() || starting.current || closeInFlight.current) return;
       starting.current = true;
       setStartInFlight(true);
       setStatus('loading');
@@ -286,6 +301,7 @@ export function BrowserViewerPanel({
           ),
         )
         .then((ok) => {
+          if (!isIdentityCurrent()) return;
           if (closeRequested.current) return;
           if (!ok) {
             setStatus('error');
@@ -295,14 +311,15 @@ export function BrowserViewerPanel({
           }
         })
         .catch(() => {
-          setStatus('error');
+          if (isIdentityCurrent()) setStatus('error');
         })
         .finally(() => {
+          if (!isIdentityCurrent()) return;
           starting.current = false;
           setStartInFlight(false);
         });
     },
-    [requestStart],
+    [isIdentityCurrent, requestStart],
   );
   const access = useRef<ViewerAccess>();
   const connectViewer = useRef<() => void>(() => undefined);
@@ -337,7 +354,14 @@ export function BrowserViewerPanel({
   const bookmarkKey = userId ? `leaf-browser-bookmarks:${userId}` : undefined;
   const isBookmarked = bookmarks.some((bookmark) => bookmark.url === pageUrl);
   const reconnectBrowserSession = useCallback(async () => {
-    if (!onReconnectBrowserSession || starting.current || closeInFlight.current || ending) return;
+    if (
+      !isIdentityCurrent() ||
+      !onReconnectBrowserSession ||
+      starting.current ||
+      closeInFlight.current ||
+      ending
+    )
+      return;
     const context = retryContext.current;
     let target: string;
     try {
@@ -358,7 +382,7 @@ export function BrowserViewerPanel({
       const reconnected = await requestStart(() => onReconnectBrowserSession(target), {
         allowViewerAccessDenied: true,
       });
-      if (!context.active) return;
+      if (!context.active || !isIdentityCurrent()) return;
       if (!reconnected) {
         closeRequested.current = true;
         setStatus('error');
@@ -371,18 +395,20 @@ export function BrowserViewerPanel({
       setStreamPaused(false);
       setViewportCaptureError(false);
     } catch {
-      if (context.active) {
+      if (context.active && isIdentityCurrent()) {
         closeRequested.current = true;
         setStatus('error');
         setFormError(localize('com_ui_browser_reconnect_error'));
       }
     } finally {
-      starting.current = false;
-      closeInFlight.current = false;
-      setStartInFlight(false);
-      setEnding(false);
+      if (context.active && isIdentityCurrent()) {
+        starting.current = false;
+        closeInFlight.current = false;
+        setStartInFlight(false);
+        setEnding(false);
+      }
     }
-  }, [ending, localize, onReconnectBrowserSession, pageUrl, requestStart, url]);
+  }, [ending, isIdentityCurrent, localize, onReconnectBrowserSession, pageUrl, requestStart, url]);
   useEffect(() => {
     setBookmarks([]);
     if (!bookmarkKey) return;
@@ -418,7 +444,7 @@ export function BrowserViewerPanel({
   const serverRunStatus = useQuery({
     queryKey: runStatusQueryKey,
     queryFn: ({ signal }) => dataService.getBrowserRunStatus(conversationId, signal),
-    enabled: !!userId && conversationId !== Constants.NEW_CONVO && !ending,
+    enabled: identityIsTrusted && !!userId && conversationId !== Constants.NEW_CONVO && !ending,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,
@@ -517,6 +543,11 @@ export function BrowserViewerPanel({
   }, [config.data?.viewerUrl]);
 
   useLayoutEffect(() => {
+    starting.current = false;
+    closeInFlight.current = false;
+    closeRequested.current = false;
+    setStartInFlight(false);
+    setEnding(false);
     if (closeContext.current && !closeContext.current.active) {
       closeContext.current = undefined;
       closeInFlight.current = false;
@@ -543,6 +574,10 @@ export function BrowserViewerPanel({
     setStreamPaused(false);
     setControlStatus('waiting');
     lastConfirmedControlStatus.current = 'waiting';
+    if (!identityIsTrusted || !isIdentityCurrent()) {
+      setStatus('error');
+      return;
+    }
     if (config.isLoading) {
       setStatus('loading');
       return;
@@ -571,7 +606,7 @@ export function BrowserViewerPanel({
     setStatus('loading');
 
     const fail = (nextStatus: 'error' | 'ended' = 'error') => {
-      if (finished) return;
+      if (finished || !isIdentityCurrent()) return;
       finished = true;
       controller.abort();
       window.clearTimeout(connectionTimeout);
@@ -597,7 +632,12 @@ export function BrowserViewerPanel({
         setEndedNoticeOpen(true);
     };
     const denyAccess = (reason: 'forbidden' | 'revoked') => {
-      if (finished || controller.signal.aborted || currentViewerScope.current !== viewerScopeKey)
+      if (
+        finished ||
+        controller.signal.aborted ||
+        currentViewerScope.current !== viewerScopeKey ||
+        !isIdentityCurrent()
+      )
         return;
       viewerAccessDeniedRef.current = viewerScopeKey;
       lifecycleRevision.current += 1;
@@ -610,7 +650,7 @@ export function BrowserViewerPanel({
       connectionTimeout = window.setTimeout(() => fail(), 30_000);
     };
     const connect = () => {
-      if (finished) return;
+      if (finished || !isIdentityCurrent()) return;
       window.clearTimeout(retryTimer);
       retryTimer = undefined;
       if (access.current) {
@@ -626,14 +666,20 @@ export function BrowserViewerPanel({
       void exchangeRef
         .current({ signal: controller.signal, runId: browserRunId, createdAt: viewerCreatedAt })
         .then(async (value) => {
-          if (finished || controller.signal.aborted || !isViewerAccess(value)) return fail();
+          if (
+            finished ||
+            controller.signal.aborted ||
+            !isIdentityCurrent() ||
+            !isViewerAccess(value)
+          )
+            return fail();
           access.current = value;
           if (viewportCaptureErrorSessionId.current !== value.sessionId) {
             viewportCaptureErrorSessionId.current = undefined;
             setViewportCaptureError(false);
           }
           await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
-          if (finished || controller.signal.aborted) return;
+          if (finished || controller.signal.aborted || !isIdentityCurrent()) return;
           if (
             queryClient.getQueryData<Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>>(
               runStatusQueryKey,
@@ -648,6 +694,7 @@ export function BrowserViewerPanel({
           );
         })
         .catch((error: unknown) => {
+          if (!isIdentityCurrent()) return;
           const response = (error as { response?: { status?: number; data?: { code?: string } } })
             ?.response;
           if (response?.status === 409 && response.data?.code === 'BROWSER_SESSION_PENDING') {
@@ -673,6 +720,7 @@ export function BrowserViewerPanel({
     connectViewer.current = connect;
     ensureConnectionTimeout();
     const onMessage = (event: MessageEvent) => {
+      if (!isIdentityCurrent()) return;
       if (event.origin !== viewer.origin || event.source !== frame.current?.contentWindow) return;
       if (event.data?.type === 'leaf-browser-viewer:ready') {
         connect();
@@ -900,6 +948,8 @@ export function BrowserViewerPanel({
   }, [
     config.isLoading,
     config.isError,
+    isIdentityCurrent,
+    identityIsTrusted,
     viewerAccessDenied,
     viewerScopeKey,
     browserRunId,
@@ -924,6 +974,7 @@ export function BrowserViewerPanel({
     if (serverLifecycle === 'ended' && !closeInFlight.current) setEndError(false);
   }, [serverLifecycle, ending]);
   const sessionActionsBlocked = () =>
+    !isIdentityCurrent() ||
     ending ||
     closeRequested.current ||
     closeInFlight.current ||
@@ -1153,6 +1204,7 @@ export function BrowserViewerPanel({
 
   useEffect(() => {
     if (
+      !isIdentityCurrent() ||
       !queuedUrl ||
       startInFlight ||
       ending ||
@@ -1170,11 +1222,15 @@ export function BrowserViewerPanel({
     void Promise.resolve()
       .then(() => requestStart(() => startRef.current(target)))
       .then((opened) => {
+        if (!isIdentityCurrent()) return;
         if (opened) setUrl(target);
         else setFormError(localize('com_ui_browser_viewer_error'));
       })
-      .catch(() => setFormError(localize('com_ui_browser_viewer_error')))
+      .catch(() => {
+        if (isIdentityCurrent()) setFormError(localize('com_ui_browser_viewer_error'));
+      })
       .finally(() => {
+        if (!isIdentityCurrent()) return;
         starting.current = false;
         setStartInFlight(false);
       });
@@ -1185,13 +1241,20 @@ export function BrowserViewerPanel({
     browserRunId,
     localize,
     requestStart,
+    isIdentityCurrent,
     viewerAccessDenied,
     serverRunStatus.data?.status,
   ]);
 
   const handleOpenNewBrowser = async () => {
     const startNewForUnconfirmedRun = onStartNewBrowserForUnconfirmedRun;
-    if (!canOpenNewBrowser || !browserRunId || !startNewForUnconfirmedRun || starting.current)
+    if (
+      !isIdentityCurrent() ||
+      !canOpenNewBrowser ||
+      !browserRunId ||
+      !startNewForUnconfirmedRun ||
+      starting.current
+    )
       return;
     setFormError('');
     let target: string;
@@ -1207,7 +1270,7 @@ export function BrowserViewerPanel({
     const context = retryContext.current;
     try {
       const refreshed = await serverRunStatus.refetch();
-      if (!context.active || currentViewerScope.current !== scope) return;
+      if (!context.active || currentViewerScope.current !== scope || !isIdentityCurrent()) return;
       if (refreshed.isError || !refreshed.isSuccess || refreshed.data?.status !== 'idle') {
         setFormError(localize('com_ui_browser_viewer_error'));
         return;
@@ -1216,26 +1279,39 @@ export function BrowserViewerPanel({
         allowViewerAccessDenied: true,
         requireIdleStatus: true,
       });
-      if (!opened && context.active && currentViewerScope.current === scope) {
+      if (
+        !opened &&
+        context.active &&
+        currentViewerScope.current === scope &&
+        isIdentityCurrent()
+      ) {
         setStatus('error');
         setFormError(localize('com_ui_browser_viewer_error'));
-      } else if (opened && context.active && currentViewerScope.current === scope) {
+      } else if (
+        opened &&
+        context.active &&
+        currentViewerScope.current === scope &&
+        isIdentityCurrent()
+      ) {
         setEndError(false);
         setFormError('');
       }
     } catch {
-      if (context.active && currentViewerScope.current === scope) {
+      if (context.active && currentViewerScope.current === scope && isIdentityCurrent()) {
         setStatus('error');
         setFormError(localize('com_ui_browser_viewer_error'));
       }
     } finally {
-      starting.current = false;
-      setStartInFlight(false);
+      if (context.active && currentViewerScope.current === scope && isIdentityCurrent()) {
+        starting.current = false;
+        setStartInFlight(false);
+      }
     }
   };
 
   const handleStart = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!isIdentityCurrent()) return;
     if (canOpenNewBrowser) {
       await handleOpenNewBrowser();
       return;
@@ -1293,6 +1369,7 @@ export function BrowserViewerPanel({
           ? onStartNewBrowser
           : onStartBrowser;
       const opened = await requestStart(() => start(target));
+      if (!isIdentityCurrent()) return;
       if (closeRequested.current) return;
       if (!opened) {
         setStatus('error');
@@ -1303,16 +1380,21 @@ export function BrowserViewerPanel({
       setUrl(target);
       if (!browserRunId && createdAt == null) setStatus('loading');
     } catch {
-      setStatus('error');
-      setFormError(localize('com_ui_browser_viewer_error'));
+      if (isIdentityCurrent()) {
+        setStatus('error');
+        setFormError(localize('com_ui_browser_viewer_error'));
+      }
     } finally {
-      starting.current = false;
-      setStartInFlight(false);
+      if (isIdentityCurrent()) {
+        starting.current = false;
+        setStartInFlight(false);
+      }
     }
   };
 
   const handleReply = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!isIdentityCurrent()) return;
     const message = reply.trim();
     if (!message) return;
     setFormError('');
@@ -1779,10 +1861,12 @@ export function BrowserViewerPanel({
                         size="sm"
                         disabled={config.isFetching || startInFlight || ending}
                         onClick={async () => {
+                          if (!isIdentityCurrent()) return;
                           const context = retryContext.current;
                           if (config.isError) {
                             const refreshed = await config.refetch();
-                            if (refreshed.isError || !context.active) return;
+                            if (refreshed.isError || !context.active || !isIdentityCurrent())
+                              return;
                           }
                           if (startNewRunOnRetry.current) {
                             startRequestedBrowser({ mode: 'new' });
@@ -1917,7 +2001,7 @@ export function BrowserViewerPanel({
                 <AlertDialogAction
                   disabled={ending}
                   onClick={async () => {
-                    if (closeInFlight.current || !onEndSession) return;
+                    if (!isIdentityCurrent() || closeInFlight.current || !onEndSession) return;
                     const context = retryContext.current;
                     closeContext.current = context;
                     closeRequested.current = true;
@@ -1928,19 +2012,19 @@ export function BrowserViewerPanel({
                     setEndError(false);
                     try {
                       await queryClient.cancelQueries({ queryKey: runStatusQueryKey, exact: true });
-                      if (!context.active) return;
+                      if (!context.active || !isIdentityCurrent()) return;
                       queryClient.setQueryData(runStatusQueryKey, { status: 'ending' });
                       await onEndSession();
-                      if (!context.active) return;
+                      if (!context.active || !isIdentityCurrent()) return;
                       if (conversationId !== Constants.NEW_CONVO) {
                         queryClient.setQueryData(runStatusQueryKey, { status: 'ended' });
                       }
                     } catch {
-                      if (!context.active) return;
+                      if (!context.active || !isIdentityCurrent()) return;
                       setEndError(true);
                       void queryClient.invalidateQueries({ queryKey: runStatusQueryKey });
                     } finally {
-                      if (context.active) {
+                      if (context.active && isIdentityCurrent()) {
                         closeContext.current = undefined;
                         closeInFlight.current = false;
                         setEnding(false);

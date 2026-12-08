@@ -1066,6 +1066,7 @@ function ChatView({
       onStatusChange={reportBrowserStatus}
       browserRunId={scopedBrowserState?.browserRunId}
       authSessionScope={browserAuthSessionScope}
+      identityScope={browserIdentityScope}
       hasUnconfirmedRuns={hasUnconfirmedRuns}
       initialNavigationFailed={scopedBrowserState?.initialNavigationFailed}
       openFailed={scopedBrowserState?.openFailed}

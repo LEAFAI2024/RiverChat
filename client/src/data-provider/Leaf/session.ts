@@ -6,11 +6,16 @@ import { lockRefresh } from './lifecycle';
 import { leafCache } from './cache';
 export {
   captureAuthAttempt,
+  capturePublishedAuthIdentity,
   isAuthAttemptCurrent,
+  isPublishedAuthIdentityCurrent,
   canRefreshAuthContext,
   finishAuthAttempt,
+  publishAuthIdentity,
   publishAuthToken,
+  retirePublishedAuthIdentity,
 } from 'librechat-data-provider';
+export type { PublishedAuthIdentity } from 'librechat-data-provider';
 
 export type LeafSessionLifetime = { accountId: string; generation: number };
 

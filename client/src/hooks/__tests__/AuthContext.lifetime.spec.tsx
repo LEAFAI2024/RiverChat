@@ -2,14 +2,21 @@ import { webcrypto } from 'node:crypto';
 import { getDefaultStore } from 'jotai';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { RecoilRoot, useRecoilValue } from 'recoil';
+import { act, renderHook, screen, fireEvent } from '@testing-library/react';
 import {
   focusManager,
   onlineManager,
   QueryClient,
   QueryClientProvider,
 } from '@tanstack/react-query';
-import { act, renderHook, screen, fireEvent } from '@testing-library/react';
-import { QueryKeys, roleDefaults, SystemRoles } from 'librechat-data-provider';
+import {
+  captureAuthAttempt,
+  capturePublishedAuthIdentity,
+  isPublishedAuthIdentityCurrent,
+  QueryKeys,
+  roleDefaults,
+  SystemRoles,
+} from 'librechat-data-provider';
 import type { TLoginResponse, TLoginUser, TUser } from 'librechat-data-provider';
 import type { UseQueryOptions } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
@@ -190,6 +197,41 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
       }
     },
   );
+  test('debounced AuthContext publication is the point that makes a restored identity current', async () => {
+    const restoredUser = { ...user, provider: 'local' };
+    mockRefresh.mockResolvedValueOnce({ user: restoredUser, token: 'synthetic-restored-token' });
+    const { hook, client } = setup(true);
+    try {
+      await act(async () => {
+        await drain();
+      });
+      expect(capturePublishedAuthIdentity()).toBeNull();
+      expect(mockSetTokenHeader).not.toHaveBeenCalledWith('synthetic-restored-token');
+
+      await act(async () => {
+        jest.advanceTimersByTime(49);
+        await drain();
+      });
+      expect(capturePublishedAuthIdentity()).toBeNull();
+
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+        await drain();
+      });
+      const identity = capturePublishedAuthIdentity();
+      expect(identity).toMatchObject({
+        attempt: captureAuthAttempt(),
+        userId: restoredUser.id,
+        provider: restoredUser.provider,
+      });
+      expect(isPublishedAuthIdentityCurrent(identity)).toBe(true);
+      expect(hook.result.current.auth.isAuthenticated).toBe(true);
+      expect(mockSetTokenHeader).toHaveBeenCalledWith('synthetic-restored-token');
+    } finally {
+      hook.unmount();
+      client.clear();
+    }
+  });
   beforeEach(() => {
     jest.useFakeTimers();
     mockLogin.mockReset();
@@ -591,7 +633,14 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
         expect(client.getQueryState([QueryKeys.user])?.fetchStatus).toBe('fetching');
         await act(async () => {
           if (method === 'recovery') hook.result.current.auth.retryRecovery();
-          else hook.result.current.auth.completeAuthentication('synthetic-B-token', secondUser);
+          else {
+            hook.result.current.auth.completeAuthentication('synthetic-B-token', secondUser);
+            expect(capturePublishedAuthIdentity()).toMatchObject({
+              attempt: captureAuthAttempt(),
+              userId: 'B',
+              provider: 'local',
+            });
+          }
           await drain();
         });
         await act(async () => {
@@ -866,10 +915,13 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
         expect(hook.result.current.auth.roles?.USER?.permissions?.LEAF_NOTEBOOK?.READ).toBe(true);
         await act(async () => {
           window.dispatchEvent(
-            new CustomEvent('authRedirectStarted', { detail: { inDocument: true } }),
+            new CustomEvent('authRedirectStarted', {
+              detail: { attempt: captureAuthAttempt(), inDocument: true },
+            }),
           );
           await drain();
         });
+        expect(capturePublishedAuthIdentity()).toBeNull();
         expect(hook.result.current.auth.isAuthenticated).toBe(false);
         const revisedRead = deferred<typeof revisedRole>();
         mockGetRole.mockReturnValueOnce(revisedRead.promise).mockResolvedValue(revisedRole);
@@ -1082,14 +1134,19 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
   test.each([401, 403, 404])(
     'user HTTP %s revokes cached identity once rather than bouncing login to chat',
     async (status) => {
+      mockUseRealQueries = true;
       mockLogin.mockResolvedValue(complete);
+      mockGetUser.mockResolvedValueOnce(user);
       const { hook, client } = setup();
       try {
         await act(async () => {
           hook.result.current.auth.login(credentials);
           await drain();
         });
-        act(() => jest.advanceTimersByTime(60));
+        await act(async () => {
+          jest.advanceTimersByTime(60);
+          await drain();
+        });
         mockNavigate.mockClear();
         window.history.replaceState({}, '', '/c/B');
         client.setQueryData(['protected-fixture'], { accountId: 'A' });
@@ -1101,8 +1158,13 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
           headers: {},
           data: {},
         });
-        mockUserQuery.mockReturnValue({ data: user, isError: true, error });
-        act(() => hook.rerender());
+        mockGetUser.mockRejectedValueOnce(error);
+        await act(async () => {
+          await client.invalidateQueries([QueryKeys.user]);
+          await drain();
+          jest.advanceTimersByTime(1);
+          await drain();
+        });
         expect(hook.result.current.auth.isAuthenticated).toBe(false);
         expect(hook.result.current.auth.user).toBeUndefined();
         expect(hook.result.current.auth.token).toBeUndefined();
@@ -1129,15 +1191,21 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
     },
   );
   test('transient user revalidation failure preserves authenticated identity and route', async () => {
+    mockUseRealQueries = true;
     mockLogin.mockResolvedValue(complete);
+    mockGetUser.mockResolvedValueOnce(user);
     const { hook, client } = setup();
     try {
       await act(async () => {
         hook.result.current.auth.login(credentials);
         await drain();
       });
-      act(() => jest.advanceTimersByTime(60));
+      await act(async () => {
+        jest.advanceTimersByTime(60);
+        await drain();
+      });
       mockNavigate.mockClear();
+      mockSetTokenHeader.mockClear();
       const config = { headers: new AxiosHeaders() };
       const error = new AxiosError('Synthetic user outage', undefined, config, undefined, {
         status: 503,
@@ -1146,8 +1214,11 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
         headers: {},
         data: {},
       });
-      mockUserQuery.mockReturnValue({ data: user, isError: true, error });
-      act(() => hook.rerender());
+      mockGetUser.mockRejectedValueOnce(error);
+      await act(async () => {
+        await client.invalidateQueries([QueryKeys.user]);
+        await drain();
+      });
       act(() => jest.advanceTimersByTime(500));
       expect(hook.result.current.auth.isAuthenticated).toBe(true);
       expect(hook.result.current.auth.user?.id).toBe('A');
@@ -1172,7 +1243,8 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
         await drain();
       });
       expect(isLeafSessionCurrent(captureLeafSession('A'))).toBe(true);
-      expect(mockSetTokenHeader).not.toHaveBeenCalled();
+      expect(mockSetTokenHeader).toHaveBeenCalledWith(undefined);
+      expect(mockSetTokenHeader).not.toHaveBeenCalledWith(complete.token);
       await act(async () => {
         hook.result.current.auth.logout();
         await drain();
@@ -1291,7 +1363,8 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
         expect(hook.result.current.auth.isAuthenticated).toBe(false);
         expect(hook.result.current.auth.user).toBeUndefined();
         expect(hook.result.current.enabled).toBe(false);
-        expect(mockSetTokenHeader).not.toHaveBeenCalled();
+        expect(mockSetTokenHeader).toHaveBeenCalledWith(undefined);
+        expect(mockSetTokenHeader).not.toHaveBeenCalledWith(complete.token);
         expect(mockNavigate).not.toHaveBeenCalled();
       } finally {
         hook.unmount();
@@ -1321,7 +1394,7 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
       });
       act(() => jest.advanceTimersByTime(60));
       expect(mockSetTokenHeader).not.toHaveBeenCalledWith('synthetic-retired-token');
-      expect(hook.result.current.auth.token).toBe(complete.token);
+      expect(hook.result.current.auth.token).toBeUndefined();
       expect(hook.result.current.enabled).toBe(false);
     } finally {
       hook.unmount();
@@ -1343,9 +1416,13 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
       expect(hook.result.current.auth.user?.provider).toBe('local');
       expect(hook.result.current.auth.isAuthenticated).toBe(true);
       expect(hook.result.current.enabled).toBe(true);
+      const identity = capturePublishedAuthIdentity();
+      if (!identity) throw new Error('Expected the local login identity to be published');
       act(() =>
         window.dispatchEvent(
-          new CustomEvent('tokenUpdated', { detail: 'synthetic-local-updated' }),
+          new CustomEvent('tokenUpdated', {
+            detail: { token: 'synthetic-local-updated', attempt: identity.attempt, identity },
+          }),
         ),
       );
       act(() => jest.advanceTimersByTime(60));
@@ -1619,6 +1696,7 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
           await drain();
         });
         expect(mockSetTokenHeader).not.toHaveBeenCalled();
+        expect(mockSetTokenHeader).not.toHaveBeenCalledWith(complete.token);
         act(() => window.history.replaceState({}, '', '/c/A?view=new#latest'));
         act(() => jest.advanceTimersByTime(60));
         expect(hook.result.current.auth.isAuthenticated).toBe(true);
@@ -1657,6 +1735,41 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
       }
     },
   );
+  test('a failed login finishes its attempt without publishing an identity', async () => {
+    mockLogin.mockRejectedValueOnce(new Error('Synthetic login rejection'));
+    const { hook, client } = setup();
+    try {
+      await act(async () => {
+        hook.result.current.auth.login(credentials);
+        await drain();
+      });
+      expect(capturePublishedAuthIdentity()).toBeNull();
+      expect(hook.result.current.auth.isAuthenticated).toBe(false);
+      expect(hook.result.current.auth.user).toBeUndefined();
+    } finally {
+      hook.unmount();
+      client.clear();
+    }
+  });
+  test('a valid two-factor challenge finishes without publishing an authenticated identity', async () => {
+    mockLogin.mockResolvedValueOnce({ twoFAPending: true, tempToken: 'synthetic-challenge-token' });
+    const { hook, client } = setup();
+    try {
+      await act(async () => {
+        hook.result.current.auth.login(credentials);
+        await drain();
+      });
+      expect(capturePublishedAuthIdentity()).toBeNull();
+      expect(hook.result.current.auth.isAuthenticated).toBe(false);
+      expect(hook.result.current.auth.user).toBeUndefined();
+      expect(mockNavigate).toHaveBeenCalledWith('/login/2fa?tempToken=synthetic-challenge-token', {
+        replace: true,
+      });
+    } finally {
+      hook.unmount();
+      client.clear();
+    }
+  });
   test.each([
     ['/login?redirect_to=%2Ftasks%2FT%3Ftab%3Dhistory%23detail', '/tasks/T?tab=history#detail'],
     ['/login?redirect_to=https%3A%2F%2Fevil.invalid', '/assistant'],
@@ -1700,6 +1813,7 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
       expect(hook.result.current.auth.user).toBeUndefined();
       expect(hook.result.current.auth.token).toBeUndefined();
       expect(hook.result.current.auth.error).toBe('com_auth_error_login_unknown');
+      expect(capturePublishedAuthIdentity()).toBeNull();
       expect(mockNavigate).not.toHaveBeenCalled();
     } finally {
       hook.unmount();

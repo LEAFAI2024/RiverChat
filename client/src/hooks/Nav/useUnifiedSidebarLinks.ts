@@ -93,7 +93,7 @@ function BrowserStatusIcon(props: LucideProps) {
       [conversationId, identityScope.key, user?.id],
     ),
     queryFn: ({ signal }) => dataService.getBrowserRunStatus(conversationId!, signal),
-    enabled: !!conversationId && conversationId !== 'new',
+    enabled: identityIsTrusted && !!conversationId && conversationId !== 'new',
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,
@@ -105,8 +105,10 @@ function BrowserStatusIcon(props: LucideProps) {
   let status: BrowserViewerIndicatorStatus = 'idle';
   if (conversationId === 'new' || !conversationId) {
     status = localStatus ?? 'idle';
+  } else if (!identityIsTrusted) {
+    status = 'error';
   } else if (serverStatus.isError) {
-    status = localStatus && localStatus !== 'idle' ? localStatus : 'error';
+    status = 'error';
   } else if (serverStatus.data) {
     if (!identityIsTrusted) {
       status = 'error';

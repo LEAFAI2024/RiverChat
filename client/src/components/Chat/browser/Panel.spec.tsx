@@ -1,14 +1,49 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { captureAuthAttempt, dataService, QueryKeys } from 'librechat-data-provider';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { BrowserViewerPanel } from './Panel';
+import {
+  beginAuthAttempt,
+  captureAuthAttempt,
+  capturePublishedAuthIdentity,
+  dataService,
+  finishAuthAttempt,
+  publishAuthIdentity,
+  retirePublishedAuthIdentity,
+  QueryKeys,
+} from 'librechat-data-provider';
+import type { ComponentProps } from 'react';
+import {
+  createBrowserIdentityScope,
+  createBrowserRunStatusQueryKey,
+  useBrowserIdentityScope,
+} from './scope';
+import { BrowserViewerPanel as BrowserViewerPanelImplementation } from './Panel';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
 const viewerUrl = 'http://127.0.0.1:8325/viewer';
+
+function BrowserViewerPanel(
+  props: Omit<ComponentProps<typeof BrowserViewerPanelImplementation>, 'identityScope'>,
+) {
+  const userId = props.userId ?? 'test-user';
+  const provider = 'local';
+  const current = capturePublishedAuthIdentity();
+  const [, setRevision] = useState(0);
+  useEffect(() => {
+    if (current?.userId === userId && current.provider === provider) return;
+    const attempt = beginAuthAttempt('login');
+    finishAuthAttempt(attempt);
+    publishAuthIdentity(attempt, userId, provider);
+    setRevision((revision) => revision + 1);
+  }, [current, provider, userId]);
+  const identityScope = useBrowserIdentityScope(userId, provider);
+  return (
+    <BrowserViewerPanelImplementation {...props} userId={userId} identityScope={identityScope} />
+  );
+}
 
 function renderPanel(
   createdAt: number | null,
@@ -61,6 +96,35 @@ function renderPanel(
   return { ...view, queryClient };
 }
 
+function renderIdentityScopedPanel(
+  props: Omit<
+    ComponentProps<typeof BrowserViewerPanelImplementation>,
+    'identityScope' | 'authSessionScope'
+  >,
+) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const Harness = () => {
+    const identityScope = useBrowserIdentityScope(props.userId, 'local');
+    return (
+      <QueryClientProvider client={queryClient}>
+        <BrowserViewerPanelImplementation
+          {...props}
+          authSessionScope={identityScope.key}
+          identityScope={identityScope}
+        />
+      </QueryClientProvider>
+    );
+  };
+  const view = render(<Harness />);
+  return {
+    ...view,
+    queryClient,
+    rerenderWithCurrentIdentity: () => view.rerender(<Harness />),
+  };
+}
+
 describe('BrowserViewerPanel', () => {
   it('reports a failed manual open as an error and leaves Hide available', async () => {
     const onStatusChange = jest.fn();
@@ -89,6 +153,9 @@ describe('BrowserViewerPanel', () => {
   });
 
   beforeEach(() => {
+    const attempt = beginAuthAttempt('login');
+    finishAuthAttempt(attempt);
+    publishAuthIdentity(attempt, 'test-user', 'local');
     localStorage.clear();
     jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({ viewerUrl });
     jest.spyOn(dataService, 'getBrowserPasswords').mockResolvedValue({ entries: [] });
@@ -1061,6 +1128,177 @@ describe('BrowserViewerPanel', () => {
 
     await act(async () => finishStatus({ status: 'idle' }));
     expect(await screen.findByTestId('browser-viewer-open-new-button')).toBeEnabled();
+  });
+
+  it('retires a pending start and status scope when the same identity is republished', async () => {
+    let finishOldStart!: (opened: boolean) => void;
+    const oldStart = new Promise<boolean>((resolve) => {
+      finishOldStart = resolve;
+    });
+    const start = jest.fn().mockReturnValueOnce(oldStart).mockReturnValue(true);
+    const attempt = captureAuthAttempt();
+    const oldIdentity = capturePublishedAuthIdentity();
+    expect(oldIdentity).not.toBeNull();
+    const oldIdentityScope = createBrowserIdentityScope({
+      userId: 'test-user',
+      provider: 'local',
+      authAttempt: attempt,
+      publishedAuthIdentity: oldIdentity,
+      leafSessionSnapshot: '',
+    });
+    const oldStatusKey = createBrowserRunStatusQueryKey(
+      'test-user',
+      oldIdentityScope.key,
+      'conversation-1',
+    );
+    const { queryClient, rerenderWithCurrentIdentity } = renderIdentityScopedPanel({
+      conversationId: 'conversation-1',
+      browserRunId: undefined,
+      userId: 'test-user',
+      createdAt: null,
+      onClose: jest.fn(),
+      onStartBrowser: start,
+      onStartNewBrowser: jest.fn(() => true),
+      onReplyToAssistant: jest.fn(() => true),
+    });
+
+    await waitFor(() => expect(queryClient.getQueryData(oldStatusKey)).toEqual({ status: 'idle' }));
+    const address = screen.getByTestId('browser-viewer-start-url');
+    fireEvent.change(address, { target: { value: 'https://example.com/' } });
+    fireEvent.submit(address.closest('form')!);
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+
+    let newIdentity = capturePublishedAuthIdentity();
+    act(() => {
+      expect(retirePublishedAuthIdentity(attempt)).toBe(true);
+      newIdentity = publishAuthIdentity(attempt, 'test-user', 'local');
+    });
+    expect(newIdentity).not.toBeNull();
+    expect(newIdentity!.revision).toBeGreaterThan(oldIdentity!.revision);
+    rerenderWithCurrentIdentity();
+
+    const newIdentityScope = createBrowserIdentityScope({
+      userId: 'test-user',
+      provider: 'local',
+      authAttempt: attempt,
+      publishedAuthIdentity: newIdentity,
+      leafSessionSnapshot: '',
+    });
+    const newStatusKey = createBrowserRunStatusQueryKey(
+      'test-user',
+      newIdentityScope.key,
+      'conversation-1',
+    );
+    expect(newStatusKey).not.toEqual(oldStatusKey);
+    await waitFor(() => expect(queryClient.getQueryData(newStatusKey)).toEqual({ status: 'idle' }));
+    await waitFor(() => expect(address).toBeEnabled());
+    fireEvent.submit(address.closest('form')!);
+    await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(queryClient.getQueryData(newStatusKey)).toEqual({ status: 'session-open' }),
+    );
+
+    await act(async () => finishOldStart(true));
+    expect(queryClient.getQueryData(oldStatusKey)).toEqual({ status: 'idle' });
+    expect(queryClient.getQueryData(newStatusKey)).toEqual({ status: 'session-open' });
+  });
+
+  it('resets close ownership and status query when the same identity is republished', async () => {
+    let finishOldClose!: () => void;
+    let finishNewClose!: () => void;
+    const oldClose = new Promise<void>((resolve) => {
+      finishOldClose = resolve;
+    });
+    const newClose = new Promise<void>((resolve) => {
+      finishNewClose = resolve;
+    });
+    const end = jest.fn().mockReturnValueOnce(oldClose).mockReturnValueOnce(newClose);
+    const attempt = captureAuthAttempt();
+    const oldIdentity = capturePublishedAuthIdentity();
+    expect(oldIdentity).not.toBeNull();
+    const oldIdentityScope = createBrowserIdentityScope({
+      userId: 'test-user',
+      provider: 'local',
+      authAttempt: attempt,
+      publishedAuthIdentity: oldIdentity,
+      leafSessionSnapshot: '',
+    });
+    const oldStatusKey = createBrowserRunStatusQueryKey(
+      'test-user',
+      oldIdentityScope.key,
+      'conversation-1',
+    );
+    const { queryClient, rerenderWithCurrentIdentity } = renderIdentityScopedPanel({
+      conversationId: 'conversation-1',
+      browserRunId: 'run-1',
+      userId: 'test-user',
+      createdAt: null,
+      onClose: jest.fn(),
+      onEndSession: end,
+      onStartBrowser: jest.fn(() => true),
+      onStartNewBrowser: jest.fn(() => true),
+      onReplyToAssistant: jest.fn(() => true),
+    });
+
+    await waitFor(() => expect(queryClient.getQueryData(oldStatusKey)).toEqual({ status: 'idle' }));
+    const oldFrame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
+    fireEvent.load(oldFrame);
+    await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
+    await waitFor(() => expect(end).toHaveBeenCalledTimes(1));
+    expect(queryClient.getQueryData(oldStatusKey)).toEqual({ status: 'ending' });
+
+    let newIdentity = capturePublishedAuthIdentity();
+    act(() => {
+      expect(retirePublishedAuthIdentity(attempt)).toBe(true);
+      newIdentity = publishAuthIdentity(attempt, 'test-user', 'local');
+    });
+    expect(newIdentity).not.toBeNull();
+    expect(newIdentity!.revision).toBeGreaterThan(oldIdentity!.revision);
+    rerenderWithCurrentIdentity();
+
+    const newIdentityScope = createBrowserIdentityScope({
+      userId: 'test-user',
+      provider: 'local',
+      authAttempt: attempt,
+      publishedAuthIdentity: newIdentity,
+      leafSessionSnapshot: '',
+    });
+    const newStatusKey = createBrowserRunStatusQueryKey(
+      'test-user',
+      newIdentityScope.key,
+      'conversation-1',
+    );
+    expect(newStatusKey).not.toEqual(oldStatusKey);
+    await waitFor(() => expect(queryClient.getQueryData(newStatusKey)).toEqual({ status: 'idle' }));
+
+    const currentFrame = screen.getByTestId('browser-viewer-frame');
+    expect(currentFrame).not.toBe(oldFrame);
+    act(() =>
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: new URL(viewerUrl).origin,
+          source: oldFrame.contentWindow,
+          data: {
+            type: 'leaf-browser-viewer:ended',
+            sessionId: '9be132f1-9543-4978-87b2-4a34ca6c3f75',
+          },
+        }),
+      ),
+    );
+    expect(screen.queryByText('com_ui_browser_ended_title')).not.toBeInTheDocument();
+
+    jest.mocked(dataService.getBrowserRunStatus).mockResolvedValue({ status: 'ended' });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_browser_viewer_end_session' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_yes' }));
+    await waitFor(() => expect(end).toHaveBeenCalledTimes(2));
+    expect(queryClient.getQueryData(newStatusKey)).toEqual({ status: 'ending' });
+
+    await act(async () => finishOldClose());
+    expect(queryClient.getQueryData(newStatusKey)).toEqual({ status: 'ending' });
+    await act(async () => finishNewClose());
+    expect(queryClient.getQueryData(newStatusKey)).toEqual({ status: 'ended' });
   });
 
   it('keeps the idle gate available across a normal auth token refresh', async () => {

@@ -3,21 +3,42 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService, request } from 'librechat-data-provider';
 import type { UseMutationOptions, UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
-import useClearStates from '~/hooks/Config/useClearStates';
-import { clearAllConversationStorage } from '~/utils';
-import store from '~/store';
 import {
   beginAuthAttempt,
   beginLeafSession,
   finishAuthAttempt,
   isAuthAttemptCurrent,
 } from '~/data-provider/Leaf/session';
+import useClearStates from '~/hooks/Config/useClearStates';
+import { clearAllConversationStorage } from '~/utils';
+import store from '~/store';
 
-type AuthAttemptContext = { attempt: number; callerContext: void };
+type AuthAttemptContext = { attempt: number; callerContext: unknown };
+type AuthAttemptMutationOptions<Response, Request> = Omit<
+  t.MutationOptions<Response, Request, unknown, unknown, unknown>,
+  'onMutate' | 'onSuccess' | 'onError' | 'onSettled'
+> & {
+  onMutate?: (variables: Request, attempt: number) => unknown | Promise<unknown>;
+  onSuccess?: (data: Response, variables: Request, context?: unknown, attempt?: number) => void;
+  onError?: (
+    error: unknown,
+    variables: Request,
+    context?: unknown,
+    snapshot?: unknown,
+    attempt?: number,
+  ) => void;
+  onSettled?: (
+    data: Response | undefined,
+    error: unknown | null,
+    variables: Request,
+    context?: unknown,
+    attempt?: number,
+  ) => void;
+};
 
 /* login/logout */
 export const useLogoutUserMutation = (
-  options?: t.LogoutOptions,
+  options?: AuthAttemptMutationOptions<t.TLogoutResponse, undefined>,
 ): UseMutationResult<t.TLogoutResponse, unknown, undefined, unknown> => {
   const queryClient = useQueryClient();
   const clearStates = useClearStates();
@@ -35,7 +56,7 @@ export const useLogoutUserMutation = (
         resetDefaultPreset();
         clearStates();
         queryClient.removeQueries();
-        const callerContext = await options?.onMutate?.(vars);
+        const callerContext = await options?.onMutate?.(vars, attempt);
         return { attempt, callerContext };
       },
       onSuccess: (data, vars, context) => {
@@ -44,22 +65,22 @@ export const useLogoutUserMutation = (
         resetDefaultPreset();
         clearStates();
         queryClient.removeQueries();
-        options?.onSuccess?.(data, vars, context.callerContext);
+        options?.onSuccess?.(data, vars, context.callerContext, context.attempt);
       },
       onError: (error, vars, context) => {
         if (!context || !isAuthAttemptCurrent(context.attempt)) return;
-        options?.onError?.(error, vars, context.callerContext);
+        options?.onError?.(error, vars, context.callerContext, undefined, context.attempt);
       },
       onSettled: (data, error, vars, context) => {
         if (!context || !isAuthAttemptCurrent(context.attempt)) return;
-        options?.onSettled?.(data, error, vars, context.callerContext);
+        options?.onSettled?.(data, error, vars, context.callerContext, context.attempt);
       },
     },
   );
 };
 
 export const useLoginUserMutation = (
-  options?: t.MutationOptions<t.TLoginResponse, t.TLoginUser, unknown, unknown>,
+  options?: AuthAttemptMutationOptions<t.TLoginResponse, t.TLoginUser>,
 ): UseMutationResult<t.TLoginResponse, unknown, t.TLoginUser, unknown> => {
   const queryClient = useQueryClient();
   const clearStates = useClearStates();
@@ -76,7 +97,7 @@ export const useLoginUserMutation = (
         resetDefaultPreset();
         clearStates();
         queryClient.removeQueries();
-        const callerContext = await options?.onMutate?.(vars);
+        const callerContext = await options?.onMutate?.(vars, attempt);
         return { attempt, callerContext };
       },
       // Queries re-enabled in setUserContext (AuthContext) after setTokenHeader runs
@@ -92,17 +113,17 @@ export const useLoginUserMutation = (
         )
           beginLeafSession(response.user.id, context.attempt);
         finishAuthAttempt(context.attempt);
-        options?.onSuccess?.(response, vars, context.callerContext);
+        options?.onSuccess?.(response, vars, context.callerContext, context.attempt);
       },
       onError: (error, vars, context) => {
         if (!context || !isAuthAttemptCurrent(context.attempt)) return;
         finishAuthAttempt(context.attempt);
         setQueriesEnabled(true);
-        options?.onError?.(error, vars, context.callerContext);
+        options?.onError?.(error, vars, context.callerContext, undefined, context.attempt);
       },
       onSettled: (data, error, vars, context) => {
         if (!context || !isAuthAttemptCurrent(context.attempt)) return;
-        options?.onSettled?.(data, error, vars, context.callerContext);
+        options?.onSettled?.(data, error, vars, context.callerContext, context.attempt);
       },
     },
   );

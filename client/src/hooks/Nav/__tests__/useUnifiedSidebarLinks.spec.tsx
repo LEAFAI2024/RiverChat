@@ -3,13 +3,6 @@ import { getDefaultStore } from 'jotai';
 import { Folder, NotebookPen } from 'lucide-react';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import {
-  captureAuthAttempt,
-  dataService,
-  PermissionTypes,
-  Permissions,
-  QueryKeys,
-} from 'librechat-data-provider';
-import {
   act,
   cleanup,
   fireEvent,
@@ -18,6 +11,15 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
+import {
+  captureAuthAttempt,
+  capturePublishedAuthIdentity,
+  dataService,
+  PermissionTypes,
+  Permissions,
+  publishAuthIdentity,
+  QueryKeys,
+} from 'librechat-data-provider';
 import type { ComponentType } from 'react';
 import type { BrowserIdentityScope } from '~/components/Chat/browser/scope';
 import type { NavLink } from '~/common';
@@ -158,16 +160,32 @@ function grantBrowser(provider = 'leaf') {
   );
   permissions[PermissionTypes.BROWSER] = { USE: true, READ: true };
   mockAuthContext.mockReturnValue(authFor('USER', provider, permissions));
+  publishTestIdentity(provider);
+}
+
+function publishTestIdentity(provider = 'leaf') {
+  const attempt = beginAuthAttempt('login');
+  if (provider === 'leaf') beginLeafSession('test-user', attempt);
+  finishAuthAttempt(attempt);
+  return publishAuthIdentity(attempt, 'test-user', provider);
 }
 
 const browserViewerUrl = 'http://127.0.0.1:8325/viewer';
 
 function currentBrowserIdentityScopeKey(): string {
   const user = mockAuthContext().user;
+  const currentIdentity = capturePublishedAuthIdentity();
+  if (
+    !currentIdentity ||
+    currentIdentity.userId !== user?.id ||
+    currentIdentity.provider !== user?.provider
+  )
+    publishTestIdentity(user?.provider);
   return createBrowserIdentityScope({
     userId: user?.id,
     provider: user?.provider,
     authAttempt: captureAuthAttempt(),
+    publishedAuthIdentity: capturePublishedAuthIdentity(),
     leafSessionSnapshot: '',
   }).key;
 }
@@ -205,6 +223,7 @@ function BrowserPanelSidebarHarness({
         browserRunId="run-1"
         userId={auth.user?.id}
         authSessionScope={identityScope.key}
+        identityScope={identityScope}
         createdAt={null}
         onClose={() => undefined}
         onEndSession={onEndSession}
@@ -266,6 +285,7 @@ beforeEach(() => {
   mockSearch = '';
   mockHash = '';
   mockAuthContext.mockReturnValue(authFor('USER'));
+  publishTestIdentity();
   mockUseSideNavLinks.mockReturnValue([existingLink]);
   mockStartupConfig = { interface: {} };
   mockMatterUser = undefined;
@@ -625,6 +645,7 @@ it('retires the old shared status cache when the Leaf lifetime ends', async () =
   const attempt = beginAuthAttempt('login');
   beginLeafSession('test-user', attempt);
   finishAuthAttempt(attempt);
+  publishAuthIdentity(attempt, 'test-user', 'leaf');
   mockPathname = '/c/conversation-1';
   getDefaultStore().set(browserViewerStateAtom, null);
   jest
@@ -675,14 +696,14 @@ it('retires the old shared status cache when the Leaf lifetime ends', async () =
       );
       if (!currentQuery) throw new Error('New Leaf lifetime status query was not created');
       currentKey = currentQuery.queryKey;
-      expect(queryClient.getQueryData(currentQuery.queryKey)).toEqual({ status: 'session-open' });
+      expect(queryClient.getQueryData(currentQuery.queryKey)).toBeUndefined();
       expect(screen.getByTestId('browser-sidebar-status').querySelector('span > span')).toHaveClass(
         'bg-status-warning-strong',
       );
     });
     expect(queryClient.getQueryData(oldKey)).toEqual({ status: 'session-open' });
     expect(currentKey?.[2]).not.toBe(oldKey[2]);
-    expect(statusRead).toHaveBeenCalledTimes(2);
+    expect(statusRead).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     queryClient.clear();
@@ -748,7 +769,7 @@ it.each(['session-open', 'ended'] as const)(
 
     try {
       await waitFor(() => {
-        expect(statusRead).toHaveBeenCalledWith('conversation-1', expect.any(AbortSignal));
+        expect(statusRead).not.toHaveBeenCalled();
         expect(
           screen.getByTestId('browser-sidebar-status').querySelector('span > span'),
         ).toHaveClass('bg-status-warning-strong');
@@ -792,7 +813,7 @@ it.each(['session-open', 'ended'] as const)(
     });
 
     await waitFor(() => {
-      expect(statusRead).toHaveBeenCalledWith('conversation-1', expect.any(AbortSignal));
+      expect(statusRead).not.toHaveBeenCalled();
       expect(container.querySelector('.rounded-full')).toHaveClass('bg-status-warning-strong');
     });
   },
@@ -835,7 +856,7 @@ it('retires a captured sidebar callback and local state while auth intent is pen
     expect(currentScope?.key).not.toBe(previousScope.key);
     expect(currentScope && isBrowserIdentityCurrent(currentScope)).toBe(false);
     await waitFor(() => {
-      expect(statusRead).toHaveBeenCalledTimes(2);
+      expect(statusRead).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('browser-sidebar-status').querySelector('span > span')).toHaveClass(
         'bg-status-warning-strong',
       );
@@ -1164,12 +1185,11 @@ it('keeps the Browser dot green when the session is open but the visible viewer 
   browserStore.set(browserViewerStateAtom, null);
 });
 
-it('keeps a visible confirmed Browser state during a failed status poll', async () => {
+it.each([403, 503])('shows an error for local connected status after HTTP %s', async (status) => {
   grantBrowser('local');
-  jest.spyOn(dataService, 'getBrowserViewerConfig').mockResolvedValue({
-    viewerUrl: 'http://127.0.0.1:8325/viewer',
-  });
-  jest.spyOn(dataService, 'getBrowserRunStatus').mockRejectedValue(new Error('status unavailable'));
+  const statusRead = jest
+    .spyOn(dataService, 'getBrowserRunStatus')
+    .mockRejectedValue({ response: { status } });
   mockPathname = '/c/conversation-1';
   const browserStore = getDefaultStore();
   browserStore.set(browserViewerStateAtom, {
@@ -1191,8 +1211,9 @@ it('keeps a visible confirmed Browser state during a failed status poll', async 
   });
 
   await waitFor(() => {
-    expect(container.querySelector('.rounded-full')).toHaveClass('bg-status-success-strong');
+    expect(container.querySelector('.rounded-full')).toHaveClass('bg-status-warning-strong');
   });
+  expect(statusRead).toHaveBeenCalledTimes(1);
   browserStore.set(browserViewerStateAtom, null);
 });
 

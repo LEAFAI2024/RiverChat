@@ -8,6 +8,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { render, act } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  captureAuthAttempt,
   FileSources,
   readTwoFactorSetupToken,
   clearTwoFactorSetupToken,
@@ -29,6 +30,7 @@ import {
   chatSortAtom,
   resetChatFilterSessionAtom,
 } from '~/components/Conversations/chatFilters';
+import { beginAuthAttempt, finishAuthAttempt } from '~/data-provider/Leaf/session';
 import { AuthContextProvider, useAuthContext } from '../AuthContext';
 
 const mockNavigate = jest.fn();
@@ -93,6 +95,10 @@ jest.mock('~/data-provider', () => ({
 }));
 
 const authConfig: TAuthConfig = { loginRedirect: '/login', test: true };
+
+beforeEach(() => {
+  finishAuthAttempt(beginAuthAttempt('login'));
+});
 
 function TestConsumer() {
   const ctx = useAuthContext();
@@ -649,7 +655,7 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
     expect(readTwoFactorSetupToken()).toBe('setup token');
   });
 
-  it('navigates to current URL when no stored redirect exists', () => {
+  it('keeps the current protected URL when no stored redirect exists', () => {
     jest.useFakeTimers();
     window.history.replaceState({}, '', '/c/new');
 
@@ -668,7 +674,7 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
       jest.advanceTimersByTime(100);
     });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/c/new', { replace: true });
+    expect(mockNavigate).not.toHaveBeenCalled();
     expect(view.getByTestId('consumer').getAttribute('data-authenticated')).toBe('true');
     expect(view.getByTestId('consumer').getAttribute('data-token')).toBe('new-token');
     expect(window.location.pathname).toBe('/c/new');
@@ -711,7 +717,7 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
     expect(window.location.pathname).toBe('/login/2fa/setup');
   });
 
-  it('keeps a required setup route mounted when refresh returns no token after reload', () => {
+  it('keeps a required setup route mounted when refresh returns no token after reload', async () => {
     window.history.replaceState({}, '', '/login/2fa/setup');
     persistTwoFactorSetupToken('setup-token');
     renderProviderLive();
@@ -720,7 +726,9 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
       { onSuccess: (data: unknown) => void },
     ];
 
-    act(() => refreshOptions.onSuccess({}));
+    await act(async () => {
+      await refreshOptions.onSuccess({});
+    });
 
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(window.location.pathname).toBe('/login/2fa/setup');
@@ -1079,7 +1087,7 @@ describe('AuthContextProvider: enrollment hand-off that keeps the document', () 
     act(() => {
       window.dispatchEvent(
         new CustomEvent('authRedirectStarted', {
-          detail: { href: '/login/2fa/setup', inDocument },
+          detail: { href: '/login/2fa/setup', attempt: captureAuthAttempt(), inDocument },
         }),
       );
     });
@@ -1234,20 +1242,22 @@ describe('AuthContextProvider: read-aloud cache at every session end', () => {
     expect(getCachedTTSAudio('departing')).toBeUndefined();
   });
 
-  it('empties when a refresh returns no session', () => {
+  it('empties when a refresh returns no session', async () => {
     renderProviderLive();
-    act(() => refreshOptions().onSuccess({}));
+    await act(async () => {
+      await refreshOptions().onSuccess({});
+    });
     expect(getCachedTTSAudio('departing')).toBeUndefined();
   });
 
-  it('empties when the user query fails', () => {
+  it('does not end the session for an error without a published user query', () => {
     mockUseGetUserQuery.mockReturnValue({
       data: undefined,
       isError: true,
       error: new Error('401'),
     });
     renderProvider();
-    expect(getCachedTTSAudio('departing')).toBeUndefined();
+    expect(getCachedTTSAudio('departing')).toBeDefined();
     mockUseGetUserQuery.mockReturnValue({ data: undefined, isError: false, error: null });
   });
 
