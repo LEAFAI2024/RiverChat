@@ -146,8 +146,8 @@ export function BrowserViewerPanel({
   onStartIntentConsumed,
   onStatusChange,
   openFailed = false,
-  authSessionScope = 0,
-  previousUnconfirmedRunId,
+  authSessionScope = '',
+  hasUnconfirmedRuns = false,
   onReplyToAssistant,
 }: {
   conversationId: string;
@@ -168,15 +168,15 @@ export function BrowserViewerPanel({
   onStartIntentConsumed?: () => void;
   onStatusChange?: (status: BrowserViewerIndicatorStatus) => void;
   openFailed?: boolean;
-  authSessionScope?: number;
-  previousUnconfirmedRunId?: string;
+  authSessionScope?: string;
+  hasUnconfirmedRuns?: boolean;
   onReplyToAssistant: (message: string) => boolean;
 }) {
   const localize = useLocalize();
   const queryClient = useQueryClient();
   const runStatusQueryKey = useMemo(
-    () => [QueryKeys.browserRunStatus, userId, conversationId] as const,
-    [userId, conversationId],
+    () => [QueryKeys.browserRunStatus, userId, authSessionScope, conversationId] as const,
+    [authSessionScope, conversationId, userId],
   );
   // A UI-owned browser outlives individual chat generations.
   const viewerCreatedAt = browserRunId ? null : createdAt;
@@ -415,7 +415,7 @@ export function BrowserViewerPanel({
   const configAccessDenied =
     viewerAccessDenied || (configErrorStatus === 403 && !projectBrowserDisabled);
   const serverRunStatus = useQuery({
-    queryKey: [QueryKeys.browserRunStatus, userId, conversationId],
+    queryKey: runStatusQueryKey,
     queryFn: ({ signal }) => dataService.getBrowserRunStatus(conversationId, signal),
     enabled: !!userId && conversationId !== Constants.NEW_CONVO && !ending,
     refetchOnWindowFocus: false,
@@ -1561,7 +1561,7 @@ export function BrowserViewerPanel({
           {'⋯'}
         </button>
       </header>
-      {previousUnconfirmedRunId && (
+      {hasUnconfirmedRuns && (
         <p className="text-text-secondary px-4 py-1 text-sm" role="status">
           {localize('com_ui_browser_viewer_previous_unconfirmed')}
         </p>

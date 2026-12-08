@@ -14,18 +14,26 @@ export type BrowserViewerIndicatorStatus =
   | 'error'
   | 'ended';
 
+export type BrowserUnconfirmedRuns = {
+  hasUnconfirmed: true;
+  latestRun?: {
+    runId: string;
+    identityScopeKey: string;
+    conversationId: string;
+  };
+};
+
 export type BrowserViewerState = {
   conversationId: string;
+  /** The authenticated lifetime that owns this in-memory viewer state. */
+  identityScopeKey?: string;
+  /** Unique owner for the current async Browser operation. */
+  operationOwner?: object;
   browserRunId?: string;
   /** A close request owns this exact run until it is removed or replaced. */
   closingRunId?: string;
-  /** UI history only; this run was not confirmed closed before a new one was opened. */
-  previousUnconfirmedRun?: {
-    runId: string;
-    userId: string;
-    authSessionScope: number;
-    conversationId: string;
-  };
+  /** Bounded UI fact; latestRun is an exact reference, not a history or close receipt. */
+  previousUnconfirmedRuns?: BrowserUnconfirmedRuns;
   hidden?: boolean;
   /** The assistant generation whose Browser tool activity opened this panel. */
   autoOpenedGenerationAt?: number;
@@ -55,7 +63,11 @@ export const browserViewerConversationAtom = atom(
   (get, set, conversationId: string | null) => {
     if (conversationId === null) {
       const current = get(browserViewerStateAtom);
-      if (current) set(browserViewerStateAtom, { ...current, hidden: true });
+      if (current)
+        set(browserViewerStateAtom, {
+          ...current,
+          hidden: true,
+        });
       return;
     }
     set(browserViewerOpenRevisionAtom, get(browserViewerOpenRevisionAtom) + 1);
@@ -64,10 +76,14 @@ export const browserViewerConversationAtom = atom(
       current?.browserRunId &&
       (current.conversationId === conversationId || current.conversationId === Constants.NEW_CONVO);
     const shouldPreserveUnconfirmedRun =
-      current?.previousUnconfirmedRun &&
+      current?.previousUnconfirmedRuns &&
       (current.conversationId === conversationId || current.conversationId === Constants.NEW_CONVO);
+    const shouldPreserveOperation =
+      current?.conversationId === conversationId || current?.conversationId === Constants.NEW_CONVO;
     set(browserViewerStateAtom, {
       conversationId,
+      identityScopeKey: current?.identityScopeKey,
+      operationOwner: shouldPreserveOperation ? current?.operationOwner : {},
       startOnOpen: true,
       ...(shouldPreserveRun && {
         browserRunId: current.browserRunId,
@@ -78,7 +94,7 @@ export const browserViewerConversationAtom = atom(
         openFailed: current.openFailed,
       }),
       ...(shouldPreserveUnconfirmedRun && {
-        previousUnconfirmedRun: current.previousUnconfirmedRun,
+        previousUnconfirmedRuns: current.previousUnconfirmedRuns,
       }),
       hidden: false,
     });

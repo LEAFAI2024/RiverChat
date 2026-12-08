@@ -1,8 +1,13 @@
 import React from 'react';
 import '@testing-library/jest-dom';
-import { dataService } from 'librechat-data-provider';
 import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
 import { Provider as JotaiProvider, createStore, useSetAtom } from 'jotai';
+import {
+  beginAuthAttempt,
+  captureAuthAttempt,
+  dataService,
+  finishAuthAttempt,
+} from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import {
   browserViewerOpenRevisionAtom,
@@ -10,6 +15,11 @@ import {
   browserViewerStateAtom,
   browserWorkspaceOpenAtom,
 } from '../browser/state';
+import {
+  beginLeafSession,
+  captureActiveLeafSession,
+  lockActiveLeafSession,
+} from '~/data-provider/Leaf/session';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import { act, fireEvent, render, screen, waitFor } from 'test/layout-test-utils';
 import { matterPanelOpenAtom } from '~/components/Leaf/matterPanel';
@@ -24,7 +34,7 @@ const mockAskHostSaveDrafts = jest.fn();
 const mockLatestMessage = jest.fn();
 const mockMobileProps = jest.fn();
 let mockLeafLifecycle: unknown;
-let mockUser: { id: string } | null = null;
+let mockUser: { id: string; provider?: string } | null = null;
 let mockToken = 'browser-test-session';
 let mockMatterAccess = false;
 const mockPanelLabels = {
@@ -136,7 +146,7 @@ jest.mock('../browser/Panel', () => ({
   BrowserViewerPanel: ({
     conversationId,
     browserRunId,
-    previousUnconfirmedRunId,
+    hasUnconfirmedRuns,
     onStartBrowser,
     onStartNewBrowser,
     onStartNewBrowserForUnconfirmedRun,
@@ -149,7 +159,7 @@ jest.mock('../browser/Panel', () => ({
   }: {
     conversationId: string;
     browserRunId?: string;
-    previousUnconfirmedRunId?: string;
+    hasUnconfirmedRuns?: boolean;
     onStartBrowser: (url: string) => boolean | Promise<boolean>;
     onStartNewBrowser: (url: string) => boolean | Promise<boolean>;
     onStartNewBrowserForUnconfirmedRun: (
@@ -167,7 +177,7 @@ jest.mock('../browser/Panel', () => ({
       data-testid="browser-panel"
       data-conversation-id={conversationId}
       data-browser-run-id={browserRunId}
-      data-previous-unconfirmed-run-id={previousUnconfirmedRunId}
+      data-has-unconfirmed-runs={String(hasUnconfirmedRuns === true)}
       data-start-on-open={String(startOnOpen === true)}
       data-open-failed={String(openFailed === true)}
     >
@@ -437,7 +447,7 @@ describe('ChatView Browser panel workspace', () => {
     );
     expect(screen.getByTestId('browser-panel')).toBeInTheDocument();
     expect(screen.getByTestId('end-browser')).toBeInTheDocument();
-    expect(store.get(browserViewerStateAtom)).toEqual({
+    expect(store.get(browserViewerStateAtom)).toMatchObject({
       conversationId: 'new',
       startOnOpen: false,
       openFailed: true,
@@ -485,12 +495,20 @@ describe('ChatView Browser panel workspace', () => {
 
   test('opens a fresh Browser run without treating the previous unknown run as closed', async () => {
     mockUser = { id: 'owner-A' };
-    const begin = jest.spyOn(dataService, 'beginBrowserRun').mockResolvedValue({
-      runId: 'fresh-run',
-      openedAt: '2026-12-08T00:00:00Z',
-      sessionLifetime: 'until_closed',
-      policyRevision: 'rev-1',
-    });
+    const begin = jest
+      .spyOn(dataService, 'beginBrowserRun')
+      .mockResolvedValueOnce({
+        runId: 'fresh-run',
+        openedAt: '2026-12-08T00:00:00Z',
+        sessionLifetime: 'until_closed',
+        policyRevision: 'rev-1',
+      })
+      .mockResolvedValueOnce({
+        runId: 'fresh-run-2',
+        openedAt: '2026-12-08T00:00:01Z',
+        sessionLifetime: 'until_closed',
+        policyRevision: 'rev-1',
+      });
     const navigate = jest.spyOn(dataService, 'navigateBrowserRun');
     const close = jest.spyOn(dataService, 'closeBrowserRun').mockResolvedValue(undefined);
     const store = createStore();
@@ -508,17 +526,35 @@ describe('ChatView Browser panel workspace', () => {
     expect(begin).toHaveBeenCalledWith({ url: 'https://example.com' });
     expect(navigate).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
-    expect(store.get(browserViewerStateAtom)?.previousUnconfirmedRun).toMatchObject({
-      runId: 'unknown-run',
-      userId: 'owner-A',
-      conversationId: 'new',
+    expect(store.get(browserViewerStateAtom)?.previousUnconfirmedRuns).toMatchObject({
+      hasUnconfirmed: true,
+      latestRun: {
+        runId: 'unknown-run',
+        identityScopeKey: expect.any(String),
+        conversationId: 'new',
+      },
     });
-    expect(screen.getByTestId('browser-panel')).toHaveAttribute(
-      'data-previous-unconfirmed-run-id',
-      'unknown-run',
+
+    fireEvent.click(screen.getByTestId('open-new-after-unknown'));
+    await waitFor(() =>
+      expect(store.get(browserViewerStateAtom)?.browserRunId).toBe('fresh-run-2'),
     );
-    expect(store.get(browserViewerStateAtom)?.previousUnconfirmedRun?.authSessionScope).toEqual(
-      expect.any(Number),
+    expect(store.get(browserViewerStateAtom)?.previousUnconfirmedRuns).toMatchObject({
+      hasUnconfirmed: true,
+      latestRun: {
+        runId: 'fresh-run',
+        identityScopeKey: expect.any(String),
+        conversationId: 'new',
+      },
+    });
+    expect(Object.keys(store.get(browserViewerStateAtom)!.previousUnconfirmedRuns!).sort()).toEqual(
+      ['hasUnconfirmed', 'latestRun'],
+    );
+    expect(navigate).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByTestId('browser-panel')).toHaveAttribute(
+      'data-has-unconfirmed-runs',
+      'true',
     );
 
     mockToken = 'rotated-browser-test-session';
@@ -527,29 +563,40 @@ describe('ChatView Browser panel workspace', () => {
         <ChatViewHarness messagesQuery={{ ...emptyMessagesQuery }} />
       </JotaiProvider>,
     );
-    expect(screen.getByTestId('browser-panel')).not.toHaveAttribute(
-      'data-previous-unconfirmed-run-id',
+    expect(screen.getByTestId('browser-panel')).toHaveAttribute(
+      'data-has-unconfirmed-runs',
+      'true',
     );
 
     fireEvent.click(screen.getByTestId('end-browser'));
-    await waitFor(() => expect(close).toHaveBeenCalledWith('fresh-run', 'new'));
+    await waitFor(() => expect(close).toHaveBeenCalledWith('fresh-run-2', 'new'));
     await waitFor(() => {
       expect(store.get(browserViewerStateAtom)).toMatchObject({
         conversationId: 'new',
         hidden: true,
-        previousUnconfirmedRun: { runId: 'unknown-run' },
+        previousUnconfirmedRuns: {
+          hasUnconfirmed: true,
+          latestRun: { runId: 'fresh-run', conversationId: 'new' },
+        },
       });
       expect(store.get(browserViewerStateAtom)?.browserRunId).toBeUndefined();
     });
     expect(close).not.toHaveBeenCalledWith('unknown-run', 'new');
+    expect(close).not.toHaveBeenCalledWith('fresh-run', 'new');
     expect(store.get(browserWorkspaceOpenAtom)).toBe(false);
   });
 
-  test('keeps the old unknown run reference when a new Browser begin fails', async () => {
+  test('keeps the aggregate unknown marker when a later fresh Browser begin fails', async () => {
     mockUser = { id: 'owner-A' };
     const begin = jest
       .spyOn(dataService, 'beginBrowserRun')
-      .mockRejectedValue(new Error('offline'));
+      .mockResolvedValueOnce({
+        runId: 'fresh-run',
+        openedAt: '2026-12-08T00:00:00Z',
+        sessionLifetime: 'until_closed',
+        policyRevision: 'rev-1',
+      })
+      .mockRejectedValueOnce(new Error('offline'));
     const navigate = jest.spyOn(dataService, 'navigateBrowserRun');
     const store = createStore();
     store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'unknown-run' });
@@ -561,12 +608,268 @@ describe('ChatView Browser panel workspace', () => {
     );
 
     fireEvent.click(await screen.findByTestId('open-new-after-unknown'));
+    await waitFor(() => expect(store.get(browserViewerStateAtom)?.browserRunId).toBe('fresh-run'));
+    fireEvent.click(screen.getByTestId('open-new-after-unknown'));
 
     await waitFor(() => expect(store.get(browserViewerStateAtom)?.openFailed).toBe(true));
-    expect(store.get(browserViewerStateAtom)?.browserRunId).toBe('unknown-run');
-    expect(store.get(browserViewerStateAtom)?.previousUnconfirmedRun).toBeUndefined();
-    expect(begin).toHaveBeenCalledWith({ url: 'https://example.com' });
+    expect(store.get(browserViewerStateAtom)?.browserRunId).toBe('fresh-run');
+    expect(store.get(browserViewerStateAtom)?.previousUnconfirmedRuns).toMatchObject({
+      hasUnconfirmed: true,
+      latestRun: { runId: 'fresh-run', conversationId: 'new' },
+    });
+    expect(begin).toHaveBeenNthCalledWith(1, { url: 'https://example.com' });
+    expect(begin).toHaveBeenNthCalledWith(2, { url: 'https://example.com' });
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  test('keeps a dispatched fresh begin and its unknown marker across a normal token refresh', async () => {
+    mockUser = { id: 'owner-A' };
+    let finishBegin!: (value: Awaited<ReturnType<typeof dataService.beginBrowserRun>>) => void;
+    const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
+      new Promise((resolve) => {
+        finishBegin = resolve;
+      }),
+    );
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'unknown-run' });
+    store.set(browserWorkspaceOpenAtom, true);
+    const view = render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+    const capturedAttempt = captureAuthAttempt();
+
+    fireEvent.click(await screen.findByTestId('open-new-after-unknown'));
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
+    expect(store.get(browserViewerStateAtom)?.previousUnconfirmedRuns?.hasUnconfirmed).toBe(true);
+
+    mockToken = 'refreshed-browser-test-session';
+    view.rerender(
+      <JotaiProvider store={store}>
+        <ChatViewHarness messagesQuery={{ ...emptyMessagesQuery }} />
+      </JotaiProvider>,
+    );
+    expect(captureAuthAttempt()).toBe(capturedAttempt);
+    await act(async () => {
+      finishBegin({
+        runId: 'fresh-after-refresh',
+        openedAt: '2026-12-08T00:00:00Z',
+        sessionLifetime: 'until_closed',
+        policyRevision: 'rev-1',
+      });
+    });
+
+    await waitFor(() =>
+      expect(store.get(browserViewerStateAtom)?.browserRunId).toBe('fresh-after-refresh'),
+    );
+    expect(store.get(browserViewerStateAtom)?.previousUnconfirmedRuns).toMatchObject({
+      hasUnconfirmed: true,
+      latestRun: { runId: 'unknown-run', conversationId: 'new' },
+    });
+    expect(screen.getByTestId('browser-panel')).toHaveAttribute(
+      'data-has-unconfirmed-runs',
+      'true',
+    );
+    view.unmount();
+    begin.mockRestore();
+  });
+
+  test('retires a pending begin across logout and login for the same account', async () => {
+    mockUser = { id: 'owner-A' };
+    let finishBegin!: (value: Awaited<ReturnType<typeof dataService.beginBrowserRun>>) => void;
+    const begin = jest.spyOn(dataService, 'beginBrowserRun').mockReturnValue(
+      new Promise((resolve) => {
+        finishBegin = resolve;
+      }),
+    );
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'unknown-run' });
+    store.set(browserWorkspaceOpenAtom, true);
+    const view = render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('open-new-after-unknown'));
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
+    mockChatFormProps.mockClear();
+    const logout = beginAuthAttempt('logout');
+    finishAuthAttempt(logout);
+    const login = beginAuthAttempt('login');
+    finishAuthAttempt(login);
+    view.rerender(
+      <JotaiProvider store={store}>
+        <ChatViewHarness messagesQuery={{ ...emptyMessagesQuery }} />
+      </JotaiProvider>,
+    );
+    await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
+    expect(mockChatFormProps).not.toHaveBeenCalledWith(
+      expect.objectContaining({ browserRunId: 'unknown-run' }),
+    );
+
+    await act(async () => {
+      finishBegin({
+        runId: 'retired-run',
+        openedAt: '2026-12-08T00:00:00Z',
+        sessionLifetime: 'until_closed',
+        policyRevision: 'rev-1',
+      });
+    });
+    expect(store.get(browserViewerStateAtom)).toBeNull();
+    view.unmount();
+    begin.mockRestore();
+  });
+
+  test('does not write a draft attach after logout and login for the same account', async () => {
+    mockUser = { id: 'owner-A' };
+    let finishAttach!: () => void;
+    const attach = jest.spyOn(dataService, 'attachBrowserRun').mockReturnValue(
+      new Promise((resolve) => {
+        finishAttach = () => resolve(undefined);
+      }),
+    );
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'draft-run' });
+    store.set(browserWorkspaceOpenAtom, true);
+    const view = render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    mockParams.mockReturnValue({ conversationId: 'created-conversation' });
+    mockConversation.mockReturnValue({ conversationId: 'created-conversation', title: 'Created' });
+    view.rerender(
+      <JotaiProvider store={store}>
+        <ChatViewHarness messagesQuery={{ data: [], isLoading: false, isFetching: false }} />
+      </JotaiProvider>,
+    );
+    await waitFor(() => expect(attach).toHaveBeenCalledWith('draft-run', 'created-conversation'));
+
+    const logout = beginAuthAttempt('logout');
+    finishAuthAttempt(logout);
+    const login = beginAuthAttempt('login');
+    finishAuthAttempt(login);
+    view.rerender(
+      <JotaiProvider store={store}>
+        <ChatViewHarness messagesQuery={{ data: [], isLoading: false, isFetching: false }} />
+      </JotaiProvider>,
+    );
+    await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
+    await act(async () => finishAttach());
+    expect(store.get(browserViewerStateAtom)).toBeNull();
+
+    view.unmount();
+    attach.mockRestore();
+  });
+
+  test('an old close cannot clear a new run for the same account and conversation', async () => {
+    mockUser = { id: 'owner-A' };
+    let finishClose!: () => void;
+    const close = jest.spyOn(dataService, 'closeBrowserRun').mockReturnValue(
+      new Promise((resolve) => {
+        finishClose = () => resolve(undefined);
+      }),
+    );
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'old-run' });
+    store.set(browserWorkspaceOpenAtom, true);
+    const view = render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('end-browser'));
+    await waitFor(() => expect(close).toHaveBeenCalledWith('old-run', 'new'));
+    const logout = beginAuthAttempt('logout');
+    finishAuthAttempt(logout);
+    const login = beginAuthAttempt('login');
+    finishAuthAttempt(login);
+    view.rerender(
+      <JotaiProvider store={store}>
+        <ChatViewHarness messagesQuery={{ ...emptyMessagesQuery }} />
+      </JotaiProvider>,
+    );
+    await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
+    const identityScopeKey = JSON.stringify([mockUser.id, null, captureAuthAttempt(), null]);
+    act(() =>
+      store.set(browserViewerStateAtom, {
+        conversationId: 'new',
+        identityScopeKey,
+        operationOwner: {},
+        browserRunId: 'new-run',
+      }),
+    );
+
+    await act(async () => finishClose());
+    expect(store.get(browserViewerStateAtom)).toMatchObject({
+      conversationId: 'new',
+      identityScopeKey,
+      browserRunId: 'new-run',
+    });
+    view.unmount();
+    close.mockRestore();
+  });
+
+  test('a Leaf generation change fences an old close for the same Leaf account', async () => {
+    mockUser = { id: 'leaf-A', provider: 'leaf' };
+    beginLeafSession('leaf-A');
+    const originalSession = captureActiveLeafSession();
+    expect(originalSession).toBeDefined();
+    let finishClose!: () => void;
+    const close = jest.spyOn(dataService, 'closeBrowserRun').mockReturnValue(
+      new Promise((resolve) => {
+        finishClose = () => resolve(undefined);
+      }),
+    );
+    const store = createStore();
+    store.set(browserViewerStateAtom, { conversationId: 'new', browserRunId: 'leaf-old-run' });
+    store.set(browserWorkspaceOpenAtom, true);
+    const view = render(
+      <JotaiProvider store={store}>
+        <ChatViewHarness />
+      </JotaiProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('end-browser'));
+    await waitFor(() => expect(close).toHaveBeenCalledWith('leaf-old-run', 'new'));
+    lockActiveLeafSession();
+    beginLeafSession('leaf-A');
+    const currentSession = captureActiveLeafSession();
+    expect(currentSession?.generation).not.toBe(originalSession?.generation);
+    view.rerender(
+      <JotaiProvider store={store}>
+        <ChatViewHarness messagesQuery={{ ...emptyMessagesQuery }} />
+      </JotaiProvider>,
+    );
+    await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
+    const identityScopeKey = JSON.stringify([
+      mockUser.id,
+      'leaf',
+      captureAuthAttempt(),
+      JSON.stringify([currentSession?.accountId, currentSession?.generation]),
+    ]);
+    act(() =>
+      store.set(browserViewerStateAtom, {
+        conversationId: 'new',
+        identityScopeKey,
+        operationOwner: {},
+        browserRunId: 'leaf-new-run',
+      }),
+    );
+
+    await act(async () => finishClose());
+    expect(store.get(browserViewerStateAtom)).toMatchObject({
+      conversationId: 'new',
+      identityScopeKey,
+      browserRunId: 'leaf-new-run',
+    });
+    view.unmount();
+    close.mockRestore();
+    lockActiveLeafSession();
   });
 
   test('ignores a new Browser begin that resolves after its conversation scope changes', async () => {
@@ -710,7 +1013,7 @@ describe('ChatView Browser panel workspace', () => {
     }
   });
 
-  test('closing while an open is pending looks up once and closes the run that was created', async () => {
+  test('closing while an open is pending waits for and closes that exact run', async () => {
     const lookup = jest
       .spyOn(dataService, 'lookupBrowserRun')
       .mockRejectedValue({ response: { status: 404 } });
@@ -736,14 +1039,10 @@ describe('ChatView Browser panel workspace', () => {
     );
 
     await screen.findByTestId('start-browser');
-    jest.useFakeTimers();
     fireEvent.click(screen.getByTestId('start-browser'));
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByTestId('end-browser'));
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(1000);
-    });
-    expect(lookup).toHaveBeenCalledTimes(1);
-    jest.useRealTimers();
+    expect(lookup).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
     finishOpening({
       runId: 'run-pending',
@@ -893,6 +1192,7 @@ describe('ChatView Browser panel workspace', () => {
     );
 
     fireEvent.click(await screen.findByTestId('start-browser'));
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByTestId('end-browser'));
     finishOpening({
       runId: 'exact-pending-run',
@@ -941,6 +1241,7 @@ describe('ChatView Browser panel workspace', () => {
     );
 
     fireEvent.click(await screen.findByTestId('start-browser'));
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByTestId('end-browser'));
     failOpening({
       response: {
@@ -1003,9 +1304,6 @@ describe('ChatView Browser panel workspace', () => {
         finishOpening = resolve;
       }),
     );
-    const lookup = jest
-      .spyOn(dataService, 'lookupBrowserRun')
-      .mockResolvedValue({ runId: 'pending-run' });
     const close = jest.spyOn(dataService, 'closeBrowserRun').mockResolvedValue(undefined);
     const store = createStore();
     store.set(browserViewerStateAtom, { conversationId: 'new' });
@@ -1016,18 +1314,19 @@ describe('ChatView Browser panel workspace', () => {
       </JotaiProvider>,
     );
     fireEvent.click(await screen.findByTestId('start-browser'));
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByTestId('end-browser'));
-    await waitFor(() => expect(close).toHaveBeenCalledWith('pending-run', expect.any(String)));
-    await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
+    expect(close).not.toHaveBeenCalled();
     finishOpening({
       runId: 'pending-run',
       openedAt: '2026-11-29T00:00:00Z',
       sessionLifetime: 'until_closed',
       policyRevision: 'rev-1',
     });
+    await waitFor(() => expect(close).toHaveBeenCalledWith('pending-run', expect.any(String)));
+    await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
     await waitFor(() => expect(store.get(browserViewerStateAtom)).toBeNull());
     begin.mockRestore();
-    lookup.mockRestore();
     close.mockRestore();
   });
 
@@ -1043,9 +1342,6 @@ describe('ChatView Browser panel workspace', () => {
         finishOpening = resolve;
       }),
     );
-    const lookup = jest
-      .spyOn(dataService, 'lookupBrowserRun')
-      .mockResolvedValue({ runId: 'retry-run' });
     const close = jest
       .spyOn(dataService, 'closeBrowserRun')
       .mockRejectedValueOnce(new Error('cleanup failed'))
@@ -1059,20 +1355,20 @@ describe('ChatView Browser panel workspace', () => {
       </JotaiProvider>,
     );
     fireEvent.click(await screen.findByTestId('start-browser'));
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByTestId('end-browser'));
-    await waitFor(() => expect(store.get(browserViewerStateAtom)?.browserRunId).toBe('retry-run'));
-    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
-    fireEvent.click(screen.getByTestId('end-browser'));
-    await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
-    expect(close).toHaveBeenLastCalledWith('retry-run', expect.any(String));
     finishOpening({
       runId: 'retry-run',
       openedAt: '2026-11-29T00:00:00Z',
       sessionLifetime: 'until_closed',
       policyRevision: 'rev-1',
     });
+    await waitFor(() => expect(store.get(browserViewerStateAtom)?.browserRunId).toBe('retry-run'));
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByTestId('end-browser'));
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(2));
+    expect(close).toHaveBeenLastCalledWith('retry-run', expect.any(String));
     begin.mockRestore();
-    lookup.mockRestore();
     close.mockRestore();
   });
 
@@ -1097,7 +1393,7 @@ describe('ChatView Browser panel workspace', () => {
     fireEvent.click(screen.getByTestId('close-browser'));
 
     await waitFor(() =>
-      expect(store.get(browserViewerStateAtom)).toEqual({
+      expect(store.get(browserViewerStateAtom)).toMatchObject({
         conversationId: 'new',
         browserRunId: 'run-1',
         hidden: true,

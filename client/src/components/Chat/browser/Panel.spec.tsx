@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { captureAuthAttempt, dataService, QueryKeys } from 'librechat-data-provider';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { BrowserViewerPanel } from './Panel';
 
@@ -28,8 +28,8 @@ function renderPanel(
     url: string,
     previousRunId: string,
   ) => boolean | Promise<boolean>,
-  authSessionScope = 1,
-  previousUnconfirmedRunId?: string,
+  authSessionScope = '',
+  hasUnconfirmedRuns = false,
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -39,7 +39,7 @@ function renderPanel(
       <BrowserViewerPanel
         conversationId="conversation-1"
         browserRunId={browserRunId}
-        previousUnconfirmedRunId={previousUnconfirmedRunId}
+        hasUnconfirmedRuns={hasUnconfirmedRuns}
         authSessionScope={authSessionScope}
         userId="test-user"
         createdAt={createdAt}
@@ -356,7 +356,12 @@ describe('BrowserViewerPanel', () => {
       expect(screen.queryByTestId('browser-viewer-frame')).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
       expect(
-        view.queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
+        view.queryClient.getQueryData([
+          QueryKeys.browserRunStatus,
+          'test-user',
+          '',
+          'conversation-1',
+        ]),
       ).toEqual({ status: 'session-open' });
       await act(async () => jest.advanceTimersByTime(61 * 60_000));
       expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1);
@@ -451,14 +456,14 @@ describe('BrowserViewerPanel', () => {
           ),
         );
         expect(
-          queryClient.getQueryData([QueryKeys.browserRunStatus, 'owner-A', 'conversation-A']),
+          queryClient.getQueryData([QueryKeys.browserRunStatus, 'owner-A', '', 'conversation-A']),
         ).toEqual({ status: 'idle' });
       }
       expect(screen.getByTestId('browser-viewer-frame')).toBe(newFrame);
       expect(screen.queryByText('com_ui_browser_access_revoked')).not.toBeInTheDocument();
       expect(screen.queryByText('com_ui_browser_access_denied')).not.toBeInTheDocument();
       expect(
-        queryClient.getQueryData([QueryKeys.browserRunStatus, 'owner-B', 'conversation-B']),
+        queryClient.getQueryData([QueryKeys.browserRunStatus, 'owner-B', '', 'conversation-B']),
       ).toEqual({ status: 'session-open' });
     },
   );
@@ -525,7 +530,7 @@ describe('BrowserViewerPanel', () => {
     await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalled());
     await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('session-open'));
     expect(
-      queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
+      queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1']),
     ).toEqual({ status: 'session-open' });
   });
 
@@ -571,13 +576,13 @@ describe('BrowserViewerPanel', () => {
       await waitFor(() => expect(onEndSession).toHaveBeenCalledTimes(1));
       await waitFor(() =>
         expect(
-          queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
+          queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1']),
         ).toEqual({ status: 'ended' }),
       );
       view.unmount();
       await act(async () => finishOpening(true));
       expect(
-        queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
+        queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1']),
       ).toEqual({ status: 'ended' });
     },
   );
@@ -616,9 +621,12 @@ describe('BrowserViewerPanel', () => {
       await waitFor(() => expect(onStartBrowser).toHaveBeenCalledTimes(1));
       act(() =>
         source === 'status'
-          ? queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1'], {
-              status: 'ended',
-            })
+          ? queryClient.setQueryData(
+              [QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1'],
+              {
+                status: 'ended',
+              },
+            )
           : window.dispatchEvent(
               new MessageEvent('message', {
                 origin: new URL(viewerUrl).origin,
@@ -636,7 +644,7 @@ describe('BrowserViewerPanel', () => {
       );
       await act(async () => finishNavigation(true));
       expect(
-        queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
+        queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1']),
       ).toEqual({ status: source === 'revocation' ? 'session-open' : 'ended' });
     },
   );
@@ -670,7 +678,7 @@ describe('BrowserViewerPanel', () => {
     fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
     await waitFor(() => expect(dataService.exchangeBrowserViewer).toHaveBeenCalledTimes(1));
     act(() =>
-      queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1'], {
+      queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1'], {
         status: 'ended',
       }),
     );
@@ -683,7 +691,7 @@ describe('BrowserViewerPanel', () => {
       }),
     );
     expect(
-      queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
+      queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1']),
     ).toEqual({ status: 'ended' });
     expect(onStatusChange).toHaveBeenLastCalledWith('ended');
   });
@@ -724,7 +732,7 @@ describe('BrowserViewerPanel', () => {
     await waitFor(() => expect(onStatusChange).toHaveBeenLastCalledWith('connected'));
 
     act(() =>
-      queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1'], {
+      queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1'], {
         status: 'ended',
       }),
     );
@@ -770,7 +778,7 @@ describe('BrowserViewerPanel', () => {
       await initialStatus;
     });
     expect(
-      queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
+      queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1']),
     ).toMatchObject({ status: 'ended' });
   });
 
@@ -1027,7 +1035,7 @@ describe('BrowserViewerPanel', () => {
       }),
     );
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1'], {
+    queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', '3', 'conversation-1'], {
       status: 'idle',
     });
     render(
@@ -1035,7 +1043,7 @@ describe('BrowserViewerPanel', () => {
         <BrowserViewerPanel
           conversationId="conversation-1"
           browserRunId="stale-run"
-          authSessionScope={3}
+          authSessionScope="3"
           userId="test-user"
           createdAt={null}
           onClose={jest.fn()}
@@ -1052,6 +1060,102 @@ describe('BrowserViewerPanel', () => {
     expect(screen.queryByTestId('browser-viewer-open-new-button')).not.toBeInTheDocument();
 
     await act(async () => finishStatus({ status: 'idle' }));
+    expect(await screen.findByTestId('browser-viewer-open-new-button')).toBeEnabled();
+  });
+
+  it('keeps the idle gate available across a normal auth token refresh', async () => {
+    jest.mocked(dataService.exchangeBrowserViewer).mockRejectedValueOnce({
+      response: { status: 403, data: { code: 'BROWSER_VIEWER_FORBIDDEN' } },
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const Harness = () => {
+      const [tokenRevision, setTokenRevision] = useState(0);
+      return (
+        <QueryClientProvider client={queryClient}>
+          <button
+            data-testid="refresh-auth-token"
+            onClick={() => setTokenRevision((revision) => revision + 1)}
+          />
+          <output data-testid="token-revision">{tokenRevision}</output>
+          <BrowserViewerPanel
+            conversationId="conversation-1"
+            browserRunId="stale-run"
+            hasUnconfirmedRuns
+            authSessionScope={String(captureAuthAttempt())}
+            userId="test-user"
+            createdAt={null}
+            onClose={jest.fn()}
+            onStartBrowser={jest.fn(() => true)}
+            onStartNewBrowser={jest.fn(() => true)}
+            onStartNewBrowserForUnconfirmedRun={jest.fn(() => true)}
+            onReplyToAssistant={jest.fn()}
+          />
+        </QueryClientProvider>
+      );
+    };
+
+    render(<Harness />);
+    fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
+    const openNew = await screen.findByTestId('browser-viewer-open-new-button');
+    expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('refresh-auth-token'));
+
+    expect(await screen.findByTestId('token-revision')).toHaveTextContent('1');
+    expect(screen.getByTestId('browser-viewer-open-new-button')).toBeEnabled();
+    expect(screen.getByTestId('browser-viewer-open-new-button')).toBe(openNew);
+    expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('com_ui_browser_viewer_previous_unconfirmed')).toBeInTheDocument();
+  });
+
+  it('does not let an earlier auth scope idle response unlock the current scope', async () => {
+    jest.mocked(dataService.exchangeBrowserViewer).mockRejectedValueOnce({
+      response: { status: 403, data: { code: 'BROWSER_VIEWER_FORBIDDEN' } },
+    });
+    const statusResolvers: Array<
+      (status: Awaited<ReturnType<typeof dataService.getBrowserRunStatus>>) => void
+    > = [];
+    jest.mocked(dataService.getBrowserRunStatus).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          statusResolvers.push(resolve);
+        }),
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const Harness = () => {
+      const [authSessionScope, setAuthSessionScope] = useState('auth-attempt-old');
+      return (
+        <QueryClientProvider client={queryClient}>
+          <button
+            data-testid="change-auth-scope"
+            onClick={() => setAuthSessionScope('auth-attempt-current')}
+          />
+          <BrowserViewerPanel
+            conversationId="conversation-1"
+            browserRunId="stale-run"
+            authSessionScope={authSessionScope}
+            userId="test-user"
+            createdAt={null}
+            onClose={jest.fn()}
+            onStartBrowser={jest.fn(() => true)}
+            onStartNewBrowser={jest.fn(() => true)}
+            onStartNewBrowserForUnconfirmedRun={jest.fn(() => true)}
+            onReplyToAssistant={jest.fn()}
+          />
+        </QueryClientProvider>
+      );
+    };
+
+    render(<Harness />);
+    await waitFor(() => expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByTestId('change-auth-scope'));
+    fireEvent.load(await screen.findByTestId('browser-viewer-frame'));
+    await waitFor(() => expect(dataService.getBrowserRunStatus).toHaveBeenCalledTimes(2));
+
+    await act(async () => statusResolvers[0]({ status: 'idle' }));
+    expect(screen.queryByTestId('browser-viewer-open-new-button')).not.toBeInTheDocument();
+
+    await act(async () => statusResolvers[1]({ status: 'idle' }));
     expect(await screen.findByTestId('browser-viewer-open-new-button')).toBeEnabled();
   });
 
@@ -1077,11 +1181,11 @@ describe('BrowserViewerPanel', () => {
       const startCurrent = jest.fn(() => true);
       const Harness = () => {
         const [browserRunId, setBrowserRunId] = useState('stale-run');
-        const [previousUnconfirmedRunId, setPreviousUnconfirmedRunId] = useState<string>();
-        const startFreshRun = async (url: string, previousRunId: string) => {
+        const [hasUnconfirmedRuns, setHasUnconfirmedRuns] = useState(false);
+        const startFreshRun = async (url: string, _previousRunId: string) => {
           const run = await dataService.beginBrowserRun({ conversationId: 'conversation-1', url });
           setBrowserRunId(run.runId);
-          setPreviousUnconfirmedRunId(previousRunId);
+          setHasUnconfirmedRuns(true);
           return true;
         };
 
@@ -1090,8 +1194,8 @@ describe('BrowserViewerPanel', () => {
             <BrowserViewerPanel
               conversationId="conversation-1"
               browserRunId={browserRunId}
-              previousUnconfirmedRunId={previousUnconfirmedRunId}
-              authSessionScope={2}
+              hasUnconfirmedRuns={hasUnconfirmedRuns}
+              authSessionScope="2"
               userId="test-user"
               createdAt={null}
               onClose={jest.fn()}
@@ -1258,7 +1362,7 @@ describe('BrowserViewerPanel', () => {
             conversationId={conversationId}
             browserRunId="stale-run"
             userId="test-user"
-            authSessionScope={7}
+            authSessionScope="7"
             createdAt={null}
             onClose={jest.fn()}
             onStartBrowser={jest.fn(() => true)}
@@ -1294,8 +1398,8 @@ describe('BrowserViewerPanel', () => {
       undefined,
       undefined,
       undefined,
-      7,
-      'previous-run',
+      '7',
+      true,
     );
 
     expect(
@@ -1482,7 +1586,7 @@ describe('BrowserViewerPanel', () => {
         />
       </QueryClientProvider>,
     );
-    const replacementKey = [QueryKeys.browserRunStatus, 'test-user', conversationId];
+    const replacementKey = [QueryKeys.browserRunStatus, 'test-user', '', conversationId];
     act(() => view.queryClient.setQueryData(replacementKey, { status: 'session-open' }));
     await waitFor(() => expect(screen.getByTestId('browser-viewer-start-url')).toBeEnabled());
     const replacementFrame = (await screen.findByTestId(
@@ -1530,7 +1634,7 @@ describe('BrowserViewerPanel', () => {
       onClose,
       onEnd,
     );
-    const runStatusKey = [QueryKeys.browserRunStatus, 'test-user', 'conversation-1'];
+    const runStatusKey = [QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1'];
     await waitFor(() =>
       expect(queryClient.getQueryData(runStatusKey)).toEqual({ status: 'session-open' }),
     );
@@ -1585,7 +1689,7 @@ describe('BrowserViewerPanel', () => {
         onClose,
         onEnd,
       );
-      const runStatusKey = [QueryKeys.browserRunStatus, 'test-user', 'conversation-1'];
+      const runStatusKey = [QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1'];
       await waitFor(() =>
         expect(queryClient.getQueryData(runStatusKey)).toEqual({ status: 'session-open' }),
       );
@@ -1632,7 +1736,7 @@ describe('BrowserViewerPanel', () => {
       undefined,
       onEnd,
     );
-    const runStatusKey = [QueryKeys.browserRunStatus, 'test-user', 'conversation-1'];
+    const runStatusKey = [QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1'];
     await waitFor(() =>
       expect(queryClient.getQueryData(runStatusKey)).toEqual({ status: 'session-open' }),
     );
@@ -1737,7 +1841,7 @@ describe('BrowserViewerPanel', () => {
     fireEvent.click(screen.getByTestId('explicit-open'));
     expect(start).not.toHaveBeenCalled();
     act(() =>
-      queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1'], {
+      queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1'], {
         status: 'ended',
       }),
     );
@@ -1751,12 +1855,12 @@ describe('BrowserViewerPanel', () => {
     const frame = (await screen.findByTestId('browser-viewer-frame')) as HTMLIFrameElement;
     await waitFor(() =>
       expect(
-        queryClient.getQueryState([QueryKeys.browserRunStatus, 'test-user', 'conversation-1'])
+        queryClient.getQueryState([QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1'])
           ?.fetchStatus,
       ).toBe('idle'),
     );
     act(() =>
-      queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1'], {
+      queryClient.setQueryData([QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1'], {
         status: 'error',
       }),
     );
@@ -1862,7 +1966,7 @@ describe('BrowserViewerPanel', () => {
     );
     expect(await screen.findByText('com_ui_browser_ended_title')).toBeInTheDocument();
     expect(
-      queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', 'conversation-1']),
+      queryClient.getQueryData([QueryKeys.browserRunStatus, 'test-user', '', 'conversation-1']),
     ).toEqual({ status: 'ended' });
   });
 
